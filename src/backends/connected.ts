@@ -15,6 +15,7 @@ import {
   type RemoteTiming,
 } from "./remote_client";
 import { SYNC_PATHS } from "./settings_sync";
+import { modelStep, modelTracing } from "../utils";
 import { API_MAJOR, API_REVISION } from "../web/api_v1/schema";
 
 interface RecordRow {
@@ -114,6 +115,9 @@ const checkUrl = (remote: string, response: { data: unknown }) => {
 const digest = (token: string): Buffer =>
   createHash("sha256").update(token).digest();
 export const CALLBACK_TOKEN_PREFIX = "recurse-callback_";
+/** A connection's RemoteRelay trace instance: its backend key's id. */
+const traced = (row: { key: string | null }) =>
+  row.key?.slice("recurse-link_".length, "recurse-link_".length + 16);
 
 export class ConnectedBackends {
   private rows: RecordRow[] = [];
@@ -181,19 +185,23 @@ export class ConnectedBackends {
     const row = this.rows.find((r) => r.label === label && !r.pending);
     if (!row || row.key_revoked)
       throw new HttpError(409, "backend disconnected or needs sign-in");
-    let response =
-      row.check_url && wait !== 0
-        ? await this.call(
-            { ...row, url: row.check_url },
-            "/api/relay/requests",
-            {
-              timeoutMs: 10_000,
-              signal,
-            },
-          ).catch(() => null)
-        : null;
+    let response = null;
+    if (row.check_url && wait !== 0) {
+      response = await this.call(
+        { ...row, url: row.check_url },
+        "/api/relay/requests",
+        { timeoutMs: 10_000, signal },
+      ).catch(() => null);
+      if (response?.status !== 401)
+        modelStep("RemoteRelay", "CheckIn", traced(row), {
+          params: { sleep: !!(response && sleepUntil(response)) },
+        });
+    }
     signal.throwIfAborted();
-    if (!response || (response.status !== 401 && !sleepUntil(response)))
+    if (!response || (response.status !== 401 && !sleepUntil(response))) {
+      modelStep("RemoteRelay", "PollWeb", traced(row), {
+        params: { push: wait === 0 },
+      });
       response = await this.call(row, "/api/relay/requests", {
         home: { id: this.homeId, name: this.home },
         query: new URLSearchParams({
@@ -203,6 +211,7 @@ export class ConnectedBackends {
         timeoutMs: 30_000,
         signal,
       });
+    }
     if (response.status === 401) await this.revoke(row);
     if (response.status === 200) await this.rememberCheck(row, response);
     const wasSleeping = this.asleep.has(label);
@@ -244,6 +253,9 @@ export class ConnectedBackends {
       return;
     }
     const until = response && sleepUntil(response);
+    modelStep("RemoteRelay", "CheckIn", traced(asleep), {
+      params: { sleep: !!until },
+    });
     if (until) asleep.until = until;
     else asleep.check = null;
   }
@@ -332,6 +344,10 @@ export class ConnectedBackends {
         )
           throw new Error();
         store.rows = rows;
+        for (const row of rows)
+          modelStep("RemoteRelay", "Load", traced(row), {
+            params: { r: !!row.key_revoked },
+          });
       } catch {
         return unavailable("invalid JSON or connection records");
       }
@@ -678,6 +694,7 @@ export class ConnectedBackends {
       throw new HttpError(409, `${label} needs sign-in in Settings`);
     this.requireCompatible(label);
     const revocation = this.revocations.get(row);
+    const op = this.explicit(row);
     const response = await this.call(
       row,
       `/api/subagent-tool/conversations/${cid}/transcript`,
@@ -687,7 +704,7 @@ export class ConnectedBackends {
       },
     );
     if (response.status === 401) await this.revoke(row);
-    if (response.status === 200) await this.resume(row, revocation);
+    if (response.status === 200) await this.resume(row, revocation, op);
     this.wake(label);
     return response;
   }
@@ -936,6 +953,7 @@ export class ConnectedBackends {
   }
   private async revoke(row: RecordRow): Promise<void> {
     if (!this.rows.includes(row)) return;
+    modelStep("RemoteRelay", "Revoke", traced(row));
     row.key_revoked = true;
     this.revocations.set(row, {});
     this.asleep.delete(row.label);
@@ -951,6 +969,7 @@ export class ConnectedBackends {
   private async resume(
     row: RecordRow,
     issuedRevocation: object | undefined,
+    op: string,
   ): Promise<void> {
     if (row.key_revoked)
       await this.serialized(async () => {
@@ -959,6 +978,7 @@ export class ConnectedBackends {
           this.revocations.get(row) !== issuedRevocation
         )
           return;
+        modelStep("RemoteRelay", "Resume", traced(row), { params: { o: op } });
         delete row.key_revoked;
         await this.save(this.rows);
       });
@@ -1116,6 +1136,8 @@ export class ConnectedBackends {
     timeoutMs = 3000,
   ): Promise<void> {
     const revocation = this.revocations.get(row);
+    const op = timeoutMs === 60_000 ? this.explicit(row) : "";
+    if (!op) modelStep("RemoteRelay", "Probe", traced(row));
     this.probed.set(row.label, Date.now());
     try {
       const response = await this.call(row, "/api/status", {
@@ -1128,7 +1150,7 @@ export class ConnectedBackends {
       }
       if (response.status === 200 && isStatus(response.data)) {
         if (!(await this.refreshVersion(row, signal)) || signal.aborted) return;
-        if (timeoutMs === 60_000) await this.resume(row, revocation);
+        if (op) await this.resume(row, revocation, op);
       }
       if (row.key_revoked) return;
       this.setHealth(
@@ -1151,6 +1173,17 @@ export class ConnectedBackends {
     } catch {
       if (!signal.aborted) this.setOffline(row);
     }
+  }
+  /** Name an explicit request that may clear revocation, for its trace. */
+  private explicit(row: RecordRow): string {
+    const op = modelTracing ? crypto.randomUUID() : "explicit";
+    modelStep("RemoteRelay", "Explicit", traced(row), { params: { o: op } });
+    return op;
+  }
+  /** The RemoteRelay trace instance of the connection `label`, if any. */
+  relayTrace(label: string): string | undefined {
+    const row = this.rows.find((r) => r.label === label && !r.pending);
+    return row && traced(row);
   }
   /** Note operator use; a same-origin Origin is this home's address. */
   noteOperator(origin: string | null): void {

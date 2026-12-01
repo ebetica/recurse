@@ -3,18 +3,21 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as artifacts from "../../src/artifacts";
 import {
+  openPage,
+  rootAgentId,
+  runBrowserTests,
+  type BrowserTest,
+} from "./harness";
+import { gotoRoot } from "./app_page";
+import {
   ARTIFACT,
   ARTIFACT_VERSION,
   dispatchArtifactSelection,
   dispatchArtifactTap,
-  gotoRoot,
-  openPage,
-  rootAgentId,
   routeArtifacts,
-  runBrowserTests,
   stageArtifactComment,
-  type BrowserTest,
-} from "./common";
+} from "./artifact_support";
+import { answerDialog } from "./page_checks";
 
 export const tests: BrowserTest[] = [
   // Regression: #3328 submitting selection comments must not close or hide the Artifact pane.
@@ -70,15 +73,15 @@ export const tests: BrowserTest[] = [
           n === 5 ? `Reply only ${reply}` : `Note ${n}`,
         );
       }
-      page.once("dialog", (dialog) => void dialog.dismiss());
       await page
         .getByRole("button", { name: "Close Artifacts", exact: true })
         .click();
+      await answerDialog(page, "Keep comments");
       expect(await pane.locator(".report-comment").count()).toBe(5);
       expect(await pane.isVisible()).toBeTrue();
       if (other) {
-        page.once("dialog", (dialog) => void dialog.dismiss());
         await page.locator(`.agent[data-id="${other}"]`).click();
+        await answerDialog(page, "Keep comments");
         expect(await pane.locator(".report-comment").count()).toBe(5);
         expect(await pane.isVisible()).toBeTrue();
       }
@@ -209,17 +212,16 @@ export const tests: BrowserTest[] = [
     expect(errors).toEqual([]);
     await context.close();
   },
-  // Regression: #2351 artifact comment send bar floated 14px above the desktop pane bottom
+  // Regression: #2351 send bar floated above the desktop pane bottom; #3750 phone bar wrapped Submit onto a second row at 390 px
   async function test_artifact_send_bar_meets_pane_bottom(browser, base) {
     const paragraphs = Array.from(
       { length: 60 },
       (_, i) => `Paragraph ${i}: long artifact body.`,
     );
-    for (const phone of [false, true]) {
+    for (const width of [1280, 390, 412]) {
+      const phone = width < 700;
       const { context, page, errors } = await openPage(browser, {
-        viewport: phone
-          ? { width: 390, height: 844 }
-          : { width: 1280, height: 800 },
+        viewport: { width, height: phone ? 844 : 800 },
         touch: phone,
       });
       await routeArtifacts(
@@ -241,12 +243,52 @@ export const tests: BrowserTest[] = [
       await popover.locator(".report-comment-popover-submit").click();
       const bar = page.locator(".report-sendbar.on");
       await bar.waitFor();
+      await dispatchArtifactSelection(page, phone ? "touch" : "mouse");
+      await popover.waitFor();
+      await popover.locator("textarea").fill("second comment");
+      await popover.locator(".report-comment-popover-submit").click();
+      await bar.locator(".report-sendbar-label", { hasText: "2" }).waitFor();
       await pane
         .locator(".report-doc p", { hasText: "Paragraph 30:" })
         .scrollIntoViewIfNeeded();
       await page.evaluate(
         "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
       );
+      const parts = [
+        ".report-sendbar-label",
+        ".report-sendbar-clear",
+        ".report-sendbar-send",
+      ].map((selector) => bar.locator(selector));
+      const rows = await Promise.all(
+        parts.map((part) =>
+          part.evaluate((element) => {
+            const box = element.getBoundingClientRect();
+            return Math.round(box.top + box.height / 2);
+          }),
+        ),
+      );
+      expect(new Set(rows).size).toBe(1);
+      if (phone)
+        for (const button of parts.slice(1))
+          expect(
+            await button.evaluate((element) => {
+              const box = element.getBoundingClientRect();
+              return [
+                [box.left + 8, box.top + 8],
+                [box.right - 8, box.top + 8],
+                [box.left + 8, box.bottom - 8],
+                [box.right - 8, box.bottom - 8],
+              ].map(([x, y]) =>
+                element.contains(
+                  element.ownerDocument.elementFromPoint(x!, y!),
+                ),
+              );
+            }),
+          ).toEqual([true, true, true, true]);
+      if (process.env.RECURSE_BROWSER_SCREENSHOT_DIR)
+        await page.screenshot({
+          path: `${process.env.RECURSE_BROWSER_SCREENSHOT_DIR}/comment-bar-${width}.png`,
+        });
       const [paneBox, barBox] = await Promise.all([
         pane.boundingBox(),
         bar.boundingBox(),
@@ -400,8 +442,8 @@ export const tests: BrowserTest[] = [
     await page.evaluate("window.dispatchEvent(new Event('focus'))");
     await (await refreshed).finished();
     const discarded = page.locator("[data-comment-send]");
-    page.once("dialog", (dialog) => void dialog.accept());
     await discarded.getByRole("button", { name: "Discard" }).click();
+    await answerDialog(page, "Discard");
     await discarded.waitFor({ state: "detached" });
     expect(attempts).toBe(3);
     expect(errors).toEqual([]);

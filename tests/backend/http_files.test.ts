@@ -15,7 +15,10 @@ import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import * as artifacts from "../../src/artifacts";
-import { ARTIFACT_ACTIVE_CSP } from "../../src/artifacts";
+import {
+  ARTIFACT_ACTIVE_CSP,
+  ARTIFACT_APP_PAGE_CSP,
+} from "../../src/artifacts";
 import { registerFile } from "../../src/agents/runtime/attachments/publish";
 import { listPage } from "../../src/session_files";
 import {
@@ -105,7 +108,7 @@ describe("http_files corpus", () => {
     expect(page.headers["content-disposition"]).toBe(
       'inline; filename="index.html"',
     );
-    expect(page.headers["content-security-policy"]).toBe(ARTIFACT_ACTIVE_CSP);
+    expect(page.headers["content-security-policy"]).toBe(ARTIFACT_APP_PAGE_CSP);
     const pageBytes = await exchange(
       app.running.port,
       requestBytes({

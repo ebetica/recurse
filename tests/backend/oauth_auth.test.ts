@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -360,8 +362,112 @@ test("named difference: postForm does not follow redirects", async () => {
     const { postForm } = await import("../../src/auth/oauth");
     await expect(
       postForm(`http://127.0.0.1:${server.port}/t`, { code: "c" }),
-    ).rejects.toThrow("token exchange failed (307): ");
+    ).rejects.toThrow("token exchange failed (307)");
   } finally {
     server.stop(true);
   }
+});
+
+// Regression: #3832 sign-in errors echoed the token endpoint's reply body.
+test("a failed Settings sign-in shows the status and OAuth error, never other reply bytes", async () => {
+  const w = world();
+  const marker = "reply-marker-Q7z";
+  const messages: string[] = [];
+  for (const auth of [w.claude, w.openai]) {
+    for (const body of [
+      JSON.stringify({
+        error: "invalid_grant",
+        error_description: "Code expired",
+        refresh_token: marker,
+      }),
+      `<html>${marker}</html>`,
+    ]) {
+      w.server.responses.push({ op: "reply", status: 400, body });
+      await auth.startLogin();
+      messages.push(
+        await auth.completeLogin("code").then(
+          () => "",
+          (error: Error) => error.message,
+        ),
+      );
+    }
+  }
+  w.server.stop();
+  expect(messages).toEqual([
+    "token exchange failed (400): invalid_grant: Code expired",
+    "token exchange failed (400)",
+    "token exchange failed (400): invalid_grant: Code expired",
+    "token exchange failed (400)",
+  ]);
+});
+
+// Regression: #3675 left Codex CLI copies imported by older releases in auth.json.
+test("the imported Codex CLI sign-in is removed once; other sign-ins stay byte-identical", async () => {
+  const w = world();
+  w.server.stop();
+  w.ambient.RECURSE_PI_PACKAGE_ROOT = join(
+    import.meta.dir,
+    "../../node_modules/@earendil-works/pi-coding-agent",
+  );
+  const authPath = join(w.agent, "auth.json");
+  const record = join(w.agent, "recurse-codex-cli-import-removal.json");
+  const cliAuth = join(w.root, "codex", "auth.json");
+  const writeCli = (refresh: string) => {
+    mkdirSync(join(w.root, "codex"), { recursive: true });
+    writeFileSync(
+      cliAuth,
+      JSON.stringify({ tokens: { refresh_token: refresh } }),
+    );
+  };
+  const oauth = (refresh: string) => ({
+    type: "oauth",
+    access: "a.b.c",
+    refresh,
+    expires: 1,
+    accountId: "acct",
+  });
+  const openrouter = { type: "api_key", key: "sk-or-unrelated" };
+  const marker = { type: "api_key", env: { RECORDED: "1" } };
+  const seed = (data: object) => {
+    const text = `${JSON.stringify(data, null, 2)}\n`;
+    writeFileSync(authPath, text, { mode: 0o600 });
+    return text;
+  };
+
+  const imported = seed({
+    "openai-codex": oauth("cli-refresh"),
+    openrouter,
+    "$recurse.openai-choice": marker,
+  });
+  expect(await w.openai.removeCodexCliImport()).toBe("no_cli_sign_in");
+  expect(readFileSync(authPath, "utf8")).toBe(imported);
+  expect(existsSync(record)).toBe(false);
+
+  writeCli("cli-refresh");
+  expect(await w.openai.removeCodexCliImport()).toBe("removed");
+  expect(readJson(authPath)).toEqual({ openrouter });
+  expect(statSync(authPath).mode & 0o777).toBe(0o600);
+  expect(readFileSync(record, "utf8")).not.toContain("cli-refresh");
+
+  const own = seed({
+    "openai-codex": oauth("cli-refresh"),
+    openrouter,
+    "$recurse.openai-choice": marker,
+  });
+  expect(await w.openai.removeCodexCliImport()).toBeNull();
+  expect(readFileSync(authPath, "utf8")).toBe(own);
+
+  rmSync(record);
+  writeCli("rotated-refresh");
+  expect(await w.openai.removeCodexCliImport()).toBe("unclassified");
+  expect(readFileSync(authPath, "utf8")).toBe(own);
+
+  rmSync(record);
+  writeCli("cli-refresh");
+  const withKey = seed({
+    "openai-codex": oauth("cli-refresh"),
+    openai: { type: "api_key", key: "sk-unrelated" },
+  });
+  expect(await w.openai.removeCodexCliImport()).toBe("kept_openai_key");
+  expect(readFileSync(authPath, "utf8")).toBe(withKey);
 });

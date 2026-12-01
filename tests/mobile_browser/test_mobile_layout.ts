@@ -1,26 +1,26 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import {
-  PNG_1X1,
   closeWithRoutes,
-  expectHitCorners,
-  gotoRoot,
-  mockConversation,
   openPage,
   postFixture,
   rootAgentId,
-  routeArtifacts,
   runBrowserTests,
   screenshot,
-  visibleAndUncovered,
   type BrowserTest,
+} from "./harness";
+import { mockConversation, turn } from "./conversation_mock";
+import {
+  gotoRoot,
   startNewAgent,
   openSettingsPanel,
   showAgentList,
-  turn,
   waitForLayout,
   MERMAID_DIAGRAM,
-} from "./common";
+} from "./app_page";
+import { expectHitCorners, visibleAndUncovered } from "./page_checks";
+import { routeArtifacts } from "./artifact_support";
+import { PNG_1X1 } from "./server/media";
 import { standalonePhone } from "./standalone";
 
 export const tests: BrowserTest[] = [
@@ -327,7 +327,6 @@ export const tests: BrowserTest[] = [
       turns: [
         turn("mobile-shell", "Keep the shell visible", content, {
           cursor: 100,
-          includeRows: false,
           rowIds: { user: "mobile-shell-u", assistant: "mobile-shell-a" },
           usage: null,
         }),

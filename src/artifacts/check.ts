@@ -1,4 +1,4 @@
-// Check app pages under pane CSP: opaque-origin sandbox, no network.
+// Check app pages under the pane sandbox, offline (the pane itself has network).
 // Report source-mapped errors, control failures, blocked loads and screenshots.
 // Chromium checks run in the commit publisher with private HOME/temp, no keys.
 // Browser group closes on completion or the overall deadline.
@@ -6,7 +6,7 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "playwright";
-import { ARTIFACT_ACTIVE_CSP } from "../artifact_frame_policy";
+import { ARTIFACT_APP_PAGE_CSP } from "../artifact_frame_policy";
 import { ArtifactError } from "./store";
 import { themedHtml } from "./theme";
 import { APP_STATE_SCRIPT } from "./app_state_script";
@@ -30,6 +30,25 @@ const CONTROLS =
 
 /** The browser could not run, so the page was not checked. */
 export class ArtifactCheck extends ArtifactError {}
+
+/** Say what to install when Chromium cannot launch; tests/check.sh uses the same commands. */
+function launchFailure(error: string): string {
+  // Invariant: The loader and Playwright's boxed host check both name libraries.
+  const libraries = [
+    ...new Set(
+      [
+        ...error.matchAll(
+          /(lib[\w.+-]+\.so[\w.]*)(?:: cannot open shared object file|\s+║)/gu,
+        ),
+      ].map((match) => match[1]!),
+    ),
+  ];
+  if (libraries.length || /missing dependencies/iu.test(error))
+    return `the browser could not start: missing system libraries${libraries.length ? ` such as ${libraries.slice(0, 5).join(", ")}` : ""}; install them with \`bun x playwright install --with-deps chromium\` in $RECURSE_SRC (needs root)`;
+  if (/Executable doesn't exist|playwright install(?!-deps)/iu.test(error))
+    return "Chromium for Playwright is not installed; run `bun x playwright install chromium` in $RECURSE_SRC";
+  return "the browser could not start";
+}
 
 interface CheckIssue {
   level: "error" | "warning";
@@ -56,22 +75,9 @@ interface CheckReport {
 
 const FIXES: readonly (readonly [RegExp, string])[] = [
   [
-    /^Loading the \w+ 'https?:/u,
-    "The page has no network. Install the library from npm and import it, or put the file in the Artifact and reference it by a relative path.",
-  ],
-  [
-    /^Connecting to /u,
-    "fetch, XHR, and WebSockets reach nothing. Import data instead: import data from './data.json'.",
-  ],
-  [
     /localStorage|sessionStorage|cookie|indexedDB/iu,
-    "Storage is unavailable in the sandbox; keep state in memory.",
+    "Browser storage needs a real origin; use window.recurse.setState.",
   ],
-  [
-    /'(?:alert|confirm|prompt)\(\)'/u,
-    "alert, confirm, and prompt do nothing; show messages in the page.",
-  ],
-  [/\bWorker\b/u, "Workers are blocked; do the work on the main thread."],
 ];
 
 const BASE64 =
@@ -263,14 +269,7 @@ export async function checkPage(
     });
   } catch (error) {
     await rm(home, { recursive: true, force: true });
-    const missing = /Executable doesn't exist|playwright install/iu.test(
-      String(error),
-    );
-    throw new ArtifactCheck(
-      missing
-        ? "Chromium for Playwright is not installed; run `bun x playwright install chromium` in $RECURSE_SRC"
-        : "the browser could not start",
-    );
+    throw new ArtifactCheck(launchFailure(String(error)));
   }
   const deadline = setTimeout(() => void browser.close(), deadlineMs);
   try {
@@ -309,14 +308,17 @@ export async function checkPage(
               : undefined,
         });
       });
-      await page.route("**/*", (route) =>
+      page.on("dialog", (dialog) => void dialog.dismiss());
+      await context.route("**/*", (route) =>
         route.request().url() === PAGE_URL
           ? route.fulfill({
               contentType: "text/html; charset=utf-8",
-              headers: { "content-security-policy": ARTIFACT_ACTIVE_CSP },
+              headers: { "content-security-policy": ARTIFACT_APP_PAGE_CSP },
               body: servedHtml,
             })
-          : route.abort(),
+          : // Invariant: The server-side check stays offline (no SSRF); a 503
+            // keeps network apps from failing the check with fetch errors.
+            route.fulfill({ status: 503, body: "" }),
       );
       after = undefined;
       await page.goto(PAGE_URL, { waitUntil: "load", timeout: deadlineMs });

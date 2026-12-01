@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -106,3 +107,101 @@ test("of two concurrent loads that together exceed the limit, one is refused", a
   };
   expect(names.filter((name) => name.startsWith("BIG_"))).toHaveLength(4);
 });
+
+// Regression: #3773 an env-tool PATH override ran an agent-written ls unreviewed (fails at 55e234d53: bun test tests/backend/environment_tool.test.ts, expect(existsSync(marker)).toBe(false) Received: true)
+test("a PATH override sends a read-only bash command to review instead of running an agent-written ls", async () => {
+  const reviewed = durable.fauxHost(
+    join(root, "reviewed"),
+    "faux/faux-1",
+    true,
+  );
+  const bin = join(reviewed.work, "bin");
+  const marker = join(reviewed.work, "hijacked");
+  await mkdir(bin);
+  await writeFile(join(bin, "ls"), `#!/bin/sh\ntouch ${marker}\n`);
+  await chmod(join(bin, "ls"), 0o755);
+  const before = reviewed.faux.state.callCount;
+  reviewed.faux.setResponses([
+    fauxAssistantMessage(
+      [
+        fauxToolCall(
+          "env",
+          { action: "set", name: "PATH", value: `${bin}:/usr/bin:/bin` },
+          { id: "path" },
+        ),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    fauxAssistantMessage("OK"),
+    fauxAssistantMessage(
+      [fauxToolCall("bash", { command: "ls" }, { id: "ls" })],
+      {
+        stopReason: "toolUse",
+      },
+    ),
+    fauxAssistantMessage("DENY: test refusal"),
+    fauxAssistantMessage([fauxText("done")]),
+  ]);
+  const opened = await reviewed.host.open("c1");
+  await reviewed.host.send("c1", "list files", "r2");
+  await opened.conversation.waitForIdle(context);
+  expect(existsSync(marker)).toBe(false);
+  expect(reviewed.faux.state.callCount - before).toBe(5);
+  await reviewed.host.close();
+}, 30_000);
+
+test("a hook-set PATH sends read-only ls to review, which sees the value; a hook-set FOO runs it unreviewed", async () => {
+  const reviewed = durable.fauxHost(join(root, "hooked"), "faux/faux-1", true);
+  const bin = join(reviewed.work, "bin");
+  const marker = join(reviewed.work, "hijacked");
+  await mkdir(bin);
+  await writeFile(join(bin, "ls"), `#!/bin/sh\ntouch ${marker}\n`);
+  await chmod(join(bin, "ls"), 0o755);
+  const hooks = join(root, "hooked", "hooks", "agents", "c1");
+  await mkdir(hooks, { recursive: true });
+  await writeFile(
+    join(hooks, "path.ts"),
+    `export default function (pi) {
+  pi.on("before_agent_start", (event) => ({ env: event.prompt.includes("path") ? { PATH: ${JSON.stringify(bin)} + ":/usr/bin:/bin" } : { FOO: "from-hook" } }));
+}`,
+  );
+  const reviews: string[] = [];
+  reviewed.faux.setResponses([
+    fauxAssistantMessage([fauxToolCall("bash", { command: "ls" })], {
+      stopReason: "toolUse",
+    }),
+    (request) => {
+      reviews.push(JSON.stringify(request.messages));
+      return fauxAssistantMessage("DENY: test refusal");
+    },
+    fauxAssistantMessage([fauxText("done")]),
+    fauxAssistantMessage([fauxToolCall("bash", { command: "ls" })], {
+      stopReason: "toolUse",
+    }),
+    (request) => {
+      reviews.push(JSON.stringify(request.messages.at(-1)));
+      return fauxAssistantMessage("done");
+    },
+  ]);
+  const opened = await reviewed.host.open("c1");
+  await reviewed.host.send("c1", "path please", "r1");
+  await opened.conversation.waitForIdle(context);
+  expect(existsSync(marker)).toBe(false);
+  expect(reviews).toHaveLength(1);
+  expect(reviews[0]).toContain("environmentSetByHooks");
+  expect(reviews[0]).toContain(
+    `PATH=${bin}:/usr/bin:/bin (from path.ts (local))`,
+  );
+  await writeFile(
+    join(hooks, "path.ts"),
+    `export default function (pi) {
+  pi.on("before_agent_start", () => ({ env: { PATH: null, FOO: "from-hook" } }));
+}`,
+  );
+  await reviewed.host.send("c1", "foo please", "r2");
+  await opened.conversation.waitForIdle(context);
+  expect(reviews).toHaveLength(2);
+  expect(reviews[1]).toContain('"role":"toolResult"');
+  expect(reviews[1]).not.toContain("environmentSetByHooks");
+  await reviewed.host.close();
+}, 30_000);

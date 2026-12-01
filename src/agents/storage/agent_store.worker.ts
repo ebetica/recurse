@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS dispatches (
 );
 `;
 
+// Invariant: the schema is created in autocommit before any BEGIN, so a
+// database without the agent or intents table never committed a batch.
 function apply(cid: string, path: string, batch: StoreOp[]): void {
   mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path, { create: true });
@@ -81,7 +83,9 @@ function load(
 ): [Record<string, unknown> | null, Record<string, unknown>[]] {
   let db: Database;
   try {
-    db = new Database(path, { readonly: true });
+    // Invariant: Read-write (never creating) so SQLite rolls back a hot journal
+    // left by a hard kill; a read-only connection cannot.
+    db = new Database(path, { readwrite: true, create: false });
   } catch (error) {
     try {
       statSync(path);
@@ -99,6 +103,17 @@ function load(
   }
   try {
     db.run("PRAGMA busy_timeout=5000;");
+    let tables: number;
+    try {
+      tables = db
+        .query(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('agent', 'intents');",
+        )
+        .values().length;
+    } catch (error) {
+      throw new Error(`agent database unreadable: ${path}: ${String(error)}`);
+    }
+    if (tables < 2) return [null, []];
     let row: unknown[] | undefined;
     let intents: unknown[][];
     try {

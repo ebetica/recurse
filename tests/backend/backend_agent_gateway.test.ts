@@ -603,7 +603,7 @@ test("agent CLI creates and manages a connected remote agent", async () => {
     expect(stored.parent).toBeNull();
     expect(stored.workdir).toBe(worlds[1]!.env.CHAT_REPO_URL);
     expect(stored.level).toBe(6);
-    expect(remote.durable.safetyReviewOff(cid)).toBe(false);
+    expect(remote.durable.safetyOffActive(cid)).toBe(false);
     expect(home.conversations.load(cid)).toBeNull();
     for (const args of [
       ["tail", target!],
@@ -637,7 +637,7 @@ test("agent CLI creates and manages a connected remote agent", async () => {
         },
       );
       expect(toggled.status).toBe(status);
-      expect(remote.durable.safetyReviewOff(cid)).toBe(reviewOff);
+      expect(remote.durable.safetyOffActive(cid)).toBe(reviewOff);
     }
     const reviewModel = provider.models!.getModel("faux", "faux-1")!;
     const reviewConfig = new Config({

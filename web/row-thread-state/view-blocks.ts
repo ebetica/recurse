@@ -61,6 +61,8 @@ export interface ViewBlock {
   calls?: CodemodeCall[] | null;
   /** The arguments that ran, when a hook changed them. */
   ran_args?: string;
+  /** The env changes `tool_result` hooks made, one `NAME=value` line each. */
+  hook_env?: string;
 }
 
 export interface ViewPage {

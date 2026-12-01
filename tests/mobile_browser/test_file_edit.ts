@@ -16,13 +16,9 @@ import { filesSurface, openListedFile, showFilesList } from "./files_support";
 import type { Browser, Locator, Request } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import { waitForPaneTransition } from "./pane_layout";
-import {
-  drainedServerLog,
-  dispatchArtifactSelection,
-  postFixture,
-  waitForLayout,
-  type BrowserTest,
-} from "./common";
+import { drainedServerLog, postFixture, type BrowserTest } from "./harness";
+import { waitForLayout } from "./app_page";
+import { dispatchArtifactSelection } from "./artifact_support";
 
 async function completed(base: string, agent: string) {
   await browserExpect
@@ -65,23 +61,36 @@ async function edgesHit(target: Locator): Promise<boolean> {
   });
 }
 
-async function pathEndsHit(target: Locator): Promise<boolean> {
-  return target.evaluate((element) => {
-    let text = element.querySelector("bdi")!.firstChild!;
-    while (text.nodeType !== element.TEXT_NODE) text = text.nextSibling!;
-    return [0, text.textContent!.length - 1].every((index) => {
+async function pathEndsHit(target: Locator, oneLine = true): Promise<boolean> {
+  return target.evaluate((element, oneLine) => {
+    const bdi = element.querySelector("bdi")!;
+    const walker = element.ownerDocument.createTreeWalker(bdi, 4);
+    const texts: Text[] = [];
+    while (walker.nextNode()) texts.push(walker.currentNode as Text);
+    const first = texts.find((text) => text.data.length)!;
+    const last = texts.findLast((text) => text.data.length)!;
+    const boxes = [
+      [first, 0],
+      [last, last.data.length - 1],
+    ].map(([text, index]) => {
       const range = element.ownerDocument.createRange();
-      range.setStart(text, index);
-      range.setEnd(text, index + 1);
-      const box = range.getBoundingClientRect();
-      return element.contains(
-        element.ownerDocument.elementFromPoint(
-          box.x + box.width / 2,
-          box.y + box.height / 2,
-        ),
-      );
+      range.setStart(text as Text, index as number);
+      range.setEnd(text as Text, (index as number) + 1);
+      return range.getBoundingClientRect();
     });
-  });
+    return (
+      (!oneLine ||
+        Math.abs(boxes[0]!.top - boxes[1]!.top) < boxes[0]!.height) &&
+      boxes.every((box) =>
+        element.contains(
+          element.ownerDocument.elementFromPoint(
+            box.x + box.width / 2,
+            box.y + box.height / 2,
+          ),
+        ),
+      )
+    );
+  }, oneLine);
 }
 
 async function assertSavedFileTabLayouts(
@@ -331,7 +340,7 @@ export const tests: BrowserTest[] = [
       await page.close();
     }
   },
-  // Regression: #3571 phone Back and Close must not discard unsaved Explorer edits silently.
+  // Regression: #3571 phone Back and Close must not discard unsaved Explorer edits silently. (also #3804 the discard question is an app dialog that defaults to Keep editing.)
   async function test_explorer_confirms_before_discarding_file_edits(
     browser,
     base,
@@ -393,13 +402,23 @@ export const tests: BrowserTest[] = [
             else await button.click();
           }
         };
-        let discard = false;
         const prompts: string[] = [];
-        page.on("dialog", async (dialog) => {
-          prompts.push(`${dialog.type()}: ${dialog.message()}`);
-          if (discard) await dialog.accept();
-          else await dialog.dismiss();
-        });
+        const answer = async (choice: "Keep editing" | "Discard") => {
+          const dialog = page.getByRole("dialog", {
+            name: `Discard your unsaved changes to ${file}?`,
+          });
+          await dialog.waitFor();
+          await browserExpect(
+            dialog.getByRole("button", { name: "Keep editing" }),
+          ).toBeFocused();
+          prompts.push(choice);
+          const discard = dialog.getByRole("button", { name: "Discard" });
+          await discard.focus();
+          await page.keyboard.press("Enter");
+          await browserExpect(discard).toBeVisible();
+          await dialog.getByRole("button", { name: choice }).click();
+          await dialog.waitFor({ state: "detached" });
+        };
         await page.goto(`${base}#agent=${fixture.agent}`);
         await open();
         const edit = viewer.getByRole("button", { name: "Edit", exact: true });
@@ -409,28 +428,23 @@ export const tests: BrowserTest[] = [
         } else await edit.click();
         await editor.fill(draft);
         await close();
-        await browserExpect
-          .poll(async () => prompts.length > 0 || (await editor.count()) === 0)
-          .toBe(true);
-        if (mobile && prompts.length)
-          await page.waitForFunction("history.state?.phonePane");
-        const afterCancel = (await editor.count())
-          ? await editor.inputValue()
-          : null;
-        if (afterCancel !== null) {
-          await browserExpect(editor).toBeEditable();
-          discard = true;
-          await close();
-        }
+        await answer("Keep editing");
+        if (mobile) await page.waitForFunction("history.state?.phonePane");
+        const afterCancel = await editor.inputValue();
+        await browserExpect(editor).toBeEditable();
+        await close();
+        await answer("Discard");
         await viewer.waitFor({ state: "detached" });
         if (mobile)
           await page.waitForFunction(
             "history.state?.phoneScreen === 'conversation' && !history.state.phonePane",
           );
         await open();
-        const confirm = `confirm: Discard your unsaved changes to ${file}?`;
         observed[path] = { prompts, afterCancel };
-        expected[path] = { prompts: [confirm, confirm], afterCancel: draft };
+        expected[path] = {
+          prompts: ["Keep editing", "Discard"],
+          afterCancel: draft,
+        };
       } finally {
         await context.close();
       }
@@ -734,7 +748,7 @@ export async function loadConfiguration(path: string): Promise<string> {
         await view.getByRole("button", { name: "Create file" }).click();
         const editor = view.getByRole("textbox", { name: "File text" });
         await editor.fill(`API_KEY=${secret}\n`);
-        const save = view.getByRole("button", { name: "Save" });
+        const save = view.getByRole("button", { name: "Save", exact: true });
         await page.screenshot({ path: join(shots, `${width}-editing.png`) });
         if (width === 412) expect(await edgesHit(save)).toBe(true);
         await save.click();
@@ -742,7 +756,7 @@ export async function loadConfiguration(path: string): Promise<string> {
         expect(await readFile(target, "utf8")).toBe(`API_KEY=${secret}\n`);
         expect((await stat(target)).mode & 0o777).toBe(0o600);
         await view.locator(".explorer-source", { hasText: secret }).waitFor();
-        await view.getByRole("button", { name: "Edit" }).click();
+        await view.getByRole("button", { name: "Edit", exact: true }).click();
         await editor.fill(`API_KEY=${secret}-rotated\n`);
         await writeFile(target, "CHANGED_ELSEWHERE=1\n");
         await save.click();
@@ -789,7 +803,7 @@ export async function loadConfiguration(path: string): Promise<string> {
     console.log(`File editor screenshots: ${shots}`);
   },
   // Regression: #3384 canonical destinations and prompt warnings precede edits; changed symlinks cannot redirect saves.
-  async function test_file_editor_canonical_aliases_changed_links_and_prompt_warning(
+  async function test_file_editor_canonical_aliases_and_changed_links(
     browser,
     base,
     data,
@@ -845,14 +859,12 @@ export async function loadConfiguration(path: string): Promise<string> {
           const header = view.locator(".explorer-filename");
           await browserExpect(header).toHaveText(canonical);
           await browserExpect(header).toHaveAttribute("title", canonical);
-          if (requested !== canonical)
-            await view
-              .getByText(`Opens ${requested} → saves to ${canonical}`, {
-                exact: true,
-              })
-              .waitFor();
           await view.getByRole("button", { name: "Edit", exact: true }).click();
           await view.getByRole("textbox", { name: "File text" }).waitFor();
+          await browserExpect(header).toHaveText(
+            requested === canonical ? canonical : `Saves to ${canonical}`,
+          );
+          await browserExpect(header).toHaveAttribute("title", canonical);
           await browserExpect.poll(() => pathEndsHit(header)).toBe(true);
           await page.screenshot({
             path: join(
@@ -900,11 +912,14 @@ export async function loadConfiguration(path: string): Promise<string> {
               await symlink(workdir, directoryAlias);
             }
           }
-          if (requested === directoryFile)
-            page.once("dialog", (dialog) => dialog.accept());
           await view
             .getByRole("button", { name: "Cancel", exact: true })
             .click();
+          if (requested === directoryFile)
+            await page
+              .getByRole("dialog")
+              .getByRole("button", { name: "Discard", exact: true })
+              .click();
           await browserExpect(
             view.getByRole("textbox", { name: "File text" }),
           ).toHaveCount(0);
@@ -915,94 +930,11 @@ export async function loadConfiguration(path: string): Promise<string> {
         await browserExpect(
           reply.locator(`a[data-file-path="${bidiPath}"]`),
         ).toHaveCount(0);
-        await reply.locator(`a[data-file-path="${instructions}"]`).click();
-        const view = page.locator(".explorer:visible").last();
-        await browserExpect(view.locator(".explorer-filename")).toHaveText(
-          instructions,
-        );
-        await view.getByText(/contents.*sent to.*model/i).waitFor();
-        await view.getByRole("button", { name: "Edit", exact: true }).click();
-        await view.getByText(/contents.*sent to.*model/i).waitFor();
-        await page.screenshot({
-          path: join(shots, `${width}-prompt-warning.png`),
-        });
       } finally {
         await context.close();
       }
     }
     console.log(`Canonical file editor screenshots: ${shots}`);
-  },
-  // Regression: #3384 requested and canonical Markdown names warn before creation or editing.
-  async function test_missing_markdown_warns_before_creation(
-    browser,
-    base,
-    data,
-  ) {
-    const workdir = await mkdtemp(join(data, "data", "missing-prompt-edit-"));
-    await mkdir(join(workdir, "docs"));
-    const imported = join(workdir, "docs", "new.md");
-    const unrelated = join(workdir, "NOTES.Md");
-    const alias = join(workdir, "notes.MD");
-    const trailing = join(workdir, "x.markdown.");
-    await writeFile(join(workdir, "private.txt"), "safe original\n");
-    await symlink(join(workdir, "private.txt"), alias);
-    await writeFile(trailing, "safe original\n");
-    await writeFile(join(workdir, "AGENTS.md"), "@docs/new.md\n");
-    for (const width of [1280, 412]) {
-      const fixture = await postFixture(base, "seed-file-edit", {
-        agent: `missing-prompt-edit-${width}`,
-        workdir,
-      });
-      const context = await browser.newContext({
-        viewport: { width, height: 915 },
-        isMobile: width === 412,
-        hasTouch: width === 412,
-      });
-      try {
-        const page = await context.newPage();
-        await page.goto(`${base}#agent=${fixture.agent}`);
-        await page
-          .locator("#input:enabled")
-          .fill(
-            `Reply only Open \`${imported}\` and \`${unrelated}\` and \`${alias}\` and \`${trailing}\``,
-          );
-        await page.locator("#send").click();
-        const reply = page.locator(".msg.assistant .content").last();
-        await completed(base, fixture.agent);
-        for (const path of [imported, unrelated, alias, trailing]) {
-          await reply.locator(`a[data-file-path="${path}"]`).click();
-          const view = page.locator(".explorer:visible").last();
-          const missing = path === imported || path === unrelated;
-          if (missing)
-            await view.getByText("This file doesn’t exist yet.").waitFor();
-          await browserExpect(view.getByRole("note")).toHaveText(
-            "This file’s contents are sent to the model. Don’t save secrets here.",
-          );
-          await view
-            .getByRole("button", {
-              name: missing ? "Create file" : "Edit",
-              exact: true,
-            })
-            .click();
-          await view.getByRole("textbox", { name: "File text" }).waitFor();
-          const header = view.locator(".explorer-filename");
-          await browserExpect(header).toHaveText(
-            path === alias ? join(workdir, "private.txt") : path,
-          );
-          await browserExpect.poll(() => pathEndsHit(header)).toBe(true);
-          await browserExpect(view.getByRole("note")).toHaveText(
-            "This file’s contents are sent to the model. Don’t save secrets here.",
-          );
-          await view
-            .getByRole("button", { name: "Cancel", exact: true })
-            .click();
-          if (width === 1280) await page.keyboard.press("i");
-          else await page.goBack();
-        }
-      } finally {
-        await context.close();
-      }
-    }
   },
   // Regression: #3384 canonical destinations visibly escape control and invisible characters without changing the real path.
   async function test_canonical_path_controls_are_visibly_escaped(
@@ -1043,11 +975,14 @@ export async function loadConfiguration(path: string): Promise<string> {
         const header = view.locator(".explorer-filename");
         await browserExpect(header).toHaveText(shown);
         await browserExpect(header).toHaveAttribute("title", shown);
-        await browserExpect(view.locator(".explorer-alias")).toHaveText(
-          `Opens ${alias} → saves to ${shown}`,
-        );
         await view.getByRole("button", { name: "Edit", exact: true }).click();
+        await browserExpect(header).toHaveText(`Saves to ${shown}`);
+        await browserExpect(header).toHaveAttribute("title", shown);
+        await browserExpect(header).toHaveAccessibleName(`Saves to ${shown}`);
         await browserExpect.poll(() => pathEndsHit(header)).toBe(true);
+        await header.click();
+        await browserExpect(header).toHaveAttribute("aria-expanded", "true");
+        await browserExpect.poll(() => pathEndsHit(header, false)).toBe(true);
         await view
           .getByRole("textbox", { name: "File text" })
           .fill("safe changed\n");

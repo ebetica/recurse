@@ -164,7 +164,7 @@ const CREDENTIAL_FIELD = String.raw`(?:(?:x[-_])?(?:${SECRET_LABEL}|subscription
 const FIELD_START = String.raw`(?<![${WORD}.-])`;
 /** Identify a secret component once, then consume the whole joined label. */
 const JOINED_SECRET_FIELD = String.raw`(?=(?:[${LABEL_COMPONENT}]+[_-])*?(?:${SECRET_LABEL})(?![${LABEL_COMPONENT}]))[${LABEL_COMPONENT}]+(?:[_-][${LABEL_COMPONENT}]+)+`;
-/** Probe each scheme at its :// only; the userinfo scan cannot cross another slash. */
+/** Probe at :// only; the scheme scan stops at the previous slash. lookbehind-check: allow */
 const URL_USERINFO = String.raw`(?<=(?:^|[\s\x85"'()<>{}\[\]])(?:[a-z][a-z0-9+.-]*:)?//)[^/\\?#\s"<>@]+@`;
 /** Match opaque runs before probing for JWT dots, avoiding overlapping scans. */
 const SECRET_ANYCASE_RE = new RegExp(
@@ -201,6 +201,52 @@ export function redactSecrets(
     }
   }
   return end === value.length ? value : `${value.slice(0, end)}REDACTED`;
+}
+
+const VALUE = String.raw`[^\s\x85"',;&]+`;
+// Prefix groups are matched forward and kept; whitespace lookbehinds are quadratic.
+const CREDENTIAL_TOKEN_RE = new RegExp(
+  [
+    String.raw`((?<![${WORD}])(?:bearer|basic)[ \t]+)[A-Za-z0-9._~+/=-]{8,}`,
+    String.raw`(${FIELD_START}(?:${CREDENTIAL_FIELD}|${JOINED_SECRET_FIELD})["']?[ \t]*[:=][ \t]*["']?)(?!(?:bearer|basic)[ \t])${VALUE}`,
+    String.raw`([?&](?:key|sig(?:nature)?)=)${VALUE}`,
+    String.raw`(//)[^/\\?#\s"<>@]+(?=@)`,
+    SECRET_TOKEN,
+    String.raw`(?<![${WORD}])(?:AIza[0-9a-z_-]{20,}|(?:gsk|xai)[-_][a-z0-9_-]{8,})`,
+  ].join("|"),
+  "giu",
+);
+const MASK_SCAN_MAX = 16_000;
+const OPAQUE_RUN_RE = new RegExp(
+  String.raw`(?<![${WORD}+/-])[a-z0-9+/_-]{32,}={0,2}`,
+  "giu",
+);
+
+/** Mask credential-shaped tokens in place; one linear pass, rest kept. */
+export function maskCredentialTokens(text: string): string {
+  // Regex engines leave their fast path on very long inputs; keep it bounded.
+  const head =
+    text.length > MASK_SCAN_MAX ? `${text.slice(0, MASK_SCAN_MAX)}…` : text;
+  return head
+    .replace(
+      CREDENTIAL_TOKEN_RE,
+      (_, ...groups: unknown[]) =>
+        `${groups.slice(0, 4).find((group) => typeof group === "string") ?? ""}[redacted]`,
+    )
+    .replace(OPAQUE_RUN_RE, (run) =>
+      /[0-9]/.test(run) && (run.length >= 48 || /^[a-f0-9]+$/i.test(run))
+        ? "[redacted]"
+        : run,
+    );
+}
+
+/** A stored message whose error text may predate masking (#3711), masked. */
+export function maskedError(
+  message: Record<string, unknown>,
+): Record<string, unknown> {
+  return typeof message.errorMessage === "string"
+    ? { ...message, errorMessage: maskCredentialTokens(message.errorMessage) }
+    : message;
 }
 
 /** Bound a raw error to the runtime logger's scalar alphabet after redaction. */

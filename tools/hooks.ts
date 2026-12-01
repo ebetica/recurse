@@ -10,6 +10,10 @@
  * agent's local hooks are the .ts files in $CHAT_DATA_DIR/hooks/agents/<id>/;
  * add, edit or remove them with your file tools, for yourself or another
  * agent. They run before the operator's global hooks; a block ends the chain.
+ * before_agent_start and tool_result may return env: { NAME: "v" | null } to
+ * set or remove variables for your later bash commands (not hooks, codemode
+ * or MCP); your own `env set` wins; RECURSE_*, PI_*, CHAT_DATA_DIR, BUN_* and
+ * NODE_* are refused; safety review sees the values.
  *   list: the files that run for an agent (default: you), in order, with
  *     their events (known once a file has run) and last failure.
  *   run: run one hook file once for an event and print its result; the input

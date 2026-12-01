@@ -3,14 +3,18 @@ import type { Browser, Page } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
   captureErrors,
-  gotoRoot,
-  mockConversation,
   openPage,
   runBrowserTests,
-  startNewAgent,
   type BrowserTest,
-} from "./common";
-import { idleConv, openFixtureConversation, runConv, tree } from "./fixtures";
+} from "./harness";
+import {
+  mockConversation,
+  idleConv,
+  openFixtureConversation,
+  runConv,
+  tree,
+} from "./conversation_mock";
+import { gotoRoot, startNewAgent } from "./app_page";
 
 const idle = () => ({ ...idleConv(), pending: [] });
 const tip = async (page: any) => {

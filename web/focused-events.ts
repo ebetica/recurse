@@ -10,6 +10,7 @@ import {
   type SseConnectionOptions,
 } from "./connection/sse-transport.js";
 import type { ViewPage } from "./row-thread-state/view-blocks.js";
+import { modelStep } from "./model-step/index.js";
 
 export function focusedEventsUrl(cid: string, viewing = false): string {
   return backendFor(cid).url(
@@ -112,6 +113,7 @@ export function subscribeFocusedEvents(
     },
   );
   if (!conn) return null;
+  if (options.viewing) modelStep("ConversationRun", "Open", cid);
   let closed = false;
   return {
     cid,
@@ -119,6 +121,7 @@ export function subscribeFocusedEvents(
       if (closed) return;
       closed = true;
       conn.close();
+      if (options.viewing) modelStep("ConversationRun", "Leave", cid);
     },
   };
 }

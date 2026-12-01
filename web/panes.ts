@@ -561,7 +561,8 @@ function usableFocusOrigin(
 export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
   if (!state.selectedId && paneVisitAgentId) return false;
   if (id === "chat") {
-    if (isMobile() && !guardLeaveComments()) return false;
+    if (isMobile() && !guardLeaveComments(() => openPane(id, options)))
+      return false;
     if (isMobile())
       for (const paneId of Array.from(open)) closePane(paneId, true);
     desktopDock.showChat(true);
@@ -584,7 +585,7 @@ export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
     isMobile() &&
     userInitiated &&
     [...open].some((openId) => openId !== id) &&
-    !guardLeaveComments()
+    !guardLeaveComments(() => openPane(id, options))
   ) {
     const current = [...open][0];
     if (isMobile() && current)
@@ -641,12 +642,14 @@ function closePane(
 ): boolean {
   if (!open.has(id)) return false;
   if (userInitiated) {
+    const retry = () =>
+      closePane(id, userInitiated, restoreFocus, preserveComments);
     const pane = paneDefinitions().find((pane) => pane.id === id);
     const body = bodies.get(id);
     if (
       pane?.guardClose
-        ? body && !pane.guardClose(body, preserveComments)
-        : !preserveComments && !guardLeaveComments()
+        ? body && !pane.guardClose(body, preserveComments, retry)
+        : !preserveComments && !guardLeaveComments(retry)
     )
       return false;
   }

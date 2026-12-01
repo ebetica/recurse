@@ -1,17 +1,15 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import {
-  focusComposer,
-  gotoRoot,
   openPage,
   postFixture,
   rootAgentId,
   runBrowserTests,
   screenshot,
-  visibleAndUncovered,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { focusComposer, gotoRoot, waitForLayout } from "./app_page";
+import { visibleAndUncovered } from "./page_checks";
 import { dockControls } from "./pane_layout";
 
 export const tests: BrowserTest[] = [

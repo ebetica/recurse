@@ -85,12 +85,12 @@ phones, Back and Close ask before discarding edits in Explorer.
 
 [Reply paths](file-path-links.ts) share a 256 KiB UTF-8 editor with full,
 escaped canonical paths. [Files](files/README.md#ownership-and-lifetime)
-describes shared source syntax. Changed destinations refuse saves. The server's
-[prompt-resource check](../src/web/explorer.worker.ts) warns for `.md`,
-`.markdown` and `.mdx` files and for prompt context files: “This file’s
-contents are sent to the model. Don’t save secrets here.” Saves notify the
-agent with the path, not the contents (tools can still read them). HTML uses
-the [offline viewer](files/README.md#views).
+describes shared source syntax. Changed destinations refuse saves. While
+editing, the header shows the save destination on one line, cut in the middle so
+its start and file name stay visible, with "Saves to" when a link opened it; tap
+it for the full path. Saves notify the agent with the path, not the contents
+(tools can still read them). HTML uses the [offline
+viewer](files/README.md#views).
 
 Selecting text stages the same quote-and-line comments as Files and Artifacts.
 Comments include the opened file's absolute path and go through the shared

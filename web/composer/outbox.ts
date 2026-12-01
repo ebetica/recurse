@@ -1,4 +1,4 @@
-// @tla specs/tla/send/OperatorSend.tla: Save/Reload retain the client key.
+// @tla specs/tla/conversation/ConversationRun.tla: Save/Reload retain the client key.
 // Saved-agent sends persist before the composer clears. Per-message keys avoid
 // cross-tab lost updates; the shared browser lock fences delivery and removal.
 // Retries retain the server's idempotency key and serialize each recipient.

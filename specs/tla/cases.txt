@@ -1,0 +1,94 @@
+# Model cases for check.sh: case, spec, expected result, cfg overrides.
+# Expected: exhaust (no error), trace (tests/dev/model_trace.ts conforms the
+# recorded traces), or the invariant a control must violate (exit 12).
+# Overrides replace a constant of the spec's .cfg (Name=value), its invariant
+# list (INVARIANTS=A,B) or drop its liveness property (PROPERTY=).
+conversation                 ConversationRun exhaust                  PROPERTY=
+conversation-sends           ConversationRun exhaust                  Messages={1,2} Devices={} Caching=FALSE
+conversation-cache           ConversationRun exhaust                  PROPERTY= Messages={1} Devices={}
+conversation-views           ConversationRun exhaust                  PROPERTY= Devices={d1,d2} MaxOpens=3 Caching=FALSE
+conversation-replies         ConversationRun exhaust                  PROPERTY= Messages={1} MaxOpens=2 Caching=FALSE
+conversation-reload-id       ConversationRun SingleDelivery           Bug="reload-id" PROPERTY= Messages={1,2} Devices={} Caching=FALSE INVARIANTS=TypeOK,SingleDelivery
+conversation-restart-ledger  ConversationRun SingleDelivery           Bug="restart-ledger" PROPERTY= Messages={1,2} Devices={} Caching=FALSE INVARIANTS=TypeOK,SingleDelivery
+conversation-stale-steer     ConversationRun MessageAccounted         Bug="stale-steer" PROPERTY= Messages={1,2} Devices={} Caching=FALSE INVARIANTS=TypeOK,MessageAccounted
+conversation-stop-drop       ConversationRun MessageAccounted         Bug="stop-drop" PROPERTY= Messages={1,2} Devices={} Caching=FALSE INVARIANTS=TypeOK,MessageAccounted
+conversation-restart-drop    ConversationRun MessageAccounted         Bug="restart-drop" PROPERTY= Messages={1,2} Devices={} Caching=FALSE INVARIANTS=TypeOK,MessageAccounted
+conversation-reverse         ConversationRun AdmissionOrder           Bug="reverse" PROPERTY= Messages={1,2} Devices={} Caching=FALSE INVARIANTS=TypeOK,AdmissionOrder
+conversation-interrupt-retry ConversationRun RetryKeepsRun            Bug="interrupt-retry" PROPERTY= Messages={1,2} Devices={} Caching=FALSE INVARIANTS=TypeOK,RetryKeepsRun
+conversation-withdraw-placed ConversationRun WithdrawnNeverPlaced     Bug="withdraw-placed" PROPERTY= Messages={1,2} Devices={} Caching=FALSE INVARIANTS=TypeOK,WithdrawnNeverPlaced
+conversation-waiting         ConversationRun BeforeExpiry             Bug="waiting" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,BeforeExpiry
+conversation-minimum         ConversationRun MinimumRequired          Bug="minimum" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,MinimumRequired
+conversation-strict-min      ConversationRun BeforeExpiry             Bug="strict-min" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,BeforeExpiry
+conversation-no-warm         ConversationRun WaitingWarms             Bug="no-warm" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,WaitingWarms
+conversation-turn            ConversationRun OwnTurnFinished          Bug="turn" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,OwnTurnFinished
+conversation-queue           ConversationRun InputQueueEmpty          Bug="queue" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,InputQueueEmpty
+conversation-tree            ConversationRun WarmingWaitsForTree      Bug="tree" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,WarmingWaitsForTree
+conversation-coupled         ConversationRun BeforeExpiry             Bug="coupled" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,BeforeExpiry
+conversation-compact-switch  ConversationRun SwitchesIndependent      Bug="compact-switch" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,SwitchesIndependent
+conversation-warm-switch     ConversationRun SwitchesIndependent      Bug="warm-switch" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,SwitchesIndependent
+conversation-deadline        ConversationRun DeadlineRespected        Bug="deadline" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,DeadlineRespected
+conversation-recheck         ConversationRun CurrentCapture           Bug="recheck" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,CurrentCapture
+conversation-renewal         ConversationRun NoDoubleExpiry           Bug="renewal" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,NoDoubleExpiry
+conversation-cancel          ConversationRun CancellationFinal        Bug="cancel" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,CancellationFinal
+conversation-compact-holds   ConversationRun SendsNeverWaitForCache   Bug="compact-holds" PROPERTY= Messages={1} Devices={} INVARIANTS=TypeOK,SendsNeverWaitForCache
+conversation-drain           ConversationRun DotMatches               Bug="drain" PROPERTY= Devices={d1,d2} MaxOpens=3 Caching=FALSE INVARIANTS=TypeOK,DotMatches
+conversation-aborted-ack     ConversationRun DotMatches               Bug="aborted-ack" PROPERTY= Devices={d1,d2} MaxOpens=3 Caching=FALSE INVARIANTS=TypeOK,DotMatches
+conversation-unfenced        ConversationRun ShownCurrent             Bug="unfenced" PROPERTY= Devices={d1,d2} MaxOpens=3 Caching=FALSE INVARIANTS=TypeOK,ShownCurrent
+conversation-drain-ack       ConversationRun AckCoversOnlySeenReplies Bug="drain" PROPERTY= Devices={d1,d2} MaxOpens=3 Caching=FALSE INVARIANTS=TypeOK,AckCoversOnlySeenReplies
+conversation-coalesce        ConversationRun ReplyUnreadUntilSeen     Bug="coalesce" PROPERTY= Messages={1} MaxOpens=2 Caching=FALSE INVARIANTS=TypeOK,ReplyUnreadUntilSeen
+fixed-exclusive              StoreLifecycle  exhaust
+fixed-normal                 StoreLifecycle  exhaust                  Exclusive=FALSE
+cold                         StoreLifecycle  RotationClosed           ColdViewBug=TRUE
+search                       StoreLifecycle  RotationClosed           SearchFenceBug=TRUE
+cold-read                    StoreLifecycle  NoReadMoved              ColdViewBug=TRUE INVARIANTS=TypeOK,NoReadMoved
+search-read                  StoreLifecycle  NoReadMoved              SearchFenceBug=TRUE INVARIANTS=TypeOK,NoReadMoved
+cold-reopen                  StoreLifecycle  OwnerConnectionCurrent   ColdViewBug=TRUE INVARIANTS=TypeOK,OwnerConnectionCurrent
+native                       StoreLifecycle  NoNativeRenameCrash      ColdViewBug=TRUE INVARIANTS=TypeOK,NoNativeRenameCrash
+shell                        ShellHandoff    exhaust
+shell-pins                   ShellHandoff    OutputRetained           ReadPinBug=TRUE
+shell-flush                  ShellHandoff    HandoffSettled           FlushBug=TRUE
+shell-completion             ShellHandoff    CompletionResponsibility CompletionHandoffBug=TRUE
+tree                         AgentTree       exhaust
+tree-admission               AgentTree       exhaust                  Agents={} Reapers={} Quota=0 Contention=TRUE
+tree-reservation             AgentTree       BusyOnlyIfHeld           Bug="reservation" Agents={} Reapers={} Quota=0 Contention=TRUE INVARIANTS=TypeOK,BusyOnlyIfHeld
+tree-preparation             AgentTree       BusyOnlyIfHeld           Bug="preparation" Agents={} Reapers={} Quota=0 Contention=TRUE INVARIANTS=TypeOK,BusyOnlyIfHeld
+tree-unguarded-move          AgentTree       NoCycle                  Bug="unguarded-move" INVARIANTS=TypeOK,NoCycle
+tree-move-out                AgentTree       MovedOutSurvives         Bug="move-during-reap" INVARIANTS=TypeOK,MovedOutSurvives
+tree-move-in                 AgentTree       NoOrphan                 Bug="move-during-reap" INVARIANTS=TypeOK,NoOrphan
+tree-fence-intent            AgentTree       NoOrphan                 Bug="fence-intent" Agents={1,2,4} INVARIANTS=TypeOK,NoOrphan
+tree-unguarded-create        AgentTree       QuotaRespected           Bug="unguarded-create" INVARIANTS=TypeOK,QuotaRespected
+viewport                     ViewportHolds   exhaust
+viewport-pin-blind           ViewportHolds   ReaderWins               Bug="pin-blind"
+viewport-paint-blind         ViewportHolds   ReaderWins               Bug="paint-blind"
+viewport-queued-smooth       ViewportHolds   HoldKept                 Bug="queued-smooth"
+viewport-paint-clamp         ViewportHolds   HoldKept                 Bug="paint-clamp"
+viewport-layout-clamp        ViewportHolds   HoldKept                 Bug="layout-clamp"
+viewport-follow-offset       ViewportHolds   ReaderWins               Bug="follow-offset" INVARIANTS=ReaderWins
+viewport-jump-follow         ViewportHolds   HoldKept                 Bug="jump-follow"
+viewport-pane-keys           ViewportHolds   ReaderWins               Bug="pane-keys"
+viewport-hidden-layout       ViewportHolds   HoldKept                 Bug="hidden-layout"
+viewport-unsettled           ViewportHolds   HoldKept                 Bug="unsettled"
+viewport-delayed-layout      ViewportHolds   HoldKept                 Bug="delayed-layout"
+viewport-scripted-scroll     ViewportHolds   ReaderWins               Bug="scripted-scroll"
+viewport-queued-anchor       ViewportHolds   OneHold                  Bug="queued-anchor"
+viewport-paint-jump          ViewportHolds   JumpLands                Bug="paint-jump"
+viewport-hide-jump           ViewportHolds   JumpEnds                 Bug="hide-jump"
+viewport-jump-shift          ViewportHolds   JumpLands                Bug="jump-shift"
+viewport-jump-gap            ViewportHolds   JumpLands                Bug="jump-gap"
+viewport-noop-jump           ViewportHolds   JumpEnds                 Bug="noop-jump"
+viewport-natural-follow      ViewportHolds   PendingBottom            Bug="natural-follow" INVARIANTS=PendingBottom
+viewport-natural-bottom      ViewportHolds   NaturalFollow            Bug="natural-follow" INVARIANTS=NaturalFollow
+viewport-disclosure-follow   ViewportHolds   OneHold                  Bug="disclosure-follow"
+relay                        RemoteRelay     exhaust
+relay-id                     RemoteRelay     SingleDelivery           Bug="unstable-id"
+relay-startup                RemoteRelay     NoPrematureLoss          Bug="startup-drop"
+relay-idle                   RemoteRelay     PauseOnlyIdle            Bug="idle-pause"
+relay-wake                   RemoteRelay     NoPollingWake            Bug="poll-wake"
+relay-revoked                RemoteRelay     NoAutomaticWhileRevoked  Bug="revoked-poll"
+relay-stale                  RemoteRelay     RevocationOwnership      Bug="stale-success"
+store-trace                  StoreLifecycle  trace
+conversation-trace           ConversationRun trace
+tree-trace                   AgentTree       trace
+shell-trace                  ShellHandoff    trace
+relay-trace                  RemoteRelay     trace
+viewport-trace               ViewportHolds   trace

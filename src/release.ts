@@ -1,5 +1,5 @@
 // The one source of Recurse's release identity: package.json's version plus,
-// when this file runs from a Git checkout, the short commit. `recurse
+// in a Git checkout with git installed, the short commit. `recurse
 // --version`, /api/version's `release` and Settings all read it from here.
 // Installer fixtures run this alone; keep it free of server dependencies.
 import { join } from "node:path";
@@ -16,7 +16,10 @@ export interface Release {
 
 async function shortCommit(root: string): Promise<string | null> {
   if (!(await stat(join(root, ".git")).catch(() => null))) return null;
-  const git = Bun.spawn(["git", "-C", root, "rev-parse", "--short", "HEAD"], {
+  // Self-contained for installer fixtures; a missing git or macOS stub gives null.
+  const bin = Bun.which("git");
+  if (bin === null) return null;
+  const git = Bun.spawn([bin, "-C", root, "rev-parse", "--short", "HEAD"], {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "ignore",

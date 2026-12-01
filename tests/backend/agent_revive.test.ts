@@ -500,7 +500,7 @@ test("a reaped agent loses its files and revives passive with history and takes 
     ).toBe(staleRev);
     release.resolve();
     expect(await stale).toBeInstanceOf(ValueError);
-    expect(instance.durable.safetyReviewOff(cid)).toBe(false);
+    expect(instance.durable.safetyOffActive(cid)).toBe(false);
     expect(instance.durable.metadata(cid).safety_off_active).toBe(false);
   } finally {
     instance.durable.setSafetyReviewOff = setter;

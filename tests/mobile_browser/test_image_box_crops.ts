@@ -4,12 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Locator } from "playwright";
 import { expect as browserExpect } from "playwright/test";
-import {
-  captureErrors,
-  expectHitCorners,
-  runBrowserTests,
-  type BrowserTest,
-} from "./common";
+import { captureErrors, runBrowserTests, type BrowserTest } from "./harness";
+import { expectHitCorners } from "./page_checks";
 declare const getComputedStyle: any;
 declare const localStorage: any;
 declare const Storage: any;

@@ -46,8 +46,11 @@ working directory.
 An app is built into one self-contained
 page before it is published; the build runs privately, outside the workspace,
 with no lifecycle scripts and no server credentials, and its process group is
-killed on timeout. Built pages run in an opaque sandbox that blocks network
-subresources but does not prevent the frame from navigating itself. Unclaimed non-editor keys
+killed on timeout. Published apps are trusted: pages may use the network, popups, forms,
+downloads, modals and fullscreen. The one boundary is the opaque origin (no
+`allow-same-origin`), which keeps app code from the Recurse session, `/api`
+credentials and the parent DOM; it also leaves browser storage unavailable.
+The publish check runs the page offline. Ordinary HTML files stay offline. Unclaimed non-editor keys
 relay only from the focused, mounted frame into the pane/window keymap; editors,
 modified browser keys, composition and page-handled events stay native.
 The relay embeds [../keyboard_target.ts](../keyboard_target.ts)'s shared text-entry
@@ -138,7 +141,7 @@ the new content loads. The viewer checks for replacements only while an app
 using the API is shown. HTTP state reads and writes use operator authorization
 (also for connected backends), owner-scoped paths, and no browser caching.
 Writes also go through CSRF checks and a request-body limit. The browser sandbox
-and network policy are unchanged.
+is unchanged.
 
 Saved app state is mutable and separate from the published files. A bounded
 JSON file in the Artifact's own Git directory is replaced atomically; it is
@@ -151,6 +154,6 @@ isn't charged against an aggregate conversation quota.
 
 - Never run Artifact builds or checks with server credentials or inside the
   agent's workspace.
-- Keep served pages sandboxed. Never trust a backend, owner, or Artifact ID
+- Keep served pages on an opaque origin (never `allow-same-origin`). Never trust a backend, owner, or Artifact ID
   supplied by a frame, or put saved app state into published bytes.
 - Older Artifact shapes stay readable.

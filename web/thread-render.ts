@@ -203,7 +203,38 @@ function shellCompletionT(notice: ActivityMarker): TemplateResult {
   </div>`;
 }
 
+// Text hooks sent to the model ahead of an input, exactly as stored.
+function hookContextT(conv: Conversation, entry: MessageEntry): TemplateResult {
+  const identity = `hook-context:${renderedLogGeneration}:${entry.offset}`;
+  const bodyId = disclosureId("hook-context", conv.id, entry.offset);
+  const expanded = messageDisclosures.isOpen(conv.id, identity);
+  const label = `${expanded ? "Hide" : "Show"} text ${entry.content.replace(/^Added/u, "added")}`;
+  return html`<div
+    class="turn-series hook-context"
+    role="note"
+    data-message-offset=${entry.offset}
+  >
+    <button
+      class="turn-series-toggle"
+      type="button"
+      title=${label}
+      aria-label=${label}
+      aria-expanded=${expanded ? "true" : "false"}
+      aria-controls=${bodyId}
+      @click=${messageToggle(conv.id, identity)}
+    >
+      <span>${entry.content}</span>
+    </button>
+    ${expanded
+      ? html`<div class="tool-payload" id=${bodyId}>
+          <pre>${entry.detail}</pre>
+        </div>`
+      : nothing}
+  </div>`;
+}
+
 function markerT(conv: Conversation, entry: MessageEntry): TemplateResult {
+  if (entry.marker === "hook-context") return hookContextT(conv, entry);
   if (entry.marker === "shell-notice") {
     const identity = `shell-notice:${renderedLogGeneration}:${entry.offset}`;
     const bodyId = disclosureId("shell-notice", conv.id, entry.offset);
@@ -436,15 +467,18 @@ function activityUserBatchT(
   entries: MessageEntry[],
   expanded = false,
 ): TemplateResult {
-  return html`${entries.map((entry) =>
-    isAgentActivityMessage(entry)
-      ? activityMessageT(
-          conv,
-          entry,
-          !expanded && Boolean(conv.parent && entry.from === conv.parent),
-          !expanded,
-        )
-      : userEntryT(conv, entry),
+  return html`${entries.map(
+    (entry) =>
+      html`${isAgentActivityMessage(entry)
+        ? activityMessageT(
+            conv,
+            entry,
+            !expanded && Boolean(conv.parent && entry.from === conv.parent),
+            !expanded,
+          )
+        : userEntryT(conv, entry)}${(entry.hook_context ?? []).map((hook) =>
+        hookContextT(conv, hook),
+      )}`,
   )}`;
 }
 
@@ -664,7 +698,11 @@ function toolRowT(
   }
   const inlineKey = `${conv.id}:${toolRowKey(entry)}`;
   const hasInline = Boolean(
-    expansion.args || expansion.ranArgs || expansion.output || expansion.calls,
+    expansion.args ||
+    expansion.ranArgs ||
+    expansion.hookEnv ||
+    expansion.output ||
+    expansion.calls,
   );
   const expanded = entry.artifact_id
     ? open
@@ -770,6 +808,15 @@ function toolRowT(
               >
                 <div class="tool-ran-label">Ran as changed by a hook</div>
                 <pre>${expansion.ranArgs}</pre>
+              </section>`
+            : nothing}
+          ${expansion.hookEnv
+            ? html`<section
+                class="tool-payload"
+                aria-label="Environment changed by a hook"
+              >
+                <div class="tool-ran-label">Environment changed by a hook</div>
+                <pre>${expansion.hookEnv}</pre>
               </section>`
             : nothing}
           ${expansion.calls

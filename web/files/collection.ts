@@ -1,5 +1,6 @@
 // Bounded conversation metadata and text caches. Request currency is
 // checked on both sides of decoding; an open pane owns its own refresh.
+import { askToConfirm } from "../confirm-dialog.js";
 import { backendFor } from "../backends/index.js";
 import { fetchPaneData } from "../panes.js";
 import { state } from "../state.js";
@@ -530,7 +531,14 @@ export async function deleteFile(
 ): Promise<void> {
   const href = downloadHref(cid, file);
   if (!href) return;
-  if (!confirm(`Delete ${file.name}? This cannot be undone.`)) return;
+  if (
+    !(await askToConfirm({
+      title: `Delete ${file.name}? This cannot be undone.`,
+      keep: "Cancel",
+      confirm: "Delete",
+    }))
+  )
+    return;
   const value = entry(cid);
   try {
     const response = await backendFor(cid).api(href, { method: "DELETE" });

@@ -43,8 +43,10 @@ conversation metadata so opening a conversation acknowledges them across devices
 [Run reports](instance.ts) mark replies unread independently of whether they
 qualify for a push notification. Replaying a report does not mark a read reply unread.
 [Reply image checks](reply_image_notice.ts) share Markdown and path resolution
-with previews, but never read file contents. The note is stored for the next
-turn; it cannot start one.
+with previews, but never read file contents. While safety review is ON, an idle
+conversation gets one reviewed repair input from Recurse that starts a turn; the
+repair's own reply never asks for another. With review OFF, or for a repair's
+reply, a note is stored for the next turn instead; it cannot start one.
 
 A send is queued for persistence and handed to Pi without waiting for storage.
 After a restart, uncertain dispatch requires an operator decision to retry or
@@ -66,8 +68,9 @@ Shutdown closes admission and waits for owned tasks and process cleanup.
 [Admission](lifecycle/mutation_guard.ts) tries the in-process reservation before deadline
 refusal and attempts the kernel lock even after slow file preparation. An expired
 budget permits an uncontended lease, not waiting on another holder. The bounded
-[admission model](../../specs/tla/LifecycleAdmission.tla) checks both boundaries,
-nested tokens and close-before-release ordering.
+[agent tree model](../../specs/tla/tree/README.md) checks both boundaries,
+nested tokens, close-before-release ordering and the tree operations under the
+lease.
 Reaped-history publication uses asynchronous hard links and renames, never copying
 live stores. Publications serialize per conversation and day, recovering only that
 conversation's temporary record; unrelated residue expires with its partition.

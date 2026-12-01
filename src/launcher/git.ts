@@ -6,6 +6,7 @@ import { lstat, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { RECURSE_REPO_URL } from "../state_paths";
 import { gitEnv } from "../git";
+import { findGit, GIT_TARGET, GitMissing, gitMissing } from "../git_available";
 import { logError, run, say, type RunResult } from "./system";
 
 /** Token for GitHub clone/push; never stored in Git config. */
@@ -121,15 +122,27 @@ export async function prepareCodeSource(
   codeDir: string = HERE,
 ): Promise<[codeDir: string, headWatch: boolean]> {
   await prepareWorkingArea(join(dataDir, "repo"));
-  return [codeDir, selfDeployEnabledByEnv()];
+  if (!selfDeployEnabledByEnv()) return [codeDir, false];
+  if ((await findGit()) !== null) return [codeDir, true];
+  say(`[supervisor] self-deploy off: ${gitMissing("automatic updates")}`);
+  return [codeDir, false];
 }
 
-/**
- * Prepare the agents' working area once at launch. Never throws: failures
- * are logged and the server's fail-fast names the fix.
- */
+/** True when setting up `target` in `repoDir` would run git. */
+async function setupNeedsGit(
+  repoDir: string,
+  target: string,
+): Promise<boolean> {
+  if (!target || (await exists(join(repoDir, ".git")))) return false;
+  return !(await isDirectory(target)) || (await exists(join(target, ".git")));
+}
+
+/** Prepare the agents' working area once at launch. Throws GitMissing when
+ * setup needs git; other failures are logged for the server's fail-fast. */
 export async function prepareWorkingArea(repoDir: string): Promise<void> {
   const target = repoUrl();
+  if ((await setupNeedsGit(repoDir, target)) && (await findGit()) === null)
+    throw new GitMissing(GIT_TARGET);
   if (target && (await isDirectory(target))) {
     await attachInPlaceWorktree(repoDir, target);
     return;

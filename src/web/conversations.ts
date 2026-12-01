@@ -20,6 +20,7 @@ import {
   type RuntimeLogger,
 } from "../observability/runtime_logging";
 import { cleanTitle } from "../title_text";
+import { modelStep } from "../utils";
 import { conditionalJson } from "./caching";
 import { creationTags } from "./tags";
 import { compactConversation } from "./compact";
@@ -59,6 +60,7 @@ export interface ConversationsRoutesDeps {
     markViewed(cid: string): Promise<() => void>;
     setUnread(cid: string, unread: boolean): Promise<boolean>;
     effectiveWorkdir(conv: Rec): string;
+    toolCwd(conv: Rec): string;
   };
   readonly delivery: {
     deliver(
@@ -193,6 +195,8 @@ export interface ConversationsRoutesDeps {
   readonly durable?: {
     owns(conv: Rec | null | undefined): boolean;
     subscribeView?(cid: string, listener: () => void): () => void;
+    /** The conversation's model-step trace, while steps are recorded. */
+    traceInstance?(cid: string): string | undefined;
     stop(cid: string): Promise<boolean>;
     clear(cid: string): Promise<Rec | null>;
     compact(cid: string): Promise<Rec | null>;
@@ -480,7 +484,7 @@ export function registerConversationRoutes(
       try {
         record.github_repo_url = githubRepoForRead(
           cid,
-          store.effectiveWorkdir(record),
+          store.toolCwd(record),
           focused,
         );
       } catch {}
@@ -814,9 +818,16 @@ export function registerConversationRoutes(
     const parent = body.parent;
     if (parent !== null && (typeof parent !== "string" || !parent))
       throw new HttpError(422, "parent must be an agent id or null");
-    const result = await deps.tree.requestReparent(cid, parent, {
-      by: agentHeader(ex),
-    });
+    let result: Rec;
+    try {
+      result = await deps.tree.requestReparent(cid, parent, {
+        by: agentHeader(ex),
+      });
+    } catch (error) {
+      if (error instanceof TreeLifecycleBusy)
+        throw new HttpError(503, "Agent move is busy. Try again shortly.");
+      throw error;
+    }
     if (!pyTruthy(result.ok))
       throw new HttpError(
         409,
@@ -868,8 +879,14 @@ export function registerConversationRoutes(
       return conversationEvents(
         header(ex, "last-event-id"),
         async (cursor) => {
-          if (ex.query.viewing === true)
-            acknowledgeClose ??= await store.markViewed(cid);
+          if (ex.query.viewing === true && acknowledgeClose === undefined) {
+            acknowledgeClose = await store.markViewed(cid);
+            modelStep(
+              "ConversationRun",
+              "Serve",
+              durable?.traceInstance?.(cid),
+            );
+          }
           return deps.reads.readViewEvents(
             cid,
             cursor,
@@ -888,6 +905,12 @@ export function registerConversationRoutes(
                 unsubscribe();
                 try {
                   acknowledgeClose?.();
+                  if (acknowledgeClose)
+                    modelStep(
+                      "ConversationRun",
+                      "Teardown",
+                      durable.traceInstance?.(cid),
+                    );
                 } catch (error) {
                   logException(
                     deps.log,
@@ -1030,7 +1053,12 @@ export function registerConversationRoutes(
         );
       return deps.deliverStop(cid, body);
     }
-    return jsonResponse(await sendMessage(cid, body, ex, relayed));
+    const sent = await sendMessage(cid, body, ex, relayed);
+    if (relayed && typeof ex.state.backend_key_id === "string")
+      modelStep("RemoteRelay", "Accept", ex.state.backend_key_id, {
+        params: { m: body.client_message_id },
+      });
+    return jsonResponse(sent);
   });
 
   router.delete("/api/conversations/{cid}/messages/{mid}", async (ex) => {

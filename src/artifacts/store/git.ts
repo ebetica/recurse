@@ -1,13 +1,17 @@
 // Artifact Git commands run asynchronously with bounded output and deadlines.
-import { lstat, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { constants } from "node:fs";
+import { lstat, open, realpath } from "node:fs/promises";
+import { dirname, join, relative, resolve } from "node:path";
 import { slowSpan, timed } from "../../observability";
 import * as startupMetrics from "../../observability";
+import { findGit } from "../../git_available";
 import {
   ArtifactCorrupt,
+  ArtifactGitMissing,
   ArtifactError,
   ArtifactLimit,
   errorCode,
+  pinRepositoryGitDir,
   type ResolvedContext,
 } from "./layout";
 
@@ -51,6 +55,41 @@ function gitEnv(ctx: ResolvedContext): Record<string, string> {
     GIT_AUTHOR_DATE: date,
     GIT_COMMITTER_DATE: date,
   };
+}
+
+// Invariant: never the server PATH, which holds agent-writable directories.
+const SYSTEM_GIT_DIRS = [
+  "/usr/bin",
+  "/bin",
+  "/usr/local/bin",
+  "/opt/homebrew/bin",
+];
+const CHECKOUT = resolve(import.meta.dir, "../../..");
+let gitDirs: readonly string[] = SYSTEM_GIT_DIRS;
+
+/** Test seam: search `dirs` instead of the system directories. */
+export function searchArtifactGitIn(dirs: readonly string[] = SYSTEM_GIT_DIRS) {
+  gitDirs = dirs;
+}
+
+function inside(path: string, root: string): boolean {
+  const rel = relative(root, path);
+  return rel === "" || (!rel.startsWith("..") && !rel.startsWith("/"));
+}
+
+/** First working git in gitDirs whose real path is outside checkout/data. */
+async function artifactGit(ctx: ResolvedContext): Promise<string | null> {
+  const refused = await Promise.all(
+    [CHECKOUT, dirname(ctx.artifactsDir)].map((root) =>
+      realpath(root).catch(() => resolve(root)),
+    ),
+  );
+  for (const dir of gitDirs) {
+    const real = await realpath(join(dir, "git")).catch(() => null);
+    if (real === null || refused.some((root) => inside(real, root))) continue;
+    if ((await findGit({ PATH: dir })) !== null) return real;
+  }
+  return null;
 }
 
 function killProcessGroup(pid: number): void {
@@ -103,9 +142,11 @@ export async function spawnGit(
   const controller = new AbortController();
   let timedOut = false;
   let tooLarge = false;
+  const bin = await artifactGit(ctx);
+  if (bin === null) throw new ArtifactGitMissing();
   startupMetrics.count("artifact_git_subprocesses");
   const child = slowSpan("artifact_git_spawn", undefined, () =>
-    Bun.spawn(["git", ...argv], {
+    Bun.spawn([bin, ...argv], {
       cwd: "/",
       env: { ...gitEnv(ctx), ...env },
       stdin: "ignore",
@@ -177,6 +218,81 @@ export function git(...args: Parameters<typeof runGit>): Promise<GitResult> {
   return timed("artifact_git", () => runGit(...args));
 }
 
+/** Config keys `git init`, Recurse and everyday remotes write; none run commands. */
+const SAFE_CONFIG_KEY = new RegExp(
+  "^(?:" +
+    [
+      "core\\.(?:repositoryformatversion|filemode|bare|logallrefupdates|hookspath|ignorecase|precomposeunicode|symlinks|autocrlf|safecrlf|eol)",
+      "extensions\\.objectformat",
+      "user\\.(?:name|email)",
+      "recurse\\.[a-z0-9-]+",
+      "init\\.defaultbranch",
+      "(?:advice|color)\\.[a-z0-9.-]+",
+      "gc\\.auto",
+      "pull\\.(?:rebase|ff)",
+      "push\\.(?:default|autosetupremote)",
+      "fetch\\.prune",
+      "branch\\..+\\.(?:remote|merge|rebase|pushremote)",
+      "remote\\..+\\.(?:url|pushurl|fetch|prune|tagopt)",
+    ].join("|") +
+    ")$",
+  "u",
+);
+const CONFIG_SECTION = /^\[([A-Za-z0-9-]+)(?: "([^"\\]*)")?\]$/u;
+const CONFIG_ENTRY = /^([A-Za-z][A-Za-z0-9-]*)\s*(?:=.*)?$/u;
+const CONFIG_MAX = 1024 * 1024;
+const COMMAND_OVERRIDES = [
+  "core.hooksPath=/dev/null",
+  "core.fsmonitor=false",
+  "core.sshCommand=false",
+  "core.askPass=false",
+  "core.editor=false",
+  "core.attributesFile=/dev/null",
+  "commit.gpgSign=false",
+];
+
+/**
+ * Refuse repository config that could make server Git run a command (filter or
+ * diff drivers, includes, ...): plain lines, allowlisted keys, no continuations.
+ */
+async function checkRepositoryConfig(path: string): Promise<void> {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let text: string;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > CONFIG_MAX)
+      throw new ArtifactCorrupt("artifact repository config is unsafe");
+    text = await handle.readFile("utf8");
+  } finally {
+    await handle.close();
+  }
+  let section: string | undefined;
+  const unsafe = (detail: string) =>
+    new ArtifactCorrupt(
+      `artifact repository config is unsafe: ${detail} in .git/config; remove it`,
+    );
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    // Invariant: Git joins a line ending in a backslash with the next one,
+    // which this line-by-line check would read differently.
+    if (line.endsWith("\\")) throw unsafe("a line continuation");
+    if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
+    const header = CONFIG_SECTION.exec(line);
+    if (header) {
+      section =
+        header[2] === undefined
+          ? header[1]!.toLowerCase()
+          : `${header[1]!.toLowerCase()}.${header[2]}`;
+      continue;
+    }
+    const entry = CONFIG_ENTRY.exec(line);
+    if (!entry || section === undefined)
+      throw unsafe(`the line ${JSON.stringify(line.slice(0, 80))}`);
+    const key = `${section}.${entry[1]!.toLowerCase()}`;
+    if (!SAFE_CONFIG_KEY.test(key)) throw unsafe(`the key ${key}`);
+  }
+}
+
 async function runGit(
   ctx: ResolvedContext,
   repo: string,
@@ -187,14 +303,18 @@ async function runGit(
     env?: Readonly<Record<string, string>>;
   } = {},
 ): Promise<GitResult> {
+  let gitDir: Awaited<ReturnType<typeof pinRepositoryGitDir>>;
   try {
     const info = await lstat(repo);
     if (!info.isDirectory() || info.isSymbolicLink()) {
       throw new ArtifactCorrupt("artifact repository is unavailable");
     }
-    const gitDir = await stat(join(repo, ".git"));
-    if (!gitDir.isDirectory()) {
-      throw new ArtifactCorrupt("artifact repository is unavailable");
+    gitDir = await pinRepositoryGitDir(repo);
+    try {
+      await checkRepositoryConfig(join(gitDir.path, "config"));
+    } catch (error) {
+      await gitDir.close();
+      throw error;
     }
   } catch (error) {
     if (error instanceof ArtifactError) throw error;
@@ -205,7 +325,17 @@ async function runGit(
     result = await timed(`artifact_git_${args[0]!.replaceAll("-", "_")}`, () =>
       spawnGit(
         ctx,
-        ["-C", repo, "--no-pager", ...args],
+        [
+          "-C",
+          repo,
+          `--git-dir=${gitDir.path}`,
+          `--work-tree=${repo}`,
+          // Invariant: Hooks and command keys live in the agent-writable
+          // checkout; these win over it (agent commits still run the hook).
+          ...COMMAND_OVERRIDES.flatMap((setting) => ["-c", setting]),
+          "--no-pager",
+          ...args,
+        ],
         options.limit ?? GIT_OUTPUT_MAX,
         options.env,
       ),
@@ -213,6 +343,8 @@ async function runGit(
   } catch (error) {
     if (error instanceof ArtifactError) throw error;
     throw new ArtifactCorrupt("artifact Git operation failed");
+  } finally {
+    await gitDir.close();
   }
   if ((options.check ?? true) && result.returncode !== 0) {
     throw new ArtifactCorrupt("artifact Git operation failed");

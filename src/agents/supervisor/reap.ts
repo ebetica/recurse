@@ -34,6 +34,7 @@ import {
   type ServiceBindings,
 } from "../storage";
 import { TreeLifecycleBusy, type TreeLifecycle } from "../lifecycle";
+import { modelStep } from "../../utils";
 import {
   attemptOf,
   pySlice,
@@ -116,7 +117,8 @@ export interface ReapDeps {
     AgentNodes<AgentNode, NodeStore>,
     "existing" | "node" | "dropNode"
   >;
-  lifecycle: Pick<TreeLifecycle, "guardAsync">;
+  lifecycle: Pick<TreeLifecycle, "guardAsync"> &
+    Partial<Pick<TreeLifecycle, "modelTree">>;
   /** agent_tree's reap reads (PR8). */
   tree: {
     /** May be async. */
@@ -375,6 +377,8 @@ function stopProcessesMessage(
 export class SupervisorReap {
   /** In-flight idle-stop completions by cid/stopId (O(live intents)). */
   private readonly stopActive = new Set<string>();
+  /** Reaps started, numbering each reap as the AgentTree trace's job `j`. */
+  private reapJobs = 0;
 
   constructor(private readonly deps: ReapDeps) {}
 
@@ -595,18 +599,23 @@ export class SupervisorReap {
     }
   }
 
-  /** Revalidate the pre-scan and fence the subtree. Fenced data or null. */
+  /**
+   * Revalidate the pre-scan, fence the subtree and persist its deletion
+   * intent. Fenced data, with the archive date when the root exists, or null.
+   */
   async reapFence(
     cid: string,
     scan: DoomedScan,
     req: ReapRequest,
     signal: AbortSignal = NEVER,
+    job = 0,
   ): Promise<
     | [
         string[],
         Set<string>,
         Set<string>,
         ConversationRecord | null,
+        string | null,
         string | null,
       ]
     | null
@@ -617,10 +626,14 @@ export class SupervisorReap {
       const fencedOut = await this.deps.lifecycle.guardAsync(
         "supervisor.reap",
         cid,
-        async () => {
+        async (token) => {
           checkAbort(signal);
+          const fence = { params: { p: token.trace?.caller, j: job } };
           const revalidated = tree.revalidateScan(current);
-          if (revalidated === null) return null;
+          if (revalidated === null) {
+            modelStep("AgentTree", "Fence", token.trace?.tree, fence);
+            return null;
+          }
           const [doomed, protectedIds, protectedFiles] = revalidated;
           if (req.by !== null && req.by !== undefined) {
             const blocker = tree.takeoverReapBlocker(doomed);
@@ -638,17 +651,40 @@ export class SupervisorReap {
           const parent = root?.parent;
           const notifyParent =
             root && truthy(parent) ? (parent as string) : null;
-          return [doomed, protectedIds, protectedFiles, root, notifyParent] as [
+          // Invariant: Every fenced member is marked as being deleted before
+          // the lease is released, so no create or move under the lease can
+          // attach an agent to it or move it out of the subtree.
+          const archiveDate =
+            root === null
+              ? null
+              : await fenced(
+                  () => this.admitDeletionIntent(doomed, req.by ?? null),
+                  signal,
+                );
+          modelStep("AgentTree", "Fence", token.trace?.tree, fence);
+          return [
+            doomed,
+            protectedIds,
+            protectedFiles,
+            root,
+            notifyParent,
+            archiveDate,
+          ] as [
             string[],
             Set<string>,
             Set<string>,
             ConversationRecord | null,
             string | null,
+            string | null,
           ];
         },
       );
       if (fencedOut !== null) return fencedOut;
-      current = await tree.doomedScan(cid);
+      const rescan = tree.doomedScan(cid);
+      modelStep("AgentTree", "Scan", this.deps.lifecycle.modelTree, {
+        params: { j: job, a: cid },
+      });
+      current = await rescan;
       checkAbort(signal);
     }
     await deferred.parkDeferredReap(current[1], {
@@ -666,7 +702,7 @@ export class SupervisorReap {
     return null;
   }
 
-  /** Persist the deletion intent before any wait or effect. */
+  /** Persist the deletion intent under the fence's lease, before any wait. */
   async admitDeletionIntent(
     doomed: readonly string[],
     requestedBy: string | null,
@@ -715,6 +751,9 @@ export class SupervisorReap {
     conv.status_reason = reason;
     conv.updated = this.deps.now();
     await this.deps.conversations.save(conv);
+    modelStep("AgentTree", "Stamp", this.deps.lifecycle.modelTree, {
+      params: { a: cid },
+    });
     return { cid, status: "deleting", reason };
   }
 
@@ -840,6 +879,7 @@ export class SupervisorReap {
   detachDeleted(
     doomed: readonly string[],
     deletedIds: readonly string[],
+    job = 0,
   ): string[] {
     const deletedSet = new Set(deletedIds);
     for (const d of doomed) {
@@ -847,6 +887,9 @@ export class SupervisorReap {
       if (!deletedSet.has(d)) continue;
       this.deps.conversations.discardConvProjection(d);
       this.deps.viewCache.drop(d);
+      modelStep("AgentTree", "Retire", this.deps.lifecycle.modelTree, {
+        params: { j: job, d },
+      });
     }
     return doomed.filter((d) => deletedSet.has(d));
   }
@@ -875,6 +918,8 @@ export class SupervisorReap {
     root: ConversationRecord | null;
     archiveDate: string;
     signal?: AbortSignal;
+    /** The reap's AgentTree model job. */
+    job?: number;
   }): Promise<[string[], TempEntry[], SessionTuple[]]> {
     const { cid, doomed, requestedBy, notifyParent, root, archiveDate } = args;
     const signal = args.signal ?? NEVER;
@@ -997,7 +1042,7 @@ export class SupervisorReap {
           `root conversation store failed to retire: ${d} (${reason})`,
         );
     }
-    const deleted = this.detachDeleted(doomed, deletedIds);
+    const deleted = this.detachDeleted(doomed, deletedIds, args.job);
     if (
       notifyParent &&
       notifyParent !== requestedBy &&
@@ -1086,26 +1131,33 @@ export class SupervisorReap {
       fields: { requester_id: requester },
     });
     const req: ReapRequest = { cid, by: requestedBy };
-    const scan = await tree.doomedScan(cid);
+    const job = ++this.reapJobs;
+    const scanning = tree.doomedScan(cid);
+    modelStep("AgentTree", "Scan", this.deps.lifecycle.modelTree, {
+      params: { j: job, a: cid },
+    });
+    const scan = await scanning;
     checkAbort(signal);
     if (requestedBy !== null) {
       const blocker = tree.takeoverReapBlocker(scan[1]);
       if (blocker !== null)
         throw new this.deps.errors.TakenOverReapBlocked(...blocker);
     }
-    const fencedOut = await this.reapFence(cid, scan, req, signal);
+    const fencedOut = await this.reapFence(cid, scan, req, signal, job);
     if (fencedOut === null) return [];
-    const [doomed, protectedIds, protectedFiles, root, notifyParent] =
-      fencedOut;
-    if (root === null) {
+    const [
+      doomed,
+      protectedIds,
+      protectedFiles,
+      root,
+      notifyParent,
+      archiveDate,
+    ] = fencedOut;
+    if (root === null || archiveDate === null) {
       await fenced(() => this.retireOrphanFiles(cid), signal);
       agentTemp.markTrashDrainDue();
       return [];
     }
-    const archiveDate = await fenced(
-      () => this.admitDeletionIntent(doomed, requestedBy),
-      signal,
-    );
     let result: [string[], TempEntry[], SessionTuple[]];
     try {
       result = await this.reapRetire({
@@ -1118,6 +1170,7 @@ export class SupervisorReap {
         root,
         archiveDate,
         signal,
+        job,
       });
     } catch (exc) {
       if (

@@ -5,6 +5,7 @@
 import { mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { retirePath } from "../../utils/trash-sweep";
+import { modelStep } from "../../utils";
 import type { WorkerSqliteDatabase } from "./sqlite_worker.ts";
 
 export type ArchiveReason = "reap" | "clear" | "import";
@@ -88,10 +89,15 @@ async function moveStore(from: string, to: string): Promise<boolean> {
   await mkdir(to, { recursive: true, mode: 0o700 });
   for (const name of STORE_FILES) {
     if (await exists(join(to, name))) continue;
-    // Spec: @tla rename tlaMove(from,to)
-    await rename(join(from, name), join(to, name)).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    });
+    const moved = await rename(join(from, name), join(to, name)).then(
+      () => true,
+      (error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        return false;
+      },
+    );
+    if (moved && name === STORE_FILES[0])
+      modelStep("StoreLifecycle", "Rename", join(from, name));
   }
   return exists(join(to, STORE_FILES[0]!));
 }
@@ -250,7 +256,11 @@ export class AgentArchive {
         [join(this.root, archive_id, STORE_FILES[0]!)],
         async () => {
           if (this.held.has(archive_id)) return;
-          // Spec: @tla rename tlaMove(join(this.root,archive_id))
+          modelStep(
+            "StoreLifecycle",
+            "Retire",
+            join(this.root, archive_id, STORE_FILES[0]!),
+          );
           await retirePath(join(this.root, archive_id), trashDir);
           await db.run(
             "DELETE FROM archived_agents WHERE archive_id = ? AND revived_as IS NULL",

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { waitForPaneTransition } from "./pane_layout";
 import { complexHtml } from "./fixtures/html_preview";
-import { checkedTap } from "./common";
+import { checkedTap } from "./page_checks";
 
 export async function openExplorer(page: Page, width: number): Promise<void> {
   const selector = '.pane-col[data-pane="explorer"]';

@@ -13,20 +13,9 @@ type Module = {
   implementation?: Module;
 };
 
-/** Runtime entry names: launcher exec probe, rotation preload and sidebar loader. */
+/** Runtime entry names: launcher exec probe and sidebar loader. */
 const entryExports: Readonly<Record<string, ReadonlySet<string>>> = {
   "src/local.ts": new Set(["serveOnce"]),
-  "tests/dev/rotation_record.ts": new Set([
-    "tla",
-    "tlaId",
-    "tlaWorker",
-    "tlaHold",
-    "tlaConn",
-    "tlaNative",
-    "tlaRead",
-    "tlaDeleted",
-    "tlaMove",
-  ]),
   "web/sidebar/default_sidebar.js": new Set(["default"]),
 };
 

@@ -7,9 +7,9 @@ import {
   postFixture,
   rootAgentId,
   runBrowserTests,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { waitForLayout } from "./app_page";
 
 export const tests: BrowserTest[] = [
   // Regression: #3393 Fullscreen must hide covered dock content and dividers, then restore the native grid.
@@ -92,6 +92,7 @@ export const tests: BrowserTest[] = [
           const panel = (await neighbour.getAttribute("data-pane"))!;
           if (pane === "report")
             await neighbour
+              .locator(".artifact-doc")
               .getByRole("heading", { name: "Zoom experiment log" })
               .waitFor();
           if (pane === "side")

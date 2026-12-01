@@ -94,7 +94,7 @@ async function expandContextImports(
 }
 
 /** Resolve project instructions and Markdown imports used in prompts. */
-export async function loadPromptContextFiles(cwd: string, agentDir: string) {
+async function loadPromptContextFiles(cwd: string, agentDir: string) {
   return expandContextImports(
     loadProjectContextFiles({ cwd, agentDir }),
     agentDir,

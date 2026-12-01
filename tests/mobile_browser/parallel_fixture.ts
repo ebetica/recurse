@@ -1,6 +1,6 @@
 import { rename } from "node:fs/promises";
 import { join } from "node:path";
-import type { BrowserTest } from "./common";
+import type { BrowserTest } from "./harness";
 import { browserArguments, runBrowserGroups } from "./parallel";
 
 const test_pass: BrowserTest = async (browser, base) => {

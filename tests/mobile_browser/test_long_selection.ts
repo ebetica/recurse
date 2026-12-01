@@ -4,13 +4,9 @@ declare const PointerEvent: any;
 declare const requestAnimationFrame: any;
 declare const Document: any;
 
-import {
-  captureErrors,
-  gotoRoot,
-  mockConversation,
-  turn,
-  type BrowserTest,
-} from "./common";
+import { captureErrors, type BrowserTest } from "./harness";
+import { mockConversation, turn } from "./conversation_mock";
+import { gotoRoot } from "./app_page";
 
 const reply = (n: number) =>
   [1, 2, 3, 4, 5, 6]

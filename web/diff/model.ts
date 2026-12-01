@@ -53,6 +53,8 @@ export interface DiffSummary {
   // A pull request's description, with its diff.
   body?: string | null;
   reason?: string | null;
+  /** A sentence to show instead of the generic unavailable text. */
+  detail?: string;
   base?: string | null;
   baseSha?: string | null;
   baseSource?: string | null;

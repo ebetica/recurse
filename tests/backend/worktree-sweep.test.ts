@@ -43,9 +43,10 @@ async function until(check: () => boolean, milliseconds = 10_000) {
   }
 }
 
-async function world() {
+async function world(seed: (dataDir: string) => void = () => {}) {
   const { root, env } = appWorld();
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  seed(env.CHAT_DATA_DIR!);
   const app = await buildApp({ env, sink: new WebLogSink(() => {}) });
   cleanup.push(() => app.instance.shutdown());
   const running = await app.serve({ port: 0, installSignals: false });
@@ -121,6 +122,7 @@ test("enter returns while its independent sweeper is blocked on membership", asy
     loopbackAuthenticated: (ex) =>
       loopbackAuthenticated(ex, served.loopbackToken),
     projectionReady: () => app.instance.conversations.projectionReady(),
+    scanComplete: () => app.instance.conversations.scanComplete(),
     nodeCids: () => app.instance.nodes.nodeCids(),
     cliIndex: async () => {
       reached();
@@ -306,4 +308,33 @@ test("a sweep killed mid-delete resumes remaining files without repeating retire
   expect(output).toContain("retired cleaned-0\n");
   expect(output).not.toContain("retired cleaned-1\n");
   expect(readdirSync(managed.trash)).toEqual([]);
+});
+
+// Regression: #3841 a scan that skipped a database still let the sweeper retire checkouts.
+test("an unreadable agent database makes membership incomplete and the sweep retires nothing", async () => {
+  const { env, app, managed } = await world((dataDir) => {
+    mkdirSync(join(dataDir, "agents"), { recursive: true });
+    writeFileSync(
+      join(dataDir, "conversation-model-choices.json"),
+      JSON.stringify({ version: 1, rewritten: 0 }),
+    );
+    writeFileSync(
+      join(dataDir, "agents", "unreadable.sqlite"),
+      "not a SQLite database",
+    );
+  });
+  expect(app.instance.conversations.scanComplete()).toBe(false);
+  const kept = checkout(managed.dataDir, "unlisted", "unreadable");
+  const sweep = Bun.spawn(
+    [process.execPath, tool, "--root", managed.dataDir, "sweep"],
+    { env, stdout: "pipe", stderr: "pipe" },
+  );
+  const output = await new Response(sweep.stdout).text();
+  expect(await sweep.exited).toBe(0);
+  expect(output).toBe("retired unknown\nunknown\n");
+  expect(existsSync(kept)).toBe(true);
+  expect(
+    JSON.parse(readFileSync(join(managed.markers, "unlisted.json"), "utf8"))
+      .holders,
+  ).toHaveProperty("unreadable");
 });

@@ -2,7 +2,36 @@ import { expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContext, Locator, Page } from "playwright";
-import { postFixture, ROOT } from "./common";
+import { postFixture, ROOT } from "./harness";
+
+export async function tagWithSubagent(
+  server: { data: string; agent: string },
+  id: string,
+  tag: string,
+) {
+  const proc = Bun.spawn(
+    [
+      process.execPath,
+      join(ROOT, "tools/subagent.ts"),
+      "tag",
+      id,
+      "--add",
+      tag,
+    ],
+    {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        CHAT_DATA_DIR: join(server.data, "data"),
+        RECURSE_HOME: join(server.data, "settings"),
+        RECURSE_AGENT_ID: server.agent,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  expect(await proc.exited).toBe(0);
+}
 
 export const loadProjectSidebar = () =>
   readFile(join(ROOT, "playground/sidebar/projects.js"), "utf8");

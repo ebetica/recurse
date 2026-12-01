@@ -455,6 +455,26 @@ test("Gemini sign-in does not set chat, effort, or review defaults", async () =>
   }
 });
 
+test("A Gemini level 1 reports why Automatic safety review skips it", async () => {
+  const fixture = await geminiFixture();
+  const { instance, api } = fixture;
+  try {
+    expect((await fixture.signIn()).ok).toBe(true);
+    await instance.config.levels.setEffortLevel(1, modelId, "low");
+    const review = JSON.parse(
+      await instance.config.safetyReview.trustedModelPolicy(modelId),
+    );
+    expect(review.reviewer.provider).not.toBe("google");
+    const settings = (await (
+      await api("/api/settings/safety-review-model")
+    ).json()) as { model: string | null; level_one_unusable?: string };
+    expect(settings.model).toBeNull();
+    expect(settings.level_one_unusable).toBe(modelId);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("MCP cannot use the Gemini Settings key", async () => {
   const fixture = await geminiFixture();
   const { api } = fixture;

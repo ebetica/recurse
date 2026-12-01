@@ -2,8 +2,13 @@
 
 ## Shared test setup
 
-The [shared setup helpers](common.ts) keep page creation and screenshot file
-handling in one place so the groups can focus on navigation and assertions.
+The [harness](harness/index.ts) runs each group against its own backend
+process: it starts and stops that backend, keeps the group's server log, opens
+and closes browser contexts, and saves opt-in screenshots. Page-level helpers
+live in their own modules ([page checks](page_checks.ts),
+[app navigation](app_page.ts), [fake conversations](conversation_mock.ts),
+[Artifacts](artifact_support.ts)), so `bun tests/dev/affected_tests.ts` selects
+only the groups that import a changed helper.
 A fresh server can run without a Settings directory, so fixtures that write
 Settings files directly create their own parent directories.
 
@@ -39,6 +44,15 @@ until the image has loaded.
 
 Run the [typed tags and tag updates](test_sidebar_tags.ts) with
 `bun tests/mobile_browser/index.ts sidebar-tags` without running the general sidebar cases.
+
+## Remote sidebar
+
+[test_remote_sidebar.ts](test_remote_sidebar.ts) is one tagged test that runs the
+steps in [remote_sidebar/](remote_sidebar/world.ts) in order over one connected
+remote. Booting the remote, replaying the provider seed and installing the legacy
+server are slow, so every step shares that one world. Order
+matters: the steps that revoke the remote's key run after every step that needs a
+working remote.
 
 ## First load
 

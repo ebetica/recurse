@@ -29,6 +29,7 @@ export function shellQuote(value: string): string {
 
 function parseEnvironmentOverrides(
   contents: string,
+  strict = false,
 ): Map<string, EnvironmentOverride> {
   if (Buffer.byteLength(contents) > MAX_FILE)
     throw new Error("Environment override state is too large.");
@@ -42,6 +43,8 @@ function parseEnvironmentOverrides(
         value: quoted.slice(1, -1).replaceAll(`'"'"'`, "'"),
         line,
       });
+    } else if (strict && line !== "") {
+      throw new Error("Environment override state has other shell code.");
     }
   }
   return overrides;
@@ -71,15 +74,13 @@ async function validateDirectory(path: string): Promise<void> {
   }
 }
 
-async function readOverrides(
-  path: string,
-): Promise<Map<string, EnvironmentOverride>> {
+async function readText(path: string): Promise<string> {
   await validateDirectory(path);
   let info;
   try {
     info = await lstat(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Map();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw error;
   }
   if (
@@ -93,10 +94,16 @@ async function readOverrides(
   }
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    return parseEnvironmentOverrides(await handle.readFile("utf8"));
+    return await handle.readFile("utf8");
   } finally {
     await handle.close();
   }
+}
+
+async function readOverrides(
+  path: string,
+): Promise<Map<string, EnvironmentOverride>> {
+  return parseEnvironmentOverrides(await readText(path));
 }
 
 export async function readEnvironmentOverrides(
@@ -104,4 +111,26 @@ export async function readEnvironmentOverrides(
 ): Promise<Map<string, EnvironmentOverride>> {
   const path = fixedPath(env);
   return path ? readOverrides(path) : new Map();
+}
+
+/**
+ * The names `env.sh` overrides, or undefined when the shell could source
+ * anything else from it (another path, or a line that is not a plain export).
+ */
+export async function plainEnvironmentOverrides(
+  env: NodeJS.ProcessEnv,
+): Promise<{ names: string[]; path?: string; text?: string } | undefined> {
+  if (!env.RECURSE_AGENT_ENV_FILE) return { names: [] };
+  const path = fixedPath(env);
+  if (!path) return undefined;
+  try {
+    const text = await readText(path);
+    return {
+      names: [...parseEnvironmentOverrides(text, true).keys()],
+      path,
+      text,
+    };
+  } catch {
+    return undefined;
+  }
 }

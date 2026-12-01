@@ -1,4 +1,4 @@
-import { runBrowserTests, type BrowserTest } from "./common";
+import { runBrowserTests, type BrowserTest } from "./harness";
 import {
   testExpandedActivityCard,
   testRecordedActivityLines,

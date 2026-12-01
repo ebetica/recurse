@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { URL as NodeURL } from "node:url";
 import type { Page, Request } from "playwright";
 import { expect as browserExpect } from "playwright/test";
-import { postFixture, type BrowserTest } from "./common";
+import { postFixture, type BrowserTest } from "./harness";
 
 type ReplyGate = {
   armed: boolean;

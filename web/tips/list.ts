@@ -236,6 +236,17 @@ const TIPS: readonly Tip[] = [
     },
   },
   {
+    id: "hook-added-text",
+    area: "Conversations",
+    title: "See what a hook told the agent",
+    text: "When a hook adds text for the agent at the start of a turn, an Added by hook line appears under your message. Tap it to see the exact text the agent was sent, and any environment variables the hook set for the agent's commands.",
+    ask: {
+      where: "new",
+      request:
+        "Write me a local hook that tells you the current git branch at the start of each turn, and explain how it works.",
+    },
+  },
+  {
     id: "steer",
     area: "Conversations",
     title: "Steer an agent while it works",
@@ -267,7 +278,7 @@ const TIPS: readonly Tip[] = [
     id: "artifacts",
     area: "Conversations",
     title: "Artifacts: documents and small apps",
-    text: "Ask an agent to put a report, a design or a small app in an Artifact, then open it from the Artifacts pane. The version menu lets you revisit earlier versions. When a document shows highlights, select Reviewed at the bottom right to clear them. You can also ask the agent to delete a published Artifact and all its versions.",
+    text: "Ask an agent to put a report, a design or a small app in an Artifact, then open it from the Artifacts pane. The version menu lets you revisit earlier versions. When a document shows highlights, select Reviewed in the bar at the bottom, beside your comment count, to clear them. You can also ask the agent to delete a published Artifact and all its versions.",
     ask: { where: "this", request: "Put that in an Artifact." },
     control: "artifacts",
   },

@@ -5,18 +5,17 @@ import type { Browser } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import * as artifacts from "../../src/artifacts";
 import {
-  ARTIFACT,
-  ARTIFACT_VERSION,
   LOGIN,
   captureErrors,
-  gotoRoot,
   openPage,
   rootAgentId,
   runBrowserTests,
   startServer,
   stopServer,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot } from "./app_page";
+import { ARTIFACT, ARTIFACT_VERSION } from "./artifact_support";
 
 type ArtifactRemote = {
   base: string;

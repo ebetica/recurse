@@ -14,8 +14,6 @@ export interface ExplorerScope {
   owner: string;
   root: string;
   path: string;
-  contextRoot?: string;
-  agentDir?: string;
 }
 export interface ExplorerEntry {
   name: string;
@@ -33,7 +31,6 @@ export interface ExplorerPreview {
   root: string;
   path: string;
   canonicalPath: string;
-  promptResource: boolean;
   size: number;
   version: string;
   /** `missing`: the file does not exist but its folder does. */

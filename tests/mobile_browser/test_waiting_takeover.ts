@@ -6,13 +6,13 @@ import type { Locator, Page, Route } from "playwright";
 import {
   captureErrors,
   closeWithRoutes,
-  gotoRoot,
   postFixture,
-  routeArtifacts,
   runBrowserTests,
-  visibleAndUncovered,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot } from "./app_page";
+import { visibleAndUncovered } from "./page_checks";
+import { routeArtifacts } from "./artifact_support";
 declare const getComputedStyle: any;
 
 const SHOT_DIR =

@@ -19,6 +19,7 @@ import {
   revealRowMessage,
 } from "./disclosure.js";
 import { $, msgsEl, scrollEl } from "../dom.js";
+import { modelStep } from "../model-step/index.js";
 import { phoneNavigation } from "../phone-nav.js";
 import {
   BOTTOM_FOLLOW_THRESHOLD_PX,
@@ -181,6 +182,10 @@ msgsEl.addEventListener("click", async (e) => {
 let vEyeActive = false;
 const vEyeOpened = new Set<string>();
 
+// An anchored press records its own paint as part of the press.
+let pressing = false;
+// The viewport model's thread was saved and awaits the next thread's paint.
+let left = false;
 let disclosureHold: {
   conversation: string;
   anchor: ScrollAnchorRow;
@@ -194,6 +199,7 @@ export function anchoredPaint(
   anchor: ScrollAnchorRow | null = null,
 ): void {
   releaseBottomFollow();
+  pressing = !!anchor;
   const rows = [...msgsEl.querySelectorAll<HTMLElement>(":scope > *")];
   const correct = withScrollAnchor(
     scrollEl,
@@ -205,6 +211,8 @@ export function anchoredPaint(
     writeThreadScroll,
     anchor,
   );
+  if (pressing) modelStep("ViewportHolds", "Press", "thread");
+  pressing = false;
   if (anchor && correct)
     disclosureHold = { conversation: conv.id, anchor, correct };
 }
@@ -347,6 +355,7 @@ export function pinOperatorSend(conversation: string): void {
     held: true,
   };
   applySendPin();
+  modelStep("ViewportHolds", "Send", "thread");
 }
 /**
  * A send queued behind a running turn keeps the reader's view: their topmost
@@ -354,6 +363,7 @@ export function pinOperatorSend(conversation: string): void {
  */
 function holdQueuedSend(conversation: string): void {
   if (conversation !== toolDetailConversation) return;
+  modelStep("ViewportHolds", "QueuedSend", "thread");
   if (threadScrolledByReader()) releaseBottomFollow();
   disclosureHold = null;
   // Invariant: Writing the current offset ends a running smooth jump.
@@ -419,6 +429,8 @@ function saveViewport(id: string): void {
           ]);
   savedViewports.delete(id);
   savedViewports.set(id, saved);
+  if (!left) modelStep("ViewportHolds", "Leave", "thread");
+  left = true;
   for (const oldest of savedViewports.keys()) {
     if (savedViewports.size <= MAX_SAVED_VIEWPORTS) break;
     savedViewports.delete(oldest);
@@ -571,7 +583,15 @@ for (const event of [
   "keydown",
   "recurse:reader-scroll",
 ])
-  scrollEl.addEventListener(event, releaseBottomFollow, { passive: true });
+  scrollEl.addEventListener(
+    event,
+    () => {
+      if (event !== "recurse:reader-scroll")
+        modelStep("ViewportHolds", "ReaderScroll", "thread");
+      releaseBottomFollow();
+    },
+    { passive: true },
+  );
 scrollEl.addEventListener(
   "scroll",
   () => {
@@ -800,6 +820,8 @@ export function paint(conv: Conversation): void {
   if (replacingConversation) {
     disclosureHold = null;
     if (previousConversation !== null) saveViewport(previousConversation);
+    if (left) modelStep("ViewportHolds", "Return", "thread");
+    left = false;
     const saved = savedViewports.get(conv.id);
     viewportHold = saved
       ? { ...saved, conversation: conv.id, revealed: false }
@@ -882,6 +904,7 @@ export function paint(conv: Conversation): void {
   else if (followBottom) scrollToBottom();
   updateScrollBtn();
   fillViewport();
+  if (!pressing) modelStep("ViewportHolds", "Paint", "thread");
 }
 
 // Show a just-sent message without reconciling rows, and clear openConvHash

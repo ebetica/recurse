@@ -1,9 +1,10 @@
 import { expect } from "bun:test";
+import { answerDialog } from "./page_checks";
 import type { Browser, Page } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { postFixture, runBrowserTests, type BrowserTest } from "./common";
+import { postFixture, runBrowserTests, type BrowserTest } from "./harness";
 
 export const tests: BrowserTest[] = [
   // Regression: #3570 Messages render while the GitHub link lookup is blocked.
@@ -107,6 +108,33 @@ export const tests: BrowserTest[] = [
     ]);
     await page.goto(`${base}#agent=${plain}`);
     await browserExpect.poll(hrefs).toEqual([...crossRepo, repoLink, markdown]);
+    await page.close();
+  },
+  async function test_chdir_pr_reference(browser, base) {
+    const { cid } = await postFixture(base, "seed-chdir-pr-reference");
+    expect(await postFixture(base, "durable-opened", { cid })).toEqual({
+      opened: false,
+    });
+    const page = await browser.newPage();
+    await browserExpect
+      .poll(async () => {
+        const response = await page.request.get(
+          `${base}api/conversations/${cid}?focused=1`,
+        );
+        return (await response.json()).github_repo_url;
+      })
+      .toBe("https://github.com/Owner/Chdir");
+    expect(await postFixture(base, "durable-opened", { cid })).toEqual({
+      opened: false,
+    });
+    await page.goto(`${base}#agent=${cid}`);
+    const link = page
+      .locator(".msg.assistant .content")
+      .getByRole("link", { name: "#7", exact: true });
+    await browserExpect(link).toHaveAttribute(
+      "href",
+      "https://github.com/Owner/Chdir/pull/7",
+    );
     await page.close();
   },
   // Regression: #3332 #2929 #2941 PR links; PR diffs skip untracked, HEAD caps.
@@ -262,8 +290,8 @@ export const tests: BrowserTest[] = [
       "Keep this note.",
     );
     expect(await note.count()).toBe(1);
-    page.once("dialog", (dialog) => dialog.accept());
     await pane.locator(".diff-sendbar-clear").click();
+    await answerDialog(page, "Discard");
     const edited = pane.locator(".diff-row.add", { hasText: "edited note" });
     await edited.locator(".diff-num").click();
     await pane.locator(".diff-line-input").waitFor();

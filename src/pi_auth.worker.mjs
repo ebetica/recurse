@@ -4,6 +4,7 @@
 // Register Recurse Anthropic OAuth so Settings refresh uses api.anthropic.com.
 // Failed refresh never leaks response bodies, regardless of PI_RECURSE.
 
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -99,6 +100,26 @@ function mutate(FileAuthStorageBackend, authPath, remove, selected, onlyIfMissin
 	});
 }
 
+// Releases before #3675 copied the Codex CLI sign-in into openai-codex and set
+// the OpenAI choice marker. Only a copy whose refresh token still matches the
+// CLI's is certainly that import; removing it and the marker hands ChatGPT back
+// to the live CLI sign-in. A saved OpenAI key would block the CLI, so keep both.
+function removeCodexCliImport(FileAuthStorageBackend, authPath, refreshSha256) {
+	const backend = new FileAuthStorageBackend(authPath);
+	return backend.withLock((current) => {
+		const data = parseCredentials(current);
+		const entry = data["openai-codex"];
+		if (entry?.type !== "oauth") return { result: "none" };
+		if (typeof entry.refresh !== "string") return { result: "unclassified" };
+		const digest = createHash("sha256").update(entry.refresh).digest("hex");
+		if (digest !== refreshSha256) return { result: "unclassified" };
+		if ("openai" in data) return { result: "kept_openai_key" };
+		delete data["openai-codex"];
+		delete data[OPENAI_CHOICE_MARKER];
+		return { result: "removed", next: `${JSON.stringify(data, null, 2)}\n` };
+	});
+}
+
 function seedMissing(FileAuthStorageBackend, authPath, seed) {
 	if (existsSync(authPath) || typeof seed !== "string" || !seed) return false;
 	let parsed;
@@ -135,7 +156,13 @@ function readStoredCredentialFrom(authPath, providerId) {
 	}
 }
 
-async function makeRuntime(imported, authPath) {
+// Only resolve_anthropic needs the package entry; importing it costs ~0.5 s,
+// which every Settings save and sign-out would otherwise pay.
+async function makeRuntime(entry, authPath) {
+	const imported = await import(pathToFileURL(entry).href);
+	if (imported.VERSION !== EXPECTED_PI_VERSION) {
+		throw new Error("package_mismatch");
+	}
 	if (typeof imported.ModelRuntime?.create !== "function"
 		|| typeof imported.readStoredCredential !== "function") {
 		throw new Error("package_mismatch");
@@ -214,10 +241,7 @@ async function useRecurseAnthropicOAuth(runtime) {
 	await runtime.refresh({ allowNetwork: false });
 }
 
-async function main(request, root, imported, FileAuthStorageBackend) {
-	if (imported.VERSION !== EXPECTED_PI_VERSION) {
-		throw new Error("package_mismatch");
-	}
+async function main(request, root, entry, FileAuthStorageBackend) {
 	const authPath = process.env.RECURSE_PI_AUTH_PATH;
 	if (!authPath) throw new Error("invalid_input");
 	// Invariant: Pi writes auth.json in place and applies mode 0600 only when it
@@ -320,6 +344,19 @@ async function main(request, root, imported, FileAuthStorageBackend) {
 		emit({ kind: "complete" });
 		return;
 	}
+	if (request.action === "remove_codex_cli_import") {
+		if (typeof request.refresh_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(request.refresh_sha256)) {
+			throw new Error("invalid_input");
+		}
+		if (!existsSync(authPath)) {
+			emit({ kind: "complete", outcome: "none" });
+			return;
+		}
+		const outcome = removeCodexCliImport(
+			FileAuthStorageBackend, authPath, request.refresh_sha256);
+		emit({ kind: "complete", outcome });
+		return;
+	}
 	if (request.action !== "resolve_anthropic") throw new Error("invalid_input");
 	if (!existsSync(authPath)) {
 		emit({ kind: "credential", selected: false, changed: false });
@@ -343,7 +380,7 @@ async function main(request, root, imported, FileAuthStorageBackend) {
 		return;
 	}
 	if (!validCredential(before)) throw new Error("operation_failed");
-	const runtime = await makeRuntime(imported, authPath);
+	const runtime = await makeRuntime(entry, authPath);
 	await useRecurseAnthropicOAuth(runtime);
 	const auth = await runtime.getAuth("anthropic");
 	const value = resolvedValue(auth);
@@ -373,12 +410,12 @@ try {
 	}
 	const root = process.env.RECURSE_PI_PACKAGE_ROOT;
 	if (!root) throw new Error("package_unavailable");
-	const imported = await import(pathToFileURL(packageEntry()).href);
+	const entry = packageEntry();
 	const storage = await import(pathToFileURL(storageBackend(root)).href);
 	if (typeof storage.FileAuthStorageBackend !== "function") {
 		throw new Error("package_mismatch");
 	}
-	await main(request, root, imported, storage.FileAuthStorageBackend);
+	await main(request, root, entry, storage.FileAuthStorageBackend);
 } catch (error) {
 	const safe = new Set(["invalid_input", "package_unavailable", "package_mismatch"]);
 	const reason = error instanceof Error && safe.has(error.message)

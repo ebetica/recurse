@@ -77,8 +77,7 @@ console.log(
     blocking: sites
       .filter(
         ({ site, stack }) =>
-          (/shells\/persist\.ts:/.test(stack) &&
-            !/at procStartTime \(/.test(site)) ||
+          /shells\/persist\.ts:/.test(stack) ||
           (/shells\/registry\.ts:/.test(stack) &&
             /^fs\.(?:mkdirSync|openSync|closeSync) \|/.test(site)) ||
           /^JSON\.stringify \|/.test(site),

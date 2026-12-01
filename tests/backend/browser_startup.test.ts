@@ -6,7 +6,7 @@ import {
   scrubServerLogTail,
   startServer,
   stopServer,
-} from "../mobile_browser/common";
+} from "../mobile_browser/harness";
 import type { AddressInfo } from "node:net";
 
 // Regression: #2484 startup uses an assigned port without disturbing existing listeners.

@@ -982,10 +982,14 @@ registerFileTabSource("files", (key, id) => {
     title: "File",
     icon: ATTACHMENT_FILE_ICON,
     release,
-    guardClose: (element: HTMLElement, preserveComments: boolean) =>
+    guardClose: (
+      element: HTMLElement,
+      preserveComments: boolean,
+      retry: () => void,
+    ) =>
       preserveComments ||
       !(element as FilesEl)._rs ||
-      discardCurrent(element as CommentPane),
+      discardCurrent(element as CommentPane, retry),
     visit(agentId: string) {
       if (agentId === cid) return;
       release();

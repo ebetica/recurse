@@ -2,22 +2,23 @@ import { expect } from "bun:test";
 import { assertDocumentLinks } from "./document_links";
 import { REFERENCE_LINKS } from "./fixtures/reference_links";
 import {
+  openPage,
+  postFixture,
+  rootAgentId,
+  runBrowserTests,
+  screenshot,
+  type BrowserTest,
+} from "./harness";
+import { gotoRoot } from "./app_page";
+import { answerDialog, themeColors, visibleAndUncovered } from "./page_checks";
+import {
   ARTIFACT,
   ARTIFACT_VERSION,
   assertArtifactVersionMenuEscape,
   dispatchArtifactSelection,
-  gotoRoot,
-  openPage,
-  postFixture,
-  rootAgentId,
   routeArtifacts,
-  runBrowserTests,
-  screenshot,
   stageArtifactComment,
-  themeColors,
-  visibleAndUncovered,
-  type BrowserTest,
-} from "./common";
+} from "./artifact_support";
 import { mkdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import * as artifacts from "../../src/artifacts";
@@ -243,8 +244,8 @@ export const tests: BrowserTest[] = [
               );
             }),
         ).toBe(true);
-        page.once("dialog", (dialog) => void dialog.dismiss());
         await page.keyboard.press("h");
+        await answerDialog(page, "Keep comments");
         expect(await pane.locator(".artifact-list").count()).toBe(0);
         expect(await pane.locator(".report-comment").count()).toBe(1);
         expect(
@@ -252,8 +253,8 @@ export const tests: BrowserTest[] = [
             .locator(".report-comment .report-comment-quote")
             .textContent(),
         ).toBe("Second updated");
-        page.once("dialog", (dialog) => void dialog.accept());
         await page.keyboard.press("h");
+        await answerDialog(page, "Discard");
         await pane.locator(".artifact-list").waitFor();
         expect(await pane.locator(".report-doc").isVisible()).toBe(false);
         expect(await pane.locator(".report-comment").count()).toBe(0);
@@ -352,15 +353,14 @@ export const tests: BrowserTest[] = [
               await pane.locator(".report-sendbar-send").isVisible(),
             ).toBeTrue();
             await pane.locator(".report-doc").focus();
-            page.once("dialog", (dialog) => void dialog.dismiss());
             await page.keyboard.press("h");
+            await answerDialog(page, "Keep comments");
             expect(await pane.locator(".report-comment").count()).toBe(1);
             expect(
               await pane
                 .locator(".report-comment .report-comment-quote")
                 .textContent(),
             ).toBe("Second updated");
-            page.once("dialog", (dialog) => void dialog.accept());
           } else {
             expect(await draft.isVisible()).toBeTrue();
             expect(await draft.locator("textarea").inputValue()).toBe(
@@ -370,6 +370,7 @@ export const tests: BrowserTest[] = [
           }
           await body.focus();
           await page.keyboard.press("h");
+          if (staged) await answerDialog(page, "Discard");
           await pane.locator(".artifact-list").waitFor();
         }
         await pointer.detach();
@@ -986,16 +987,14 @@ export const tests: BrowserTest[] = [
     await page.goto(`${base}#agent=${rootAgentId()}&artifact=${ARTIFACT.id}`);
     await page.locator(".agent").first().waitFor();
     await page.locator(".report-doc", { hasText: "Visible body" }).waitFor();
-    const dialogMessages: string[] = [];
-    page.once("dialog", (dialog) => {
-      dialogMessages.push(dialog.message());
-      void dialog.accept();
-    });
     await page.locator(".artifact-delete-btn").click();
+    expect(await page.locator("dialog.confirm-dialog").innerText()).toContain(
+      "Browser artifact",
+    );
+    await answerDialog(page, "Delete");
     await page
       .locator(".artifact-notice.error", { hasText: "artifact changed" })
       .waitFor();
-    expect(dialogMessages[0]).toContain("Browser artifact");
     expect(deleteBodies[0].expected_version).toBe(ARTIFACT_VERSION);
     expect(await page.locator("#artifact-picker").inputValue()).toBe(
       ARTIFACT.id,
@@ -1003,9 +1002,9 @@ export const tests: BrowserTest[] = [
     await page.waitForFunction(
       "document.activeElement?.classList.contains('artifact-delete-btn')",
     );
-    page.once("dialog", (dialog) => void dialog.accept());
     const request = page.waitForRequest((r) => r.method() === "DELETE");
     await page.locator(".artifact-delete-btn").click();
+    await answerDialog(page, "Delete");
     await request;
     await page.locator(".artifact-notice", { hasText: "Deleting" }).waitFor();
     expect(await page.locator(".artifact-delete-btn").isDisabled()).toBeTrue();
@@ -1247,6 +1246,38 @@ export const tests: BrowserTest[] = [
         (error) => !error.includes(appError) && !error.includes(laterError),
       ),
     ).toEqual([]);
+  },
+  async function test_oversized_artifact_page_is_not_previewed(
+    browser,
+    base,
+    data,
+  ) {
+    const context = {
+      artifactsDir: join(data, "data", "artifact_repos"),
+      trashDir: join(data, "data", "trash"),
+    };
+    const owner = rootAgentId();
+    const item = await artifacts.create(context, { owner, title: "Huge" });
+    await writeFile(
+      join(String(item.repo_path), "index.md"),
+      "# Huge page\n\n" + "x".repeat(5 * 1024 * 1024),
+    );
+    await artifacts.publish(context, owner, String(item.id));
+    const {
+      context: browserContext,
+      page,
+      errors,
+    } = await openPage(browser, { viewport: { width: 1280, height: 800 } });
+    await page.goto(`${base}#agent=${owner}&artifact=${item.id}`);
+    const pane = page.locator('.pane-col[data-pane="report"]');
+    await pane
+      .getByText("This page is too large to preview (limit: 4 MB).")
+      .waitFor();
+    expect(await pane.getByRole("heading", { name: "Huge page" }).count()).toBe(
+      0,
+    );
+    expect(errors).toEqual([]);
+    await browserContext.close();
   },
 ];
 

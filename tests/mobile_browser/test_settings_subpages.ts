@@ -1,13 +1,9 @@
 import { expect } from "bun:test";
 import type { Locator } from "playwright";
 import { expect as browserExpect } from "playwright/test";
-import {
-  gotoRoot,
-  openSettingsPanel,
-  runBrowserTests,
-  type BrowserTest,
-  expectHitCorners,
-} from "./common";
+import { runBrowserTests, type BrowserTest } from "./harness";
+import { gotoRoot, openSettingsPanel } from "./app_page";
+import { answerDialog, expectHitCorners } from "./page_checks";
 
 async function centreHits(target: Locator): Promise<boolean> {
   return target.evaluate((element) => {
@@ -242,10 +238,10 @@ export const tests: BrowserTest[] = [
       await page.getByRole("button", { name: /^Hooks / }).click();
       await browserExpect(enabled).not.toBeChecked();
       await browserExpect(row).toContainText("Events show after its first run");
-      page.once("dialog", (dialog) => void dialog.accept());
       await row
         .getByRole("button", { name: "Delete no-force-push.ts" })
         .click();
+      await answerDialog(page, "Delete");
       await browserExpect(row).toHaveCount(0);
       await browserExpect(section.getByText("No hooks yet.")).toBeVisible();
     } finally {

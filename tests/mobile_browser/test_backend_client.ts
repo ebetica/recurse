@@ -6,7 +6,7 @@ import { buildApp, WebLogSink } from "../../src/web/app";
 import { retire } from "../../src/utils/trash";
 import { appWorld, PASSWORD } from "../backend/web_app_support";
 import { until } from "../backend/fixtures/durable_host/host";
-import { ROOT, runBrowserTests, type BrowserTest } from "./common";
+import { ROOT, runBrowserTests, type BrowserTest } from "./harness";
 
 // Feature: #2695 Backend-bound browser clients isolate revoked keys and outages from home authentication.
 export const test_backend_client: BrowserTest = async (browser) => {

@@ -9,7 +9,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { retire } from "../../src/utils/trash";
-import { LOGIN, startServer, stopServer, type BrowserTest } from "./common";
+import { LOGIN, startServer, stopServer, type BrowserTest } from "./harness";
 
 async function nativeNotifications() {
   for (const command of ["Xvfb", "dbus-daemon", "dunst", "dunstctl"])

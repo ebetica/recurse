@@ -1,0 +1,536 @@
+// Record a model's steps in its real tests; `everystate conform` checks each trace.
+// Usage: bun tests/dev/model_trace.ts MODEL EVERYSTATE SCRATCH [--recorded DIR]
+// Fails on a nonconforming trace, a logged action no trace contains, or a
+// negative control that conforms.
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import { modelActions } from "../checks/model_steps.ts";
+
+type Step = {
+  action: string;
+  params?: unknown[] | Record<string, unknown>;
+  placed?: string[];
+  state?: Record<string, unknown>;
+};
+interface Translated {
+  lines: object[];
+  constants: string;
+  /** CONSTRAINT operators that leave out unlogged steps the trace can't need. */
+  constraint?: string;
+}
+interface Traced {
+  spec: string;
+  hidden: number;
+  invariants: string;
+  record: (dir: string) => Promise<void>;
+  translate: (steps: Step[], spec: string) => Translated;
+  closed?: [open: string, close: string][];
+  /** Joins an instance's per-process traces, by last write, with this action. */
+  restart?: string;
+  negative?: { name: string; record: (dir: string) => Promise<void> };
+}
+
+const [model, checker, scratch, flag, recorded] = process.argv.slice(2);
+if (
+  !model ||
+  !checker ||
+  !scratch ||
+  (flag && (flag !== "--recorded" || !recorded))
+)
+  throw new Error(
+    "usage: model_trace.ts MODEL EVERYSTATE SCRATCH [--recorded DIR]",
+  );
+const root = resolve(import.meta.dir, "../..");
+
+async function run(name: string, command: string[], env: object) {
+  const started = performance.now();
+  const child = Bun.spawn(command, {
+    cwd: root,
+    env: { ...process.env, ...env },
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if (await child.exited)
+    throw new Error(`${name} failed: exit=${child.exitCode}`);
+  console.log(`${name}: ${((performance.now() - started) / 1000).toFixed(1)}s`);
+}
+
+function ordinals() {
+  const keys = new Map<unknown, number>();
+  const ordinal = (key: unknown) => {
+    if (!keys.has(key)) keys.set(key, keys.size + 1);
+    return keys.get(key)!;
+  };
+  const set = () =>
+    `{${[...Array(Math.max(1, keys.size)).keys()].map((i) => i + 1).join(", ")}}`;
+  return { ordinal, set };
+}
+
+const MODELS: Record<string, Traced> = {
+  AgentTree: {
+    spec: "specs/tla/tree/AgentTree.tla",
+    hidden: 0,
+    invariants:
+      "TypeOK MutualExclusion BusyOnlyIfHeld CloseBeforeRelease TokenOwnership NoCycle NoOrphan MovedOutSurvives QuotaRespected",
+    async record(dir) {
+      await run(
+        "backend create, move, delete and admission tests",
+        [
+          "bun",
+          "test",
+          "--timeout",
+          "30000",
+          "tests/backend/mutation_guard.test.ts",
+          "tests/backend/instance.test.ts",
+          "tests/backend/http_conversations.test.ts",
+          "tests/backend/subagent.test.ts",
+          "-t",
+          "work spawned inside a hold|real lifecycle flocks|being deleted|FI-1|consumer seams|concurrent operator creates|cannot exceed the service quota|subagent move returns",
+        ],
+        { RECURSE_MODEL_TRACE_DIR: dir },
+      );
+    },
+    translate(steps) {
+      const agents = ordinals();
+      const callers = ordinals();
+      const jobs = ordinals();
+      let limit: unknown = null;
+      const lines = steps.map((step) => {
+        const { action, params } = step;
+        limit = (step as { limit?: unknown }).limit ?? limit;
+        if (Array.isArray(params))
+          return { action, params: params.map(callers.ordinal) };
+        const named = Object.fromEntries(
+          Object.entries(params ?? {}).map(([key, value]) => [
+            key,
+            key === "p"
+              ? callers.ordinal(value)
+              : key === "j"
+                ? jobs.ordinal(value)
+                : value === null
+                  ? 0
+                  : agents.ordinal(value),
+          ]),
+        );
+        return Object.keys(named).length
+          ? { action, params: named }
+          : { action };
+      });
+      const count = agents.set().split(",").length;
+      return {
+        lines,
+        constants: [
+          '  Bug = "none"',
+          `  Agents = ${agents.set()}`,
+          `  Callers = ${callers.set()}`,
+          `  Reapers = ${jobs.set()}`,
+          `  Quota = ${typeof limit === "number" ? limit : count}`,
+          "  Contention = TRUE",
+          "  Bounded = FALSE",
+          "  None = None",
+          "  External = External",
+        ].join("\n"),
+      };
+    },
+  },
+  ConversationRun: {
+    spec: "specs/tla/conversation/ConversationRun.tla",
+    hidden: 3,
+    invariants:
+      "SingleDelivery MessageAccounted AdmissionOrder RetryKeepsRun WithdrawnNeverPlaced BeforeExpiry WaitingWarms CancellationFinal MinimumRequired OwnTurnFinished InputQueueEmpty WarmingWaitsForTree SwitchesIndependent DeadlineRespected CurrentCapture NoDoubleExpiry DotMatches ShownCurrent SendsNeverWaitForCache ReplyUnreadUntilSeen AckCoversOnlySeenReplies",
+    async record(dir) {
+      const env = { RECURSE_MODEL_TRACE_DIR: dir };
+      await run("web build", ["bun", "run", "build"], {});
+      await run(
+        "backend send, cache and unread tests",
+        [
+          "bun",
+          "test",
+          "--timeout",
+          "30000",
+          "tests/backend/api_v1_messages.test.ts",
+          "tests/backend/durable_interrupt.test.ts",
+          "tests/backend/durable_deliver.test.ts",
+          "tests/backend/pi_interrupt_patch.test.ts",
+          "tests/backend/durable_cache_warm.test.ts",
+          "tests/backend/push_notifications.test.ts",
+        ],
+        env,
+      );
+      await run(
+        "browser send and unread groups",
+        ["bun", "tests/mobile_browser/index.ts", "composer", "sidebar"],
+        env,
+      );
+    },
+    translate(steps) {
+      const { ordinal, set } = ordinals();
+      let delivered = 0;
+      const lines = steps.map(({ action, params, placed, state }) => {
+        const entries = placed?.map((key) => [++delivered, ordinal(key)]);
+        const s = entries && {
+          delivered: { ...Object.fromEntries(entries), "...": 0 },
+          "...": 0,
+        };
+        return {
+          action,
+          ...(params && { params: (params as string[]).map(ordinal) }),
+          ...((s || state) && { state: { ...state, ...(s && { s }) } }),
+        };
+      });
+      const count = (...actions: string[]) =>
+        steps.filter(({ action }) => actions.includes(action)).length;
+      const views = count("Open", "Leave", "Serve", "Teardown", "Judge");
+      const caching = count("Capture", "DispatchCompact", "Replay");
+      const overlap = (start: string, end: string) => {
+        let open = 0;
+        let low = 0;
+        let high = 0;
+        for (const { action } of steps) {
+          open += action === start ? 1 : action === end ? -1 : 0;
+          low = Math.min(low, open);
+          high = Math.max(high, open);
+        }
+        return high - low;
+      };
+      return {
+        lines,
+        constants: [
+          '  Bug = "none"',
+          `  Messages = ${set()}`,
+          `  Devices = ${views ? "{d1}" : "{}"}`,
+          `  MaxOpens = ${Math.max(overlap("Serve", "Teardown"), overlap("Open", "Leave") + 1)}`,
+          `  Caching = ${caching ? "TRUE" : "FALSE"}`,
+          "  Bounded = FALSE",
+        ].join("\n"),
+        constraint: [
+          "NoTreeReads",
+          ...(count("Save") ? [] : ["OneSaved"]),
+          ...(count("Open", "Leave", "Serve", "Teardown") ? [] : ["NoStreams"]),
+        ].join(" "),
+      };
+    },
+  },
+  RemoteRelay: {
+    spec: "specs/tla/relay/RemoteRelay.tla",
+    hidden: 0,
+    invariants:
+      "TypeOK SingleDelivery NoPrematureLoss PauseOnlyIdle NoPollingWake NoAutomaticWhileRevoked RevocationOwnership",
+    async record(dir) {
+      await run(
+        "remote send and idle tests",
+        [
+          "bun",
+          "test",
+          "--timeout",
+          "30000",
+          "tests/backend/remote_send.test.ts",
+          "tests/backend/remote_idle.test.ts",
+        ],
+        { RECURSE_MODEL_TRACE_DIR: dir },
+      );
+    },
+    translate(steps) {
+      const ids = (...actions: string[]) =>
+        steps
+          .filter(({ action }) => actions.includes(action))
+          .map(({ params }) => (params as { m: string }).m);
+      const back = new Set(
+        ids("Queue", "Claim", "Result", "Unconfirm", "Drop"),
+      );
+      const out = new Set(ids("Submit", "Accept").filter((m) => !back.has(m)));
+      const messages = ordinals();
+      const ops = ordinals();
+      for (const m of out) messages.ordinal(m);
+      const lines = steps.map(({ action, params }) => {
+        const named = { ...(params as Record<string, unknown>) };
+        if ("m" in named) named.m = messages.ordinal(named.m);
+        if ("o" in named) named.o = ops.ordinal(named.o);
+        return Object.keys(named).length
+          ? { action, params: named }
+          : { action };
+      });
+      const all = messages.set().slice(1, -1).split(", ").map(Number);
+      const range = (from: number, to: number) =>
+        `{${all.filter((n) => n > from && n <= to).join(", ")}}`;
+      const count = (action: string) =>
+        steps.filter((step) => step.action === action).length;
+      return {
+        lines,
+        constants: [
+          `  Out = ${range(0, out.size)}`,
+          `  Back = ${range(out.size, all.length)}`,
+          `  Ops = ${count("Explicit") ? ops.set() : "{}"}`,
+          '  Bug = "none"',
+          `  MaxRetries = ${count("Retry")}`,
+          `  MaxRevocations = ${count("Revoke")}`,
+          `  MaxLoads = ${count("Load")}`,
+        ].join("\n"),
+      };
+    },
+  },
+  ShellHandoff: {
+    spec: "specs/tla/shell/ShellHandoff.tla",
+    hidden: 0,
+    invariants:
+      "TypeOK OutputRetained LiveTracked HandoffSettled CompletionResponsibility TaskOwnsGroup",
+    restart: "Crash",
+    async record(dir) {
+      const env = { RECURSE_MODEL_TRACE_DIR: dir };
+      await run(
+        "shell completion, monitor, stop, eviction and SIGKILL tests",
+        [
+          "bun",
+          "test",
+          "--timeout",
+          "30000",
+          "tests/extensions/core/shells/durable.test.ts",
+          "tests/extensions/core/shells/recovery.test.ts",
+          "-t",
+          "wakes the idle conversation exactly once|a monitor delivers output lines|stop processes then stops them|posted exactly once when the host dies|recorded with current-owner survives|retries until it is gone|eviction removes old terminated records",
+        ],
+        env,
+      );
+      await run(
+        "server killed with a running background shell",
+        [
+          "bun",
+          "test",
+          "--timeout",
+          "30000",
+          "tests/backend/durable_host.test.ts",
+          "-t",
+          "a server killed with a running background shell",
+        ],
+        env,
+      );
+    },
+    translate(steps) {
+      let readers = 0;
+      let most = 1;
+      for (const { action } of steps) {
+        readers += action === "BeginRead" ? 1 : action === "EndRead" ? -1 : 0;
+        most = Math.max(most, readers);
+      }
+      return {
+        lines: steps.map(({ action, params }) =>
+          params ? { action, params } : { action },
+        ),
+        constants: [
+          "  ReadPinBug = FALSE",
+          "  FlushBug = FALSE",
+          "  CompletionHandoffBug = FALSE",
+          `  MaxReaders = ${most}`,
+        ].join("\n"),
+      };
+    },
+  },
+  ViewportHolds: {
+    spec: "specs/tla/viewport/ViewportHolds.tla",
+    hidden: 0,
+    invariants:
+      "HoldKept ReaderWins OneHold JumpEnds JumpLands NaturalFollow PendingBottom",
+    async record(dir) {
+      await run("web build", ["bun", "run", "build"], {});
+      await run(
+        "browser thread scrolling groups",
+        [
+          "bun",
+          "tests/mobile_browser/index.ts",
+          "compact-rows",
+          "provider-replay",
+          "thread-focus",
+        ],
+        { RECURSE_MODEL_TRACE_DIR: dir },
+      );
+    },
+    translate: (steps) => ({
+      lines: steps.map(({ action }) => ({ action })),
+      constants: '  Bug = "none"',
+    }),
+  },
+  StoreLifecycle: {
+    spec: "specs/tla/StoreLifecycle.tla",
+    hidden: 0,
+    invariants:
+      "TypeOK NoReadMoved NoLostCommit SingleOwnerPerPath OwnerConnectionCurrent RotationClosed NoNativeRenameCrash",
+    async record(dir) {
+      await run(
+        "backend store tests",
+        [
+          "bun",
+          "test",
+          "--timeout",
+          "20000",
+          "tests/backend/durable_deliver.test.ts",
+          "tests/backend/agent_archive.test.ts",
+          "tests/backend/message_search_fuzz.test.ts",
+          "-t",
+          "view session identity follows|a failed archive|drains cold readers before deletion|archive expiry waits|message search catches missed commits",
+        ],
+        { RECURSE_MODEL_TRACE_DIR: dir },
+      );
+    },
+    closed: [
+      ["AdmitRead", "ReleaseRead"],
+      ["BeginRotation", "EndRotation"],
+    ],
+    translate(steps, spec) {
+      const { ordinal, set } = ordinals();
+      const signatures = new Map(
+        [...spec.matchAll(/^(\w+)\(([^)]*)\)\s*==/gm)].map((match) => [
+          match[1]!,
+          match[2]!.split(",").map((name) => name.trim()),
+        ]),
+      );
+      const count = (...actions: string[]) =>
+        Math.max(
+          1,
+          steps.filter((step) => actions.includes(step.action)).length,
+        );
+      const lines = steps.map(({ action, params }) => {
+        const named = { ...(params as Record<string, unknown>) };
+        if (signatures.get(action)?.includes("s")) named.s = "a";
+        if (named.r !== undefined) named.r = ordinal(named.r);
+        return Object.keys(named).length
+          ? { action, params: named }
+          : { action };
+      });
+      return {
+        lines,
+        constants: [
+          "  Stores = {a}",
+          "  ColdViewBug = FALSE",
+          "  SearchFenceBug = FALSE",
+          "  Exclusive = TRUE",
+          `  Writes = ${count("Commit")}`,
+          `  Rotations = ${count("Rename", "Retire")}`,
+          `  ReaderIds = ${set()}`,
+        ].join("\n"),
+      };
+    },
+    negative: {
+      name: "rename with an open SQLite reader",
+      record: (dir) =>
+        run(
+          "store bug fixture",
+          ["bun", "tests/dev/rotation_bug.ts", join(dir, "..", "bug-store")],
+          { RECURSE_MODEL_TRACE_DIR: dir },
+        ),
+    },
+  },
+};
+
+const traced = MODELS[model];
+if (!traced) throw new Error(`no trace check for ${model}`);
+const spec = readFileSync(join(root, traced.spec), "utf8");
+const checks = mkdtempSync(join(scratch, `model-trace-${model}.`));
+writeFileSync(join(checks, `${model}.tla`), spec);
+
+async function conform(dir: string) {
+  const folder = join(dir, model!);
+  const files = readdirSync(folder).filter((name) => name.endsWith(".jsonl"));
+  const instances = new Map<string, string[]>();
+  for (const file of files) {
+    const key = traced!.restart ? file.replace(/\.\d+\.jsonl$/, "") : file;
+    instances.set(key, [...(instances.get(key) ?? []), file]);
+  }
+  const traces = [...instances.keys()];
+  const seen = new Set<string>();
+  const failures: { status: number; text: string }[] = [];
+  for (const [name, parts] of instances) {
+    const read = (file: string) =>
+      readFileSync(join(folder, file), "utf8")
+        .trim()
+        .split("\n")
+        .map((text) => JSON.parse(text) as Step);
+    const steps = parts
+      .sort(
+        (a, b) =>
+          statSync(join(folder, a)).mtimeMs - statSync(join(folder, b)).mtimeMs,
+      )
+      .flatMap((file, index) =>
+        index ? [{ action: traced!.restart! }, ...read(file)] : read(file),
+      );
+    for (const { action } of steps) seen.add(action);
+    const tally = (action: string) =>
+      steps.filter((step) => step.action === action).length;
+    for (const [open, close] of traced!.closed ?? [])
+      if (tally(open) !== tally(close))
+        failures.push({
+          status: -1,
+          text: `${name}: ${tally(open)} ${open} but ${tally(close)} ${close} at the end`,
+        });
+    const { lines, constants, constraint } = traced!.translate(steps, spec);
+    const base = name.replace(/\.jsonl$/, "");
+    const trace = join(checks, `${base}.jsonl`);
+    writeFileSync(
+      trace,
+      `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
+    );
+    writeFileSync(
+      join(checks, `${base}.cfg`),
+      `SPECIFICATION Spec\nCONSTANTS\n${constants}\nINVARIANTS ${traced!.invariants}\n${constraint ? `CONSTRAINT ${constraint}\n` : ""}`,
+    );
+    const child = Bun.spawn(
+      [
+        checker!,
+        "conform",
+        "-hidden",
+        String(traced!.hidden),
+        "-config",
+        `${base}.cfg`,
+        "-trace",
+        trace,
+        `${model}.tla`,
+      ],
+      { cwd: checks, stdout: "pipe", stderr: "pipe" },
+    );
+    const output =
+      (await new Response(child.stdout).text()) +
+      (await new Response(child.stderr).text());
+    const status = await child.exited;
+    if (status !== 0)
+      failures.push({ status, text: `${name} (exit ${status}):\n${output}` });
+  }
+  return { traces, seen, failures };
+}
+
+let dir = recorded ? resolve(recorded) : join(scratch, "model-trace");
+if (!recorded) {
+  mkdirSync(dir, { recursive: true });
+  dir = mkdtempSync(join(dir, `${model}.`));
+  await traced.record(join(dir, "real"));
+}
+const { traces, seen, failures } = await conform(join(dir, "real"));
+const { logged } = modelActions(spec);
+const missing = logged.filter((action) => !seen.has(action));
+console.log(
+  `${model}: ${traces.length} traces, ${traces.length - failures.length} conform; recorded in ${dir}`,
+);
+for (const failure of failures) console.error(failure.text);
+if (missing.length)
+  console.error(
+    `${model}: no recorded trace has these actions; add a test that takes them: ${missing.join(", ")}`,
+  );
+let control = true;
+if (traced.negative) {
+  if (!recorded) await traced.negative.record(join(dir, "negative"));
+  const negative = await conform(join(dir, "negative"));
+  control =
+    negative.traces.length > 0 &&
+    negative.failures.some((failure) => failure.status === 20);
+  console.log(
+    `${model} negative control (${traced.negative.name}): ${negative.failures.length} of ${negative.traces.length} traces fail conform${control ? "" : " — expected one to exit 20"}`,
+  );
+  for (const failure of negative.failures) console.log(failure.text);
+}
+if (failures.length || missing.length || !traces.length || !control)
+  process.exit(1);

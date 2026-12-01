@@ -1,7 +1,7 @@
 // Durable warming ports Pi 1.4.0 core/cache-warmer.js (MIT, Mario Zechner).
 // Replace with Pi's export when available. Exact wrapped replays have no
 // generation hooks, idle warming or retries; compaction shares the timer.
-// Bounded timer/admission policy: specs/tla/IdleCompaction.tla, not refinement.
+// Bounded timer/admission policy: specs/tla/conversation/ConversationRun.tla.
 /*
  * Copyright (c) 2025 Mario Zechner, MIT.
  * Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -89,8 +89,16 @@ export function createCacheWarm(options: {
   clock?: WarmingClock;
   changed(cid: string): void;
   report(error: unknown): void;
+  /** Records a step of specs/tla/conversation while a trace check runs. */
+  modelStep?(
+    model: "ConversationRun",
+    action: string,
+    cid: string,
+    observation?: { state: Record<string, unknown> },
+  ): void;
 }) {
   const time = options.clock ?? clock;
+  const modelStep = options.modelStep ?? (() => {});
   const runs = new Map<string, Run>();
   let closed = false;
   const cancel = (cid: string) => {
@@ -175,10 +183,13 @@ export function createCacheWarm(options: {
           run.tokens >= options.minimumTokens() &&
           !options.busy(cid, options.enabled()) &&
           time.now() <= deadline;
+        if (run.mode === "compact")
+          modelStep("ConversationRun", "DispatchCompact", cid);
         const work =
           run.mode === "compact"
             ? allowed()
               ? options.compact(cid, allowed).finally(() => {
+                  modelStep("ConversationRun", "AdmitCompaction", cid);
                   if (runs.get(cid) === run) cancel(cid);
                 })
               : Promise.resolve(cancel(cid))
@@ -197,8 +208,10 @@ export function createCacheWarm(options: {
       !options.enabled() ||
       !options.busy(cid) ||
       time.now() > deadline
-    )
+    ) {
+      modelStep("ConversationRun", "Replay", cid);
       return cancel(cid);
+    }
     const cacheHitCost = price(run.model, { cacheRead: run.tokens });
     const cacheMissCost = price(
       run.model,
@@ -266,6 +279,7 @@ export function createCacheWarm(options: {
       // Invariant: Failed replays cannot extend a provider cache's lifetime.
       if (!refreshed) run.canWarm = false;
       run.mode = undefined;
+      if (refreshed) modelStep("ConversationRun", "Replay", cid);
       reconcile();
     }
   };
@@ -284,6 +298,17 @@ export function createCacheWarm(options: {
       requestOptions?: Record<string, unknown>,
     ) {
       cancel(cid);
+      const settings = {
+        state: {
+          c: {
+            warm: options.enabled(),
+            compact: options.compactIdle(),
+            "...": 0,
+          },
+        },
+      };
+      if (!closed && !options.enabled() && !options.compactIdle())
+        modelStep("ConversationRun", "Capture", cid, settings);
       if (
         closed ||
         (!options.enabled() && !options.compactIdle()) ||
@@ -337,6 +362,15 @@ export function createCacheWarm(options: {
       };
       signal?.addEventListener("abort", aborted, { once: true });
       run.removeAbort = () => signal?.removeEventListener("abort", aborted);
+      const minimum = options.minimumTokens();
+      modelStep("ConversationRun", "Capture", cid, {
+        state: {
+          c: {
+            ...settings.state.c,
+            tokens: run.tokens < minimum ? 0 : run.tokens === minimum ? 1 : 2,
+          },
+        },
+      });
       reconcile();
     },
     extension: defineExtension({

@@ -1,7 +1,7 @@
 import { availableParallelism } from "node:os";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
-import { runBrowserTests, type BrowserTest } from "./common";
+import { runBrowserTests, type BrowserTest } from "./harness";
 import recorded from "./group-times.json";
 
 type Group = [string, BrowserTest[]];

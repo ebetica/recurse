@@ -1,6 +1,6 @@
 {
   "name": "recurse",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "A coding harness for agents that work on their own, and a web app for working with many of them at once.",
   "license": "MIT",
   "repository": {
@@ -13,12 +13,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build web/app.ts web/sidebar-worker.ts web/document-preview.worker.ts --splitting --outdir web/dist --target=browser --minify --define process.env.NODE_ENV='\"production\"' && bun run build:assets",
+    "build": "bun src/launcher/frontend_assets.ts --bundle",
     "build:assets": "bun src/launcher/frontend_assets.ts",
-    "dev": "bun build web/app.ts web/sidebar-worker.ts web/document-preview.worker.ts --splitting --outdir web/dist --target=browser --sourcemap=inline --watch & bun run build:assets && wait",
+    "dev": "bun src/launcher/frontend_assets.ts --watch",
     "format:check": "prettier --check \"web/**/*.ts\" \"!web/vendor/**\" \"!web/dist/**\" \"tests/web/*.ts\"",
-    "format:backend": "prettier --write \"tests/checks/*.ts\" \"tests/dev/*.ts\" \"src/**/*.ts\" \"tests/extensions/**/*.ts\" \"tests/backend/**/*.ts\" \"tests/mobile_browser/*.ts\" \"tests/live_e2e*.ts\" \"tests/backend/live_e2e.test.ts\" \"tools/*.ts\" \"scripts/*.ts\" \"tsconfig.backend.json\"",
-    "format:backend:check": "prettier --check \"tests/checks/*.ts\" \"tests/dev/*.ts\" \"tests/extensions/**/*.ts\" \"src/**/*.ts\" \"tests/backend/**/*.ts\" \"tests/mobile_browser/*.ts\" \"tests/live_e2e*.ts\" \"tests/backend/live_e2e.test.ts\" \"tools/*.ts\" \"scripts/*.ts\" \"tsconfig.backend.json\"",
+    "format:backend": "prettier --write \"tests/checks/*.ts\" \"tests/dev/*.ts\" \"src/**/*.ts\" \"tests/extensions/**/*.ts\" \"tests/backend/**/*.ts\" \"tests/mobile_browser/**/*.ts\" \"tests/live_e2e*.ts\" \"tests/backend/live_e2e.test.ts\" \"tools/*.ts\" \"scripts/*.ts\" \"tsconfig.backend.json\"",
+    "format:backend:check": "prettier --check \"tests/checks/*.ts\" \"tests/dev/*.ts\" \"tests/extensions/**/*.ts\" \"src/**/*.ts\" \"tests/backend/**/*.ts\" \"tests/mobile_browser/**/*.ts\" \"tests/live_e2e*.ts\" \"tests/backend/live_e2e.test.ts\" \"tools/*.ts\" \"scripts/*.ts\" \"tsconfig.backend.json\"",
     "lint": "bun tests/checks/extension_import_check.ts && oxlint -c .oxlintrc.json --disable-nested-config --deny-warnings web tests/web src/extensions --ignore-pattern \"web/vendor/**\" --ignore-pattern \"web/dist/**\"",
     "test": "bun test tests/web/*.test.ts",
     "test:backend": "bun test --parallel=$(bun tests/dev/test_workers.ts) --timings tests/backend/file-times.json --timeout 30000 tests/backend/*.test.ts tests/extensions",
@@ -66,6 +66,7 @@
     "@types/react": "18.3.31",
     "@types/react-dom": "18.3.7",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
+    "everystate": "0.4.3",
     "oxlint": "1.82.0",
     "playwright": "1.61.0",
     "prettier": "3.8.1",

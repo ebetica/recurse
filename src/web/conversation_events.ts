@@ -1,5 +1,7 @@
-// SSE transport for focused views and tree change notices. Reads are
-// serialized and coalesced; a slow client holds at most one unread frame.
+// SSE for focused views and tree notices: serialized, coalesced reads (one
+// unread frame per slow client). Visible streams heartbeat so stalls reconnect;
+// hidden tabs close theirs. A `viewing=true` stream (conversations.ts)
+// suppresses agent-finished pushes for that conversation.
 import { HttpError } from "./router";
 
 type Read = (cursor: string | null) => Promise<readonly [number, Uint8Array]>;
@@ -171,7 +173,7 @@ export async function conversationEvents(
   if (status !== 200 || !body) throw new HttpError(status);
   // Invariant: Streams close their connection: Chromium otherwise keeps an
   // aborted stream open up to 5 s to drain it, and the server keeps counting
-  // a viewer who left (specs/tla/UnreadSeen.tla).
+  // a viewer who left (specs/tla/conversation/ConversationRun.tla).
   return new Response(body as ConstructorParameters<typeof Response>[0], {
     headers: {
       ...(subscribe ? { connection: "close" } : {}),

@@ -1,7 +1,8 @@
 import { expect } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { expect as browserExpect } from "playwright/test";
-import { postFixture, waitForLayout, type BrowserTest } from "./common";
+import { postFixture, type BrowserTest } from "./harness";
+import { waitForLayout } from "./app_page";
 
 export const tests: BrowserTest[] = [
   // Regression: #3339 native publication summaries name the published files.

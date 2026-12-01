@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   describeSendFailure,
   describeTurnFailure,
+  providerOutageKind,
   retriedNotice,
   retryReason,
   type FailureContext,
@@ -60,5 +61,15 @@ test("displayed sentences never leak raw internals", () => {
       ["connection error", "Connection dropped (connection error); retried"],
       ["timeout", "Connection dropped (timeout); retried"],
     ],
+  );
+
+  const padding = "a".repeat(32768);
+  const outages = shown.map((c) => String(c.args[0]));
+  expect(outages.map((raw) => providerOutageKind(`${padding} ${raw}`))).toEqual(
+    outages.map((raw) => providerOutageKind(raw)),
+  );
+  expect(providerOutageKind(padding)).toBeNull();
+  expect(providerOutageKind(`${padding}.Anthropic API error (429)`)).toBe(
+    "provider is rate limiting requests",
   );
 });

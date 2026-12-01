@@ -1,17 +1,15 @@
 import { expect } from "bun:test";
 import {
   captureErrors,
-  gotoRoot,
-  routeArtifacts,
   runBrowserTests,
   startServer,
   stopServer,
-  visibleAndUncovered,
   LOGIN,
   type BrowserTest,
-  openSettingsPanel,
-  expectHitCorners,
-} from "./common";
+} from "./harness";
+import { gotoRoot, openSettingsPanel } from "./app_page";
+import { visibleAndUncovered, expectHitCorners } from "./page_checks";
+import { routeArtifacts } from "./artifact_support";
 import { fontSize, openDetail, showCategory } from "./settings_support";
 import { expect as browserExpect } from "playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";

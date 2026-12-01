@@ -9,6 +9,26 @@
   },
   "overrides": [
     {
+      "files": ["web/**"],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "confirm",
+            "message": "Use askToConfirm from web/confirm-dialog.ts."
+          },
+          {
+            "name": "alert",
+            "message": "Show the message in the page instead of a native alert."
+          },
+          {
+            "name": "prompt",
+            "message": "Use a labelled field in the page instead of a native prompt."
+          }
+        ]
+      }
+    },
+    {
       "files": ["src/extensions/**"],
       "excludeFiles": ["src/extensions/extra/fff/fff_worker.ts"],
       "rules": {

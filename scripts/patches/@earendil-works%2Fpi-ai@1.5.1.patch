@@ -60,6 +60,27 @@ index 6a364cb..9569e7c 100644
                  if (block.type === "thinking") {
                      // Thinking from another model is dropped. Signatures and encrypted reasoning are
                      // only valid for the model that produced them, and sending readable thinking as
+diff --git a/dist/auth/oauth/openai-codex.js b/dist/auth/oauth/openai-codex.js
+--- a/dist/auth/oauth/openai-codex.js
++++ b/dist/auth/oauth/openai-codex.js
+@@ -91,13 +91,14 @@
+ }
+ async function readTokenResponse(response, operation) {
+     if (!response.ok) {
+-        const text = await response.text().catch(() => "");
+-        throw new Error(`OpenAI Codex token ${operation} failed (${response.status}): ${text || response.statusText}`);
++        // Recurse Pi patch: rerun tests/backend/durable_failure_log.test.ts on upgrade.
++        // The token endpoint's body may echo the refresh token; show only the status.
++        throw new Error(`OpenAI Codex token ${operation} failed (${response.status}): ${response.statusText}`);
+     }
+     const rawJson = await response.json();
+     const json = rawJson;
+     if (!json?.access_token || !json.refresh_token || typeof json.expires_in !== "number") {
+-        throw new Error(`OpenAI Codex token ${operation} response missing fields: ${JSON.stringify(json)}`);
++        throw new Error(`OpenAI Codex token ${operation} response missing fields.`);
+     }
+     return {
+         access: json.access_token,
 diff --git a/dist/types.d.ts b/dist/types.d.ts
 index b410a7b..bfd3667 100644
 --- a/dist/types.d.ts

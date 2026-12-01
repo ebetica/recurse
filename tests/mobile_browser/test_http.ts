@@ -8,12 +8,12 @@ import {
   captureErrors,
   closeWithRoutes,
   LOGIN,
-  openSettingsPanel,
   runBrowserTests,
   startServer,
   stopServer,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { openSettingsPanel } from "./app_page";
 
 async function seedImage(page: Page): Promise<{ demo: string; png: string }> {
   return page.evaluate(async () => {

@@ -1,4 +1,6 @@
-// Read Codex CLI OAuth access only, without sharing refresh credentials or state.
+// Read Codex CLI OAuth access only; its refresh token is used only as a digest
+// to recognise copies older releases imported.
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -149,10 +151,9 @@ async function readCliFile(path: string): Promise<Uint8Array | null> {
   }
 }
 
-export async function readCodexCliAccess({
-  ambient,
-  nowMs = Date.now,
-}: CodexCliOptions): Promise<OAuthCredential | undefined> {
+async function readCliTokens(
+  ambient: CodexCliOptions["ambient"],
+): Promise<Json | undefined> {
   const codexHome =
     ambient.CODEX_HOME || join(ambient.HOME || homedir(), ".codex");
   const bytes = await readCliFile(join(codexHome, "auth.json"));
@@ -166,7 +167,25 @@ export async function readCodexCliAccess({
     return undefined;
   }
   const tokens = isRecord(data) ? data.tokens : undefined;
-  if (!isRecord(tokens)) return undefined;
+  return isRecord(tokens) ? tokens : undefined;
+}
+
+/** SHA-256 hex of the CLI refresh token: identifies copies old releases
+ * imported, without the token itself leaving this process. */
+export async function codexCliRefreshDigest(
+  ambient: CodexCliOptions["ambient"],
+): Promise<string | undefined> {
+  const refresh = (await readCliTokens(ambient))?.refresh_token;
+  if (typeof refresh !== "string" || !refresh) return undefined;
+  return createHash("sha256").update(refresh).digest("hex");
+}
+
+export async function readCodexCliAccess({
+  ambient,
+  nowMs = Date.now,
+}: CodexCliOptions): Promise<OAuthCredential | undefined> {
+  const tokens = await readCliTokens(ambient);
+  if (!tokens) return undefined;
   const access = tokens.access_token;
   if (typeof access !== "string" || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(access))
     return undefined;

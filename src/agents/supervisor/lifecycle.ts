@@ -98,6 +98,8 @@ export interface LifecycleDeps {
   };
   logins: {
     importClaudeCodeLogin(): Promise<unknown>;
+    /** One-time removal of the Codex CLI copy older releases imported. */
+    removeCodexCliImport(): Promise<string | null>;
   };
   agentTemp: {
     migrateUploads(): Promise<void>;
@@ -378,6 +380,21 @@ export class SupervisorLifecycle {
     } catch (error) {
       rethrowCancelled(error);
       logException(log, "claude_code_login_import_failed", error, {
+        level: WARNING,
+      });
+    }
+    checkAbort(signal);
+    try {
+      const outcome = await step("codex_cli_import_removal", () =>
+        deps.logins.removeCodexCliImport(),
+      );
+      if (outcome !== null)
+        logEvent(log, INFO, "codex_cli_import_removal", {
+          fields: { removed: outcome === "removed" ? 1 : 0, outcome },
+        });
+    } catch (error) {
+      rethrowCancelled(error);
+      logException(log, "codex_cli_import_removal_failed", error, {
         level: WARNING,
       });
     }

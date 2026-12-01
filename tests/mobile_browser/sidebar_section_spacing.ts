@@ -2,15 +2,9 @@ import { expect } from "bun:test";
 import { join } from "node:path";
 import type { Browser, BrowserContext } from "playwright";
 import { expect as browserExpect } from "playwright/test";
-import {
-  LOGIN,
-  addServerCookie,
-  expectHitCorners,
-  gotoRoot,
-  showAgentList,
-  startServer,
-  stopServer,
-} from "./common";
+import { LOGIN, addServerCookie, startServer, stopServer } from "./harness";
+import { gotoRoot, showAgentList } from "./app_page";
+import { expectHitCorners } from "./page_checks";
 
 export async function assertSectionSpacing(
   browser: Browser,

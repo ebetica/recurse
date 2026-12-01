@@ -1,6 +1,7 @@
-// Rewrite approved bash only with ensure-rtk's supported ready status.
-// Missing/old/disabled RTK or failed rewriting preserves the reviewed command.
-// Keep commit-hook output with any Git flags; RTK summaries discard it.
+// Rewrite approved bash only via ensure-rtk's checked absolute RTK path and the
+// server (not agent) env; command-position `rtk` becomes that path. Any other
+// `rtk` word, no pinned path, disabled RTK or a failed rewrite keeps the
+// reviewed command, as does an `rtk git commit` (RTK drops commit-hook output).
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -9,43 +10,55 @@ import { defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 const exec = promisify(execFile);
 type Scope = { cwd: string; env: Record<string, string> };
 
-/** Whether ./scripts/ensure-rtk.sh found a supported RTK for this checkout. The
- * launcher runs it before the server starts, so one read per process holds. */
-async function rtkReady(buildDir: string): Promise<boolean> {
+/** The absolute RTK path ./scripts/ensure-rtk.sh checked for this checkout
+ * (`ready:<version>:<path>`). The launcher runs it before the server starts,
+ * so one read per process holds. */
+async function pinnedRtk(buildDir: string): Promise<string | undefined> {
   try {
-    return (await readFile(join(buildDir, ".rtk-status"), "utf8"))
+    const status = (await readFile(join(buildDir, ".rtk-status"), "utf8"))
       .trim()
-      .startsWith("ready:");
+      .match(/^ready:[^:]*:(\/.+)$/);
+    return status?.[1];
   } catch {
-    return false;
+    return undefined;
   }
 }
 
 interface RtkOptions {
   scope(): Promise<Scope>;
   buildDir: string;
+  /** Server environment without agent overrides. */
+  baseEnv: Record<string, string>;
 }
 
-let enabled: Promise<boolean> | undefined;
+let pinned: Promise<string | undefined> | undefined;
 
 export function createRtk(options: RtkOptions) {
   return {
     extensions: [
-      rtkExtension(options.scope, (enabled ??= rtkReady(options.buildDir))),
+      rtkExtension(
+        options.scope,
+        (pinned ??= pinnedRtk(options.buildDir)),
+        options.baseEnv,
+      ),
     ],
   };
 }
 
+const quote = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`;
+
 export function rtkExtension(
   scope: () => Promise<Scope>,
-  enabled: boolean | Promise<boolean>,
+  pinned: string | undefined | Promise<string | undefined>,
+  baseEnv: Record<string, string>,
 ) {
   return defineExtension({
     name: "recurse-rtk",
     hooks: [
       hook(ToolTask, {
         beforeTool: async (call) => {
-          if (!(await enabled)) return;
+          const rtk = await pinned;
+          if (!rtk) return;
           const command = call.arguments.command;
           if (
             call.name !== "bash" ||
@@ -58,9 +71,9 @@ export function rtkExtension(
           try {
             const { cwd, env } = await scope();
             if (env.RTK_DISABLED === "1") return;
-            const { stdout } = await exec("rtk", ["rewrite", command], {
+            const { stdout } = await exec(rtk, ["rewrite", command], {
               cwd,
-              env,
+              env: baseEnv,
               timeout: 2000,
               maxBuffer: 1024 * 1024,
             });
@@ -76,12 +89,19 @@ export function rtkExtension(
               rewritten = result.stdout?.trim();
           }
           if (
-            rewritten &&
-            rewritten !== command &&
-            !/\brtk\s+git\b.*\bcommit\b/s.test(rewritten)
+            !rewritten ||
+            rewritten === command ||
+            /\brtk\s+git\b.*\bcommit\b/s.test(rewritten)
           )
-            return { arguments: { ...call.arguments, command: rewritten } };
-          return undefined;
+            return undefined;
+          const pinnedCommand = rewritten.replace(
+            /(^|[;&|(]\s*)rtk(?=\s)/g,
+            (_, before: string) => before + quote(rtk),
+          );
+          // Fail closed: any other `rtk` word would resolve through PATH.
+          if (/\brtk\b/.test(pinnedCommand.replaceAll(quote(rtk), "")))
+            return undefined;
+          return { arguments: { ...call.arguments, command: pinnedCommand } };
         },
       }),
     ],

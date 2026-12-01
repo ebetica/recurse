@@ -13,14 +13,26 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { serveBunReleases } from "./bun_release_fixture";
 import { captureFixture } from "./fixture_subprocess";
 import { expectGroupGone } from "./pi_real_support";
 
 const ROOT = join(import.meta.dir, "../..");
 const temp = mkdtempSync(join(tmpdir(), "recurse-install-"));
-afterAll(() => rmSync(temp, { recursive: true, force: true }));
+const bunReleases = serveBunReleases();
+afterAll(() => {
+  bunReleases.stop();
+  rmSync(temp, { recursive: true, force: true });
+});
 
 const PATH = `${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`;
+const NO_BUN_PATH = `${join(temp, "broken-bun")}:/usr/bin:/bin`;
+mkdirSync(join(temp, "broken-bun"));
+writeFileSync(
+  join(temp, "broken-bun", "bun"),
+  "#!/bin/sh\necho 'the system Bun ran' >&2\nexit 97\n",
+  { mode: 0o755 },
+);
 const GIT_ID = {
   GIT_AUTHOR_NAME: "t",
   GIT_AUTHOR_EMAIL: "t@example.invalid",
@@ -93,6 +105,7 @@ function runInstall(home: string, env: Record<string, string>) {
   return sh(["bash", join(ROOT, "install.sh")], {
     HOME: home,
     RECURSE_BIN_DIR: join(home, "bin"),
+    RECURSE_BUN_DOWNLOAD_URL: bunReleases.url,
     ...GIT_ID,
     ...env,
   });
@@ -295,10 +308,12 @@ test("install.sh installs the newest public release, a pinned release or a branc
     "package.json",
     "src/release.ts",
     "scripts/release.ts",
+    "scripts/bun.sh",
   ]) {
     mkdirSync(dirname(join(dev, rel)), { recursive: true });
     copyFileSync(join(ROOT, rel), join(dev, rel));
   }
+  bunReleases.pin(dev);
   await git(dev, "init", "-q", "-b", "main");
   await git(dev, "add", "-A");
   await git(dev, "commit", "-q", "-m", "seed");
@@ -346,12 +361,20 @@ test("install.sh installs the newest public release, a pinned release or a branc
     expect([env, result.code]).toEqual([env, 0]);
     expect(await git(install, "rev-parse", "HEAD")).toBe(commit);
     const short = await git(install, "rev-parse", "--short", "HEAD");
-    expect((await sh([join(home, "bin/recurse"), "--version"], {})).out).toBe(
-      `recurse ${version} (${short})\n`,
-    );
+    expect(
+      (
+        await sh([join(home, "bin/recurse"), "--version"], {
+          PATH: NO_BUN_PATH,
+        })
+      ).out,
+    ).toBe(`recurse ${version} (${short})\n`);
   };
   const update = async (args: string[], env: Record<string, string> = {}) =>
-    sh([join(home, "bin/recurse"), "update", ...args], { ...GIT_ID, ...env });
+    sh([join(home, "bin/recurse"), "update", ...args], {
+      ...GIT_ID,
+      PATH: NO_BUN_PATH,
+      ...env,
+    });
   const check = async (lines: string) => {
     const result = await update(["--check"]);
     expect([result.code, result.out]).toEqual([0, expect.any(String)]);
@@ -430,39 +453,54 @@ test("install.sh refuses unsafe install directories before cloning", async () =>
   }
 });
 
-test("install.sh reports a clear error when Bun is absent", async () => {
-  const home = join(temp, "no-bun-home");
-  const result = await runInstall(home, {
-    RECURSE_REPO: join(temp, "missing.git"),
-    RECURSE_INSTALL_DIR: join(home, "recurse"),
-    PATH: "/usr/bin:/bin",
-  });
-  expect(result.code).not.toBe(0);
-  expect(result.out).toContain(
-    "Bun >= 1.4.0 is required; install it with: curl -fsSL https://bun.sh/install | bash",
-  );
-});
-
-test("install.sh rejects every Bun version below the minimum before setup", async () => {
-  const bin = join(temp, "old-bun-bin");
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(
-    join(bin, "bun"),
-    '#!/usr/bin/env bash\necho "$FAKE_BUN_VERSION"\n',
-    { mode: 0o755 },
-  );
-  for (const version of ["0.9.0", "1.2.20", "1.3.13", "1.4.0-canary.1"]) {
-    const home = join(temp, `old-bun-${version.replaceAll(".", "-")}`);
-    const result = await runInstall(home, {
-      PATH: `${bin}:/usr/bin:/bin`,
-      FAKE_BUN_VERSION: version,
-      RECURSE_REPO: join(temp, "missing.git"),
-      RECURSE_INSTALL_DIR: join(home, "recurse"),
-    });
-    expect([version, result.code, result.out]).toEqual([
-      version,
-      2,
-      expect.stringContaining("Bun >= 1.4.0 is required"),
-    ]);
+test("install.sh refuses a Bun zip that misses the pinned checksum and the shim runs only the pinned Bun", async () => {
+  const seed = join(temp, "pinned-seed");
+  for (const rel of [
+    "recurse",
+    "install.sh",
+    "package.json",
+    "src/release.ts",
+    "scripts/bun.sh",
+  ]) {
+    mkdirSync(dirname(join(seed, rel)), { recursive: true });
+    copyFileSync(join(ROOT, rel), join(seed, rel));
   }
+  const wrong = "0".repeat(64);
+  bunReleases.pin(seed, Bun.version, wrong);
+  await git(seed, "init", "-q", "-b", "main");
+  await git(seed, "add", "-A");
+  await git(seed, "commit", "-q", "-m", "seed");
+  const home = join(temp, "pinned-home");
+  const install = join(home, "recurse");
+  const env = {
+    RECURSE_REPO: seed,
+    RECURSE_INSTALL_DIR: install,
+    PATH: NO_BUN_PATH,
+  };
+  const downloads = bunReleases.downloads.length;
+  const refused = await runInstall(home, env);
+  expect([refused.code, refused.out]).toEqual([1, expect.any(String)]);
+  expect(refused.out).toContain(
+    `but scripts/bun.sha256 pins ${wrong}; refusing it`,
+  );
+  expect(readdirSync(join(install, ".recurse/bun"))).toEqual([]);
+  expect(existsSync(join(home, "bin/recurse"))).toBe(false);
+  expect(bunReleases.downloads.length).toBe(downloads + 1);
+
+  bunReleases.pin(seed);
+  await git(seed, "commit", "-q", "-am", "pin");
+  const installed = await runInstall(home, env);
+  expect([installed.code, installed.out]).toEqual([0, expect.any(String)]);
+  const version = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"))
+    .version as string;
+  const short = await git(install, "rev-parse", "--short", "HEAD");
+  for (let run = 0; run < 2; run++)
+    expect(
+      await sh([join(home, "bin/recurse"), "--version"], { PATH: NO_BUN_PATH }),
+    ).toEqual({ code: 0, out: `recurse ${version} (${short})\n` });
+  expect(bunReleases.downloads.length).toBe(downloads + 2);
+  expect(readdirSync(join(install, ".recurse/bun")).sort()).toEqual([
+    Bun.version,
+    "bin",
+  ]);
 });

@@ -986,13 +986,20 @@ describe("DurableHost", () => {
       while (!done()) await new Promise<void>((resolve) => (notify = resolve));
     };
     try {
-      const { conversation } = await host.open("c1");
+      const { harness, conversation } = await host.open("c1");
       expect(host.metadata("c1").safety_off_active).toBe(false);
       const safety = new URL(
         "../../src/extensions/core/safety/durable.ts",
         import.meta.url,
       ).href;
-      const { setSafetyReviewOff } = (await import(safety)) as {
+      const { setSafetyReviewOff, safetyReviewOff } = (await import(
+        safety
+      )) as {
+        safetyReviewOff: (
+          h: unknown,
+          c: unknown,
+          ctx: unknown,
+        ) => Promise<boolean>;
         setSafetyReviewOff: (
           c: unknown,
           off: boolean,
@@ -1000,8 +1007,10 @@ describe("DurableHost", () => {
           rev?: number,
         ) => Promise<boolean>;
       };
+      const opened = changed.length;
       await setSafetyReviewOff(conversation, true, context, 4);
-      await changes(() => host.safetyReviewOff("c1") === true);
+      await changes(() => changed.length > opened);
+      expect(await safetyReviewOff(harness, conversation, context)).toBe(true);
       expect(host.metadata("c1").safety_off_active).toBe(false);
       expect(host.safetyOffAllowed("c1", 4)).toBe(false);
       const seen = changed.length;

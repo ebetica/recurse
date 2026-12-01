@@ -1,7 +1,7 @@
-// @tla specs/tla/send/OperatorSend.tla: Save, Attempt, Retry, Respond, Reload.
 // Snapshot sends; persist before clearing and retry under the browser lock.
 // Boot sends wait for selection; create drafts once; own attachments/input.
 // Keep permanent failures for explicit retry.
+import { askToConfirm } from "./confirm-dialog.js";
 import { hasCommentSends } from "./artifacts/comment-outbox.js";
 import { treeOf } from "./backends/tree.js";
 import { backendFor } from "./backends/backend.js";
@@ -14,6 +14,7 @@ import { currentUiOwnerId, state, DRAFT, LAST_AGENT_KEY } from "./state.js";
 import { sharedTrees } from "./shared-trees.js";
 import { $, inputEl, sendEl } from "./dom.js";
 import { newClientMessageId } from "./composer/send.js";
+import { modelStep } from "./model-step/index.js";
 import {
   savedSends,
   persistSend,
@@ -442,7 +443,12 @@ statusEl.onclick = () => {
       j.failed = false;
       j.error = "";
       j.retry = 0;
-      if (j.persisted) persistSend(savedJob(j));
+      if (j.persisted && j.convId) {
+        persistSend(savedJob(j));
+        modelStep("ConversationRun", "Resend", j.convId, {
+          params: [j.clientId],
+        });
+      }
       runJob(j);
     }
   renderSendStatus();
@@ -564,10 +570,12 @@ async function runComposerCommand(
 
 // Synchronous admission keeps autocomplete/exact-submit text intact when the
 // destructive clear is cancelled or the same command is already in flight.
+// /clear returns false and asks; Clear starts it and empties an exact /clear.
 function startComposerCommand(
   name: string,
   convId: string,
   question?: string,
+  confirmed = false,
 ): boolean {
   if (!composerCommandAvailable(name, convId)) return false;
   if (name === "btw" && !question?.trim()) return false;
@@ -575,14 +583,21 @@ function startComposerCommand(
   if (!endpoint) return false;
   const key = `${convId}:${name}`;
   if (runningComposerCommands.has(key)) return false;
-  if (
-    name === "clear" &&
-    !confirm(
-      "Delete this history and start fresh?\n\n" +
-        "Existing messages and tool details will no longer be shown. Messages currently queued before clear are discarded.",
-    )
-  )
+  if (name === "clear" && !confirmed) {
+    void askToConfirm({
+      title: "Clear history and discard queued messages?",
+      keep: "Keep history",
+      confirm: "Clear",
+    }).then((clear) => {
+      if (!clear || !startComposerCommand(name, convId, question, true)) return;
+      if (
+        state.selectedId === convId &&
+        matchComposerCommand(inputEl.value)?.name === "clear"
+      )
+        clearComposer(convId);
+    });
     return false;
+  }
   runningComposerCommands.add(key);
   void runComposerCommand(name, convId, key, question);
   return true;
@@ -793,6 +808,9 @@ export function send(): void {
           throw new Error("Too many pending messages");
         persistSend(savedJob(job));
         job.persisted = true;
+        modelStep("ConversationRun", "Save", job.convId, {
+          params: [job.clientId],
+        });
       }
     } catch {
       setSendStatus(
@@ -875,6 +893,9 @@ async function runJob(job: SendJob): Promise<void> {
         return;
       }
       job.inFlight = false;
+      modelStep("ConversationRun", "Attempt", current.convId, {
+        params: [job.clientId],
+      });
       await runJobAttempt(job);
       if (jobs.includes(job)) persistSend(savedJob(job));
     });
@@ -1029,13 +1050,22 @@ async function runJobAttempt(job: SendJob): Promise<void> {
     failed = true;
   }
   job.inFlight = false;
+  // ConversationRun: a 4xx is the server's refusal; any reply ends the attempt.
+  const replied = (refused: boolean) => {
+    if (!job.persisted || !job.convId) return;
+    const params = [job.clientId];
+    if (refused) modelStep("ConversationRun", "Reject", job.convId, { params });
+    modelStep("ConversationRun", "Respond", job.convId, { params });
+  };
   if (r && r.status === 401) {
+    replied(true);
     job.failed = true;
     job.error = "Session expired — message kept. Log in to continue.";
     renderSendStatus();
     return;
   }
   if (r?.status === 404) {
+    replied(true);
     job.failed = true;
     job.error = "This agent is no longer available. — Retry now";
     renderSendStatus();
@@ -1045,6 +1075,7 @@ async function runJobAttempt(job: SendJob): Promise<void> {
     (r && r.status >= 400 && r.status < 500) ||
     (parseConversationId(job.convId || "").label && r?.status === 424)
   ) {
+    replied(true);
     let detail = "This message could not be accepted.";
     try {
       const body = (await r.json()) as { detail?: unknown };
@@ -1064,11 +1095,16 @@ async function runJobAttempt(job: SendJob): Promise<void> {
       if (typeof result.message_id === "string")
         job.messageId = result.message_id;
       job.steered = result.steer === true;
+      replied(false);
       if (job.steered && job.convId) requestUiRefresh(job.convId);
       jobSucceeded(job);
       return;
     } catch {}
   }
+  if (job.persisted && job.convId)
+    modelStep("ConversationRun", "Retry", job.convId, {
+      params: [job.clientId],
+    });
   job.retry = Math.min(job.retry + 1, 6);
   const delay = Math.min(30000, 1000 * 2 ** (job.retry - 1));
   job.timer = setTimeout(() => runJob(job), delay) as unknown as number;
@@ -1200,7 +1236,7 @@ function startDraft(spec: DraftSpec): void {
   // Invariant: A draft has no panes of its own. Guard before changing selection
   // so staged Artifacts/Changes comments stay visible when the operator
   // cancels.
-  if (!guardLeaveComments()) return;
+  if (!guardLeaveComments(() => startDraft(spec))) return;
   const outgoingOwner = currentUiOwnerId();
   snapshotComposerOwner(outgoingOwner);
   const outgoing = state.selectedId;

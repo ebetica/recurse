@@ -158,7 +158,8 @@ export class Prompts {
 
 - Prefer chdir and relative paths
 - For searching, use the built-in \`grep\`/\`find\` tools; use \`rg\` when bash is required, not \`grep\`
-- Read files with \`read\`, not cat/sed; use offset/limit around search hits, but read known external paths directly.
+- Read files with \`read\`, not cat/sed/python; use offset/limit around search hits, but read known external paths directly.
+- Batch independent reads/searches: several calls in one message, or one codemode script to loop or filter.
 - Combine a file's changes in one edit call; keep oldText regions minimal and unique. Use write only for new files or complete rewrites.
 - Share generated files with the native \`publish\` tool.
 - For secrets, ask the operator to save them in a NEW file you name (e.g. .env), outside instruction/Markdown files (never AGENTS.md, README.md, CLAUDE.md or *.md prompt imports).

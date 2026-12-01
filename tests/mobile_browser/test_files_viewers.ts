@@ -4,16 +4,15 @@ import { join } from "node:path";
 import * as artifacts from "../../src/artifacts";
 import { assertDocumentLinks } from "./document_links";
 import {
-  dispatchArtifactSelection,
-  gotoRoot,
   postFixture,
   runBrowserTests,
   type BrowserTest,
-  MERMAID_DIAGRAM,
-} from "./common";
+  openPage,
+  screenshot,
+} from "./harness";
+import { gotoRoot, MERMAID_DIAGRAM } from "./app_page";
+import { dispatchArtifactSelection } from "./artifact_support";
 import {
-  filePage,
-  fileShot,
   filesSurface,
   showFilesList,
   openListedFile,
@@ -29,7 +28,9 @@ export const tests: BrowserTest[] = [
   ) {
     const { demo } = await postFixture(base, "seed-published-diff");
     for (const width of [1280, 412]) {
-      const { context, page, errors } = await filePage(browser, width, 900);
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 900 },
+      });
       try {
         await page.goto(`${base}#agent=${demo}`, {
           waitUntil: "domcontentloaded",
@@ -126,7 +127,7 @@ export const tests: BrowserTest[] = [
                 );
               }),
           ).toBeTrue();
-          await fileShot(page, "files-header-scrolled-desktop.png");
+          await screenshot(page, "files-header-scrolled-desktop");
           const scrollTop = await body.evaluate((element) => element.scrollTop);
           await page.locator('.dv-tab[data-dock-panel="chat"]').click();
           await openReplyFile(page, "review.diff");
@@ -138,7 +139,7 @@ export const tests: BrowserTest[] = [
           await page.keyboard.press("g");
           expect(await body.evaluate((element) => element.scrollTop)).toBe(0);
         }
-        await fileShot(page, `files-diff-${width}.png`);
+        await screenshot(page, `files-diff-${width}`);
         for (const name of ["review.patch", "review.txt"]) {
           await showFilesList(page);
           await openListedFile(page, name);
@@ -191,12 +192,10 @@ export const tests: BrowserTest[] = [
     };
     const layouts = [];
     for (const width of [1280, 412]) {
-      const { context, page, errors } = await filePage(
-        browser,
-        width,
-        844,
-        width === 412,
-      );
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 844 },
+        touch: width === 412,
+      });
       const external: string[] = [];
       page.on("request", (request) => {
         if (request.url().startsWith("https://example.com/"))
@@ -235,7 +234,7 @@ export const tests: BrowserTest[] = [
           ),
         ),
       });
-      await fileShot(page, `artifact-markdown-layout-${width}.png`);
+      await screenshot(page, `artifact-markdown-layout-${width}`);
       if (width === 1280) {
         const text = (await report
           .getByText("Before image: select this sentence.", { exact: true })
@@ -269,7 +268,7 @@ export const tests: BrowserTest[] = [
       expect(
         await viewer.locator("img.files-image").getAttribute("src"),
       ).toContain(`/api/artifacts/${id}/file?`);
-      await fileShot(page, `artifact-image-viewer-${width}.png`);
+      await screenshot(page, `artifact-image-viewer-${width}`);
       await viewer
         .getByRole("button", { name: "Close image", exact: true })
         .click();
@@ -322,12 +321,10 @@ export const tests: BrowserTest[] = [
     data,
   ) {
     for (const width of [390, 1280]) {
-      const { context, page, errors } = await filePage(
-        browser,
-        width,
-        844,
-        width === 390,
-      );
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 844 },
+        touch: width === 390,
+      });
       const fixture = (await postFixture(base, "seed-published-markdown")) as {
         demo: string;
         id: string;
@@ -354,7 +351,7 @@ export const tests: BrowserTest[] = [
         const chip = (await item.boundingBox())!;
         if (width === 1280) expect(chip.height).toBeLessThanOrEqual(34);
         expect(chip.width).toBeLessThan(220);
-        await fileShot(page, `files-reply-${width}.png`);
+        await screenshot(page, `files-reply-${width}`);
         expect(
           await item
             .locator(".agent-attachment-file-download")
@@ -441,9 +438,9 @@ export const tests: BrowserTest[] = [
           expect(headingBox.y).toBeGreaterThanOrEqual(
             metadataBox.y + metadataBox.height,
           );
-          await fileShot(page, "files-heading-jump-desktop.png");
+          await screenshot(page, "files-heading-jump-desktop");
         }
-        await fileShot(page, `files-detail-markdown-${width}.png`);
+        await screenshot(page, `files-detail-markdown-${width}`);
         await dispatchArtifactSelection(
           page,
           width === 390 ? "touch" : "mouse",
@@ -515,7 +512,7 @@ export const tests: BrowserTest[] = [
             artifact = false,
           ) => {
             await target.scrollIntoViewIfNeeded();
-            await fileShot(page, shot.replace("image-", "document-"));
+            await screenshot(page, shot.replace("image-", "document-"));
             const viewer = page.getByRole("dialog", { name: "Image viewer" });
             await target.click();
             if (!artifact) {
@@ -540,7 +537,7 @@ export const tests: BrowserTest[] = [
                 ? original.searchParams.get("path")!.split("/").pop()!
                 : await target.getAttribute("alt"),
             );
-            await fileShot(page, shot);
+            await screenshot(page, shot);
             const downloading = page.waitForEvent("download");
             await viewer
               .getByRole("button", { name: "Download", exact: true })
@@ -552,10 +549,10 @@ export const tests: BrowserTest[] = [
               () => !(globalThis as any).history.state?.imagePopout,
             );
           };
-          await enlarge(image, "markdown-image-files-desktop.png");
+          await enlarge(image, "markdown-image-files-desktop");
           await enlarge(
             detail.locator('.files-markdown img[alt="Absolute path"]'),
-            "markdown-path-image-files-desktop.png",
+            "markdown-path-image-files-desktop",
             true,
           );
           const store = {
@@ -588,7 +585,7 @@ export const tests: BrowserTest[] = [
           await artifactImage.waitFor();
           await enlarge(
             artifactImage,
-            "markdown-image-artifact-desktop.png",
+            "markdown-image-artifact-desktop",
             false,
             true,
           );
@@ -620,7 +617,7 @@ export const tests: BrowserTest[] = [
           await viewer
             .locator("img.files-image")
             .evaluate((image: any) => image.decode());
-          await fileShot(page, "markdown-image-files-phone.png");
+          await screenshot(page, "markdown-image-files-phone");
           await viewer
             .getByRole("button", { name: "Close image", exact: true })
             .click();
@@ -636,7 +633,9 @@ export const tests: BrowserTest[] = [
     browser,
     base,
   ) {
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     const { demo } = (await postFixture(base, "seed-published-media")) as {
       demo: string;
     };
@@ -696,7 +695,9 @@ export const tests: BrowserTest[] = [
     }
   },
   async function test_large_files_download_natively(browser, base) {
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     const { demo } = await postFixture(base, "seed-published-sizes");
     try {
       await gotoRoot(page, base);
@@ -726,7 +727,9 @@ export const tests: BrowserTest[] = [
     }
   },
   async function test_a_republished_file_keeps_its_versions(browser, base) {
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     const { demo } = await postFixture(base, "seed-published-versions");
     try {
       await gotoRoot(page, base);
@@ -787,7 +790,9 @@ export const tests: BrowserTest[] = [
     browser,
     base,
   ) {
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     const { demo } = await postFixture(base, "seed-files-auto-open");
     const republish = async (gate?: string) =>
       (
@@ -882,7 +887,9 @@ export const tests: BrowserTest[] = [
     browser,
     base,
   ) {
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     const { demo } = await postFixture(base, "seed-published-bash");
     try {
       await gotoRoot(page, base);

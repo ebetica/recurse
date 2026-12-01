@@ -3,40 +3,23 @@
 #
 #   gh repo clone ebetica/recurse && cd recurse && ./scripts/setup.sh
 #
-# It requires Bun on PATH, builds the frontend, and then tells you how to
-# start local mode. It never touches your data or secrets.
+# It installs the checkout's pinned Bun, builds the frontend, and then tells
+# you how to start local mode. It never touches your data or secrets.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# 1. Validate the launch environment; the user's Bun runs the launcher,
-# the server and the frontend build.
-MIN_BUN_VERSION=1.4.0
-require_bun() {
-  local version major minor patch
-  command -v bun >/dev/null 2>&1 || {
-    echo "[recurse] error: Bun >= $MIN_BUN_VERSION is required; install it with: curl -fsSL https://bun.sh/install | bash" >&2
-    return 127
-  }
-  version="$(bun --version 2>/dev/null || true)"
-  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "[recurse] error: Bun >= $MIN_BUN_VERSION is required; found ${version:-unknown}. Install it with: curl -fsSL https://bun.sh/install | bash" >&2
-    return 2
-  fi
-  IFS=. read -r major minor patch <<< "$version"
-  if (( major < 1 || (major == 1 && (minor < 4 || (minor == 4 && patch < 0))) )); then
-    echo "[recurse] error: Bun >= $MIN_BUN_VERSION is required; found $version. Install it with: curl -fsSL https://bun.sh/install | bash" >&2
-    return 2
-  fi
-}
-require_bun
-echo "bun: $(command -v bun)"
+# 1. Run on the Bun release this checkout pins (scripts/bun.sh downloads it
+# once); it runs the launcher, the server and the frontend build.
+BUN="$(bash scripts/bun.sh)"
+export PATH="$PWD/.recurse/bun/bin:$PATH"
+echo "bun: $BUN"
 
 # 2. Build the TypeScript + lit frontend. Without a built web/dist, local mode
 # 404s on /static/app.js.
 echo "Building the frontend with 'bun run build'..."
-bun src/launcher/dependencies.ts
-bun run build
+"$BUN" src/launcher/dependencies.ts
+"$BUN" run build
 
 # ./recurse runs this setup step inline before launching, so it silences the
 # closing "start with…" note (it's already starting).

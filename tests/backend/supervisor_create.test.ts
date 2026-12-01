@@ -4,29 +4,20 @@ import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { Database } from "bun:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  ServiceCreateRefusal,
-  SpawnWorkdir,
-  SupervisorCreate,
-  type CreateDeps,
-} from "../../src/agents/supervisor";
+import { ServiceCreateRefusal } from "../../src/agents/supervisor";
+import { ExternalKeyConflict } from "../../src/agents/storage";
 import { AgentTree } from "../../src/agents/agent_tree";
 import {
   TreeLifecycle,
   TreeLifecycleBusy,
 } from "../../src/agents/lifecycle/mutation_guard";
 import { buildConversationsApp } from "./http_conversations_app";
-import {
-  RuntimeLogger,
-  type RuntimeLogRecord,
-} from "../../src/observability/runtime_logging";
-import { Cancelled, TaskSet } from "../../src/utils/tasks";
-import { buildWorld, counter } from "./fixtures/agent_node/world";
+import { Cancelled } from "../../src/utils/tasks";
+import { WALL, createWorld } from "./fixtures/supervisor_create/world";
 import { switchoverWorld, until } from "./fixtures/durable_host/host";
 import { probeMetadataFlock } from "./fixtures/metadata_flock";
 
 type Json = any;
-const WALL = 1_700_000_000.0;
 const roots: string[] = [];
 const teardowns: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -54,95 +45,7 @@ function setup(
 ) {
   const root = mkdtempSync(join(tmpdir(), "supervisor-create-"));
   roots.push(root);
-  const calls: Json[] = [];
-  const guardModes: unknown[] = [];
-  const world = buildWorld({
-    root,
-    clock: { mono: 1000.0, wall: WALL },
-    storeIds: counter("s", 3),
-    sink: { write: () => {} },
-    scheduler: null,
-    storeWorkerUrl: options.storeWorkerUrl,
-  });
-  const logs: Json[] = [];
-  const log = new RuntimeLogger(
-    "recurse.agents",
-    {
-      write: (record: RuntimeLogRecord) =>
-        logs.push([
-          record.level,
-          record.message,
-          record.conversation_id === "-" ? null : record.conversation_id,
-        ]),
-    } as never,
-    10,
-  );
-  let keyN = 0;
-  const bumps = { n: 0 };
-  const sleeps: number[] = [];
-  const deps: CreateDeps = {
-    tasks: new TaskSet(() => {}),
-    conversations: world.conversations,
-    configActions: world.configActions,
-    serviceBindings: world.serviceBindings,
-    nodes: world.nodes,
-    lifecycle: {
-      guard: async (_site, _cid, fn, o) => {
-        guardModes.push(o?.nonblocking);
-        if (options.lifecycleBusy?.())
-          throw new TreeLifecycleBusy("tree lifecycle is busy in this process");
-        return fn({} as never, null);
-      },
-      guardAsync: async (_site, _cid, fn) => fn({} as never, null),
-    } as CreateDeps["lifecycle"],
-    config: world.config,
-    importFinalized: () => true,
-    spawnWorkdir: new SpawnWorkdir(root, async () => "/spawn"),
-    drafts: {
-      claimAttachmentDraft: async (token, cid) => {
-        calls.push(["draft_claim", token, cid]);
-        if (token === "draft-bad")
-          throw Object.assign(new Error("attachment draft not found"), {
-            name: "ValueError",
-          });
-      },
-      transferAttachmentDraft: async (token, conv) => {
-        calls.push(["draft_transfer", token, conv.id]);
-        if (token === "draft-late")
-          throw Object.assign(new Error("attachment draft transfer failed"), {
-            name: "ValueError",
-          });
-      },
-    },
-    agentTemp: {
-      safeRemoveTempKey: async () => true,
-      newAgentTempKey: async () => `20240101-k${++keyN}`,
-      ensureAgentTemp: async (conv, o = {}) => {
-        calls.push(["ensure_temp", conv.id, conv.tmp_key, o.persist ?? true]);
-        return "/tmp/none";
-      },
-    },
-    bumpTreeTopology: () => void bumps.n++,
-    log,
-    deliverPlatformNote: async () => null,
-    now: () => WALL,
-    sleep: async (seconds, signal) => {
-      sleeps.push(seconds);
-      if (signal.aborted) throw new Cancelled();
-    },
-  };
-  const create = new SupervisorCreate(deps);
-  return {
-    guardModes,
-    root,
-    world,
-    create,
-    calls,
-    logs,
-    bumps,
-    deps,
-    sleeps,
-  };
+  return createWorld(root, options);
 }
 
 test("CR1: an aborted create wait still completes the transaction", async () => {
@@ -432,6 +335,7 @@ async function stalledServiceCreate(externalKey: string) {
             .in_flight === false,
       );
   });
+  await t.world.conversations.refreshProjection();
   await mkdir(agents, { recursive: true });
   await writeFile(join(agents, "stall-next"), "");
   const service = (key: string) =>
@@ -487,6 +391,7 @@ test("a stalled first service commit releases the creation lease and keeps its f
   expect(await pending).toBeInstanceOf(ServiceCreateRefusal);
   expect(lifecycle.currentHolder()).toBeNull();
   expect((await service("unrelated")).created).toBe(true);
+  await expect(service("stalled")).rejects.toBeInstanceOf(ExternalKeyConflict);
   expect(conversations.load(cid)).toBeNull();
   expect(existsSync(hold)).toBe(true);
   const held = await stalledLeaves(t.root, cid);
@@ -536,4 +441,85 @@ test("a first service commit that SQLite refuses rolls back its row and bindings
   expect(
     await serviceBindings.lookupExternalKey("alpha", "refused"),
   ).toBeNull();
+});
+
+async function bindingFiles(root: string) {
+  const files: Record<string, string> = {};
+  for (const dir of ["external-keys", "service-bindings"])
+    for (const name of await readdir(join(root, dir)))
+      files[`${dir}/${name}`] = await readFile(join(root, dir, name), "utf8");
+  return files;
+}
+
+// Regression: #3846 A server killed before a service create's first commit left its key answering 409 and its quota slot taken for good.
+test("a service create killed before its first commit frees its key and quota after a restart", async () => {
+  const root = mkdtempSync(join(tmpdir(), "supervisor-create-crash-"));
+  roots.push(root);
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      new URL("./fixtures/supervisor_create/crash_child.ts", import.meta.url)
+        .pathname,
+      root,
+    ],
+    { detached: true, stdout: "ignore", stderr: "inherit" },
+  );
+  teardowns.push(async () => {
+    if (child.exitCode === null && child.signalCode === null)
+      process.kill(-child.pid, "SIGKILL");
+    await child.exited;
+  });
+  const agents = join(root, "agents");
+  let hold = "";
+  await until(async () => {
+    hold =
+      (await readdir(agents).catch(() => [])).find((name) =>
+        name.endsWith(".sqlite.hold"),
+      ) ?? "";
+    return hold !== "" || child.exitCode !== null;
+  });
+  expect(child.exitCode).toBeNull();
+  process.kill(-child.pid, "SIGKILL");
+  expect(await child.exited).toBe(137);
+  const crashed = hold.slice(0, -".sqlite.hold".length);
+  await rm(join(agents, hold));
+  const before = await bindingFiles(root);
+  const leftovers = Object.keys(before).filter((path) =>
+    before[path]!.includes(`"principal":"alpha"`),
+  );
+  expect(leftovers).toHaveLength(2);
+  expect(leftovers).toContain(`service-bindings/${crashed}.json`);
+  const beta = Object.values(before)
+    .map((text) => JSON.parse(text))
+    .find((leaf) => leaf.principal === "beta" && leaf.external_key === "k");
+  const t = createWorld(root);
+  await t.world.conversations.refreshProjection();
+  const service = (
+    principal: string,
+    externalKey: string | null,
+    ownedLimit: number | null,
+  ) =>
+    t.create.createOrRejoinServiceConversation({
+      title: null,
+      servicePrincipal: principal,
+      externalKey,
+      allowedModels: null,
+      ownedLimit,
+    });
+  expect((await service("alpha", null, 1)).created).toBe(true);
+  const rejoined = await service("alpha", "k", null);
+  expect(rejoined.created).toBe(true);
+  expect(rejoined.conversation.id).not.toBe(crashed);
+  const kept = await service("beta", "k", 1);
+  expect([kept.created, kept.conversation.id]).toEqual([
+    false,
+    beta.conversation_id,
+  ]);
+  const after = await bindingFiles(root);
+  expect(after[`service-bindings/${crashed}.json`]).toBeUndefined();
+  for (const path of Object.keys(before))
+    if (!leftovers.includes(path)) expect(after[path]).toBe(before[path]);
+  expect(Object.values(after).some((text) => text.includes(crashed))).toBe(
+    false,
+  );
 });

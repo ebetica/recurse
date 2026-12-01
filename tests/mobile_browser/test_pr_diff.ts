@@ -9,7 +9,7 @@ import {
   postFixture,
   runBrowserTests,
   type BrowserTest,
-} from "./common";
+} from "./harness";
 
 async function openChanges(page: Page, base: string, cid: string) {
   await page.goto(`${base}#agent=${cid}`, { waitUntil: "domcontentloaded" });
@@ -636,4 +636,34 @@ export const tests: BrowserTest[] = [false, true].map(
     },
 );
 tests.push(test_changes_base);
+
+async function test_changes_without_git(browser: Browser, base: string) {
+  const { cid } = await postFixture(base, "seed-changes-base");
+  await postFixture(base, "hide-git-path", { hidden: true });
+  try {
+    const { sent } = (await postFixture(base, "capture-model-request")) as {
+      sent: string;
+    };
+    expect(sent).toContain(
+      "Git is not installed here. If a task needs Git (commits, worktrees, Artifacts, Changes), tell the user: Install git to use <feature>.",
+    );
+    expect(sent).not.toContain("tools/worktree.ts");
+    for (const width of [1280, 390]) {
+      const context = await browser.newContext({
+        viewport: { width, height: 844 },
+        hasTouch: width < 600,
+      });
+      const page = await context.newPage();
+      const pane = await openChanges(page, base, cid);
+      await browserExpect(
+        pane.getByText("Install git to use the Changes pane.", { exact: true }),
+      ).toBeVisible();
+      await shoot(page, `changes-no-git-${width}`);
+      await context.close();
+    }
+  } finally {
+    await postFixture(base, "hide-git-path", { hidden: false });
+  }
+}
+tests.push(test_changes_without_git);
 if (import.meta.main) await runBrowserTests([["pr-diff", tests]]);

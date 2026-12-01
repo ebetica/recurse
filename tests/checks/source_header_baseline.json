@@ -14,7 +14,6 @@
   "src/extensions/core/safety/path-expansion.ts",
   "src/extensions/core/safety/session-safety.ts",
   "src/extensions/core/safety/transcript.ts",
-  "src/extensions/core/shells/monitor-notifications.ts",
   "src/git/index.ts",
   "src/models/index.ts",
   "src/observability/index.ts",

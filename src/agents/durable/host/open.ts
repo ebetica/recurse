@@ -1,4 +1,4 @@
-// @tla specs/tla/send/OperatorSend.tla: Boundary/Promote select all/one steer.
+// @tla specs/tla/conversation/ConversationRun.tla: Boundary/Promote select all/one steer.
 // Open settings/environment, extensions, storage, root, side forks, live row,
 // interrupted commands and held clear input, then resume; close on failure.
 // Side conversations open as forks followed in their parent's Harness.
@@ -10,6 +10,7 @@ import type {
   Conversation,
   Extension,
   Harness,
+  Tx,
 } from "@earendil-works/pi-durable";
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { DurableHost } from "./host.ts";
@@ -36,6 +37,7 @@ import {
 } from "./registry.ts";
 import { runtime, type Runtime } from "./load.ts";
 import { DurableActivity } from "../activity";
+import { modelTracing } from "../../../utils";
 
 type Rec = Record<string, unknown>;
 type Inspection = Awaited<ReturnType<Harness["inspect"]>>;
@@ -753,31 +755,21 @@ async function follow(
     viewChanged: () => host.viewChanged(cid),
     safetyChanged: () => host.deps.safetyChanged?.(cid),
     runEnded: (end) => opened.runHooks.settled(end),
+    ...(modelTracing && {
+      traceInstance: `${cid}-${Bun.hash(host.storagePath(cid)).toString(36)}`,
+    }),
     prsCreated: (urls, since) => host.deps.prsCreated?.(cid, urls, since),
     replyFinished:
       host.deps.replyFinished &&
-      ((reply, text, current) => {
+      ((reply, text, current, requests) => {
         const allowed = () => current() && !host.clears.has(cid);
-        const { conversation } = opened;
-        host.deps.replyFinished!(cid, text, allowed, (content) =>
-          conversation.commit(async (tx) => {
-            // Invariant: A write in an idle conversation with a nonempty inbox
-            // can promote queued input. Never let a notice start or join a run.
-            if (
-              (await tx.doc(rt.LiveDoc, conversation.id)).run !== undefined ||
-              (await tx.doc(rt.InboxDoc, conversation.id)).items.length ||
-              !allowed()
-            )
-              return;
-            await conversation.submit(
-              tx,
-              draft({
-                content: stampMessage({ content, origin: "platform" }, cid),
-                requestId: `reply-image-notice:${reply}`,
-                note: true,
-              }),
-            );
-          }, context),
+        host.deps.replyFinished!(cid, text, allowed, (missing) =>
+          reportMissingImages(host, cid, rt, opened, {
+            reply,
+            missing,
+            allowed,
+            repaired: requests.some((id) => id.startsWith(REPAIR_REQUEST)),
+          }),
         );
       }),
   });
@@ -852,4 +844,68 @@ async function attachSide(
   stopTracking = tracking.stop;
   await tracking.track();
   return opened;
+}
+
+const REPAIR_REQUEST = "reply-image-repair:";
+
+// Report a reply's unreadable images: with review ON, one reviewed repair turn
+// (never for a repair's own reply); otherwise a note for the next turn.
+async function reportMissingImages(
+  host: DurableHost,
+  cid: string,
+  rt: Runtime,
+  { conversation }: Opened,
+  report: {
+    reply: string;
+    missing: string[];
+    allowed: () => boolean;
+    repaired: boolean;
+  },
+): Promise<void> {
+  const { reply, missing, allowed } = report;
+  const listed = missing.map((href) => JSON.stringify(href)).join(", ");
+  // Invariant: A write in an idle conversation with a nonempty inbox can
+  // promote queued input; admit only while idle, read in the same commit.
+  const idle = async (tx: Tx) =>
+    (await tx.doc(rt.LiveDoc, conversation.id)).run === undefined &&
+    !(await tx.doc(rt.InboxDoc, conversation.id)).items.length &&
+    allowed();
+  const held = (requestId: string, content: string, note: boolean) =>
+    draft({
+      content: stampMessage({ content, origin: "platform" }, cid),
+      requestId,
+      note,
+    });
+  if (!report.repaired) {
+    const requestId = `${REPAIR_REQUEST}${reply}`;
+    const submitted = await rt.submitReviewed(
+      conversation,
+      held(
+        requestId,
+        `Images in your last reply could not be opened: ${listed}. Fix each path or publish the file, or remove the reference, then reply with the corrected message.`,
+        false,
+      ),
+      () => host.safetyRequestedOff(cid),
+      context,
+      idle,
+    );
+    host.deps.log(
+      submitted === null
+        ? "reply_image_repair_not_admitted"
+        : "reply_image_repair_admitted",
+      { cid, request_id: requestId },
+    );
+    if (submitted !== null) return;
+  }
+  await conversation.commit(async (tx) => {
+    if (!(await idle(tx))) return;
+    await conversation.submit(
+      tx,
+      held(
+        `reply-image-notice:${reply}`,
+        `Images in your last reply could not be opened: ${listed}. Check the path, publish the file, or remove the reference.`,
+        true,
+      ),
+    );
+  }, context);
 }

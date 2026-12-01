@@ -1,6 +1,12 @@
 // Write the receipt before displacing a repository; startup resumes unfinished deletions.
 import { Buffer } from "node:buffer";
-import { lstat, readdir, rename as renamePath, stat } from "node:fs/promises";
+import {
+  lstat,
+  readdir,
+  rename as renamePath,
+  stat,
+  unlink,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { retirePath } from "../../utils/trash-sweep";
 import {
@@ -19,6 +25,7 @@ import {
   ownerRoot,
   pathExists,
   readMarker,
+  withOwnerLock,
   writeFileAtomic,
   type ArtifactContext,
   type RecordValue,
@@ -51,45 +58,49 @@ export async function deleteArtifact(
   const artifactId = normalizedId(idValue);
   const root = await ownerRoot(ctx, owner);
   const markerFile = join(root, deletionReceiptName(artifactId));
-  const marker = await readMarker(markerFile, owner, artifactId);
   const repo = join(root, artifactId);
-  const exists = await pathExists(repo);
-  if (marker !== null && !exists) return deletionResult(marker, true);
-  const current = exists ? await published(ctx, repo, false) : null;
-  expectVersion(current, expected);
-  const valueToWrite: RecordValue = {
-    owner_agent_id: owner,
-    id: artifactId,
-    title: exists ? await repoTitle(ctx, repo, artifactId) : artifactId,
-    version: current ?? "",
-    deletion_id: marker?.deletion_id || ctx.ids(),
-    notification_pending: marker?.notification_pending ?? true,
-  };
-  await writeFileAtomic(
-    ctx,
-    markerFile,
-    ownedBytes(Buffer.from(JSON.stringify(valueToWrite), "utf8")),
-    signal,
-  );
-  const displaced = join(root, `.deleted-${artifactId}`);
-  if (exists) {
-    try {
-      const info = await lstat(displaced);
-      if (!info.isDirectory())
-        throw new ArtifactCorrupt("artifact deletion path is unsafe");
-    } catch (error) {
-      if (!isMissing(error)) throw error;
+  const done = await withOwnerLock(root, async () => {
+    const marker = await readMarker(markerFile, owner, artifactId);
+    const exists = await pathExists(repo);
+    if (marker !== null && !exists) return { result: marker, already: true };
+    const current = exists ? await published(ctx, repo, false) : null;
+    expectVersion(current, expected);
+    const valueToWrite: RecordValue = {
+      owner_agent_id: owner,
+      id: artifactId,
+      title: exists ? await repoTitle(ctx, repo, artifactId) : artifactId,
+      version: current ?? "",
+      deletion_id: marker?.deletion_id || ctx.ids(),
+      notification_pending: marker?.notification_pending ?? true,
+    };
+    await writeFileAtomic(
+      ctx,
+      markerFile,
+      ownedBytes(Buffer.from(JSON.stringify(valueToWrite), "utf8")),
+      signal,
+    );
+    const displaced = join(root, `.deleted-${artifactId}`);
+    if (exists) {
+      try {
+        const info = await lstat(displaced);
+        if (!info.isDirectory())
+          throw new ArtifactCorrupt("artifact deletion path is unsafe");
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
+      try {
+        await renamePath(repo, displaced);
+      } catch (error) {
+        // Both paths share a parent; ENOENT means the repository is gone.
+        if (!isMissing(error))
+          throw new ArtifactCorrupt("artifact deletion could not be completed");
+      }
     }
-    try {
-      await renamePath(repo, displaced);
-    } catch (error) {
-      // Both paths share a parent; ENOENT means the repository is gone.
-      if (!isMissing(error))
-        throw new ArtifactCorrupt("artifact deletion could not be completed");
-    }
-  }
+    return { result: valueToWrite, already: false };
+  });
+  if (done.already) return deletionResult(done.result, true);
   await changed(ctx, owner);
-  return deletionResult(valueToWrite, false);
+  return deletionResult(done.result, false);
 }
 
 export async function hasDeletionReceipt(
@@ -192,17 +203,32 @@ export async function cancelStaleDeletion(
   const ctx = context(value);
   const owner = normalizedOwner(ownerValue);
   const artifactId = normalizedId(idValue);
-  const markerFile = join(
-    await ownerRoot(ctx, owner),
-    deletionReceiptName(artifactId),
-  );
-  const marker = await readMarker(markerFile, owner, artifactId);
-  if (marker === null || marker.deletion_id !== deletionId) return false;
-  marker.notification_pending = false;
-  await writeFileAtomic(
-    ctx,
-    markerFile,
-    ownedBytes(Buffer.from(JSON.stringify(marker), "utf8")),
-  );
+  const root = await ownerRoot(ctx, owner);
+  const markerFile = join(root, deletionReceiptName(artifactId));
+  const repo = join(root, artifactId);
+  const cleared = await withOwnerLock(root, async () => {
+    const marker = await readMarker(markerFile, owner, artifactId);
+    if (marker === null || marker.deletion_id !== deletionId) return null;
+    // Invariant: A receipt whose intact repository reads a different published
+    // version is stale; removing it shows the repository again. An unreadable
+    // or missing version keeps the receipt.
+    const current =
+      !marker.finalized && (await pathExists(repo))
+        ? await published(ctx, repo, false)
+        : null;
+    if (current !== null && current !== marker.version) {
+      await unlink(markerFile);
+      return true;
+    }
+    marker.notification_pending = false;
+    await writeFileAtomic(
+      ctx,
+      markerFile,
+      ownedBytes(Buffer.from(JSON.stringify(marker), "utf8")),
+    );
+    return false;
+  });
+  if (cleared === null) return false;
+  if (cleared) await changed(ctx, owner);
   return true;
 }

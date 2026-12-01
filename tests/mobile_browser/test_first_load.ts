@@ -1,26 +1,47 @@
 import { expect } from "bun:test";
-import { cp, mkdir, rename } from "node:fs/promises";
+import { cp, mkdir, readdir, rename } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Browser, BrowserContext } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
   ROOT,
-  assertArtifactVersionMenuEscape,
-  checkedTap,
   closeWithRoutes,
-  expectHitCorners,
-  gotoRoot,
-  mockConversation,
   openPage,
-  routeArtifacts,
   screenshot,
   startServer,
   stopServer,
-  turn,
-  visibleAndUncovered,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { mockConversation, turn } from "./conversation_mock";
+import { gotoRoot, waitForLayout } from "./app_page";
+import {
+  checkedTap,
+  expectHitCorners,
+  visibleAndUncovered,
+} from "./page_checks";
+import {
+  assertArtifactVersionMenuEscape,
+  routeArtifacts,
+} from "./artifact_support";
+
+async function copyCurrentBuild(from: string, to: string) {
+  const chunk = /-[a-z0-9]{8}\.js(\.map)?$/;
+  const names = new Set(await readdir(from));
+  const pending = [...names].filter((name) => !chunk.test(name));
+  const copied = new Set<string>();
+  await mkdir(to, { recursive: true });
+  while (pending.length) {
+    const name = pending.pop()!;
+    if (copied.has(name)) continue;
+    copied.add(name);
+    await cp(join(from, name), join(to, name), { recursive: true });
+    if (name.endsWith(".js"))
+      for (const [, next] of (await Bun.file(join(from, name)).text()).matchAll(
+        /"\.\/([\w.-]+\.js)"/g,
+      ))
+        if (names.has(next!)) pending.push(next!);
+  }
+}
 
 async function assertDraftSurvivesSelection(
   browser: Browser,
@@ -63,8 +84,9 @@ export const tests: BrowserTest[] = [
     const frontendRoot = join(data, "browser-build");
     const web = join(frontendRoot, "web");
     await mkdir(web, { recursive: true });
-    for (const name of ["index.html", "icons.ts", "dist"])
-      await cp(join(ROOT, "web", name), join(web, name), { recursive: true });
+    for (const name of ["index.html", "icons.ts"])
+      await cp(join(ROOT, "web", name), join(web, name));
+    await copyCurrentBuild(join(ROOT, "web", "dist"), join(web, "dist"));
     const server = await startServer({ frontendRoot });
     let context: BrowserContext | undefined;
     try {
@@ -122,6 +144,14 @@ export const tests: BrowserTest[] = [
       ).toBeVisible();
       await browserExpect(input).toHaveValue(draft);
       await input.clear();
+      let releaseTree!: () => void;
+      const treeGate = new Promise<void>((resolve) => {
+        releaseTree = resolve;
+      });
+      await page.route(`${server.base}api/tree`, async (route) => {
+        await treeGate;
+        await route.continue();
+      });
       await checkedTap(reload);
       const open = page.getByRole("button", {
         name: "Open fullscreen",
@@ -129,6 +159,12 @@ export const tests: BrowserTest[] = [
       });
       await browserExpect(open).toBeVisible();
       await checkedTap(open);
+      await browserExpect(page.locator("#main.fullscreen")).toBeVisible();
+      releaseTree();
+      await browserExpect(
+        page.locator('#agent-list .agent[aria-current="page"]'),
+      ).toHaveCount(1);
+      await page.unroute(`${server.base}api/tree`);
       await browserExpect(page.locator("#main.fullscreen")).toBeVisible();
       const exit = page.getByRole("button", {
         name: "Exit fullscreen",
@@ -427,7 +463,6 @@ export const tests: BrowserTest[] = [
       turns: [
         turn("remembered", "Say something", "Remembered thread is visible.", {
           cursor: 100,
-          includeRows: false,
           rowIds: { user: "remembered-u", assistant: "remembered-a" },
           usage: null,
         }),

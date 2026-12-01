@@ -10,6 +10,7 @@ import ts from "typescript";
 const WORKTREE = [
   "bun:ffi",
   "src/local_dependencies.ts",
+  "src/git_available.ts",
   "src/local_roots.ts",
   "src/observability/slow-span/index.ts",
   "src/observability/slow-span/span.ts",
@@ -29,16 +30,18 @@ const ENTRIES = new Map<string, readonly string[]>([
   ["src/release.ts", []],
   ["scripts/release.ts", []],
   ["src/build_stamp.cli.ts", []],
-  ["src/launcher/frontend_assets.ts", []],
+  ["src/launcher/frontend_assets.ts", ["src/launcher/hashed_chunk.ts"]],
   ["src/launcher/dependencies.ts", ["tools/worktree.ts", ...WORKTREE]],
   [
     "src/launch_cli.ts",
     [
       "bun:ffi",
       "src/build_stamp.cli.ts",
+      "src/git_available.ts",
       "src/launcher/build.cli.ts",
       "src/launcher/environment.ts",
       "src/launcher/frontend_assets.ts",
+      "src/launcher/hashed_chunk.ts",
       "src/launcher/system.ts",
       "src/local_dependencies.ts",
       "src/local_roots.ts",

@@ -945,6 +945,13 @@ function servedBlock(
               : block.ran_args,
         }
       : {}),
+    ...(block.hook_env
+      ? {
+          hook_env: containsSecret(block.hook_env)
+            ? "Values withheld"
+            : block.hook_env,
+        }
+      : {}),
     result,
     ...(block.running && block.result !== null
       ? {

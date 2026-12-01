@@ -6,18 +6,19 @@ import { retire } from "../../src/utils/trash";
 import type { Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
-  checkedHitPoint,
-  checkedTap,
-  expectHitCorners,
-  focusComposer,
   openPage,
   postFixture,
   runBrowserTests,
   screenshot,
-  visibleAndUncovered,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { focusComposer, waitForLayout } from "./app_page";
+import {
+  checkedHitPoint,
+  checkedTap,
+  expectHitCorners,
+  visibleAndUncovered,
+} from "./page_checks";
 import {
   editExplorerHtml,
   openExplorer,

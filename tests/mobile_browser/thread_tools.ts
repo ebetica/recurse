@@ -4,16 +4,11 @@ declare const Node: any;
 declare const getComputedStyle: any;
 declare const innerWidth: number;
 import { expect } from "bun:test";
-import {
-  captureErrors,
-  conversationRead,
-  gotoRoot,
-  mockConversation,
-  routeArtifacts,
-  visibleAndUncovered,
-  turn,
-  type BrowserTest,
-} from "./common";
+import { captureErrors, type BrowserTest } from "./harness";
+import { conversationRead, mockConversation, turn } from "./conversation_mock";
+import { gotoRoot } from "./app_page";
+import { visibleAndUncovered } from "./page_checks";
+import { routeArtifacts } from "./artifact_support";
 
 export const toolsTests: BrowserTest[] = [
   async function test_activity_prose_precedes_later_tools(browser, base) {

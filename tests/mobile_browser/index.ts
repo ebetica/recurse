@@ -1,4 +1,4 @@
-import type { BrowserTest } from "./common";
+import type { BrowserTest } from "./harness";
 import { browserArguments, runBrowserGroups } from "./parallel";
 import { tests as remoteSidebar } from "./test_remote_sidebar";
 import { tests as sidebar } from "./test_sidebar";

@@ -1,7 +1,7 @@
 // Artifact versions are immutable refs; publication updates its ref by compare-and-set.
 import { Buffer } from "node:buffer";
 import { chmod, lstat, mkdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import * as startupMetrics from "../../observability";
 import {
   GIT_EMAIL,
@@ -16,9 +16,14 @@ import {
 import {
   ArtifactConflict,
   ArtifactCorrupt,
+  ArtifactGitMissing,
   ArtifactInvalid,
   ArtifactLimit,
+  ArtifactNotFound,
   FULL_SHA_RE,
+  deletionReceiptName,
+  pathExists,
+  withOwnerLock,
   normalizedTitle,
   safeRel,
   type ResolvedContext,
@@ -48,7 +53,8 @@ export async function initRepo(
   let result: GitResult;
   try {
     result = await spawnGit(ctx, ["init", "--quiet", repo]);
-  } catch {
+  } catch (error) {
+    if (error instanceof ArtifactGitMissing) throw error;
     throw new ArtifactCorrupt("artifact repository could not be created");
   }
   if (result.returncode !== 0) {
@@ -194,18 +200,34 @@ export async function tree(
   return rows;
 }
 
+// Invariant: at most MAX_BLOB_READS blob buffers; a release hands its slot on.
+const MAX_BLOB_READS = 4;
+let blobReads = 0;
+const blobWaiters: (() => void)[] = [];
+
 export async function blob(
   ctx: ResolvedContext,
   repo: string,
   sha: string,
   limit: number,
 ): Promise<Buffer> {
-  const result = await git(ctx, repo, ["cat-file", "blob", sha], {
-    limit: limit + 1,
-  });
-  if (result.stdout.byteLength > limit)
-    throw new ArtifactLimit("artifact file is too large");
-  return Buffer.from(result.stdout);
+  const queued = performance.now();
+  if (blobReads < MAX_BLOB_READS) blobReads++;
+  else await new Promise<void>((resolve) => blobWaiters.push(resolve));
+  const waitMs = performance.now() - queued;
+  if (waitMs >= 5) console.error("artifact_blob_wait", { repo, waitMs });
+  try {
+    const result = await git(ctx, repo, ["cat-file", "blob", sha], {
+      limit: limit + 1,
+    });
+    if (result.stdout.byteLength > limit)
+      throw new ArtifactLimit("artifact file is too large");
+    return Buffer.from(result.stdout);
+  } finally {
+    const next = blobWaiters.shift();
+    if (next) next();
+    else blobReads--;
+  }
 }
 
 export async function resolveVersion(
@@ -266,6 +288,20 @@ export async function createRef(
 }
 
 export async function publishRef(
+  ctx: ResolvedContext,
+  repo: string,
+  sha: string,
+  expected?: string | null,
+): Promise<void> {
+  const root = dirname(repo);
+  await withOwnerLock(root, async () => {
+    if (await pathExists(join(root, deletionReceiptName(basename(repo)))))
+      throw new ArtifactNotFound("artifact not found");
+    await moveRef(ctx, repo, sha, expected);
+  });
+}
+
+async function moveRef(
   ctx: ResolvedContext,
   repo: string,
   sha: string,

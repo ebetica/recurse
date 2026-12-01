@@ -2,16 +2,14 @@ import { expect } from "bun:test";
 import { rename } from "node:fs/promises";
 import { expect as browserExpect } from "playwright/test";
 import {
-  gotoRoot,
   openPage,
   postFixture,
   rootAgentId,
   runBrowserTests,
   screenshot,
-  startNewAgent,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot, startNewAgent, waitForLayout } from "./app_page";
 import { dockControls } from "./pane_layout";
 
 export const tests: BrowserTest[] = [

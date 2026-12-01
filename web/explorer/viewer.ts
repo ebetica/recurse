@@ -32,6 +32,7 @@ import {
 } from "../artifacts/index.js";
 import { commentMount } from "../comments/selection-draft/index.js";
 import { BACK_ICON, FILE_DOWNLOAD_ICON } from "../icons.js";
+import { askToConfirm } from "../confirm-dialog.js";
 import type { PaneCacheDef, PaneNavigation } from "../types.js";
 import type { ExplorerPreview } from "../../src/web/explorer_io.js";
 import { absolutePath, endpoint, read } from "./io.js";
@@ -90,17 +91,36 @@ export const visiblePath = (path: string): string =>
 const unsaved = new Set<string>();
 const draftKey = (view: Viewer): string => `${view.cid}\n${filePath(view)}`;
 
-/** Leaving the editor keeps or discards unsaved text; false keeps editing. */
-function closeEditor(view: Viewer | undefined, canLeave = () => true): boolean {
-  if (!view?.editing) return canLeave();
-  if (
-    view.draft !== (view.editBase === null ? "" : view.previewText) &&
-    !confirm(`Discard your unsaved changes to ${visiblePath(view.file!)}?`)
-  )
-    return false;
-  if (!canLeave()) return false;
+let askingDiscard = false;
+const dropDraft = (view: Viewer): void => {
   unsaved.delete(draftKey(view));
   Object.assign(view, { editing: false, draft: "", saveError: "" });
+};
+
+/** Unsaved text asks first and returns false; Discard drops it, then `retry`. */
+function closeEditor(
+  view: Viewer | undefined,
+  retry: () => void,
+  canLeave = () => true,
+): boolean {
+  if (!view?.editing) return canLeave();
+  if (view.draft !== (view.editBase === null ? "" : view.previewText)) {
+    if (askingDiscard) return false;
+    askingDiscard = true;
+    void askToConfirm({
+      title: `Discard your unsaved changes to ${visiblePath(view.file!)}?`,
+      keep: "Keep editing",
+      confirm: "Discard",
+    }).then((discard) => {
+      askingDiscard = false;
+      if (!discard || !view.editing) return;
+      dropDraft(view);
+      retry();
+    });
+    return false;
+  }
+  if (!canLeave()) return false;
+  dropDraft(view);
   return true;
 }
 
@@ -111,11 +131,18 @@ export function hasUnsaved(cid: string, path: string): boolean {
 export function guardViewerClose(
   element: HTMLElement,
   preserveComments: boolean,
+  retry: () => void,
   leaveComments = () =>
-    !(element as ExplorerElement)._rs || discardCurrent(element as CommentPane),
+    !(element as ExplorerElement)._rs ||
+    discardCurrent(element as CommentPane, retry),
 ): boolean {
+  const view = viewers.get(element);
   return closeEditor(
-    viewers.get(element),
+    view,
+    () => {
+      view?.repaint();
+      retry();
+    },
     () => preserveComments || leaveComments(),
   );
 }
@@ -155,8 +182,16 @@ async function loadFile(
   path: string,
   more = false,
 ): Promise<void> {
-  if (!more && !closeEditor(view)) return;
-  if (!more && view.element._rs && !discardCurrent(view.element as CommentPane))
+  if (!more && !closeEditor(view, () => void loadFile(view, path, more)))
+    return;
+  if (
+    !more &&
+    view.element._rs &&
+    !discardCurrent(
+      view.element as CommentPane,
+      () => void loadFile(view, path),
+    )
+  )
     return;
   if (!more) {
     if (!view.file) view.filePaths = view.listedPaths();
@@ -365,7 +400,10 @@ export function backToFiles(view: Viewer): void {
     openPane("explorer", { focusTarget: "body" });
     return;
   }
-  if (!closeEditor(view) || !discardCurrent(view.element as CommentPane))
+  if (
+    !closeEditor(view, () => backToFiles(view)) ||
+    !discardCurrent(view.element as CommentPane, () => backToFiles(view))
+  )
     return;
   view.previewRequest?.abort();
   view.file = null;
@@ -378,37 +416,86 @@ function preview(view: Viewer): TemplateResult {
   const switching = view.formattedLoading === "switch";
   const showingHtml = view.formattedPreview && format === "HTML";
   const destination = visiblePath(item?.canonicalPath ?? filePath(view));
-  const name = html`<bdi dir="ltr">${destination}</bdi>`;
+  const slash = destination.lastIndexOf("/") + 1;
+  const aliased =
+    !!item?.canonicalPath && item.canonicalPath !== filePath(view);
+  const modes =
+    view.formattedLoading !== "open" &&
+    !view.editing &&
+    item?.kind === "text" &&
+    format;
   return html`<div
       class="explorer-filebar"
       data-theme-protected="file-destination"
     >
-      <button class="btn sm explorer-back" @click=${() => backToFiles(view)}>
-        ${unsafeHTML(BACK_ICON)} Files
+      <button
+        class="icon-btn explorer-back"
+        aria-label="Back to files"
+        title="Back to files"
+        @click=${() => backToFiles(view)}
+      >
+        ${unsafeHTML(BACK_ICON)}
       </button>
-      ${view.editing
-        ? html`<span class="explorer-filename expanded" title=${destination}
-            >${name}</span
-          >`
-        : html`<button
-            class="explorer-filename ${view.pathExpanded ? "expanded" : ""}"
-            title=${destination}
-            aria-label=${view.pathExpanded
-              ? "Collapse file path"
-              : "Expand file path"}
-            aria-expanded=${String(view.pathExpanded)}
-            @click=${() => {
-              view.pathExpanded = !view.pathExpanded;
+      <button
+        class="explorer-filename ${view.editing
+          ? "editing"
+          : ""} ${view.pathExpanded ? "expanded" : ""}"
+        title=${destination}
+        aria-label=${`${view.editing && aliased ? "Saves to " : ""}${destination}`}
+        aria-expanded=${String(view.pathExpanded)}
+        @click=${() => {
+          view.pathExpanded = !view.pathExpanded;
+          view.repaint();
+        }}
+      >
+        ${view.editing && aliased
+          ? html`<span class="explorer-saves-to">Saves to</span>`
+          : nothing}
+        <bdi dir="ltr"
+          >${slash > 1
+            ? html`<span class="explorer-folder"
+                  >${destination.slice(0, slash)}</span
+                ><span class="explorer-name"
+                  ><bdi dir="ltr">${destination.slice(slash)}</bdi></span
+                >`
+            : html`<span class="explorer-name"
+                ><bdi dir="ltr">${destination}</bdi></span
+              >`}</bdi
+        >
+      </button>
+      ${modes
+        ? fileViewModes(
+            `${format} view`,
+            view.formattedPreview || switching,
+            item.size > MAX_PREVIEW ||
+              !!view.previewError ||
+              !!view.htmlFrameFailed,
+            (preview) => {
+              if (switching) {
+                if (!preview) {
+                  view.previewRequest?.abort();
+                  view.previewLoading = false;
+                  view.formattedLoading = undefined;
+                  view.repaint();
+                }
+                return;
+              }
+              if (preview === view.formattedPreview) return;
+              if (preview && item.next !== null) {
+                void loadPreview(view, view.file!, "switch");
+                return;
+              }
+              view.formattedPreview = preview;
               view.repaint();
-            }}
-          >
-            ${name}
-          </button>`}
+              if (format === "Markdown") syncSelectionDraft();
+            },
+          )
+        : nothing}
       ${view.editing
         ? html`<button
               class="btn sm"
               @click=${() => {
-                if (closeEditor(view)) view.repaint();
+                if (closeEditor(view, () => view.repaint())) view.repaint();
               }}
             >
               Cancel
@@ -438,63 +525,14 @@ function preview(view: Viewer): TemplateResult {
             href=${endpoint(view.cid, "/raw", { path: filePath(view) })}
             download
             aria-label="Download file"
+            title="Download file"
             >${unsafeHTML(FILE_DOWNLOAD_ICON)}</a
           >`}
     </div>
-    ${item?.canonicalPath && item.canonicalPath !== filePath(view)
-      ? html`<p
-          class="explorer-status explorer-alias"
-          data-theme-protected="file-destination"
-        >
-          Opens ${visiblePath(filePath(view))} → saves to ${destination}
+    ${modes && (item.size > MAX_PREVIEW || view.htmlFrameFailed)
+      ? html`<p class="html-file-note" role="status">
+          ${item.size > MAX_PREVIEW ? PREVIEW_TOO_LARGE : HTML_PREVIEW_FAILED}
         </p>`
-      : nothing}
-    ${item?.promptResource
-      ? html`<p
-          class="explorer-status"
-          data-theme-protected="model-file-warning"
-          role="note"
-        >
-          This file’s contents are sent to the model. Don’t save secrets here.
-        </p>`
-      : nothing}
-    ${view.formattedLoading !== "open" &&
-    !view.editing &&
-    item?.kind === "text" &&
-    format
-      ? html`${fileViewModes(
-          `${format} view`,
-          view.formattedPreview || switching,
-          item.size > MAX_PREVIEW ||
-            !!view.previewError ||
-            !!view.htmlFrameFailed,
-          (preview) => {
-            if (switching) {
-              if (!preview) {
-                view.previewRequest?.abort();
-                view.previewLoading = false;
-                view.formattedLoading = undefined;
-                view.repaint();
-              }
-              return;
-            }
-            if (preview === view.formattedPreview) return;
-            if (preview && item.next !== null) {
-              void loadPreview(view, view.file!, "switch");
-              return;
-            }
-            view.formattedPreview = preview;
-            view.repaint();
-            if (format === "Markdown") syncSelectionDraft();
-          },
-        )}
-        ${item.size > MAX_PREVIEW || view.htmlFrameFailed
-          ? html`<p class="html-file-note" role="status">
-              ${item.size > MAX_PREVIEW
-                ? PREVIEW_TOO_LARGE
-                : HTML_PREVIEW_FAILED}
-            </p>`
-          : nothing}`
       : nothing}
     ${view.formattedLoading
       ? html`<p class="explorer-status" role="status">Loading preview…</p>`

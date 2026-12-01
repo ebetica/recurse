@@ -168,7 +168,7 @@ const BUNDLE = new Set([
 /** Plans over this many backend tests name the route most of them share. */
 const WIDE = 50;
 const SERVER_ENTRIES = [
-  "tests/mobile_browser/common.ts",
+  "tests/mobile_browser/harness/backend.ts",
   "tests/mobile_browser/browser_test_app.ts",
 ];
 
@@ -434,14 +434,11 @@ function record(target: string): number {
   const scripts = JSON.parse(
     readFileSync(posix.join(ROOT, "package.json"), "utf8"),
   ).scripts;
-  const build = Bun.spawnSync(
-    [
-      "sh",
-      "-c",
-      scripts.build.replace(" --minify ", " --minify --sourcemap=linked "),
-    ],
-    { cwd: ROOT, stdout: "inherit", stderr: "inherit" },
-  );
+  const build = Bun.spawnSync(["sh", "-c", `${scripts.build} --source-maps`], {
+    cwd: ROOT,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
   if (build.exitCode !== 0) return build.exitCode ?? 1;
   const out = mkdtempSync(posix.join(tmpdir(), "coverage-record-"));
   // Invariant: Eight recording workers starve each other's pages past the

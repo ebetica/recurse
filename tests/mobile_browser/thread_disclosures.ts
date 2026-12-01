@@ -9,15 +9,9 @@ declare const getComputedStyle: any;
 declare const innerWidth: number;
 declare const requestAnimationFrame: any;
 import { expect } from "bun:test";
-import { row as fixtureRow } from "./fixtures";
-import {
-  captureErrors,
-  gotoRoot,
-  mockConversation,
-  waitForLayout,
-  turn,
-  type BrowserTest,
-} from "./common";
+import { row as fixtureRow, mockConversation, turn } from "./conversation_mock";
+import { captureErrors, type BrowserTest } from "./harness";
+import { gotoRoot, waitForLayout } from "./app_page";
 
 export const disclosuresTests: BrowserTest[] = [
   async function test_system_messages_inspector_and_legacy_fallback(

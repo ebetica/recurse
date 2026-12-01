@@ -28,7 +28,9 @@ hand, as below.
 ## Requirements
 
 - `git`, from the Xcode Command Line Tools: `xcode-select --install`.
-- Bun 1.4.0 or newer: `curl -fsSL https://bun.sh/install | bash`.
+- No separate Bun install is needed. [scripts/bun.sh](../../scripts/bun.sh)
+  downloads and verifies the checkout's pinned Bun with macOS's built-in
+  `curl`, `shasum`, and `unzip`.
 
 ## Check a branch on the Mac
 
@@ -39,11 +41,17 @@ a separate clone, so the installed `recurse` command keeps its own checkout. To
 check pull request `N`:
 
 ```bash
-N=1234; git clone -q https://github.com/ebetica/recurse.git ~/recurse-pr-$N && cd ~/recurse-pr-$N && git fetch -q origin pull/$N/head && git switch -q --detach FETCH_HEAD && tests/check.sh macos
+N=1234
+git clone -q https://github.com/ebetica/recurse.git ~/recurse-pr-$N &&
+  cd ~/recurse-pr-$N &&
+  git fetch -q origin pull/$N/head &&
+  git switch -q --detach FETCH_HEAD &&
+  bash scripts/bun.sh >/dev/null &&
+  PATH="$PWD/.recurse/bun/bin:$PATH" tests/check.sh macos
 ```
 
 Send back every `(fail)` and `FAILED:` line with the error after it, the
-summary, and `bun --version` and `sw_vers`. When
+summary, and the output of `./.recurse/bun/bin/bun --version` and `sw_vers`. When
 you are done, remove the clone with `rm -rf ~/recurse-pr-$N`.
 
 ## Use Recurse as the home

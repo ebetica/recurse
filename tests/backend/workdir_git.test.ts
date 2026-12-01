@@ -9,6 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { gitEnv, runBounded } from "../../src/git";
 import { WorkdirGit, cleanBaseRef } from "../../src/workdir_git";
@@ -17,6 +18,7 @@ import { PullRequests, pullRequestFiles } from "../../src/pull_request";
 import { measure } from "../../src/observability/startup_metrics";
 import { captureFixture } from "./fixture_subprocess";
 import { until } from "./fixtures/durable_host/host";
+import { noGitPath } from "./fixtures/no_git_path";
 
 type Json = unknown;
 const temp = realpathSync(
@@ -723,6 +725,51 @@ test("default diffs meet the base branch and typed refs select committed work", 
 });
 
 // Regression: #2142 Git 2.55 ambiguous ref names must remain selectable
+test("typed refs count a merged side branch's missing main history", async () => {
+  const [root, env] = setupRoot();
+  await build(
+    [
+      ["mkdir", "r"],
+      ["git", "r", "init", "-q", "-b", "main"],
+      ["write", "r/a", "a\n"],
+      ["git", "r", "add", "-A"],
+      ["git", "r", "commit", "-qm", "A"],
+      ["git", "r", "checkout", "-qb", "side"],
+      ["write", "r/s", "s\n"],
+      ["git", "r", "add", "-A"],
+      ["git", "r", "commit", "-qm", "S"],
+      ["git", "r", "checkout", "-q", "main"],
+      ["write", "r/b", "b\n"],
+      ["git", "r", "add", "-A"],
+      ["git", "r", "commit", "-qm", "B"],
+      ["git", "r", "update-ref", "refs/remotes/origin/main", "HEAD"],
+      [
+        "git",
+        "r",
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+      ],
+      ["git", "r", "checkout", "-qb", "work"],
+      ["write", "r/h", "h\n"],
+      ["git", "r", "add", "-A"],
+      ["git", "r", "commit", "-qm", "H1"],
+      ["git", "r", "merge", "--no-ff", "-qm", "merge side", "side"],
+    ],
+    root,
+    { ...env, ...BUILD_ENV },
+  );
+  const git = new WorkdirGit({
+    repoUrl: "unused",
+    repoDir: root,
+    dataDir: root,
+    env,
+  });
+  expect(await git.worktreeDiff(join(root, "r"), "work")).toMatchObject({
+    selectedWork: { ref: "work", stop: "origin/main", commits: 3 },
+  });
+});
+
 test("diff candidates keep ambiguous short names and <remote>/HEAD on every Git", async () => {
   const [root, env] = setupRoot();
   await build(
@@ -929,3 +976,22 @@ test("identical diffs share one git walk that dies with its last caller", async 
   console.log("overall diff deadline elapsed ms", elapsed);
   expect(bounded.reason).toBe("diff-failed");
 }, 20_000);
+
+test("without git the Changes diff says to install git", async () => {
+  const root = mkdtempSync(join(tmpdir(), "workdir-no-git-"));
+  try {
+    const wg = new WorkdirGit({
+      repoUrl: "unused",
+      repoDir: root,
+      dataDir: root,
+      env: { ...process.env, PATH: noGitPath(join(root, "no-git")) },
+    });
+    expect(await wg.worktreeDiff(root)).toMatchObject({
+      available: false,
+      reason: "git-missing",
+      detail: "Install git to use the Changes pane.",
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

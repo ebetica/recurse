@@ -214,6 +214,15 @@ export class SafetyReviewRoutes {
       : undefined;
   }
 
+  /** A level-1 Gemini pin that Automatic review cannot use, for Settings. */
+  unusableLevelOnePin(): string | undefined {
+    if (this.model() !== null) return undefined;
+    const pin = this.levels.levelOnePin();
+    return pin !== undefined && this.models.providerOf(pin) === "google"
+      ? pin
+      : undefined;
+  }
+
   async modelsForSignIns(signedIn: StoredModelSignIns) {
     const { PI_MODEL_ROUTES } = await import("../models");
     return signedInReviewModels(signedIn, PI_MODEL_ROUTES);

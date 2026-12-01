@@ -105,6 +105,7 @@ export function managedTools(
   changeEnvironment?: (
     change: EnvironmentChange,
   ) => Promise<{ names: string[]; absent: string[] } | { refused: string }>,
+  cwdChanged?: (cwd: string) => Promise<void>,
 ) {
   return defineExtension({
     name: "recurse-managed-tools",
@@ -197,6 +198,7 @@ export function managedTools(
             (tx) => configure(tx, api.conversationId, { cwd }),
             context,
           );
+          await cwdChanged?.(cwd);
           return textResult(`Working directory is now ${cwd}.`, { cwd });
         },
       }),

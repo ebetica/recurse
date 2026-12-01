@@ -171,6 +171,32 @@ function fileIdentity(path: string) {
   return `${dev}:${ino}`;
 }
 
+const LINK_SCAN_LIMIT = 4096;
+
+// Whether a file under `dir` (not following links) has `identity`; undefined
+// when the walk exceeds its bound or fails, which can't prove safety.
+function hardLinkedInto(dir: string, identity: string): boolean | undefined {
+  const pending = [dir];
+  let seen = 0;
+  try {
+    while (pending.length) {
+      const current = pending.pop()!;
+      // oxlint-disable-next-line no-restricted-properties -- known: main-thread safety path-scope validation
+      for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+        if (++seen > LINK_SCAN_LIMIT) return undefined;
+        const path = join(current, entry.name);
+        if (entry.isDirectory()) pending.push(path);
+        else if (entry.isFile() && fileIdentity(path) === identity) return true;
+      }
+    }
+  } catch (error) {
+    return isMissing(error) && pending.length === 0 && seen === 0
+      ? false
+      : undefined;
+  }
+  return false;
+}
+
 // realpath cannot return a dangling link's destination. Follow its existing
 // prefixes without losing the kernel's symlink-before-`..` ordering.
 function missingDestination(path: string): string | undefined {
@@ -212,10 +238,14 @@ function realDestination(path: string): string | undefined {
 
 function configTarget(configDir: string, target: string) {
   let identity: string | undefined;
+  let links = 0n;
   let destination: string | undefined;
   let unknown = false;
   try {
-    identity = fileIdentity(target);
+    // oxlint-disable-next-line no-restricted-properties -- known: main-thread safety path-scope validation
+    const info = fs.statSync(target, { bigint: true });
+    identity = `${info.dev}:${info.ino}`;
+    links = info.nlink;
   } catch (error) {
     if (isMissing(error)) destination = missingDestination(target);
     if (!destination) unknown = true;
@@ -229,6 +259,12 @@ function configTarget(configDir: string, target: string) {
     )
       return { path: dir, unknown: false };
     if (!real) unknown = true;
+    // Invariant: A hard link outside the directory edits the same live file.
+    if (identity !== undefined && links > 1n) {
+      const linked = hardLinkedInto(dir, identity);
+      if (linked) return { path: dir, unknown: false };
+      if (linked === undefined) unknown = true;
+    }
   }
   for (const path of protectedConfigPaths(configDir)) {
     if (target === path) return { path, unknown: false };

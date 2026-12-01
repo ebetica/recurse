@@ -1,17 +1,17 @@
 import { expect } from "bun:test";
+import { answerDialog } from "./page_checks";
 import type { Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
   captureErrors,
-  gotoRoot,
   openPage,
   postFixture,
   rootAgentId,
   runBrowserTests,
   screenshot,
   type BrowserTest,
-  waitForLayout,
-} from "./common";
+} from "./harness";
+import { gotoRoot, waitForLayout } from "./app_page";
 
 const commandPoll = (message: string, timeout = 15_000) => ({
   message,
@@ -711,23 +711,26 @@ export const tests: BrowserTest[] = [
         hasText: "/clear",
       });
       await clear.waitFor();
-      const prompts: string[] = [];
-      page.once("dialog", (dialog) => {
-        prompts.push(dialog.message());
-        void dialog.dismiss();
-      });
       await clear.click();
+      const ask = page.getByRole("dialog", {
+        name: "Clear history and discard queued messages?",
+      });
+      await browserExpect(
+        ask.getByRole("button", { name: "Keep history" }),
+      ).toBeFocused();
+      await screenshot(
+        page,
+        `platform-commands/clear-confirm-${viewport.width}`,
+      );
+      await answerDialog(page, "Keep history");
       expect(await composer.inputValue()).toBe("/clear");
-      expect(
-        prompts.length > 0 && prompts[0].includes("will no longer be shown"),
-      ).toBeTrue();
-      await composer.focus();
+      await composer.click();
       await clear.waitFor();
-      page.once("dialog", (dialog) => void dialog.accept());
       const clearResponse = page.waitForResponse(
         `${base}api/conversations/${cid}/clear`,
       );
       await clear.click();
+      await answerDialog(page, "Clear");
       expect((await clearResponse).ok()).toBeTrue();
       await page.waitForFunction(
         "document.querySelector('#input')?.value === ''",
@@ -987,11 +990,11 @@ export const tests: BrowserTest[] = [
         hasText: "/clear",
       });
       await action.waitFor();
-      page.once("dialog", (dialog) => void dialog.accept());
       const response = page.waitForResponse(
         `${base}api/conversations/${cid}/clear`,
       );
       await action.click();
+      await answerDialog(page, "Clear");
       const completed = await response;
       await completed.finished();
       return completed;

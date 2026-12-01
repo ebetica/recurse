@@ -5,16 +5,14 @@ import type { TreeUpdate } from "../../src/web/tree_protocol";
 import {
   captureErrors,
   closeWithRoutes,
-  gotoRoot,
   postFixture,
   runBrowserTests,
-  showAgentList,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
+  openPage,
+  screenshot,
+} from "./harness";
+import { gotoRoot, showAgentList, waitForLayout } from "./app_page";
 import {
-  filePage,
-  fileShot,
   filesSurface,
   showFilesList,
   openListedFile,
@@ -23,6 +21,7 @@ import {
   renderedText,
   type Fixture,
 } from "./files_support";
+import { answerDialog } from "./page_checks";
 
 interface TreeStamp {
   id: string;
@@ -272,7 +271,7 @@ export const tests: BrowserTest[] = [
             .waitFor();
           expect(await pane.locator(".files-card").count()).toBe(1);
         }
-        await fileShot(page, `files-navigation-${width}.png`);
+        await screenshot(page, `files-navigation-${width}`);
         await openListedFile(page, "report.md");
         await pane
           .locator(".files-markdown h1", { hasText: "Updated report" })
@@ -288,12 +287,10 @@ export const tests: BrowserTest[] = [
     const fixture = (await postFixture(base, "seed-files-pane")) as Fixture;
     expect(fixture).toBeTruthy();
     for (const width of [1280, 390]) {
-      const { context, page, errors } = await filePage(
-        browser,
-        width,
-        844,
-        width === 390,
-      );
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 844 },
+        touch: width === 390,
+      });
       const openList = async (target: Page) => {
         if (width === 1280) {
           await target.locator('.rail-btn[data-pane="files"]').click();
@@ -477,7 +474,10 @@ export const tests: BrowserTest[] = [
         context: staleContext,
         page: stalePage,
         errors: staleErrors,
-      } = await filePage(browser, width, 844, width === 390);
+      } = await openPage(browser, {
+        viewport: { width, height: 844 },
+        touch: width === 390,
+      });
       await using staleRequests = heldRoutes();
       const heldStale = staleRequests.routes;
       await gotoRoot(stalePage, base);
@@ -551,7 +551,9 @@ export const tests: BrowserTest[] = [
       expect(staleErrors).toEqual([]);
       await staleContext.close();
     }
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     const appendFilesMessage = async (start = false) => {
       const response = await page.request.post(
         base + "__browser-test/append-files-message",
@@ -771,7 +773,9 @@ export const tests: BrowserTest[] = [
     browser,
     base,
   ) {
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     const fixture = (await postFixture(base, "seed-files-pane")) as Fixture;
     expect(fixture).toBeTruthy();
     await page.goto(`${base}#agent=${fixture.demo}`, {
@@ -811,7 +815,9 @@ export const tests: BrowserTest[] = [
     await context.close();
   },
   async function test_files_pane_hidden_when_empty(browser, base) {
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     const fixture = (await postFixture(base, "seed-files-pane")) as Fixture;
     expect(fixture).toBeTruthy();
     const emptyUrl = `**/api/conversations/${fixture.empty}/files?*`;
@@ -853,7 +859,9 @@ export const tests: BrowserTest[] = [
     browser,
     base,
   ) {
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     const { demo } = (await postFixture(base, "seed-published-later")) as {
       demo: string;
     };
@@ -929,8 +937,8 @@ export const tests: BrowserTest[] = [
           : route.continue(),
       );
       await closeFileTab(page, "files");
-      page.once("dialog", (dialog) => void dialog.accept());
       await file.getByRole("button", { name: "Delete" }).click();
+      await answerDialog(page, "Delete");
       const deletionError = `Couldn’t delete ${failed.name}.`;
       await pane.locator(".files-error", { hasText: deletionError }).waitFor();
       expect(
@@ -950,8 +958,8 @@ export const tests: BrowserTest[] = [
       await pane
         .locator(".files-detail h1", { hasText: newest.name })
         .waitFor();
-      page.once("dialog", (dialog) => void dialog.accept());
       await pane.getByRole("button", { name: "Delete" }).click();
+      await answerDialog(page, "Delete");
       await showFilesList(page);
       await list.locator(".files-summary", { hasText: "3 files" }).waitFor();
       expect(
@@ -967,8 +975,8 @@ export const tests: BrowserTest[] = [
         hasText: deletionError,
       });
       await reopenedError.waitFor();
-      page.once("dialog", (dialog) => void dialog.accept());
       await reopenedError.getByRole("button", { name: "Retry" }).click();
+      await answerDialog(page, "Delete");
       await list.locator(".files-summary", { hasText: "2 files" }).waitFor();
       expect(await list.locator(".files-error").count()).toBe(0);
       expect(

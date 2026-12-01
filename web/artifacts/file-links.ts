@@ -115,10 +115,10 @@ registerFileTabSource("artifact", (key, id) => {
       fragment = typeof value === "string" ? value : "";
       if (shown?.isConnected) scrollDocumentFragment(shown, fragment);
     },
-    guardClose: (element, preserveComments) =>
+    guardClose: (element, preserveComments, retry) =>
       preserveComments ||
       !(element as CommentPane)._rs ||
-      discardCurrent(element as CommentPane),
+      discardCurrent(element as CommentPane, retry),
     available: (ctx) => ctx.agentId === target.agent,
     render(element, ctx) {
       if (ctx.agentId !== target.agent) {

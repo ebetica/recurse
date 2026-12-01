@@ -1,4 +1,4 @@
-// @tla specs/tla/send/OperatorSend.tla: Promote keeps FIFO after Stop/restart.
+// @tla specs/tla/conversation/ConversationRun.tla: Promote keeps FIFO after Stop/restart.
 // Follow run, shells, queue, model, usage and safety watches/commits.
 // Promote queued input at idle; write lost-task rows; kick the run reporter.
 // Usage belongs to its storage session.
@@ -21,7 +21,7 @@ import { pendingRows } from "./durable_rows.ts";
 import { lostTasks, taskFailures } from "./failure_log.ts";
 import { ReportDoc, type Reporter } from "./report.ts";
 import { forConversation } from "./side_conversations.ts";
-import { SHELL_TASK } from "../../extensions/core/shells/shells.ts";
+import { SHELL_TASK } from "../../extensions/core/shells/index.ts";
 import {
   continuationNote,
   queuedCompaction,
@@ -33,6 +33,7 @@ import {
   safetyReviewUnavailable,
 } from "../../extensions/core/safety/durable.ts";
 import { WARNING } from "../../observability/runtime_logging";
+import { modelStep } from "../../utils";
 
 type Rec = Record<string, unknown>;
 
@@ -67,6 +68,8 @@ export interface LiveRow {
   safetyUnavailable?: string;
   shells: Map<unknown, ShellInput>;
   modelError?: string;
+  /** Model-step trace of this storage generation, while steps are recorded. */
+  trace?: string;
 }
 
 interface FollowInput {
@@ -95,15 +98,25 @@ interface FollowInput {
   safetyChanged(): void;
   /** PRs a tool call that started at `since` (epoch seconds) created. */
   prsCreated?(urls: string[], since: number): void;
-  replyFinished?(reply: string, text: string, current: () => boolean): void;
+  /** `requests`: the request ids of the inputs this reply answered. */
+  replyFinished?(
+    reply: string,
+    text: string,
+    current: () => boolean,
+    requests: string[],
+  ): void;
   /** A run ended, however. */
   runEnded?(end: RunEnd): void;
+  /** Trace file name for model steps; set only while they are recorded. */
+  traceInstance?: string;
 }
 
 const REPLY_IMAGE_MAX_CHARS = 64 * 1024;
 
 /** One committed answer can settle several steered inputs. */
-function finalAnswer(publication: CommitPublication): EntryId | undefined {
+function finalAnswer(
+  publication: CommitPublication,
+): [EntryId, string[]] | undefined {
   let answer: EntryId | undefined;
   for (const change of publication.changes) {
     if (change.type !== "submission") continue;
@@ -116,7 +129,33 @@ function finalAnswer(publication: CommitPublication): EntryId | undefined {
     )
       answer = value.answer;
   }
-  return answer;
+  if (answer === undefined) return undefined;
+  const requests: string[] = [];
+  for (const change of publication.changes)
+    if (
+      change.type === "submission" &&
+      change.value.status === "done" &&
+      change.value.answer === answer &&
+      change.value.requestId !== undefined
+    )
+      requests.push(change.value.requestId);
+  return [answer, requests];
+}
+
+/** The run a LiveDoc change in this commit leaves, if any. */
+function liveRun(
+  publication: CommitPublication,
+  id: Conversation["id"],
+): LiveState["run"] {
+  for (const change of publication.changes)
+    if (
+      change.type === "document" &&
+      change.conversationId === id &&
+      change.record.kind === LiveDoc.definition.kind &&
+      change.kind === "change"
+    )
+      return (change.value as LiveState).run;
+  return undefined;
 }
 
 function imageReplyText(content: unknown): string | undefined {
@@ -320,6 +359,11 @@ export async function followConversation(input: FollowInput): Promise<{
     if (call.kind === "value" && input.current()) input.viewChanged?.();
   });
   let latestAnswer: EntryId | undefined;
+  const traced =
+    input.traceInstance && `${input.traceInstance}-${String(generation)}`;
+  if (traced) row.trace = traced;
+  const admitted = new Set<string>();
+  const waiting = new Set<string>();
   const committed = (all: CommitPublication) => {
     input.committed?.(all);
     const publication = forConversation(all, conversation.id, input.root);
@@ -340,7 +384,39 @@ export async function followConversation(input: FollowInput): Promise<{
         row.contextUsage = usage ? { ...usage, session } : null;
       }
     }
+    // ConversationRun send steps: a queued input, or one a run starts in its own
+    // admission commit, is admitted; a `promote:` write marks idle promotion;
+    // a queued input that ends unanswered was withdrawn (cancel or edit).
+    // Agent inputs count too: they share the operator admission path.
+    const placed: string[] = [];
+    for (const change of traced ? publication.changes : [])
+      if (change.type === "submission" && change.value.type === "input") {
+        const id = String(change.value.id);
+        if (change.value.status === "placed") {
+          placed.push(id);
+          waiting.delete(id);
+        }
+        if (change.value.status === "unanswered" && waiting.delete(id))
+          modelStep("ConversationRun", "Withdraw", traced!, { params: [id] });
+        if (admitted.has(id)) continue;
+        if (
+          change.value.status === "queued" ||
+          (change.value.status === "placed" &&
+            !publication.changes.some(
+              (other) =>
+                other.type === "submission" &&
+                other.value.requestId === `promote:${id}`,
+            ) &&
+            liveRun(publication, conversation.id)?.inputs[0] ===
+              change.value.id)
+        ) {
+          admitted.add(id);
+          if (change.value.status === "queued") waiting.add(id);
+          modelStep("ConversationRun", "Admit", traced!, { params: [id] });
+        }
+      }
     let moved = false;
+    let startedNow: string | undefined;
     for (const change of publication.changes)
       if (
         change.type === "document" &&
@@ -368,6 +444,10 @@ export async function followConversation(input: FollowInput): Promise<{
               : undefined;
           const aborted =
             failure?.reason === "aborted" && String(failure.taskId) === before;
+          if (traced && !startedBy?.startsWith("entry ")) {
+            if (aborted) modelStep("ConversationRun", "Stop", traced);
+            else modelStep("ConversationRun", "Complete", traced);
+          }
           queueMicrotask(() => {
             if (input.current())
               input.runEnded?.({
@@ -375,6 +455,12 @@ export async function followConversation(input: FollowInput): Promise<{
                 conversation: String(conversation.id),
                 run: startedBy,
               });
+          });
+        }
+        if (traced && runStart !== startedBy && run?.inputs[0] !== undefined) {
+          startedNow = String(run.inputs[0]);
+          modelStep("ConversationRun", "Promote", traced, {
+            placed: [startedNow],
           });
         }
       } else if (
@@ -399,6 +485,10 @@ export async function followConversation(input: FollowInput): Promise<{
         else row.shells.set(id, input as unknown as ShellInput);
         moved ||= row.shells.size !== before;
       }
+    if (traced && placed.some((id) => id !== startedNow))
+      modelStep("ConversationRun", "Boundary", traced, {
+        placed: placed.filter((id) => id !== startedNow),
+      });
     if (
       publication.changes.some(
         (change) =>
@@ -470,7 +560,7 @@ export async function followConversation(input: FollowInput): Promise<{
         })
         .catch(report("created_pr_read_failed"));
     if (input.replyFinished) {
-      const answer = finalAnswer(publication);
+      const [answer, requests = []] = finalAnswer(publication) ?? [];
       if (
         answer !== undefined &&
         (latestAnswer === undefined || answer > latestAnswer)
@@ -492,6 +582,7 @@ export async function followConversation(input: FollowInput): Promise<{
             `${generation}-${answer}`,
             text,
             () => latestAnswer === answer && input.current() && !blocked(),
+            requests,
           );
       }
     }

@@ -1,6 +1,7 @@
 // Bounded async workdir Git/diff queries; lifecycle stays in tools/worktree.
 // Fresh summaries; default and HEAD include separately capped untracked names.
 // Concurrent summaries share Git work; pull request state belongs to PullRequests.
+import { findGit, gitMissing } from "./git_available";
 import { constants } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -134,6 +135,8 @@ interface DiffFile {
 interface DiffState {
   available: boolean;
   reason: string | null;
+  /** A sentence to show instead of the generic unavailable text. */
+  detail?: string;
   base: string | null;
   baseSha: string | null;
   baseSource: string | null;
@@ -530,6 +533,11 @@ export class WorkdirGit {
       AbortSignal.timeout(DIFF_REQUEST_TIMEOUT_MS),
     ]);
     const cwd = pyPathStr(wt);
+    if ((await findGit(this.inputs.env)) === null)
+      return {
+        ...unavailableDiff("git-missing", cwd, cwdSource),
+        detail: gitMissing("the Changes pane"),
+      };
     try {
       const inside = await this.gitText(
         ["rev-parse", "--is-inside-work-tree"],

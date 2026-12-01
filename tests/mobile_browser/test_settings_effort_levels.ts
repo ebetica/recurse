@@ -5,22 +5,23 @@ import {
 } from "@earendil-works/pi-ai/providers/all";
 import {
   captureErrors,
-  gotoRoot,
-  routeArtifacts,
   runBrowserTests,
   startServer,
   stopServer,
-  visibleAndUncovered,
   type BrowserTest,
-  openSettingsPanel,
-  startNewAgent,
-  expectHitCorners,
-} from "./common";
-import { ALL_REASONING_LEVELS as ALL_LEVELS } from "./fixtures";
-import { closeDetails, expectModalSheet, fontSize } from "./settings_support";
+} from "./harness";
+import { gotoRoot, openSettingsPanel, startNewAgent } from "./app_page";
+import { visibleAndUncovered, expectHitCorners } from "./page_checks";
+import { routeArtifacts } from "./artifact_support";
+import {
+  ALL_REASONING_LEVELS as ALL_LEVELS,
+  closeDetails,
+  expectModalSheet,
+  fontSize,
+} from "./settings_support";
 import type { Locator, Page } from "playwright";
 import { expect as browserExpect } from "playwright/test";
-import { writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const LIST_OPUS = {
@@ -303,6 +304,27 @@ export const tests: BrowserTest[] = [
         ).ok(),
       ).toBe(true);
       await savePlatformKey();
+      const configDir = join(server.data, "data", "config");
+      const levelsFile = join(configDir, "effort-levels.json");
+      await mkdir(configDir, { recursive: true });
+      await writeFile(
+        levelsFile,
+        JSON.stringify({
+          levels: { "1": { model: "google/gemini-fixture", reasoning: "low" } },
+        }),
+      );
+      await browserExpect
+        .poll(async () => (await readChoice()).level_one_unusable)
+        .toBe("google/gemini-fixture");
+      await openLadderSettings(page);
+      await row("Automatic").click();
+      await browserExpect(
+        finder.getByText(
+          "Level 1 is google/gemini-fixture, which can't run safety review",
+        ),
+      ).toBeVisible();
+      await rm(levelsFile);
+      await page.reload();
       const shots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
       await openLadderSettings(page);
       const settings = page.locator("#settings-modal");

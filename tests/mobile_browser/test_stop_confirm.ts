@@ -1,14 +1,9 @@
 import { expect } from "bun:test";
 import type { Browser, Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
-import {
-  gotoRoot,
-  mockConversation,
-  openPage,
-  runBrowserTests,
-  type BrowserTest,
-} from "./common";
-import { runConv, tree } from "./fixtures";
+import { openPage, runBrowserTests, type BrowserTest } from "./harness";
+import { mockConversation, runConv, tree } from "./conversation_mock";
+import { gotoRoot } from "./app_page";
 
 const pollStop = (read: () => unknown, message: string) =>
   browserExpect.poll(read, { message, intervals: [20] });

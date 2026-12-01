@@ -14,6 +14,12 @@ import {
 import { dirname, join } from "node:path";
 import type { Subprocess } from "bun";
 import { HookRunError, runHook } from "./run";
+import {
+  changedHookEnvironment,
+  checkHookEnvironment,
+  type HookEnvironmentChange,
+  type HookVariable,
+} from "./environment";
 
 /** The Pi events Recurse runs; other `pi.on` registrations never run. */
 const HOOK_EVENTS = [
@@ -106,6 +112,11 @@ type HookListing = {
 
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+const change = (file: HookFile, env: unknown): HookEnvironmentChange => ({
+  hook: file.path,
+  label: `${file.name} (${file.scope})`,
+  env: env as HookEnvironmentChange["env"],
+});
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
@@ -125,6 +136,8 @@ export class Hooks {
     string,
     { run: string; files: Set<string> }
   >();
+  // By agent: `agent_settled` runs still reading their files and scope.
+  private readonly preparing = new Map<string, Set<Promise<unknown>>>();
 
   constructor(private readonly options: HooksOptions) {}
 
@@ -162,6 +175,7 @@ export class Hooks {
     const files: HookFile[] = [];
     for (const name of names.filter((name) => NAME.test(name)).sort()) {
       const path = join(dir, name);
+      // A file removed since readdir is simply not listed.
       const info = await stat(path).catch(() => undefined);
       if (info?.isFile())
         files.push({
@@ -233,8 +247,13 @@ export class Hooks {
     result: ToolResultInput,
     key: () => Promise<RunKey>,
     signal?: AbortSignal,
-  ): Promise<{ result?: ToolResultInput; notes: string[] }> {
+  ): Promise<{
+    result?: ToolResultInput;
+    notes: string[];
+    env: HookEnvironmentChange[];
+  }> {
     const failures: Failure[] = [];
+    const env: HookEnvironmentChange[] = [];
     let current = result;
     for (const file of await this.handling(cid, "tool_result")) {
       try {
@@ -267,34 +286,44 @@ export class Hooks {
           details: patch.details,
           isError: patch.isError,
         };
+        if (patch.env) env.push(change(file, patch.env));
       } catch (error) {
         failures.push({ file, error });
       }
     }
     const notes = await this.tell(cid, key, failures, "result unchanged");
-    return current === result ? { notes } : { result: current, notes };
+    return current === result
+      ? { notes, env }
+      : { result: current, notes, env };
   }
 
-  /** One model request's messages as the hooks leave them, or undefined
-   * when unchanged: the first request of each run runs `before_agent_start`
-   * on the input that started it, and its text goes ahead of that input in
-   * every request of the run; then the `context` handlers run. */
+  /** A request's messages as hooks leave them, if changed: the run's first
+   * request runs `before_agent_start` on its input, whose text precedes that
+   * input in every request (`added` on the first); then `context` runs. */
   async beforeRequest(
     cid: string,
     scope: HookScope,
     request: RequestInput,
-  ): Promise<readonly unknown[] | undefined> {
+  ): Promise<{
+    messages?: readonly unknown[];
+    added?: { text: string; hooks: string[] };
+    env?: HookEnvironmentChange[];
+  }> {
     const files = await this.files(cid);
-    if (!files.length) return undefined;
+    if (!files.length) return {};
     const { messages, signal } = request;
     const state = this.state(cid, request.conversation, request.run);
+    let added: { text: string; hooks: string[] } | undefined;
+    let env: HookEnvironmentChange[] = [];
     if (!state.start) {
       const input = runInput(messages);
-      const text = input
+      const start = input
         ? await this.beforeAgentStart(cid, scope, files, input, request)
-        : "";
-      if (signal?.aborted) return undefined;
-      state.start = { text, at: input?.at };
+        : { text: "", hooks: [], env: [] };
+      if (signal?.aborted) return {};
+      state.start = { text: start.text, at: input?.at };
+      if (start.text) added = { text: start.text, hooks: start.hooks };
+      env = start.env;
     }
     const { text, at } = state.start;
     const index = text
@@ -313,10 +342,14 @@ export class Hooks {
             { role: "user", content: text, timestamp: at },
             ...messages.slice(index),
           ];
-    return (
+    const changed =
       (await this.context(cid, scope, files, started, request)) ??
-      (started === messages ? undefined : started)
-    );
+      (started === messages ? undefined : started);
+    return {
+      ...(changed && { messages: changed }),
+      ...(added && { added }),
+      ...(env.length && { env }),
+    };
   }
 
   /** Agent `cid`'s state for `run` in `conversation`, started over for a
@@ -355,15 +388,17 @@ export class Hooks {
   }
 
   /** Run the `before_agent_start` handlers; each hook's message, then
-   * failures, quoted. */
+   * failures, quoted, and the files whose messages it holds. */
   private async beforeAgentStart(
     cid: string,
     scope: HookScope,
     files: HookFile[],
     input: { prompt: string; images: unknown[] },
     request: Omit<RequestInput, "messages">,
-  ): Promise<string> {
+  ): Promise<{ text: string; hooks: string[]; env: HookEnvironmentChange[] }> {
     const added: string[] = [];
+    const env: HookEnvironmentChange[] = [];
+    const hooks = new Set<string>();
     const failures: Failure[] = [];
     for (const file of this.handlers(files, "before_agent_start")) {
       try {
@@ -382,11 +417,13 @@ export class Hooks {
         );
         if (!object(result) || !Array.isArray(result.messages))
           throw new Error("returned an invalid result");
+        if (result.env) env.push(change(file, result.env));
         for (const message of result.messages) {
           const content = object(message) ? text(message.content) : undefined;
           if (content === undefined)
             throw new Error("returned a message without text content");
           added.push(`Hook "${file.name}" (${file.scope}): ${content}`);
+          hooks.add(file.name);
         }
       } catch (error) {
         failures.push({ file, error });
@@ -398,7 +435,29 @@ export class Hooks {
       failures,
       "ran without it",
     );
-    return [...added, ...notes].map(this.options.quote).join("\n\n");
+    return {
+      text: [...added, ...notes].map(this.options.quote).join("\n\n"),
+      hooks: [...hooks],
+      env,
+    };
+  }
+
+  /** `vars` with hook `changes` applied, keeping only files that still run
+   * for `cid`; a change past the limits is left out and logged. */
+  async changedEnvironment(
+    cid: string,
+    vars: Record<string, HookVariable>,
+    changes: HookEnvironmentChange[],
+  ): Promise<Record<string, HookVariable>> {
+    const live = new Set((await this.files(cid)).map((file) => file.path));
+    const next = changedHookEnvironment(vars, changes, live);
+    for (const { label } of next.refused)
+      this.options.log("hook_failed", {
+        cid,
+        hook: label,
+        error: "env over the conversation's limits",
+      });
+    return next.vars;
   }
 
   /** Run the `context` handlers on one request's messages; Pi's prompt (the
@@ -422,7 +481,7 @@ export class Hooks {
         "context",
         { messages: current, runId: request.run },
         request.signal,
-      ).catch(() => undefined);
+      ).catch(() => undefined); // run() logged hook_failed
       if (
         object(result) &&
         Array.isArray(result.messages) &&
@@ -518,14 +577,36 @@ export class Hooks {
   }
 
   /** Run the `agent_settled` handlers once `end.run` has ended; observe
-   * only. Its last answer and duration are known when hook files saw it. */
+   * only. Its last answer and duration are known when hook files saw it.
+   * Registered in `preparing` synchronously, so a clear that rotates the
+   * session once the run ends waits (`prepared`) for the scope it reads. */
   async settled(
     cid: string,
     scope: HookScope,
     end: { aborted: boolean; conversation: string; run?: string },
   ) {
-    const files = await this.handling(cid, "agent_settled");
-    if (!files.length) return;
+    const preparing = this.preparing.get(cid) ?? new Set<Promise<unknown>>();
+    this.preparing.set(cid, preparing);
+    const prepare = (async () => {
+      const files = await this.handling(cid, "agent_settled");
+      return files.length ? { files, resolved: await scope() } : undefined;
+    })();
+    preparing.add(prepare);
+    const ready = await prepare
+      .catch((error) => {
+        this.options.log("hook_failed", {
+          cid,
+          event: "agent_settled",
+          error: message(error),
+        });
+        return undefined;
+      })
+      .finally(() => {
+        preparing.delete(prepare);
+        if (!preparing.size) this.preparing.delete(cid);
+      });
+    if (!ready) return;
+    const { files, resolved } = ready;
     const known = this.runs.get(`${cid}\0${end.conversation}`);
     const state = end.run && known?.run === end.run ? known : undefined;
     const payload = {
@@ -535,9 +616,18 @@ export class Hooks {
       ...(state?.answer !== undefined && { answer: state.answer }),
     };
     for (const file of files)
-      await this.run(file, cid, scope, "agent_settled", payload).catch(
-        () => undefined,
-      );
+      await this.run(
+        file,
+        cid,
+        async () => resolved,
+        "agent_settled",
+        payload,
+      ).catch(() => undefined); // run() logged hook_failed
+  }
+
+  /** Resolves once every `agent_settled` run of `cid` has read its scope. */
+  async prepared(cid: string): Promise<void> {
+    await Promise.allSettled(this.preparing.get(cid) ?? []);
   }
 
   /** Run the `session_before_compact` handlers; the first file to cancel or
@@ -557,7 +647,7 @@ export class Hooks {
         "session_before_compact",
         event,
         signal,
-      ).catch(() => undefined);
+      ).catch(() => undefined); // run() logged hook_failed
       if (!object(result)) continue;
       if (result.cancel === true && event.reason !== "overflow")
         return { decline: true };
@@ -704,6 +794,9 @@ export class Hooks {
           });
       }
       this.remember(file, events);
+      // Checked here so an invalid env fails the whole file, as logged.
+      if (object(result) && result.env !== undefined)
+        checkHookEnvironment(result.env);
       return result;
     } catch (error) {
       // A file whose load threw is remembered with no events, so it is

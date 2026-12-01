@@ -5,22 +5,30 @@
  */
 import { readFileSync } from "node:fs";
 import type ts from "typescript";
+import { checkFiles as artifactGit } from "./artifact_git_check.ts";
 import { generateTheme, themePalettes } from "../../src/themes.ts";
 import { checkFiles as colors } from "./color_check.ts";
 import { checkFiles as customProperties } from "./css_var_check.ts";
+import { checkFiles as keyframes } from "./keyframes_check.ts";
 import { checkDeadExports } from "./dead_export_check.ts";
 import { checkFiles as fonts } from "./font_check.ts";
 import { checkImportGraph } from "./import_graph.ts";
+import { checkFiles as lookbehinds } from "./lookbehind_check.ts";
 import { checkFiles as motion } from "./motion_check.ts";
+import { checkFiles as parentWrites } from "./parent_write_check.ts";
 import { checkFiles as radii } from "./radius_check.ts";
 import { checkFiles as resizeBoxes } from "./resize_box_check.ts";
 import { checkFiles as routeHandlers } from "./route_check.ts";
 import { checkFiles as shadows } from "./shadow_check.ts";
+import { checkFiles as shellCompletions } from "./shell_completion_check.ts";
+import { checkFiles as silentCatches } from "./silent_catch_check.ts";
 import { sourceSizes } from "./size_check.ts";
 import { checkFiles as spacing } from "./space_check.ts";
+import { checkFiles as storeRotations } from "./store_rotation_check.ts";
 import { StyleFile } from "./style_file.ts";
 import { checkFiles as svg } from "./svg_check.ts";
 import { checkFiles as layers } from "./z_check.ts";
+import { checkFiles as frontendBuilds } from "./frontend_build_check.ts";
 
 /** Served with web/dock/style.css as /static/dockview.css. */
 const DOCKVIEW_CSS = "node_modules/dockview/dist/styles/dockview.css";
@@ -48,6 +56,7 @@ const SCRIPTS: Array<[string, string[]]> = [
   ["standalone imports", ["bun", "tests/checks/standalone_import_check.ts"]],
   ["theme hooks", ["bun", "tests/checks/theme_hooks_check.ts"]],
   ["operator sends", ["bun", "tests/checks/operator_send_check.ts"]],
+  ["model steps", ["bun", "tests/checks/model_steps.ts"]],
   ["prompt budget", ["bun", "tests/checks/prompt_budget.ts"]],
   ["reminders", ["bun", "tests/checks/reminder_check.ts"]],
   [
@@ -170,6 +179,7 @@ function styles(): string[] {
     ...svg(web),
     ...layers(web),
     ...motion(web),
+    ...keyframes(web),
     ...spacing(web),
     ...resizeBoxes(web),
     ...customProperties(
@@ -220,10 +230,25 @@ for (const error of styleErrors) console.error(`ERROR: ${error}`);
 timed("web style", started, !styleErrors.length);
 
 started = performance.now();
+const sources = gitFiles("src")
+  .filter((file) => file.endsWith(".ts"))
+  .map((file) => ({ file, text: readFileSync(file, "utf8") }));
 const banned = bans().concat(
-  routeHandlers(
-    gitFiles("src")
-      .filter((file) => file.endsWith(".ts"))
+  routeHandlers(sources),
+  parentWrites(sources),
+  artifactGit(sources),
+  shellCompletions(sources),
+  frontendBuilds(
+    gitFiles("package.json", "scripts", "src", "tools")
+      .filter((file) => /\.(?:[cm]?ts|sh|json)$/.test(file))
+      .filter((file) => file === "package.json" || !file.endsWith(".json"))
+      .map((file) => ({ file, text: readFileSync(file, "utf8") })),
+  ),
+  silentCatches(sources),
+  lookbehinds(
+    gitFiles("src", "web")
+      .filter((file) => /\.[cm]?tsx?$/.test(file))
+      .filter((file) => !/^web\/(?:dist|vendor)\//.test(file))
       .map((file) => ({ file, text: readFileSync(file, "utf8") })),
   ),
 );
@@ -235,6 +260,11 @@ started = performance.now();
 timed("import graph", started, await checkImportGraph([], graphSources));
 started = performance.now();
 timed("dead exports", started, await checkDeadExports(graphSources));
+
+started = performance.now();
+const rotations = storeRotations(sources);
+for (const error of rotations) console.error(`ERROR: ${error}`);
+timed("store rotations", started, !rotations.length);
 
 for (const [name, command] of SCRIPTS) {
   started = performance.now();

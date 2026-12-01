@@ -3,12 +3,12 @@ import type { Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
   captureErrors,
-  gotoRoot,
-  PNG_1X1,
   postFixture,
   runBrowserTests,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot } from "./app_page";
+import { PNG_1X1 } from "./server/media";
 
 const measure = `(source) => {
   const c = document.createElement('canvas');

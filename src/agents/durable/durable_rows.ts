@@ -257,6 +257,13 @@ export function projectionEntries(
           at: entry.data.at,
         },
       });
+    } else if (entry.kind === "recurse.hook-context") {
+      out.push({
+        ...base,
+        type: "custom",
+        customType: "recurse.hook-context",
+        data: entry.data,
+      });
     } else if (imported) {
       out.push({ ...imported, ...base });
     } else if (entry.kind === "pi.compaction" && entry.head !== undefined) {

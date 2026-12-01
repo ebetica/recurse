@@ -1,16 +1,13 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import type { Request } from "playwright";
+import { captureErrors, postFixture, type BrowserTest } from "./harness";
+import { focusComposer, waitForLayout } from "./app_page";
 import {
-  captureErrors,
   checkedTap,
   expectHitCorners,
-  focusComposer,
-  postFixture,
   visibleAndUncovered,
-  waitForLayout,
-  type BrowserTest,
-} from "./common";
+} from "./page_checks";
 
 export const tests: BrowserTest[] = [
   // Regression: #2509 #3390 #3616 review failures, recovered requests, and review costs stay visible.

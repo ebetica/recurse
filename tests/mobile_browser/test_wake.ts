@@ -6,11 +6,10 @@ import {
   postFixture,
   startServer,
   stopServer,
-  waitForLayout,
   rootAgentId,
   type BrowserTest,
-  MERMAID_DIAGRAM,
-} from "./common";
+} from "./harness";
+import { waitForLayout, MERMAID_DIAGRAM } from "./app_page";
 import { standalonePhone } from "./standalone";
 
 export const tests: BrowserTest[] = [

@@ -194,6 +194,19 @@ body #panes.docked.on {
 #dock .dock-window-actions:not(:has(> :not([hidden]))) {
   display: none;
 }
+/* Touch pointers get a strip tall enough for whole 44 px square action
+   targets; without hover the rounded corners would only shrink them. */
+@media (pointer: coarse) {
+  #dock .dockview-theme-abyss-spaced {
+    --dv-tabs-and-actions-container-height: 44px;
+  }
+  #dock .dock-window-actions {
+    padding-top: 0;
+  }
+  #dock .dock-window-actions > button {
+    border-radius: 0;
+  }
+}
 #dock .dock-opening-hint {
   color: var(--accent);
   font-size: 0.6875rem;

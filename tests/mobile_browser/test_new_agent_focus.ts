@@ -2,15 +2,12 @@ import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  gotoRoot,
-  runBrowserTests,
-  startNewAgent,
-  type BrowserTest,
-} from "./common";
+import type { Response } from "playwright";
+import { runBrowserTests, type BrowserTest } from "./harness";
+import { gotoRoot, startNewAgent } from "./app_page";
 
 export const tests: BrowserTest[] = [
-  // Regression: #2744 the sent message may paint after its new row is current. (also #2480 j moves the cursor without opening another conversation.; #2480 the displayed agent's trash cannot confirm another cursor's delete.; #2480 a vanished armed cursor must not confirm deletion of the displayed agent.)
+  // Regression: #3799 the new agent moves from Inbox to Active when its run starts after the row first appears; #2744 the sent message may paint after its new row is current. (also #2480 j moves the cursor without opening another conversation.; #2480 the displayed agent's trash cannot confirm another cursor's delete.; #2480 a vanished armed cursor must not confirm deletion of the displayed agent.; #3797 a vanished open agent leaves Delete disarmed.)
   async function test_keyboard_actions_follow_the_open_conversation(
     browser,
     base,
@@ -47,6 +44,18 @@ export const tests: BrowserTest[] = [
           response.url() === `${base}api/conversations` &&
           response.request().method() === "POST",
       );
+      const finishedRows = new Set<string>();
+      const runFinished = Promise.withResolvers<void>();
+      let runningFor: string | undefined;
+      const readTree = async (response: Response) => {
+        if (new URL(response.url()).pathname !== "/api/tree") return;
+        const body = await response.json().catch(() => null);
+        const rows = Array.isArray(body) ? body : (body?.changed ?? []);
+        for (const row of rows)
+          if (row.status === "idle" && row.replied_at) finishedRows.add(row.id);
+        if (runningFor && finishedRows.has(runningFor)) runFinished.resolve();
+      };
+      page.on("response", readTree);
       await page.locator("#input").fill("Focus newly created agent");
       await page.locator("#send").click();
       const response = await created;
@@ -61,6 +70,10 @@ export const tests: BrowserTest[] = [
           hasText: "Focus newly created agent",
         })
         .waitFor();
+      runningFor = newId;
+      if (finishedRows.has(newId)) runFinished.resolve();
+      await runFinished.promise;
+      page.off("response", readTree);
       await page.waitForFunction((id) => {
         let section = "";
         for (const el of (globalThis as any).document.querySelectorAll(
@@ -180,6 +193,22 @@ export const tests: BrowserTest[] = [
       await page.keyboard.press("l");
       expect(await selected.getAttribute("data-id")).toBe(opened);
       expect(new URL(page.url()).hash).toBe(`#agent=${opened}`);
+      if (width === 1280) {
+        await selected.focus();
+        await page.keyboard.press("d");
+        await page.locator("#trash-btn.armed").waitFor({ state: "attached" });
+        const openDelete = await page.request.delete(
+          `${base}api/conversations/${opened}`,
+        );
+        expect(openDelete.ok()).toBe(true);
+        await page
+          .locator(`.agent[data-id="${opened}"]`)
+          .waitFor({ state: "detached" });
+        expect(await page.locator("#trash-btn.armed").count()).toBe(0);
+        expect(
+          await page.locator("#trash-btn .action-label").textContent(),
+        ).toBe("Delete agent");
+      }
       await context.close();
     }
   },
@@ -339,6 +368,7 @@ export const tests: BrowserTest[] = [
         const swiped = await create("Nested agent", parent);
         await page.locator("#menu-btn").tap();
         const row = page.locator(`.agent[data-id="${swiped}"]`);
+        await browserExpect(row).toContainText("Nested agent");
         await row.scrollIntoViewIfNeeded();
         const box = (await row.boundingBox())!;
         const x = box.x + box.width / 2;

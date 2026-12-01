@@ -2,6 +2,7 @@
 // Invariant: a cancelled touch pointer ends selection even without a separate touch end.
 // Adding a comment focuses its card; Cmd/Ctrl+Enter stages and focuses the viewer, then sends.
 // Overlapping highlights can share a Tab stop, never inside a link or button; use cards for the others.
+import { askToConfirm } from "../confirm-dialog.js";
 import { selectionCommentRange } from "../comments/selection-text/index.js";
 import {
   commentMount,
@@ -526,7 +527,12 @@ export function offerBoxComment(
     mark.remove();
     return;
   }
-  if (box.image && !canReplaceDraft()) {
+  const parent = mark.parentNode;
+  const retry = () => {
+    parent?.appendChild(mark);
+    offerBoxComment(frame, mark, box);
+  };
+  if (box.image && !canReplaceDraft(retry)) {
     mark.remove();
     return;
   }
@@ -565,13 +571,18 @@ export function canEditPendingComment(
   );
 }
 
-function canReplaceDraft(): boolean {
-  if (
-    !editorHasChanges() ||
-    confirm("Discard what you typed in the open comment box?")
-  )
-    return true;
-  popoverInput.focus({ preventScroll: true });
+/** True with no typed changes; otherwise asks, and Discard closes the box, then `retry`. */
+function canReplaceDraft(retry: () => void): boolean {
+  if (!editorHasChanges()) return true;
+  void askToConfirm({
+    title: "Discard your comment?",
+    keep: "Keep editing",
+    confirm: "Discard",
+  }).then((discard) => {
+    if (!discard) return popoverInput.focus({ preventScroll: true });
+    cancelSelectionComment();
+    retry();
+  });
   return false;
 }
 
@@ -592,7 +603,8 @@ export function editPendingComment(
   )
     return false;
   const same = selectionDraft?.edit?.comment === comment;
-  if (!same && !canReplaceDraft()) return true;
+  if (!same && !canReplaceDraft(() => editPendingComment(pane, cid, anchor)))
+    return true;
   const value = same ? popoverInput.value : comment.text;
   cancelSelectionComment();
   commentMount.current = pane;

@@ -6,18 +6,15 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  dispatchArtifactSelection,
-  expectHitCorners,
-  gotoRoot,
-  mockConversation,
   postFixture,
   rootAgentId,
   runBrowserTests,
-  turn,
-  waitForLayout,
   type BrowserTest,
-  MERMAID_DIAGRAM,
-} from "./common";
+} from "./harness";
+import { mockConversation, turn } from "./conversation_mock";
+import { gotoRoot, waitForLayout, MERMAID_DIAGRAM } from "./app_page";
+import { expectHitCorners } from "./page_checks";
+import { dispatchArtifactSelection } from "./artifact_support";
 
 type TraversalObserver = Window & { diagramTraversals?: boolean[] };
 

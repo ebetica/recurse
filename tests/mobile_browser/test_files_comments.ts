@@ -2,16 +2,16 @@ import { expect } from "bun:test";
 import type { Locator } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
-  dispatchArtifactSelection,
-  expectHitCorners,
   postFixture,
   runBrowserTests,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
+  openPage,
+  screenshot,
+} from "./harness";
+import { waitForLayout } from "./app_page";
+import { answerDialog, expectHitCorners } from "./page_checks";
+import { dispatchArtifactSelection } from "./artifact_support";
 import {
-  filePage,
-  fileShot,
   filesSurface,
   showFilesList,
   openListedFile,
@@ -23,7 +23,7 @@ async function expectPinnedReviewed(
   width: number,
   shot: string,
 ) {
-  const mobile = width === 412;
+  const mobile = width < 700;
   const reviewed = pane.getByRole("button", { name: "Reviewed", exact: true });
   const scroller = mobile ? pane : pane.locator(".pane-body");
   await reviewed.waitFor();
@@ -44,7 +44,7 @@ async function expectPinnedReviewed(
   expect(start.bottom).toBeGreaterThan(0);
   expect(start.bottom).toBeLessThan(32);
   const page = pane.page();
-  await fileShot(page, shot);
+  await screenshot(page, shot);
   const view = (await scroller.boundingBox())!;
   await page.mouse.move(view.x + view.width / 2, view.y + view.height / 2);
   await page.mouse.wheel(0, await scroller.evaluate((el) => el.scrollHeight));
@@ -91,8 +91,36 @@ async function commentNearReviewed(
   await browserExpect
     .poll(async () => Math.abs((await textBounds()).bottom - target))
     .toBeLessThan(2);
-  await expectHitCorners(reviewed, width === 412 ? 44 : 36, { scroll: false });
+  await expectHitCorners(reviewed, width < 700 ? 44 : 36, { scroll: false });
   return composer;
+}
+
+async function expectOneBar(
+  pane: Locator,
+  reviewed: Locator,
+  width: number,
+  shot: string,
+) {
+  const bar = pane.locator(".doc-review-actions");
+  await bar.locator(".report-sendbar.on").waitFor();
+  await pane
+    .page()
+    .locator(".report-comment-popover")
+    .waitFor({ state: "hidden" });
+  expect(await bar.locator(".doc-reviewed").count()).toBe(1);
+  await screenshot(pane.page(), shot);
+  await expectHitCorners(reviewed, width < 700 ? 44 : 36, { scroll: false });
+  const middles = await bar.evaluate((el) =>
+    [...el.querySelectorAll(".report-sendbar-label, button")]
+      .filter((item) => item.getClientRects().length)
+      .map((item) => {
+        const { left, right, top, bottom } = item.getBoundingClientRect();
+        const middle = (top + bottom) / 2;
+        const hit = document.elementFromPoint((left + right) / 2, middle);
+        return item.contains(hit) ? middle : NaN;
+      }),
+  );
+  expect(Math.max(...middles) - Math.min(...middles)).toBeLessThan(2);
 }
 
 export const tests: BrowserTest[] = [
@@ -101,12 +129,10 @@ export const tests: BrowserTest[] = [
     const fixture = (await postFixture(base, "seed-files-pane")) as Fixture;
     for (const width of [1280, 412]) {
       const mobile = width === 412;
-      const { context, page, errors } = await filePage(
-        browser,
-        width,
-        844,
-        mobile,
-      );
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 844 },
+        touch: mobile,
+      });
       await page.goto(`${base}#agent=${fixture.demo}`, {
         waitUntil: "domcontentloaded",
       });
@@ -263,7 +289,7 @@ export const tests: BrowserTest[] = [
       expect(await pane.locator("mark.report-cmark").textContent()).toBe(
         "bounded",
       );
-      await fileShot(page, `files-text-comment-${width}.png`);
+      await screenshot(page, `files-text-comment-${width}`);
       let originalTabId: string | null = null;
       let longLine: string | undefined;
       if (!mobile) {
@@ -324,7 +350,9 @@ export const tests: BrowserTest[] = [
       await context.close();
     }
     const { demo } = await postFixture(base, "seed-published-diff");
-    const { context, page, errors } = await filePage(browser, 1280, 844);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 844 },
+    });
     await page.goto(`${base}#agent=${demo}`, {
       waitUntil: "domcontentloaded",
     });
@@ -389,7 +417,10 @@ export const tests: BrowserTest[] = [
   // Regression: #2693 Files touch taps need a hint and holds need visible feedback without breaking navigation.
   async function test_files_touch_scroll_pinch_and_pan(browser, base) {
     const { demo } = await postFixture(base, "seed-published-pdf");
-    const { context, page, errors } = await filePage(browser, 412, 844, true);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 412, height: 844 },
+      touch: true,
+    });
     try {
       await page.goto(`${base}#agent=${demo}`);
       await page.getByRole("button", { name: "Open long.pdf in Files" }).tap();
@@ -471,7 +502,7 @@ export const tests: BrowserTest[] = [
         await page.touchscreen.tap(at.x, at.y);
         await pane.locator(".files-box-hint").waitFor();
         expect(await pane.locator("mark.report-cbox").count()).toBe(0);
-        await fileShot(page, `files-${kind}-tap-hint.png`);
+        await screenshot(page, `files-${kind}-tap-hint`);
         await pane.locator(".files-box-hint").waitFor({ state: "detached" });
         await page.mouse.click(at.x, at.y);
         expect(await pane.locator(".files-box-hint").count()).toBe(0);
@@ -492,7 +523,7 @@ export const tests: BrowserTest[] = [
             element.hasPointerCapture((globalThis as any).__filesHoldPointer),
           ),
         ).toBeTrue();
-        await fileShot(page, `files-${kind}-hold-start.png`);
+        await screenshot(page, `files-${kind}-hold-start`);
         await touch.send("Input.dispatchTouchEvent", {
           type: "touchEnd",
           touchPoints: [],
@@ -521,7 +552,7 @@ export const tests: BrowserTest[] = [
         );
         expect(await detail.getAttribute("aria-label")).toBe(name);
         expect(await pane.locator("mark.report-cbox").count()).toBe(0);
-        await fileShot(page, `files-${kind}-touch-scroll.png`);
+        await screenshot(page, `files-${kind}-touch-scroll`);
         await touch.send("Input.dispatchTouchEvent", {
           type: "touchStart",
           touchPoints: [
@@ -557,7 +588,7 @@ export const tests: BrowserTest[] = [
         expect(
           await page.locator(".report-comment-popover:visible").count(),
         ).toBe(0);
-        await fileShot(page, `files-${kind}-pinch-pan.png`);
+        await screenshot(page, `files-${kind}-pinch-pan`);
         await touch.send("Emulation.setPageScaleFactor", {
           pageScaleFactor: 1,
         });
@@ -572,7 +603,9 @@ export const tests: BrowserTest[] = [
   // Feature: #2667 a box drawn on a Files image or PDF page stages an Artifact-style comment.
   async function test_box_comments_on_images_and_pdf_pages(browser, base) {
     const fixture = (await postFixture(base, "seed-files-pane")) as Fixture;
-    const desktop = await filePage(browser, 1280, 844);
+    const desktop = await openPage(browser, {
+      viewport: { width: 1280, height: 844 },
+    });
     let { page, errors } = desktop;
     await page.goto(`${base}#agent=${fixture.demo}`, {
       waitUntil: "domcontentloaded",
@@ -655,16 +688,11 @@ export const tests: BrowserTest[] = [
       .locator('.files-detail[aria-label="browser-notes.txt"]')
       .waitFor();
     expect(await pane.locator("mark.report-cbox").count()).toBe(0);
-    let dismissed: string | undefined;
-    page.once("dialog", async (dialog) => {
-      const message = dialog.message();
-      await dialog.dismiss();
-      dismissed = message;
-    });
     await page.locator(`.agent[data-id="${fixture.empty}"]`).click();
-    await browserExpect
-      .poll(() => dismissed)
-      .toContain("You have 1 unsent comment.");
+    await page
+      .getByRole("dialog", { name: "Discard 1 unsent comment?" })
+      .waitFor();
+    await answerDialog(page, "Keep comments");
     await browserExpect(page).toHaveURL(`${base}#agent=${fixture.demo}`);
     await pane.getByRole("button", { name: "Next file" }).click();
     await pane.locator(".files-image-frame mark.report-cbox").waitFor();
@@ -720,7 +748,10 @@ export const tests: BrowserTest[] = [
     await desktop.context.close();
 
     const { demo } = await postFixture(base, "seed-published-pdf");
-    const phone = await filePage(browser, 412, 844, true);
+    const phone = await openPage(browser, {
+      viewport: { width: 412, height: 844 },
+      touch: true,
+    });
     ({ page, errors } = phone);
     await page.goto(`${base}#agent=${demo}`, {
       waitUntil: "domcontentloaded",
@@ -757,7 +788,7 @@ export const tests: BrowserTest[] = [
     expect(await pane.locator(".report-comment blockquote").textContent()).toBe(
       "Box on page 2",
     );
-    await fileShot(page, `files-box-comment-412.png`);
+    await screenshot(page, `files-box-comment-412`);
     delivered = page.waitForRequest((request) =>
       request.url().endsWith(`/api/conversations/${demo}/deliver`),
     );
@@ -804,12 +835,10 @@ export const tests: BrowserTest[] = [
       [412, "one", "One more line for phones."],
     ] as const) {
       const mobile = width === 412;
-      const { context, page, errors } = await filePage(
-        browser,
-        width,
-        844,
-        mobile,
-      );
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 844 },
+        touch: mobile,
+      });
       await page.goto(`${base}#agent=${agent}`, {
         waitUntil: "domcontentloaded",
       });
@@ -855,7 +884,7 @@ export const tests: BrowserTest[] = [
       const reviewed = await expectPinnedReviewed(
         reader,
         width,
-        `files-markdown-reviewed-${width}.png`,
+        `files-markdown-reviewed-${width}`,
       );
       if (mobile) {
         const editor = await commentNearReviewed(reader, reviewed, width);
@@ -900,7 +929,13 @@ export const tests: BrowserTest[] = [
           "Check the count.\nConfirm the dates.\nShare the next steps.\n",
         );
         await expectHitCorners(reviewed, 44, { scroll: false });
-        await editor.getByRole("button", { name: "Cancel" }).click();
+        await editor.getByRole("button", { name: "Comment" }).click();
+        await expectOneBar(
+          reader,
+          reviewed,
+          width,
+          `files-markdown-reviewed-comment-${width}`,
+        );
         await page.emulateMedia({ reducedMotion: "reduce" });
         await reviewed.tap();
         await pane.locator(".doc-reviewed").waitFor({ state: "detached" });
@@ -955,7 +990,9 @@ export const tests: BrowserTest[] = [
       id: older.id,
       markdown: plan("three"),
     });
-    const { context, page, errors } = await filePage(browser, 1280, 844);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 844 },
+    });
     await page.goto(`${base}#agent=${owner}`, {
       waitUntil: "domcontentloaded",
     });
@@ -1020,14 +1057,12 @@ export const tests: BrowserTest[] = [
     expect(errors).toEqual([]);
     await context.close();
 
-    for (const width of [1280, 412]) {
-      const mobile = width === 412;
-      const { context, page, errors } = await filePage(
-        browser,
-        width,
-        844,
-        mobile,
-      );
+    for (const width of [1280, 390]) {
+      const mobile = width === 390;
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 844 },
+        touch: mobile,
+      });
       await page.goto(`${base}#agent=${owner}`, {
         waitUntil: "domcontentloaded",
       });
@@ -1061,12 +1096,19 @@ export const tests: BrowserTest[] = [
       const reviewed = await expectPinnedReviewed(
         pane,
         width,
-        `artifact-markdown-reviewed-${width}.png`,
+        `artifact-markdown-reviewed-${width}`,
+      );
+      const editor = await commentNearReviewed(pane, reviewed, width);
+      await editor.locator("textarea").fill("Check this heading");
+      await editor.getByRole("button", { name: "Comment" }).click();
+      await expectOneBar(
+        pane,
+        reviewed,
+        width,
+        `artifact-markdown-reviewed-comment-${width}`,
       );
       if (mobile) await reviewed.tap();
       else {
-        const editor = await commentNearReviewed(pane, reviewed, width);
-        await editor.getByRole("button", { name: "Cancel" }).click();
         await reviewed.press("Enter");
         const focus = pane.locator(".pane-body");
         await browserExpect(focus).toBeFocused();

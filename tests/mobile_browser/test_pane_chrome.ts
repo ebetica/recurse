@@ -4,15 +4,17 @@ import { waitForPaneScroll, waitForPaneTransition } from "./pane_layout";
 import { mkdir } from "node:fs/promises";
 import { tipsForDevice } from "../../web/tips/list";
 import {
-  gotoRoot,
   postFixture,
   runBrowserTests,
-  themeColors,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
-import { filePage, type Fixture } from "./files_support";
+  openPage,
+} from "./harness";
+import { gotoRoot, waitForLayout } from "./app_page";
+import { themeColors } from "./page_checks";
+import { type Fixture } from "./files_support";
 import { tests as dockZoom } from "./test_dock_zoom";
+import { ARTIFACT_APP_PAGE_CSP } from "../../src/artifacts";
+import { ARTIFACT_APP_SANDBOX } from "../../src/artifacts/index";
 
 export const tests: BrowserTest[] = [
   ...dockZoom,
@@ -350,7 +352,7 @@ export const tests: BrowserTest[] = [
     await page.waitForFunction("window.__sizeMessagesComplete");
     await waitForLayout(page);
     expect((await frame.boundingBox())!.height).toBe(height);
-    expect(await frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(await frame.getAttribute("sandbox")).toBe(ARTIFACT_APP_SANDBOX);
     const query = `agent=${app.owner_agent_id}&path=index.html`;
     const original = await fetch(
       `${base}api/artifacts/${app.id}/file?${query}`,
@@ -359,10 +361,76 @@ export const tests: BrowserTest[] = [
       `${base}api/artifacts/${app.id}/page?agent=${app.owner_agent_id}`,
     );
     expect(preview.headers.get("content-security-policy")).toBe(
-      original.headers.get("content-security-policy"),
+      ARTIFACT_APP_PAGE_CSP,
     );
     expect(await original.text()).not.toContain('id="recurse-preview-size"');
     await context.close();
+  },
+  // Feature: #3844 an app with the fill-pane meta tag fits the visible pane at every width and when expanded.
+  async function test_app_fills_visible_pane(browser, base) {
+    const app = await postFixture(base, "seed-artifact-app", {
+      reader: "fill",
+    });
+    const shots = `${process.env.RECURSE_AGENT_TMPDIR ?? "/tmp"}/shots`;
+    await mkdir(shots, { recursive: true });
+    const fits = async (page: import("playwright").Page, name: string) => {
+      const frame = page.locator(
+        "iframe.artifact-embed-page.artifact-embed-fill",
+      );
+      await frame.waitFor();
+      await waitForLayout(page);
+      const outer = await frame.evaluate((element) => {
+        const body = element.closest<HTMLElement>(".pane-body")!;
+        return {
+          frameBottom: element.getBoundingClientRect().bottom,
+          frameHeight: element.getBoundingClientRect().height,
+          paneBottom: body.getBoundingClientRect().bottom,
+          overflow: body.scrollHeight - body.clientHeight,
+        };
+      });
+      const inner = await frame
+        .contentFrame()
+        .locator("#slide")
+        .evaluate((slide) => {
+          const box = slide.getBoundingClientRect();
+          return {
+            innerHeight,
+            fitsWidth: box.right <= innerWidth + 1,
+            fitsHeight: box.bottom <= innerHeight + 1,
+          };
+        });
+      expect(
+        Math.abs(outer.frameBottom - outer.paneBottom),
+      ).toBeLessThanOrEqual(1);
+      expect(outer.overflow).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(inner.innerHeight - outer.frameHeight),
+      ).toBeLessThanOrEqual(1);
+      expect(inner).toMatchObject({ fitsWidth: true, fitsHeight: true });
+      await page.screenshot({ path: `${shots}/app-fill-${name}.png` });
+    };
+    for (const width of [1280, 390]) {
+      const context = await browser.newContext({
+        viewport: { width, height: 844 },
+      });
+      const page = await context.newPage();
+      await gotoRoot(page, base);
+      await page.locator(`a[href="#artifact=${app.id}"]`).click();
+      await fits(page, String(width));
+      if (width === 1280) {
+        await page
+          .locator("iframe.artifact-embed-page")
+          .contentFrame()
+          .locator("#slide")
+          .click();
+        await page.keyboard.press("z");
+        await page
+          .locator('.pane-col[data-pane="report"].fullscreen')
+          .waitFor();
+        await fits(page, "expanded");
+      }
+      await context.close();
+    }
   },
   // Regression: #3156 one phone tap keeps the Tips draft and its prompt after pane history closes.
   async function test_tips_pane_hourly_dot(browser, base) {
@@ -681,7 +749,9 @@ export const tests: BrowserTest[] = [
   },
 
   async function test_files_rail_order_and_badge(browser, base) {
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     const fixture = (await postFixture(base, "seed-files-pane")) as Fixture;
     await page.route(`**/api/conversations/${fixture.demo}/diff*`, (route) =>
       route.fulfill({

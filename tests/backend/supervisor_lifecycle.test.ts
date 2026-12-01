@@ -157,6 +157,7 @@ function harness(overrides: Partial<LifecycleDeps> = {}): Harness {
     },
     logins: {
       importClaudeCodeLogin: async () => false,
+      removeCodexCliImport: async () => null,
     },
     agentTemp: {
       migrateUploads: async () => {},
@@ -307,6 +308,7 @@ test("supervisor_lifecycle: the watcher retires residue before shutdown", async 
   mkdirSync(join(dataDir, "trash"));
   for (const name of ["inbox", "spawn_requests", "process_registry", "btw"])
     mkdirSync(join(dataDir, name));
+  h.deps.logins.removeCodexCliImport = async () => "removed";
   const watching = Promise.withResolvers<void>();
   h.deps.sleep = async (_seconds, signal) => {
     watching.resolve();
@@ -332,6 +334,11 @@ test("supervisor_lifecycle: the watcher retires residue before shutdown", async 
     "event=process_registry_residue_retired count=1",
     "event=btw_residue_retired count=1",
   ]);
+  expect(
+    h.records
+      .filter((r) => r.message.startsWith("event=codex_cli_import_removal "))
+      .map((r) => r.message),
+  ).toEqual(["event=codex_cli_import_removal outcome=removed removed=1"]);
 });
 
 test("supervisor_lifecycle: a driver still writing after the join timeout lands whole rows", async () => {

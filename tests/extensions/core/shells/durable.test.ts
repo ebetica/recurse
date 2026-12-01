@@ -25,7 +25,7 @@ import {
   SHELL_TASK,
   stopConversationShells,
 } from "../../../../src/extensions/core/shells/shells.ts";
-import { procStartTime } from "../../../../src/extensions/core/shells/persist.ts";
+import { procStartTime } from "../../../../src/extensions/core/shells/process-groups.ts";
 import { REMINDERS } from "../../../../src/reminder_text.ts";
 import {
   openShellHarness,
@@ -130,13 +130,25 @@ async function waitToolActive(harness: Harness, conversation: Conversation) {
   }, "wait tool to become active");
 }
 
+async function finishedOutput(conversation: Conversation, result: string) {
+  const id = /backgrounded as shell `([^`]+)`/.exec(result)?.[1];
+  if (!id) return result;
+  return until(
+    async () =>
+      (await userTexts(conversation)).find((text) =>
+        text.startsWith(`Shell \`${id}\``),
+      ),
+    `shell ${id} to finish`,
+  );
+}
+
 const pgidOf = (result: string) => Number(/pgid (\d+)/.exec(result)![1]);
 const shellTasks = async (harness: Harness) =>
   (await harness.inspect(context)).tasks.filter(
     (task) => task.record.kind === SHELL_TASK,
   );
 
-// Regression: #3155 fd240efab68ccd905d3753f72a7f9ae6da912e6f; bun test --preload "$RECURSE_AGENT_TMPDIR/heredoc-before-preload.ts" tests/extensions/core/shells/durable.test.ts -t 'shell hygiene preserves'; error: expect(received).toEndWith(expected).
+// Regression: #3800 a foreground command can be backgrounded when it outlives the foreground wait under load. #3155 fd240efab68ccd905d3753f72a7f9ae6da912e6f; bun test --preload "$RECURSE_AGENT_TMPDIR/heredoc-before-preload.ts" tests/extensions/core/shells/durable.test.ts -t 'shell hygiene preserves'; error: expect(received).toEndWith(expected).
 test("shell hygiene preserves heredocs and quoted bytes through the fake provider", async () => {
   const exact =
     "python3 - <<'EOF'\nx = 1\n y = 2\nEOF\nbun run x 2>&1 | tail -20";
@@ -243,12 +255,18 @@ test("shell hygiene preserves heredocs and quoted bytes through the fake provide
   ];
   try {
     expect(
-      await run(conversation, { command: exact }, "preserve-exact"),
+      await finishedOutput(
+        conversation,
+        await run(conversation, { command: exact }, "preserve-exact"),
+      ),
     ).toContain("IndentationError");
     expect(readFileSync(launched, "utf8")).toEndWith(`\n${exact}`);
     for (const [index, [command, expected, output]] of cases.entries()) {
       expect(
-        await run(conversation, { command }, `preserve-${index}`),
+        await finishedOutput(
+          conversation,
+          await run(conversation, { command }, `preserve-${index}`),
+        ),
       ).toContain(output);
       expect(readFileSync(launched, "utf8")).toEndWith(`\n${expected}`);
     }
@@ -258,7 +276,10 @@ test("shell hygiene preserves heredocs and quoted bytes through the fake provide
         `rewrite-${operator.length}-${operator.indexOf("&")}`,
       );
       const command = `printf '%s' ${quoted} ${operator} ${JSON.stringify(file)}`;
-      await run(conversation, { command }, `redirect-${operator}`);
+      await finishedOutput(
+        conversation,
+        await run(conversation, { command }, `redirect-${operator}`),
+      );
       expect(readFileSync(launched, "utf8")).toEndWith(
         `\n${command.replace(
           ` ${operator} `,
@@ -273,7 +294,7 @@ test("shell hygiene preserves heredocs and quoted bytes through the fake provide
   }
 });
 
-// Regression: #3037 Record commits must retain immediate shell completions.
+// Regression: #3800 backgrounded markers still count against the live-shell cap until they exit. #3037 Record commits must retain immediate shell completions.
 test("a background completion wakes the idle conversation exactly once", async () => {
   const { harness, conversation, shells } = await openShellHarness(
     new MemoryStorage(),
@@ -291,6 +312,10 @@ test("a background completion wakes the idle conversation exactly once", async (
     if (background) drained.push({ id: background[1]!, marker });
     else expect(output).toBe(marker);
   }
+  await until(
+    async () => (await shellTasks(harness)).length === 0,
+    "backgrounded markers to finish",
+  );
   const started = await run(
     conversation,
     { command: "sleep 0.5; echo finished", background: true },
@@ -424,7 +449,10 @@ test("a monitor delivers output lines, then its completion", async () => {
   const finish = join(root, "monitor-finish");
   const { harness, conversation, shells } = await openShellHarness(
     new MemoryStorage(),
-    { cwd: root, config: { ...config(), monitorFlushMs: 1 } },
+    {
+      cwd: root,
+      config: { ...config(), monitorFlushMs: 1, ownershipHeartbeatMs: 1 },
+    },
   );
   try {
     const started = await run(

@@ -18,6 +18,7 @@ import {
   SIDE_INSTRUCTIONS,
   sideForks,
 } from "../../src/agents/durable/side_conversations";
+import { safetyReviewOff } from "../../src/extensions/core/safety/durable";
 import { appWorld } from "./web_app_support";
 import { fauxHost, until } from "./fixtures/durable_host/host";
 
@@ -275,7 +276,7 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
     await (
       await world.app.instance.nodes.node(side).setSafety(true)
     )[1];
-    expect(world.host.safetyReviewOff(side)).toBe(true);
+    expect(world.host.safetyOffActive(side)).toBe(true);
     await world.api(`/api/conversations/${side}/deliver`, {
       content: "hold one",
     });
@@ -295,7 +296,7 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
         await (await world.api(`/api/conversations/${side}/view`)).text()
       ).includes("hold one resumed"),
     );
-    expect(world.host.safetyReviewOff(side)).toBe(false);
+    expect(world.host.safetyOffActive(side)).toBe(false);
     expect(
       (
         await world.api(`/api/conversations/${side}/deliver`, {
@@ -367,8 +368,17 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
           ).json()) as Rec
         ).id,
       );
+    await (
+      await world.app.instance.nodes.node(parent).setSafety(true)
+    )[1];
+    expect(world.host.safetyOffActive(parent)).toBe(true);
     const second = await branch(parent);
-    expect(load(second)).toMatchObject({ side_of: parent });
+    expect(load(second)).toMatchObject({ side_of: parent, safety_off: false });
+    const fork = await world.host.open(second);
+    expect(
+      await safetyReviewOff(fork.harness, fork.conversation, context),
+    ).toBe(false);
+    expect(world.host.safetyOffActive(second)).toBe(false);
     expect(
       (await world.api(`/api/conversations/${parent}`, undefined, "DELETE"))
         .status,

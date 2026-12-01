@@ -22,9 +22,9 @@ const ABSOLUTE_PATH_RE = re(
   "gu",
 );
 const SEE_DOCS_RE = re(String.raw`\s*See:\s*[^${S}].*$`, "su");
-// Provider API status takes precedence and survives raw JSON bodies.
+// API status wins over JSON bodies; the lookbehind keeps the scan linear.
 const API_ERROR_RE = re(
-  String.raw`([${W}.\-]+)\s+API error\s*\(([0-9]{3})\)`,
+  String.raw`(?<![${W}.\-])([${W}.\-]+)\s+API error\s*\(([0-9]{3})\)`,
   "iu",
 );
 const HTTP_STATUS_RE = re(String.raw`^\s*([0-9]{3})(?:\s|$)`);

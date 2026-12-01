@@ -219,10 +219,8 @@ export function sync(
     };
   }
   states.delete(target.path);
-  // Spec: @tla admit tlaNative(target,profile,owner)
   const db =
     owner ?? new Database(target.path, { readonly: true, strict: true });
-  // Spec: @tla open tlaNative(target,profile,owner)
   db.exec(owner ? "BEGIN" : "PRAGMA busy_timeout = 100; BEGIN");
   let fd: number | undefined;
   const temporary = `${file}.tmp`;
@@ -354,7 +352,6 @@ export function sync(
   } finally {
     if (owner) db.exec("ROLLBACK");
     else db.close();
-    // Spec: @tla close tlaNative(target,profile,owner)
     if (fd !== undefined) closeSync(fd);
     if (rebuild && !verify && !renamed) rmSync(temporary, { force: true });
   }

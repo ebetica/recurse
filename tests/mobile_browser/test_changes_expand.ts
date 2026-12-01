@@ -5,11 +5,11 @@ import { join } from "node:path";
 import pythonDiff from "./fixtures/diff-highlight.json";
 import {
   captureErrors,
-  gotoRoot,
   postFixture,
   runBrowserTests,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot } from "./app_page";
 
 const lines = (n: number, changed: Record<number, string> = {}): string[] =>
   Array.from({ length: n }, (_, i) => changed[i + 1] ?? `line ${i + 1} body`);

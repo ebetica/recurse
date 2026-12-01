@@ -1115,6 +1115,65 @@ test("consumer seams reach their owners", async () => {
   expect(existsSync(ownerDir)).toBe(false);
 });
 
+// Regression: #3752 a move during a reap returned 200, then the reap deleted the moved-out agent or left a moved-in agent under a deleted parent.
+test("moves out of or into a subtree being deleted are refused while its reap waits on a process", async () => {
+  const { env } = await world();
+  env.RECURSE_PROCESS_TERM_GRACE = "60";
+  const instance = await build(env);
+  await ready(instance);
+  const id = async (title: string, parent: string | null = null) =>
+    String((await instance.create.create({ title, parent })).id);
+  const doomed = await id("doomed");
+  const leaving = await id("leaving", doomed);
+  const cold = await id("cold", doomed);
+  const arriving = await id("arriving");
+  const [stubborn] = await instance.processes.spawnTracked(
+    [
+      process.execPath,
+      "-e",
+      "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000);",
+    ],
+    "pi-rpc",
+    { cid: doomed, spawn: { stdout: "pipe" } },
+  );
+  const reader = (stubborn.stdout as ReadableStream<Uint8Array>).getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toContain(
+    "ready",
+  );
+  reader.releaseLock();
+  const deleting = instance.reap.reap(doomed);
+  const deferred = (cid: string) =>
+    instance.conversations.load(cid, { withPending: false })?.reap_deferred ===
+    true;
+  try {
+    await until(() => [doomed, leaving, cold].every(deferred));
+    const moveOut = await instance.tree.requestReparent(leaving, null);
+    const moveIn = await instance.tree.requestReparent(arriving, cold);
+    process.kill(stubborn.pid, "SIGKILL");
+    expect((await deleting).sort()).toEqual([doomed, leaving, cold].sort());
+    const parent = String(instance.conversations.load(arriving)?.parent ?? "");
+    expect({
+      moveOut,
+      moveIn,
+      arrivingParentExists:
+        parent === "" || instance.conversations.load(parent) !== null,
+    }).toEqual({
+      moveOut: {
+        ok: false,
+        error: `'${leaving}' is being deleted and cannot be moved.`,
+      },
+      moveIn: {
+        ok: false,
+        error: `'${cold}' is being deleted; choose another target.`,
+      },
+      arrivingParentExists: true,
+    });
+  } finally {
+    stubborn.kill("SIGKILL");
+    await deleting.catch(() => undefined);
+  }
+});
+
 async function timed<T>(fn: () => Promise<T> | T): Promise<[T, number]> {
   const started = performance.now();
   const value = await fn();

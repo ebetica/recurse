@@ -1,7 +1,7 @@
-// Best-effort session-scoped shell records support liveness and
-// interrupted-command recovery. Record initialization, reads and mutations are
-// asynchronous. Corrupt records, /proc errors or failed writes must not crash
-// Pi, block commands or escape handlers.
+// Best-effort session-scoped shell records for liveness and interrupted-command
+// recovery; initialization, reads and mutations are asynchronous. Corrupt
+// records, /proc errors or failed writes never crash Pi, block commands or
+// escape handlers. Mutation starts/ends are ShellHandoff model steps.
 
 import {
   mkdir,
@@ -12,22 +12,13 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import {
-  HAS_PROCESS_TABLE,
-  bootIdText,
-  procTextSync,
-} from "../../../utils/process_table.ts";
+import { modelStep } from "../../../utils";
 
 export interface CompletionRecord {
   id: string;
   message: string;
   createdAt: number;
   sequence: number;
-}
-
-export interface CompletionPersistence {
-  loadPending(): Promise<CompletionRecord[]>;
-  acknowledge(completionIds: readonly string[]): Promise<boolean>;
 }
 
 const RECURSE_RECOVERY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -84,6 +75,7 @@ interface StoreOptions {
 }
 
 type Mutation = ({ kind: "write"; text: string } | { kind: "remove" }) & {
+  id: string;
   result: Promise<boolean>;
   resolve(ok: boolean): void;
 };
@@ -97,20 +89,12 @@ const mutations = new Map<string, MutationQueue>();
 export class RegistryStore {
   /** The session-scoped directory holding this session's shell records. */
   readonly dir: string;
-  /** False when no session id was available (records share a fallback dir). */
-  readonly sessionScoped: boolean;
   private readonly keepTerminated: number;
   private readonly terminatedTtlMs: number;
   private readonly initialized: Promise<void>;
 
-  constructor(
-    baseDir: string,
-    sessionId: string | undefined,
-    opts: StoreOptions = {},
-  ) {
-    this.sessionScoped = Boolean(sessionId);
-    const seg = sessionId ? sanitizeSegment(sessionId) : "_no-session";
-    this.dir = join(baseDir, seg);
+  constructor(baseDir: string, sessionId: string, opts: StoreOptions = {}) {
+    this.dir = join(baseDir, sanitizeSegment(sessionId));
     this.keepTerminated = opts.keepTerminated ?? 500;
     this.terminatedTtlMs = opts.terminatedTtlMs ?? 6 * 60 * 60 * 1000;
     this.initialized = mkdir(this.dir, { recursive: true }).then(
@@ -126,7 +110,7 @@ export class RegistryStore {
   /** Commit an atomic snapshot; newer queued snapshots share one write. */
   write(rec: ShellRecord): Promise<boolean> {
     try {
-      return this.enqueue(this.fileFor(rec.id), {
+      return this.enqueue(rec.id, {
         kind: "write",
         text: JSON.stringify({ ...rec, updatedAt: Date.now() }),
       });
@@ -136,9 +120,10 @@ export class RegistryStore {
   }
 
   private enqueue(
-    path: string,
+    id: string,
     operation: { kind: "write"; text: string } | { kind: "remove" },
   ): Promise<boolean> {
+    const path = this.fileFor(id);
     const queue = mutations.get(path);
     const last = queue?.pending.at(-1);
     if (operation.kind === "write" && last?.kind === "write") {
@@ -149,7 +134,7 @@ export class RegistryStore {
     const result = new Promise<boolean>((done) => {
       resolve = done;
     });
-    const mutation: Mutation = { ...operation, result, resolve };
+    const mutation: Mutation = { ...operation, id, result, resolve };
     if (queue) queue.pending.push(mutation);
     else {
       const next: MutationQueue = {
@@ -166,6 +151,7 @@ export class RegistryStore {
     await this.initialized;
     while (queue.pending.length) {
       const mutation = queue.pending.shift()!;
+      modelStep("ShellHandoff", "StoreBegin", mutation.id);
       let ok = false;
       const tmp = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
       try {
@@ -181,6 +167,7 @@ export class RegistryStore {
       } finally {
         activeTemps.delete(tmp);
       }
+      modelStep("ShellHandoff", "StoreEnd", mutation.id);
       mutation.resolve(ok);
     }
     mutations.delete(path);
@@ -228,7 +215,9 @@ export class RegistryStore {
       if (!record.completion || !ids.has(record.completion.id)) continue;
       const terminated = record.status !== "running";
       if (terminated) {
-        await this.remove(record.id);
+        const removed = this.remove(record.id);
+        modelStep("ShellHandoff", "AckRemove", record.id);
+        await removed;
         if ((await this.readRecord(record.id)) !== undefined) ok = false;
         continue;
       }
@@ -260,7 +249,7 @@ export class RegistryStore {
   /** Delete a shell's record file. Never throws. */
   async remove(id: string): Promise<void> {
     try {
-      await this.enqueue(this.fileFor(id), { kind: "remove" });
+      await this.enqueue(id, { kind: "remove" });
     } catch {}
   }
 
@@ -319,7 +308,7 @@ export class RegistryStore {
         (pendingRecurseLoss && now - ended <= RECURSE_RECOVERY_TTL_MS)
       )
         continue;
-      if (now - ended > this.terminatedTtlMs) await this.remove(r.id);
+      if (now - ended > this.terminatedTtlMs) await this.removeTerminated(r.id);
       else survivors.push(r);
     }
     if (survivors.length > this.keepTerminated) {
@@ -328,48 +317,13 @@ export class RegistryStore {
           (b.endedAt ?? b.updatedAt ?? 0) - (a.endedAt ?? a.updatedAt ?? 0),
       );
       for (const r of survivors.slice(this.keepTerminated))
-        await this.remove(r.id);
+        await this.removeTerminated(r.id);
     }
   }
-}
 
-let cachedBootId: string | undefined;
-let bootIdReady: Promise<void> | undefined;
-
-/** Prepare the immutable boot token once, before any child is spawned. */
-export function prepareBootId(): Promise<void> {
-  return (bootIdReady ??= bootIdText().then(
-    (text) => {
-      const raw = text.trim();
-      if (/^[0-9a-f-]{8,64}$/i.test(raw)) cachedBootId = raw.toLowerCase();
-    },
-    () => {},
-  ));
-}
-
-/** Cached boot token; unavailable tokens refuse boot-tagged signals. */
-export function getBootId(): string | undefined {
-  return cachedBootId;
-}
-
-// Read stat field 22 (Linux start jiffies, macOS unique process id) for
-// PID-reuse protection. Absent without a process table or on read failure;
-// detached ownership handoff fails closed.
-export function procStartTime(pid: number): string | undefined {
-  if (!HAS_PROCESS_TABLE) return undefined;
-  try {
-    const stat = procTextSync(pid, "stat");
-    // Spec: comm can contain spaces/parens; split at the LAST ')'. Field 22 is
-    // index 19 after it.
-    const rparen = stat.lastIndexOf(")");
-    if (rparen < 0) return undefined;
-    const after = stat
-      .slice(rparen + 1)
-      .trim()
-      .split(/\s+/);
-    const starttime = after[19];
-    return starttime && /^\d+$/.test(starttime) ? starttime : undefined;
-  } catch {
-    return undefined;
+  private async removeTerminated(id: string): Promise<void> {
+    const removed = this.remove(id);
+    modelStep("ShellHandoff", "Prune", id);
+    await removed;
   }
 }

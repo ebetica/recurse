@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   codemodeCalls,
   hookArguments,
+  hookEnvironmentLines,
   displayToolArgs,
   displayResult,
   entryRows,
@@ -36,6 +37,7 @@ type Pending = {
   readLines: number;
   calls: JsonObject[] | null;
   ranArgs: JsonObject | null;
+  hookEnv: string | null;
 };
 
 // Native, nested and historical publication calls look up owned files.
@@ -366,6 +368,7 @@ export class ConversationView {
           readLines: pending.readLines,
           calls: pending.calls,
           ranArgs: pending.ranArgs,
+          hookEnv: pending.hookEnv,
           artifactId: pending.artifactId,
         })
       ) {
@@ -457,6 +460,7 @@ export class ConversationView {
         readLines: readLines(messageValue),
         calls: codemodeCalls(messageValue.details),
         ranArgs: hookArguments(messageValue.details),
+        hookEnv: hookEnvironmentLines(messageValue.details),
       });
       return 0;
     }
@@ -472,6 +476,7 @@ export class ConversationView {
         timing: resultTiming(messageValue),
         calls: codemodeCalls(messageValue.details),
         ranArgs: hookArguments(messageValue.details),
+        hookEnv: hookEnvironmentLines(messageValue.details),
       }),
     );
   }
@@ -614,6 +619,7 @@ export class ConversationView {
       readLines?: number;
       calls?: JsonObject[] | null;
       ranArgs?: JsonObject | null;
+      hookEnv?: string | null;
     } = {},
   ): boolean {
     const current = this.feed.get(rowId);
@@ -636,6 +642,7 @@ export class ConversationView {
       ...(options.ranArgs
         ? { ran_args: displayToolArgs(current.name, options.ranArgs) }
         : {}),
+      ...(options.hookEnv ? { hook_env: options.hookEnv } : {}),
       ...(options.artifactId ? { artifact_id: options.artifactId } : {}),
     });
     if (isDeepStrictEqual(current, updated)) return false;
@@ -731,6 +738,7 @@ export class ConversationView {
         ...(modelTime === undefined ? {} : { model_time_ms: modelTime }),
         ...(current.calls && !row.calls ? { calls: current.calls } : {}),
         ...(current.ran_args ? { ran_args: current.ran_args } : {}),
+        ...(current.hook_env ? { hook_env: current.hook_env } : {}),
       });
       if (isDeepStrictEqual(updated, current)) return false;
       this.feed.replace(updated);

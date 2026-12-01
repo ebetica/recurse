@@ -11,18 +11,17 @@ import {
   type Notifier,
   ShellRegistry,
   type ShellConfig,
-  verifySignalIdentity,
 } from "../../../../src/extensions/core/shells/registry.ts";
+import { verifySignalIdentity } from "../../../../src/extensions/core/shells/process-groups.ts";
 
 interface Captured {
   text: string;
-  triggerTurn: boolean;
 }
 class FakeNotifier implements Notifier {
   messages: Captured[] = [];
   errors: string[] = [];
-  send(text: string, opts: { triggerTurn: boolean }) {
-    this.messages.push({ text, triggerTurn: opts.triggerTurn });
+  send(text: string) {
+    this.messages.push({ text });
   }
   error(message: string) {
     this.errors.push(message);
@@ -197,7 +196,7 @@ test("eviction removes old terminated records and their files", async () => {
     const heldA = reg.retainOutput(a);
     const nestedA = reg.retainOutput(a);
     const heldB = reg.retainOutput(b);
-    assert.ok(await reg.completionPersistence()!.acknowledge([a.id, b.id]));
+    assert.ok(await reg.acknowledgeCompletions([a.id, b.id]));
     assert.ok(existsSync(a.logPath));
     assert.ok(existsSync(b.logPath));
     heldA[Symbol.dispose]();

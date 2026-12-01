@@ -25,7 +25,6 @@ self.onmessage = async (event: MessageEvent<Request>) => {
     controllers.get(request.id)?.abort();
     return;
   }
-  // Spec: @tla receive request
   const controller = new AbortController();
   controllers.set(request.id, controller);
   try {
@@ -38,10 +37,8 @@ self.onmessage = async (event: MessageEvent<Request>) => {
             (event, fields) => self.postMessage({ log: { event, fields } }),
           )
         : (await import("./sync.worker")).sync(request.target);
-    // Spec: @tla reply request
     self.postMessage({ id: request.id, value });
   } catch (error) {
-    // Spec: @tla reply request
     self.postMessage({
       id: request.id,
       error: (error as Error).message,

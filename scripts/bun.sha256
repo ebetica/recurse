@@ -1,0 +1,10 @@
+# SHA-256 of each Bun release zip scripts/bun.sh accepts for the version in
+# .bun-version. When the pin moves, copy these lines from that release's
+# SHASUMS256.txt after its GPG signature (SHASUMS256.txt.asc) verifies and the
+# GitHub release API's asset digests agree.
+90987a3a16d7db556d886ac3d551e7b6d3edf0a1cf43acaed622e8676be1d12f  bun-darwin-aarch64.zip
+80520d7e17526308c9185d261679ac6d27798d3803a0e9f7ff9121ab8affb012  bun-darwin-x64.zip
+71760b6c8ea30623b81a4907cb815d48e2ea266f2e73e751534a44a0607950df  bun-linux-aarch64-musl.zip
+54328bbc2d9c8e0c9f892c544d66c57a83b84139e34909e5ee81758f1ac8fda7  bun-linux-aarch64.zip
+4835eca59d6da70f4674f5642f6e459dcadab773695b2ed9922d131057989742  bun-linux-x64-musl.zip
+36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  bun-linux-x64.zip

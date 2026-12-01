@@ -197,7 +197,7 @@ function maybeFetch(
         e.summary && (forceViews || e.summary.version !== s.version);
       e.summary = s;
       if (refreshViews) refreshFileViews(id, s, fileQuery(id), forceViews);
-      e.available = !!s.available || e.prs.length > 0;
+      e.available = !!s.available || e.prs.length > 0 || !!s.detail;
       e.error = s.available
         ? null
         : e.selectedPr
@@ -305,7 +305,8 @@ function loadPullRequests(id: string, refresh = false): void {
           e.prs.find((pr) => pr.url === e.selectedPr!.url) || e.selectedPr;
       followNewestPr(id);
       e.prError = null;
-      e.available = !!e.summary?.available || e.prs.length > 0;
+      e.available =
+        !!e.summary?.available || e.prs.length > 0 || !!e.summary?.detail;
       targetChooser.prsChanged(id);
       repaintShell();
       syncPanes();
@@ -360,7 +361,11 @@ function switchDiffTarget(
 ): void {
   const e = entry(id);
   const n = pendingCount(id);
-  if (!confirmed && n && !confirmDiscard(n)) return;
+  if (
+    !confirmed &&
+    !confirmDiscard(n, () => switchDiffTarget(id, pr, true, automatic))
+  )
+    return;
   if (!automatic) e.chosen = true;
   comments.delete(id);
   dropViews(id);
@@ -613,12 +618,14 @@ function submitBarTemplate(agentId: string): TemplateResult {
       ? "Failed — retry"
       : "Submit comment";
 
-  const clear = () => {
-    if (n > 0 && !confirmDiscard(n)) return;
+  const drop = () => {
     comments.delete(agentId);
     dropViews(agentId);
     submitFailed = false;
     repaintShell();
+  };
+  const clear = () => {
+    if (confirmDiscard(n, drop)) drop();
   };
   const send = async () => {
     const msg = composeMessage(agentId);
@@ -800,7 +807,8 @@ function shellTemplate(
       )}
       ${!s.available && !error && s.reason !== "clean"
         ? html`<div class="diff-empty" role="status">
-            Working directory diff unavailable. Choose a pull request above.
+            ${s.detail ||
+            "Working directory diff unavailable. Choose a pull request above."}
           </div>`
         : nothing}
       ${s.reason === "clean" ||

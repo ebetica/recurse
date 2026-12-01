@@ -528,30 +528,43 @@ ins.doc-diff-added { color: inherit; text-decoration: none;
 .doc-changes label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .doc-changes select { min-width: 0; max-width: 100%; min-height: 32px; padding: 0 var(--space-1);
   border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; }
-/* The sticky group shares space with the comment bar and reserves its own
-   height in the scroll content so the last line can clear both controls. */
+/* A reviewable document shows one bottom bar: the comment bar's count, Clear
+   and Submit, then Reviewed at the end of the same row. The group takes the
+   comment bar's place, fill and edges; the comment bar inside drops its own
+   and uses its short labels so the row fits a narrow pane. */
 .doc-review-actions { display: contents; }
 .pane-body.doc-review-focused:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .pane-body:has(> .doc-review-actions .doc-reviewed) { display: flex; flex-direction: column; }
 .pane-body:has(> .doc-review-actions .doc-reviewed) > .artifact-view { flex: none; min-height: 0; }
 .doc-review-actions:has(.doc-reviewed) {
-  display: flex; flex: none; flex-direction: column; position: sticky;
-  bottom: 0; z-index: var(--z-raised); margin-block-start: auto; pointer-events: none;
+  display: flex; flex: none; align-items: center; gap: var(--space-3);
+  position: sticky; bottom: calc(-1 * var(--space-5)); z-index: var(--z-raised);
+  margin: auto calc(-1 * var(--space-5)) calc(-1 * var(--space-5));
+  padding: var(--space-4) var(--space-5); background: var(--panel);
+  -webkit-user-select: none; user-select: none;
 }
-.doc-review-actions:has(.doc-reviewed) .report-sendbar { position: static; margin-block-end: 0; pointer-events: auto; }
-.doc-review-foot { display: flex; justify-content: flex-end; }
-.doc-review-foot:has(.doc-reviewed) { padding-block-start: var(--space-3); }
-.doc-review-foot .doc-reviewed { background: var(--panel); pointer-events: auto; }
+.doc-review-actions:has(.doc-reviewed)::before {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 24px;
+  pointer-events: none; background: linear-gradient(transparent, var(--panel)); }
+.doc-review-actions:has(.doc-reviewed) { flex-wrap: wrap; }
+.doc-review-actions:has(.doc-reviewed) .report-sendbar.on { flex: 1 1 auto; }
+.doc-review-actions:has(.doc-reviewed) .report-sendbar-long { display: none; }
+.doc-review-actions:has(.doc-reviewed) > .report-bar > .report-sendbar { position: static; margin: 0; padding: 0; }
+.doc-review-actions:has(.doc-reviewed) .report-sendbar::before { content: none; }
+.doc-review-foot { display: flex; margin-inline-start: auto; }
 .doc-reviewed svg { width: 1em; height: 1em; }
 .doc-review-foot .doc-review-confirmed { border-color: var(--running); pointer-events: none;
   background: color-mix(in srgb, var(--running) 24%, var(--panel)); }
-.files-detail ~ .doc-review-actions .doc-review-foot:has(.doc-reviewed) {
-  padding: var(--space-3) max(var(--space-4), env(safe-area-inset-right), env(safe-area-inset-left)) var(--space-5);
+.files-detail ~ .doc-review-actions:has(.doc-reviewed) {
+  margin: 0; bottom: 0;
+  padding-inline: max(var(--space-4), env(safe-area-inset-right), env(safe-area-inset-left));
 }
 @media (max-width: 700px) {
   .doc-changes select { min-height: 44px; }
-  .doc-review-actions:has(.doc-reviewed) { bottom: max(var(--space-5), env(safe-area-inset-bottom)); }
-  .files-detail ~ .doc-review-actions:has(.doc-reviewed) { bottom: env(safe-area-inset-bottom); }
+  .doc-review-actions:has(.doc-reviewed) { bottom: 0;
+    margin-bottom: calc(-1 * var(--space-5) - env(safe-area-inset-bottom));
+    padding-bottom: max(var(--space-4), env(safe-area-inset-bottom)); }
+  .files-detail ~ .doc-review-actions:has(.doc-reviewed) { margin-bottom: 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .doc-review-confirmed { animation: doc-review-confirmed var(--motion-enter) ease-in forwards; }
@@ -626,6 +639,12 @@ ins.doc-diff-added { color: inherit; text-decoration: none;
 .artifact-view .report-doc { flex: 1 0 auto; display: flex; flex-direction: column; }
 .artifact-embed-page { flex: none; height: 600px; min-height: 0; background: var(--page);
   display: block; border: 0; border-radius: 0; margin: 0; }
+/* An app with <meta name="recurse-fill-pane"> takes exactly the remaining
+   visible pane height and follows pane resizes. */
+.artifact-embed-page.artifact-embed-fill { flex: 1 1 0; height: auto; }
+.pane-body[data-pane="report"]:has(.artifact-embed-fill) { display: flex; flex-direction: column;
+  padding-bottom: env(safe-area-inset-bottom, 0px); }
+.pane-body:has(.artifact-embed-fill) > .artifact-view { flex: 1 0 auto; }
 /* HTML is a page, not a card. The sandboxed page reports its document height
    so the outer pane owns scrolling (viewport-dependent apps retain a fallback). */
 .pane-body[data-pane="report"]:has(.artifact-embed-page) { padding-left: 0; padding-right: 0; }
@@ -799,6 +818,9 @@ mark.report-cmark { background: color-mix(in srgb, var(--highlight) 28%, transpa
   .report-sendbar { bottom: 0;
     margin-bottom: calc(-1 * var(--space-5) - env(safe-area-inset-bottom));
     padding-bottom: max(var(--space-4), env(safe-area-inset-bottom)); flex-wrap: wrap; }
+  /* Short Clear and Submit labels keep the count and both buttons on one row;
+     aria-label keeps the full names. */
+  .report-sendbar-long { display: none; }
 }
 
 @media (pointer: coarse) {
@@ -998,6 +1020,9 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
 .settings-sheet { box-sizing: border-box; width: min(560px, calc(100vw - 48px)); max-height: calc(100dvh - 64px);
   padding: 0; border: 0; border-radius: 14px; background: var(--bg); color: var(--text);
   box-shadow: var(--dialog-shadow); overflow-y: auto; overscroll-behavior: contain; }
+.confirm-dialog { width: min(420px, calc(100vw - 48px)); padding: var(--space-5); }
+.confirm-dialog h2 { margin: 0 0 var(--space-5); font-size: 1.0625rem; font-weight: 600; }
+.confirm-dialog .btn.danger { color: var(--danger); }
 .settings-sheet::backdrop { background: color-mix(in srgb, var(--shadow) 55%, transparent); }
 .settings-sheet-head { position: sticky; top: 0; z-index: var(--z-raised); display: flex; align-items: center;
   justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-5);

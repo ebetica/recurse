@@ -58,8 +58,10 @@ Each event takes Pi's event and return value, except for the fields
   being sent, so a slow hook can't hold up anyone's messages. The text of
   each returned message (a string or text parts), labelled with the hook
   file, goes ahead of that input as a separate user message in every model
-  request of the run. It is not stored, so the thread and later runs don't
-  show it; the request inspector does. Like all hook text that becomes a
+  request of the run. Later runs don't get it. The thread shows an "Added by
+  hook" line under that input which opens to the stored text: a
+  `recurse.hook-context` entry the model never sees, so the text shown is
+  the text sent, without the time line Recurse adds to every user message. Like all hook text that becomes a
   user message it can't claim a Recurse origin. It and the model-request
   and settle events get the run's id, so a hook can keep per-run state in a
   file. There is no system prompt to change. A server restart during a run
@@ -100,6 +102,42 @@ as not supported and Recurse never runs it. Pi's calls that register
 commands, tools, shortcuts, flags and message renderers do nothing, so a
 ported extension loads; they are listed the same way, as is a timeout above
 60 s that was lowered.
+
+## Environment variables
+
+A `before_agent_start` or `tool_result` hook can also return
+`env: { NAME: "value", OLD: null }` to set or remove variables for the
+agent's later bash commands, as Claude Code's environment file does; other
+events can't. [environment.ts](environment.ts) checks and keeps
+them in the conversation's `recurse.hook-environment` doc with the file that
+set each one, committed in the Durable task that ran the hook, so a restart
+keeps them, and a `before_agent_start` that runs again after a restart sets
+them again.
+
+- Only bash commands get them, never hook processes, codemode or MCP
+  servers, so a hook can't change what later hooks load. From lowest to
+  highest: the agent's base environment, hook variables, the agent's own
+  overrides from its env tool, env.sh, then Recurse's own values. Unsetting with the env tool
+  removes only the agent's own overrides; to replace a hook's value the
+  agent sets its own.
+- When files touch the same name, the last in run order wins, so a global
+  hook wins over a local one. A variable stops applying when its file returns
+  `null` for it, is deleted or renamed, or "Run hooks" is turned off.
+- A hook may not set Recurse's own names or Bun's and
+  Node's settings ([environment.ts](environment.ts) lists them), nor more than 32 names, values over 4,096 characters, or 16 KiB
+  in all. An invalid set of variables fails that file's whole result as described below;
+  a change past the conversation's limits is dropped and logged as
+  `hook_failed`.
+- Safety review sees them: a read-only command skips review only when no hook
+  sets a name that changes what runs (such as the search path), and a reviewed bash
+  call shows the reviewer each `NAME=value` with its file. The shell runs the
+  exact lines review checked for that call, and a replayed review counts only
+  for the same lines.
+- The thread shows the values: the run's "Added by hook" line (or
+  "Environment set by hooks") for `before_agent_start`, and an "Environment
+  changed by a hook" section in the tool row for `tool_result`; that section
+  is withheld when a value looks like a credential, the run's line is not. The model
+  isn't told.
 
 ## How a hook runs
 

@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
-import { captureErrors, type BrowserTest } from "./common";
+import { captureErrors, type BrowserTest } from "./harness";
 
 export const tests: BrowserTest[] = [
   async function test_recorded_websocket_steer(browser, base) {

@@ -1,18 +1,14 @@
 import { expect } from "bun:test";
-import { join } from "node:path";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
   captureErrors,
-  focusComposer,
-  gotoRoot,
   openPage,
   postFixture,
-  ROOT,
   screenshot,
-  showAgentList,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { focusComposer, gotoRoot, showAgentList } from "./app_page";
 import {
   edgesUncovered,
   enableTagSidebar,
@@ -20,6 +16,7 @@ import {
   loadProjectSidebar,
   sectionOf,
   seedSections,
+  tagWithSubagent,
   serverTags,
   type SidebarSectionIds,
 } from "./sidebar_support";
@@ -167,28 +164,11 @@ export const tests: BrowserTest[] = [
       }
     }
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
-    const proc = Bun.spawn(
-      [
-        process.execPath,
-        join(ROOT, "tools/subagent.ts"),
-        "tag",
-        ids.fresh,
-        "--add",
-        "needs-review",
-      ],
-      {
-        cwd: ROOT,
-        env: {
-          ...process.env,
-          CHAT_DATA_DIR: join(data, "data"),
-          RECURSE_HOME: join(data, "settings"),
-          RECURSE_AGENT_ID: ids.fresh,
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
+    await tagWithSubagent(
+      { data, agent: ids.fresh },
+      ids.fresh,
+      "needs-review",
     );
-    expect(await proc.exited).toBe(0);
     await row.locator('[title="Tag: needs-review"]').waitFor();
     await context.close();
   },

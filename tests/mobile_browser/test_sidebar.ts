@@ -4,17 +4,16 @@ import type { BrowserContext, Locator, Request } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
   captureErrors,
-  expectHitCorners,
-  gotoRoot,
   openPage,
   postFixture,
   rootAgentId,
   screenshot,
-  showAgentList,
   startServer,
   stopServer,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot, showAgentList } from "./app_page";
+import { expectHitCorners } from "./page_checks";
 import {
   edgesUncovered,
   header,

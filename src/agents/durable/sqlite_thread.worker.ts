@@ -260,7 +260,6 @@ function execute(request: ThreadRequest): unknown {
 
 self.onmessage = (event: MessageEvent<ThreadRequest>) => {
   const request = event.data;
-  // Spec: @tla receive request
   const received = request.measureRequest
     ? performance.timeOrigin + performance.now()
     : 0;
@@ -289,6 +288,5 @@ self.onmessage = (event: MessageEvent<ThreadRequest>) => {
       string_bytes: stringBytes(reply.value),
       sent: performance.timeOrigin + performance.now(),
     };
-  // Spec: @tla reply request
   self.postMessage(reply);
 };

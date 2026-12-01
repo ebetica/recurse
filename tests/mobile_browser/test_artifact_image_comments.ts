@@ -1,16 +1,17 @@
 import type { Context } from "@earendil-works/pi-ai";
 import { expect } from "bun:test";
+import { answerDialog } from "./page_checks";
 import { expect as browserExpect } from "playwright/test";
 import type { Locator, Page } from "playwright";
 import { join } from "node:path";
 import * as artifacts from "../../src/artifacts";
 import {
   openPage,
-  PNG_1X1,
   runBrowserTests,
   screenshot,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { PNG_1X1 } from "./server/media";
 
 async function imageGesture(
   page: Page,
@@ -240,13 +241,12 @@ export const tests: BrowserTest[] = [
       await selectParagraph(page, paragraph);
       await input.fill("Clarify this paragraph");
       if (!phone) {
-        let confirmation = "";
-        page.once("dialog", (dialog) => {
-          confirmation = dialog.message();
-          void dialog.dismiss();
-        });
         await imageGesture(page, mutable, "mouse");
-        expect(confirmation).toContain("Discard what you typed");
+        await page
+          .getByRole("dialog", { name: "Discard your comment?" })
+          .waitFor();
+        await screenshot(page, "artifact-comment-replace-confirm-1280");
+        await answerDialog(page, "Keep editing");
         await browserExpect(input).toHaveValue("Clarify this paragraph");
         await imageGesture(page, image, "hold-with-jitter");
         await doc.locator(".files-box-hint").waitFor();
@@ -279,6 +279,7 @@ export const tests: BrowserTest[] = [
           (route) => route.abort(),
         );
         await page.setViewportSize({ width: 1280, height: 844 });
+        await answerDialog(page, "Keep comments");
         await page.locator('.rail-btn[data-pane="report"]').click();
         const restoredHighlight = paragraph.getByRole("button", {
           name: "Edit comment: Check the explanation.",

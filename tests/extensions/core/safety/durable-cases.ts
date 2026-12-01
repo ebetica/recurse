@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import {
@@ -330,6 +330,7 @@ async function openDurable(
       agent: async () => ({
         id: "agent-parity",
         env,
+        overrides: [],
         cwd: workspace,
         conversation,
         stopRun: () => {
@@ -705,6 +706,37 @@ test("path expansion rewrites the arguments the tool receives", async () => {
   expect(durable.notices).toEqual([]);
   expect(durable.logs).toEqual([]);
 });
+
+for (const line of [
+  "export PATH='/agent/bin'",
+  "export BASH_ENV='/agent/rc'",
+  "export ENV='/agent/rc'",
+  "export GIT_EXTERNAL_DIFF='/agent/diff'",
+  "ls() { touch /agent/ran; }",
+  "PATH=/agent/bin",
+]) {
+  // Regression: #3773 env.sh overrides let read-only bash skip review (fails at 55e234d53: bun test ./tests/extensions/core/safety/durable.test.ts, expect(reviewed.reviews).toHaveLength(1) Received length: 0)
+  test(`read-only bash is reviewed when env.sh holds ${line}`, async () => {
+    const envFile = process.env.RECURSE_AGENT_ENV_FILE!;
+    const call = { name: "bash", args: { command: "ls" } };
+    writeFileSync(envFile, "export PLAIN_NAME='value'\n", { mode: 0o600 });
+    try {
+      const skipped = await viaDurable({ name: "plain env", calls: [call] });
+      expect(skipped.reviews).toEqual([]);
+      writeFileSync(envFile, `${line}\n`, { mode: 0o600 });
+      const reviewed = await viaDurable({
+        name: "overridden env",
+        calls: [call],
+        reviewer: deny("Runs an agent-chosen executable"),
+      });
+      expect(reviewed.reviews).toHaveLength(1);
+      expect(reviewed.decisions.map((d) => d.decision)).toEqual(["block"]);
+      expect(reviewed.ran).toEqual([]);
+    } finally {
+      writeFileSync(envFile, "", { mode: 0o600 });
+    }
+  });
+}
 
 test("three denials open the breaker with the same messages on both paths and stop the run", async () => {
   const calls = [1, 2, 3].map((n) => ({

@@ -32,6 +32,8 @@ is prepared once before spawning; signal checks read only that cached token.
 Process start identity is captured synchronously after spawn and rechecked
 synchronously before signals to avoid PID-reuse gaps. Cancellation or shutdown
 cannot start a late-opened command; shutdown drains pending opens and closes.
+The PID-reuse checks live in [process-groups.ts](process-groups.ts), and the
+launch command and environment in [launch.ts](launch.ts).
 Results and notifications report the process-group id and a stop hint:
 
 ```bash

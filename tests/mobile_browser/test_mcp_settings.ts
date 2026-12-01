@@ -1,13 +1,8 @@
 import { expect } from "bun:test";
 import { join } from "node:path";
 import { expect as browserExpect } from "playwright/test";
-import {
-  captureErrors,
-  gotoRoot,
-  runBrowserTests,
-  type BrowserTest,
-  openSettingsPanel,
-} from "./common";
+import { captureErrors, runBrowserTests, type BrowserTest } from "./harness";
+import { gotoRoot, openSettingsPanel } from "./app_page";
 import { startOAuthMcpServer } from "../backend/fixtures/mcp_oauth_server";
 
 export const tests: BrowserTest[] = [

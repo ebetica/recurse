@@ -1,12 +1,7 @@
 import { expect } from "bun:test";
-import {
-  captureErrors,
-  gotoRoot,
-  mockConversation,
-  runBrowserTests,
-  type BrowserTest,
-} from "./common";
-import { idleConv, tree } from "./fixtures";
+import { captureErrors, runBrowserTests, type BrowserTest } from "./harness";
+import { mockConversation, idleConv, tree } from "./conversation_mock";
+import { gotoRoot } from "./app_page";
 const failed = () => [
   {
     id: "m-fail-1",

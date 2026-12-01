@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -13,6 +14,7 @@ import {
 import { readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { serveBunReleases } from "./bun_release_fixture";
 import { captureFixture } from "./fixture_subprocess";
 import { linkDependencies } from "./linked_dependencies";
 
@@ -53,9 +55,11 @@ const provider = Bun.serve({
   },
 });
 const root = mkdtempSync(join(tmpdir(), "recurse-update-"));
+const bunReleases = serveBunReleases();
 afterAll(() => {
   replyGate.resolve();
   provider.stop(true);
+  bunReleases.stop();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -102,13 +106,14 @@ async function publish(dev: string, version: string): Promise<void> {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const json = (response: Response): Promise<any> => response.json();
 
-async function dataDirGroups(dataDir: string): Promise<number[]> {
+async function dataDirGroups(dataDir: string, marker = ""): Promise<number[]> {
   const groups = new Set<number>();
   for (const name of await readdir("/proc")) {
     if (!/^\d+$/.test(name)) continue;
     try {
       const environ = await readFile(`/proc/${name}/environ`, "latin1");
       if (!environ.includes(`CHAT_DATA_DIR=${dataDir}\0`)) continue;
+      if (!environ.includes(marker)) continue;
       const stat = await readFile(`/proc/${name}/stat`, "utf8");
       groups.add(Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]));
     } catch {}
@@ -130,6 +135,7 @@ test("Update now moves a release install to the next tag, restarts it and keeps 
       copyFileSync(join(ROOT, path), target);
     } catch {}
   }
+  bunReleases.pin(dev);
   await git(dev, "init", "-q", "-b", "main");
   await git(dev, "add", "-A");
   await git(dev, "commit", "-q", "-m", "seed");
@@ -148,6 +154,7 @@ test("Update now moves a release install to the next tag, restarts it and keeps 
       RECURSE_REPO: origin,
       RECURSE_INSTALL_DIR: install,
       RECURSE_BIN_DIR: join(home, "bin"),
+      RECURSE_BUN_DOWNLOAD_URL: bunReleases.url,
       ...GIT_ID,
     },
   });
@@ -202,6 +209,7 @@ test("Update now moves a release install to the next tag, restarts it and keeps 
     CHAT_AUTH_HASH: hash,
     PORT: "0",
     RECURSE_UPDATE_POLL_SECONDS: "0.5",
+    RECURSE_BUN_DOWNLOAD_URL: bunReleases.url,
     ...GIT_ID,
   };
   const log = join(root, "recurse.log");
@@ -283,6 +291,7 @@ test("Update now moves a release install to the next tag, restarts it and keeps 
       };
     expect((await view()).turn_status).toBe("running");
 
+    bunReleases.pin(dev, "9.9.9");
     await publish(dev, "0.0.2");
     expect(await updateStatus()).toMatchObject({
       checking: false,
@@ -353,6 +362,16 @@ test("Update now moves a release install to the next tag, restarts it and keeps 
     expect(restart).toContain("server exited with code 0");
     await until(async () => (await version()) === "0.0.2");
     expect(await git(install, "describe", "--tags")).toBe("v0.0.2");
+    expect(bunReleases.downloads.map((path) => path.split("/")[1])).toEqual([
+      `bun-v${Bun.version}`,
+      "bun-v9.9.9",
+    ]);
+    expect(readlinkSync(join(install, ".recurse/bun/bin/bun"))).toBe(
+      "../9.9.9/bun",
+    );
+    expect(
+      (await dataDirGroups(data, "BUN_FIXTURE_VERSION=9.9.9\0")).length,
+    ).toBeGreaterThan(0);
     await until(async () => requests >= 2);
     replyGate.resolve();
     const settled = await until(async () => {

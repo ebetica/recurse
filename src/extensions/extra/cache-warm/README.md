@@ -61,7 +61,7 @@ guaranteed: each idle summary response reporting zero cache-read tokens logs
 `durable_idle_compaction_cache_miss` with its conversation id, never a UI warning.
 The task-owned idle marker commits with admission and retires with the task, so
 recovery retains that diagnostic without a historical scan. Clocks can be injected for real Durable/faux-provider tests without TTL
-waits. The [timer policy model](../../../../specs/tla/idle/README.md) checks independent
+waits. The [timer policy model](../../../../specs/tla/conversation/README.md) checks independent
 switches, busy/idle eligibility, minimum size, invalidation, clock jumps and the
 admission recheck. It assumes timely scheduling for before-expiry progress;
 real request replay, usage, compaction and recovery stay covered by Durable tests.

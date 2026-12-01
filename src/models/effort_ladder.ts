@@ -98,15 +98,20 @@ export class EffortLadder {
     return isObject(data) ? data : {};
   }
 
-  /** Level 1's pin or built-in default, without consulting Pi's list. */
-  levelOneModel(): { model: string } | { authed: Set<string> } {
+  /** The saved level-1 model id, or undefined when level 1 is not pinned. */
+  levelOnePin(): string | undefined {
     const document = this.readEffortLevelsDoc();
     const pin = isObject(document.levels) ? document.levels["1"] : undefined;
-    if (pin !== undefined) {
-      const model =
-        isObject(pin) && typeof pin.model === "string" ? pin.model : "";
-      if (this.models.providerOf(model) !== "google") return { model };
-    }
+    if (pin === undefined) return undefined;
+    return isObject(pin) && typeof pin.model === "string" ? pin.model : "";
+  }
+
+  /** Level 1's pin or built-in default, without Pi's list. The trusted reviewer
+   *  catalog lacks the Gemini key, so Settings reports a skipped Gemini pin. */
+  levelOneModel(): { model: string } | { authed: Set<string> } {
+    const model = this.levelOnePin();
+    if (model !== undefined && this.models.providerOf(model) !== "google")
+      return { model };
     const authed = this.models.authedModelProviders();
     if (authed.has("anthropic") || authed.has("openai-codex"))
       return { model: this.defaultLadder(authed)[EFFORT_MIN_LEVEL]!.model };

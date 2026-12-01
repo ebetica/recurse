@@ -15,6 +15,7 @@ import {
   validUsageCount,
   USAGE_KEYS,
   TOOL_COMMAND_MAX,
+  maskCredentialTokens,
   type ToolStat,
 } from "../../tool_projection";
 
@@ -57,6 +58,7 @@ export interface Block {
   readonly calls?: readonly JsonObject[];
   /** The arguments that ran, shown like `args`, when a hook changed them. */
   readonly ran_args?: string;
+  readonly hook_env?: string;
   /** On a text-delta change page: text follows this many held characters. */
   readonly text_from?: number;
   /** With `text_from`: `textHash` of the held text it follows. */
@@ -333,6 +335,21 @@ export function hookArguments(details: unknown): JsonObject | null {
     : null;
 }
 
+/** The env changes `tool_result` hooks made, as `NAME=value (hook)` lines,
+ * from its result's details (hooks/extension.ts). */
+export function hookEnvironmentLines(details: unknown): string | null {
+  if (!object(details) || !Array.isArray(details.recurseHookEnvironment))
+    return null;
+  const lines = details.recurseHookEnvironment.flatMap((change) =>
+    object(change) && typeof change.name === "string"
+      ? [
+          `${typeof change.value === "string" ? `${change.name}=${change.value}` : `${change.name} removed`} (${String(change.hook)})`,
+        ]
+      : [],
+  );
+  return lines.length ? lines.join("\n") : null;
+}
+
 /** Bound a codemode result's details.calls to plain one-line display fields. */
 export function codemodeCalls(details: unknown): JsonObject[] | null {
   if (!object(details) || !Array.isArray(details.calls)) return null;
@@ -602,6 +619,38 @@ function customBlock(entryId: string, entry: JsonObject): Block[] | null {
       ),
     ];
   }
+  if (entry.customType === "recurse.hook-context") {
+    const data = object(entry.data) ? entry.data : {};
+    const text = typeof data.text === "string" ? data.text : "";
+    const env = hookEnvironmentLines({ recurseHookEnvironment: data.env });
+    const body = [text, env && `Environment set by hooks:\n${env}`]
+      .filter(Boolean)
+      .join("\n\n");
+    const hooks = Array.isArray(data.hooks)
+      ? data.hooks.filter((name) => typeof name === "string")
+      : [];
+    return body
+      ? [
+          block(
+            entryId,
+            "marker",
+            "hook-context",
+            !text
+              ? "Environment set by hooks"
+              : hooks.length
+                ? `Added by ${hooks.length > 1 ? "hooks" : "hook"} ${hooks.join(", ")}`
+                : "Added by hooks",
+            "system",
+            {
+              meta: {
+                body,
+                ...(typeof data.input === "string" && { input: data.input }),
+              },
+            },
+          ),
+        ]
+      : [];
+  }
   if (entry.customType === COMPACT_PENDING_TYPE)
     return compactPendingBlock(entryId);
   if (entry.customType === "recurse.compact-ready")
@@ -709,8 +758,11 @@ export function entryRows(entryId: string, entry: JsonObject): EntryRows {
         )
       : null;
   const rawValue = messageValue.errorMessage;
+  // Rows saved before provider errors were masked (#3711) may hold keys.
   const rawError =
-    typeof rawValue === "string" && pythonStrip(rawValue) ? rawValue : null;
+    typeof rawValue === "string" && pythonStrip(rawValue)
+      ? maskCredentialTokens(rawValue)
+      : null;
   let stopReason =
     typeof messageValue.stopReason === "string"
       ? messageValue.stopReason

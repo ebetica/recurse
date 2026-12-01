@@ -21,7 +21,10 @@ import { linkDependencies } from "./linked_dependencies";
 import * as buildStamp from "../../src/build_stamp.cli";
 import { STRICT_ISOLATED_PATH_ENV } from "../../src/local_roots";
 import { buildFrontend } from "../../src/launcher/build.cli";
-import { APP_CSS_SOURCES } from "../../src/launcher/frontend_assets";
+import {
+  APP_CSS_SOURCES,
+  copyFrontendAssets,
+} from "../../src/launcher/frontend_assets";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import { appWorld, PASSWORD } from "./web_app_support";
 import {
@@ -527,10 +530,11 @@ test("test_frontend_build_failure_keeps_last_good_and_retries", async () => {
   const deps = {
     bun: async () => "/fake/bun",
     run: async (argv: readonly string[]) => {
-      if (argv[1] === "build") {
+      if (argv.includes("--bundle")) {
         if (fail) return { returncode: 1, stdout: "", stderr: "syntax error" };
-        const out = argv[argv.indexOf("--outdir") + 1]!;
+        const out = argv[argv.indexOf("--out") + 1]!;
         writeFileSync(join(out, "app.js"), "new-good");
+        await copyFrontendAssets(root, out);
       }
       return { returncode: 0, stdout: "", stderr: "" };
     },
@@ -1002,8 +1006,12 @@ test("test_ts_server_requires_minimum_bun", async () => {
   );
   expect(error).toBeInstanceOf(local.LauncherExit);
   expect((error as local.LauncherExit).code).toBe(2);
-  expect((error as Error).message).toContain("needs Bun 1.4.0 or newer");
-  expect((error as Error).message).toContain("reports 1.3.13");
+  expect((error as Error).message).toContain(
+    "Running Recurse directly requires Bun 1.4.0 or newer",
+  );
+  expect((error as Error).message).toContain(
+    "reports 1.3.13. Run ./recurse from the checkout to use its pinned Bun.",
+  );
   expect(existsSync(join(data, LOCK_NAME))).toBe(false);
 });
 

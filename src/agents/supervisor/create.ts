@@ -25,7 +25,12 @@ import {
   type RowReservation,
   type ServiceBindings,
 } from "../storage";
-import { TreeLifecycleBusy, type TreeLifecycle } from "../lifecycle";
+import {
+  TreeLifecycleBusy,
+  type LeaseToken,
+  type TreeLifecycle,
+} from "../lifecycle";
+import { modelStep } from "../../utils";
 import {
   KeyError,
   ValueError,
@@ -88,6 +93,7 @@ export interface CreateDeps {
   >;
   serviceBindings: Pick<
     ServiceBindings,
+    | "reclaimNeverCommitted"
     | "lookupExternalKey"
     | "serviceOwnedConversationCount"
     | "bindServiceConversation"
@@ -120,7 +126,7 @@ export interface CreateDeps {
       options?: { persist?: boolean },
     ): Promise<string>;
   };
-  /** agent_tree._bump_tree_topology. */
+  /** Called under the create lease right after the row save. */
   bumpTreeTopology(): void;
   log: RuntimeLogger;
   rollbackLog?: RuntimeLogger;
@@ -243,17 +249,13 @@ export class SupervisorCreate {
       throw new Error(
         "startup import incomplete; creates refused until it completes",
       );
-    try {
-      return await this.deps.lifecycle.guardAsync(
-        "create",
-        cid,
-        () => this.createLocked(cid, options, service),
-        undefined,
-        { timeoutSeconds: 3 },
-      );
-    } finally {
-      this.deps.bumpTreeTopology();
-    }
+    return this.deps.lifecycle.guardAsync(
+      "create",
+      cid,
+      (token) => this.createLocked(cid, options, service, token),
+      undefined,
+      { timeoutSeconds: 3 },
+    );
   }
 
   private waitForCreate(
@@ -402,8 +404,16 @@ export class SupervisorCreate {
     cid: string,
     o: CreateOptions,
     service: ServiceCreateOptions | null,
+    token: LeaseToken,
   ): Promise<ServiceCreateResult> {
     const { conversations, nodes, serviceBindings } = this.deps;
+    const parent = o.parent ?? null;
+    // The admission decision: the quota and a live parent, for a fresh id.
+    const checked = () =>
+      modelStep("AgentTree", "CheckCreate", token.trace?.tree, {
+        params: { p: token.trace?.caller, n: cid, q: parent },
+        limit: service?.ownedLimit ?? null,
+      });
     let externalKey: string | null;
     try {
       externalKey = validateExternalKey(service?.externalKey ?? null);
@@ -414,6 +424,8 @@ export class SupervisorCreate {
     if (service !== null) {
       if (typeof principal !== "string" || !principal)
         throw new ValueError("invalid service principal");
+      if (externalKey)
+        await serviceBindings.reclaimNeverCommitted(principal, externalKey);
       const existing =
         externalKey &&
         (await serviceBindings.lookupExternalKey(principal, externalKey));
@@ -423,17 +435,23 @@ export class SupervisorCreate {
         limit !== null &&
         (await serviceBindings.serviceOwnedConversationCount(principal)) >=
           limit
-      )
+      ) {
+        checked();
         throw new ServiceCreateRefusal("quota_exceeded");
+      }
     }
-    const parent = o.parent ?? null;
     const parentConv = parent ? conversations.load(parent) : null;
-    if (parent !== null && parentConv === null)
+    if (parent !== null && parentConv === null) {
+      checked();
       throw new ValueError("parent conversation not found");
-    if (parentConv && parentConv.reap_deferred)
+    }
+    if (
+      (parentConv && parentConv.reap_deferred) ||
+      (parent !== null && nodes.retiring(parent))
+    ) {
+      checked();
       throw new ValueError("parent deletion is pending");
-    if (parent !== null && nodes.retiring(parent))
-      throw new ValueError("parent deletion is pending");
+    }
     const muted = o.takenOver || (parent !== null && (o.muted ?? false));
     if (!fullmatch(CID_RE, cid)) throw new ValueError("unsafe conversation id");
     const spawnRequestId = o.spawnRequestId ?? null;
@@ -445,6 +463,7 @@ export class SupervisorCreate {
       }
       throw new ValueError("conversation id already exists");
     }
+    checked();
     const [level, selectedModel, selectedEffort] = this.selectCreateModel(
       o.model ?? null,
       o.effort ?? null,
@@ -514,7 +533,13 @@ export class SupervisorCreate {
       conv.side_of = parent;
     }
     if (principal !== null)
-      return this.createServiceLocked(conv, principal, externalKey, workdir);
+      return this.createServiceLocked(
+        conv,
+        principal,
+        externalKey,
+        workdir,
+        token,
+      );
     nodes.node(cid);
     try {
       await this.deps.worktrees?.hold(workdir, cid);
@@ -537,6 +562,10 @@ export class SupervisorCreate {
               await this.rollbackConversation(conv);
               throw error;
             }
+            this.deps.bumpTreeTopology();
+            modelStep("AgentTree", "SaveCreate", token.trace?.tree, {
+              params: [token.trace?.caller],
+            });
             if (draftClaim)
               await this.deps.drafts.transferAttachmentDraft(
                 draftClaim,
@@ -567,6 +596,7 @@ export class SupervisorCreate {
     principal: string,
     externalKey: string | null,
     workdir: string,
+    token: LeaseToken,
   ): Promise<ServiceCreateResult> {
     const { conversations, nodes, serviceBindings } = this.deps;
     const cid = String(conv.id);
@@ -617,6 +647,10 @@ export class SupervisorCreate {
             }
           }
           await conversations.save(conv, titleToken, attempt.row);
+          this.deps.bumpTreeTopology();
+          modelStep("AgentTree", "SaveCreate", token.trace?.tree, {
+            params: [token.trace?.caller],
+          });
           if (!conversations.convRowExists(cid))
             throw new ServiceCreateRefusal("service_storage_unavailable");
           conv.pending = [];

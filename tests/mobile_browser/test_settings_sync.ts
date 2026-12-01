@@ -10,7 +10,7 @@ import {
   stopServer,
   runBrowserTests,
   type BrowserTest,
-} from "./common";
+} from "./harness";
 
 export const tests: BrowserTest[] = [
   // Feature: #2704 Operator-confirmed settings sync uses real remote validation, preserves secrets, and refuses stale preview values.

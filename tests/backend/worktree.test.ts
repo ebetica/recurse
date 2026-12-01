@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { captureFixture } from "./fixture_subprocess";
+import { noGitPath } from "./fixtures/no_git_path";
 import { cleanOnce, rootFromEnv } from "../../tools/worktree";
 
 const tool = join(import.meta.dir, "../../tools/worktree.ts");
@@ -221,6 +222,24 @@ test("enter creates a real worktree, never from the install checkout; unknown op
       true,
     );
     expect((await runCli([tool, "--unknown"], source, env)).code).not.toBe(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("enter without git says to install git", async () => {
+  const root = mkdtempSync(join(tmpdir(), "worktree-no-git-"));
+  try {
+    await sourceRepo(join(root, "source"));
+    expect(
+      await runCli([tool, "enter", "kid"], join(root, "source"), {
+        ...HERMETIC_ENV,
+        PATH: noGitPath(join(root, "no-git")),
+        CHAT_DATA_DIR: join(root, "data"),
+        RECURSE_AGENT_ID: "fixture-agent",
+      }),
+    ).toEqual({ code: 1, stderr: "Install git to use worktrees.\n" });
+    expect(existsSync(join(root, "data/worktrees/kid"))).toBe(false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

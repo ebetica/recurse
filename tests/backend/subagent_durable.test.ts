@@ -45,6 +45,7 @@ registerTreeRoutes(router, {
   loopbackAuthenticated: (ex) =>
     auth.loopbackAuthenticated(ex, served.loopbackToken),
   projectionReady: () => true,
+  scanComplete: () => true,
   nodeCids: () => [],
   cliIndex: async () => {
     const rows = cliIndex(

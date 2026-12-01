@@ -1,12 +1,8 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import { join } from "node:path";
-import {
-  gotoRoot,
-  postFixture,
-  showAgentList,
-  type BrowserTest,
-} from "./common";
+import { postFixture, type BrowserTest } from "./harness";
+import { gotoRoot, showAgentList } from "./app_page";
 
 export const tests: BrowserTest[] = [
   // Feature: #3166 finished dots are shared across devices and sidebar layouts.

@@ -128,6 +128,7 @@ async function run(input: Input): Promise<void> {
   const event: Message = { type: input.event, ...input.payload };
   const messages: unknown[] = [];
   const replaced = new Set<string>();
+  let env: Message | undefined;
   for (const handler of handlers.get(input.event) ?? []) {
     const result = await handler(event, ctx);
     if (!object(result)) continue;
@@ -141,6 +142,14 @@ async function run(input: Input): Promise<void> {
       (result.cancel === true || result.compaction !== undefined)
     )
       return finish({ result });
+    if (
+      (input.event === "before_agent_start" || input.event === "tool_result") &&
+      result.env !== undefined
+    ) {
+      if (!object(result.env))
+        throw new Error("returned env that is not an object");
+      env = { ...env, ...result.env };
+    }
     if (input.event === "before_agent_start" && result.message !== undefined)
       messages.push(result.message);
     const keys = {
@@ -158,8 +167,8 @@ async function run(input: Input): Promise<void> {
   finish({
     result: {
       tool_call: { input: args },
-      tool_result: { content, details, isError },
-      before_agent_start: { messages },
+      tool_result: { content, details, isError, env },
+      before_agent_start: { messages, env },
       agent_before_settle: { entries, continue: event.continue },
       context: replaced.has("messages") ? { messages: event.messages } : {},
       session_before_compact: {},

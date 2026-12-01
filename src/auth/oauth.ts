@@ -494,7 +494,8 @@ function splitlinesCount(data: Uint8Array): number {
 }
 
 // Post OAuth form fields and parse JSON. 429 carries HttpStatusError for the
-// local-exchange fallback; other HTTP errors retain status/body.
+// local-exchange fallback; other HTTP errors keep the status and only the
+// standard OAuth error fields, because the reply body may echo credentials.
 export async function postForm(
   url: string,
   body: Record<string, string>,
@@ -514,13 +515,20 @@ export async function postForm(
   const raw = new Uint8Array(await response.arrayBuffer());
   if (response.status < 200 || response.status >= 300) {
     if (response.status === 429) throw new HttpStatusError(429);
-    let detail = "";
+    let reply: unknown = null;
     try {
-      detail = [...DECODE.decode(raw)].slice(0, 300).join("");
+      reply = JSON.parse(DECODE.decode(raw));
     } catch {
-      detail = "";
+      reply = null;
     }
-    throw new Error(`token exchange failed (${response.status}): ${detail}`);
+    const detail = ["error", "error_description"]
+      .map((key) => (reply as Json | null)?.[key])
+      .filter((value): value is string => typeof value === "string" && !!value)
+      .map((value) => [...value].slice(0, 200).join(""))
+      .join(": ");
+    throw new Error(
+      `token exchange failed (${response.status})${detail ? `: ${detail}` : ""}`,
+    );
   }
   return parsePythonJson(DECODE.decode(raw)) as Json;
 }

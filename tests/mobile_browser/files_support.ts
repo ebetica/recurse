@@ -1,25 +1,4 @@
-import type { Browser, Locator, Page } from "playwright";
-import { captureErrors } from "./common";
-
-export async function filePage(
-  browser: Browser,
-  width: number,
-  height: number,
-  mobile = false,
-) {
-  const context = await browser.newContext({
-    viewport: { width, height },
-    isMobile: mobile,
-    hasTouch: mobile,
-  });
-  const page = await context.newPage();
-  return { context, page, errors: captureErrors(page) };
-}
-
-export async function fileShot(page: Page, name: string): Promise<void> {
-  const directory = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
-  if (directory) await page.screenshot({ path: `${directory}/${name}` });
-}
+import type { Locator, Page } from "playwright";
 
 export const filesSurface = (page: Page) =>
   page.locator(

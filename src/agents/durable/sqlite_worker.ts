@@ -16,6 +16,7 @@ import {
   slowSpan,
   workerReply,
 } from "../../observability/slow-span";
+import { modelStep } from "../../utils";
 import type { SearchTarget, SyncStats } from "../../search";
 import type {
   NativeOpenCosts,
@@ -32,7 +33,6 @@ type SqliteOpenCosts = Partial<NativeOpenCosts> & {
   reply_ms: number;
 };
 
-// Spec: @tla workers
 const THREAD_URL = new URL("./sqlite_thread.worker.ts", import.meta.url).href;
 
 interface Thread {
@@ -113,12 +113,14 @@ export class SqliteWorker {
     thread.worker.onerror = (event) =>
       this.stop(thread, event.message || "error");
     thread.worker.addEventListener("close", () => {
+      modelStep("StoreLifecycle", "CloseOwner", thread.path);
       this.stop(thread, "exited");
       if (this.threads.get(thread.path) === thread)
         this.threads.delete(thread.path);
       exited.resolve();
     });
     this.threads.set(path, thread);
+    modelStep("StoreLifecycle", "OpenOwner", path);
     return thread;
   }
 
@@ -147,7 +149,6 @@ export class SqliteWorker {
   ): Promise<unknown> {
     if (thread.dead) return Promise.reject(thread.dead);
     const id = this.nextId++;
-    // Spec: @tla dispatch {request, scope:thread.worker, path:thread.path, id}
     const waiter = {
       ...Promise.withResolvers<unknown>(),
       costs,
@@ -189,7 +190,6 @@ export class SqliteWorker {
     const thread = previous ?? this.start(key);
     thread.connections++;
     const connection = this.nextConnection++;
-    // Spec: @tla admit tlaConn(thread,connection)
     try {
       const open = () =>
         this.request(
@@ -205,7 +205,7 @@ export class SqliteWorker {
           costs,
         );
       const native = await this.enqueue(thread, open, costs);
-      // Spec: @tla open tlaConn(thread,connection)
+      modelStep("StoreLifecycle", "ReadOwner", key);
       if (costs) Object.assign(costs, native);
       return new WorkerSqliteDatabase(
         this,
@@ -217,7 +217,6 @@ export class SqliteWorker {
       );
     } catch (error) {
       await this.release(thread);
-      // Spec: @tla close tlaConn(thread,connection)
       throw error;
     }
   }
@@ -380,6 +379,10 @@ export class WorkerSqliteDatabase extends Executor implements SqliteDatabase {
         const result = await callback(handle);
         active = false;
         await this.direct("exec", "COMMIT");
+        if (!this.readOnly) {
+          modelStep("StoreLifecycle", "BeginWrite", this.thread.path);
+          modelStep("StoreLifecycle", "Commit", this.thread.path);
+        }
         return result;
       } catch (error) {
         active = false;
@@ -426,7 +429,6 @@ export class WorkerSqliteDatabase extends Executor implements SqliteDatabase {
         failed = false;
       } finally {
         await this.owner.release(this.thread, failed);
-        // Spec: @tla close tlaConn(this.thread,this.connection)
       }
     });
   }

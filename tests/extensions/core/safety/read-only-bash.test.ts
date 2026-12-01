@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { isReadOnlyBashCommand } from "../../../../src/extensions/core/safety/read-only-bash.ts";
+import {
+  isReadOnlyBashCommand,
+  safeEnvironmentOverrides,
+} from "../../../../src/extensions/core/safety/read-only-bash.ts";
 
 const allowed = (...commands: string[]) => {
   for (const command of commands)
@@ -147,6 +150,26 @@ test("rejects write and execution flags hidden inside read-oriented tools", () =
     "xxd input",
     "top -b -n1",
   );
+  for (const name of [
+    "FOO",
+    "PATH",
+    "BASH_ENV",
+    "XDG_CONFIG_HOME",
+    "LD_PRELOAD",
+    "IFS",
+    "GIT_DIR",
+    "GIT_EXTERNAL_DIFF",
+    "LESSOPEN",
+    "lessopen",
+    "RG_CONFIG_PATH",
+  ]) {
+    const inline = ["rg needle .", "git diff", "less file", "more file"].some(
+      (command) => !isReadOnlyBashCommand(`${name}=x ${command}`),
+    );
+    expect(!safeEnvironmentOverrides([name]), name).toBe(inline);
+  }
+  expect(safeEnvironmentOverrides(["PYTHONPATH"])).toBe(false);
+  reviewed("PYTHONPATH=x python3 -c 1");
 });
 
 // test-check-allow: T9 Shell syntax must not bypass required tool review.

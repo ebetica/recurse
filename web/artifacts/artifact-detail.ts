@@ -19,7 +19,7 @@ import {
   currentCommentKey,
   commentKey,
 } from "./selection-comments.js";
-import { errorText, refreshList, selectedInfo } from "./list-cache.js";
+import { failureText, refreshList, selectedInfo } from "./list-cache.js";
 import { scrollDocumentFragment } from "../document-markdown.js";
 import { artifactScroller } from "./pane-state.js";
 import { renderComments } from "./comment-bar.js";
@@ -88,6 +88,37 @@ async function loadVersions(
   }
 }
 
+const MAX_PREVIEW_BYTES = 4 * 1024 * 1024;
+const TEXT_FORMATS = new Set<ArtifactInfo["format"]>([
+  "markdown",
+  "text",
+  "code",
+]);
+const TOO_LARGE = "This page is too large to preview (limit: 4 MB).";
+
+/** Read a preview body, refusing anything over MAX_PREVIEW_BYTES. */
+async function previewText(response: Response): Promise<string> {
+  if (Number(response.headers.get("content-length")) > MAX_PREVIEW_BYTES) {
+    await response.body?.cancel();
+    throw new Error(TOO_LARGE);
+  }
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0,
+    text = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.length;
+    if (size > MAX_PREVIEW_BYTES) {
+      await reader.cancel();
+      throw new Error(TOO_LARGE);
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /** The reviewed version's text when the latest Markdown version is newer. */
 async function changesFor(
   pane: ArtifactEl,
@@ -112,7 +143,7 @@ async function changesFor(
           artifactFileUrl(agentId, info.id, entry, since),
         );
         if (!response.ok) throw new Error("reviewed version unavailable");
-        return { info, content: await response.text() };
+        return { info, content: await previewText(response) };
       },
     );
     const changes: DocumentChanges = {
@@ -246,10 +277,13 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
           throw new Error(
             page && [400, 404].includes(response.status)
               ? "File not found. Check the link or choose another page."
-              : errorText("Couldn’t display this artifact", response),
+              : await failureText("Couldn’t display this artifact", response),
           );
         }
-        return { info, content: await response.text() };
+        if (TEXT_FORMATS.has(info.format))
+          return { info, content: await previewText(response) };
+        await response.body?.cancel();
+        return { info, content: null };
       },
     );
     const changes = page

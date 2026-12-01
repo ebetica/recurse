@@ -6,14 +6,13 @@ import * as artifacts from "../../src/artifacts";
 import { rectanglePdf } from "./server/media";
 import {
   captureErrors,
-  checkedTap,
-  expectHitCorners,
-  PNG_1X1,
   rootAgentId,
   postFixture,
-  dispatchArtifactSelection,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { checkedTap, expectHitCorners, answerDialog } from "./page_checks";
+import { dispatchArtifactSelection } from "./artifact_support";
+import { PNG_1X1 } from "./server/media";
 
 // Regression: #3363 #3397 #3674 Sibling Markdown stays in the Artifact pane and supports browser history.
 export const artifactLinks: BrowserTest = async (browser, base, data) => {
@@ -319,8 +318,8 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
       .fill("Reply only Sibling feedback accepted");
     await popover.locator(".report-comment-popover-submit").click();
     if (phone) {
-      page.once("dialog", (dialog) => void dialog.dismiss());
       await pane.getByRole("link", { name: "Overview", exact: true }).click();
+      await answerDialog(page, "Keep comments");
       expect(context.pages().length).toBe(1);
       await page
         .getByRole("heading", { name: "System architecture", exact: true })

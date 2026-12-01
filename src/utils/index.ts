@@ -9,6 +9,7 @@ export {
   readJson,
 } from "./fs_utils";
 export { libc } from "./libc";
+export { modelStep, modelTracing } from "./model_step";
 export { bootId, procStat } from "./proc_stat";
 export {
   abortable,

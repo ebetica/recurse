@@ -43,6 +43,7 @@
         "@types/react": "18.3.31",
         "@types/react-dom": "18.3.7",
         "@typescript/native-preview": "7.0.0-dev.20260707.2",
+        "everystate": "0.4.3",
         "oxlint": "1.82.0",
         "playwright": "1.61.0",
         "prettier": "3.8.1",
@@ -702,6 +703,8 @@
     "es-toolkit": ["es-toolkit@1.52.0", "", {}, "sha512-XTNEJQh1tY1ZJVcf6ayP/2n4ZPyaHlW2FWs7xvw5ddPuhUVjLD3olQVQS7kf58JbAB48iL0uL/jerTrjtV3lDA=="],
 
     "es6-promise-pool": ["es6-promise-pool@2.5.0", "", {}, "sha512-VHErXfzR/6r/+yyzPKeBvO0lgjfC5cbDCQWjWwMZWSb6YU39TGIl51OUmCfWCq4ylMdJSB8zkz2vIuIeIxXApA=="],
+
+    "everystate": ["everystate@0.4.3", "", { "bin": { "everystate": "bin/everystate.mjs" } }, "sha512-zG2jpVd194+ZAItfGB7wwMhJmUwHD32QBIZpa1rTS/hBhr1L+Do/69l+g4lu0VyPQ9rz6t4lSMF3G7tt+4SK8g=="],
 
     "extend": ["extend@3.0.2", "", {}, "sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g=="],
 

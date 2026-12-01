@@ -308,7 +308,7 @@ test("TLA+ changes run the model checks and a web module change skips unrelated 
   ]);
   const files = await affected("pr3225-files.diff.gz", "coverage_map.json");
   expect(files.find((line) => line.startsWith("bun test --timeout"))).toBe(
-    "bun test --timeout 30000 ./tests/backend/affected_tests.test.ts ./tests/backend/http_explorer.test.ts ./tests/backend/local_supervisor.test.ts ./tests/backend/supervisor_lifecycle.test.ts ./tests/backend/svg_check.test.ts ./tests/backend/test_check_cli.test.ts",
+    "bun test --timeout 30000 ./tests/backend/affected_tests.test.ts ./tests/backend/browser_startup.test.ts ./tests/backend/frontend_bundle.test.ts ./tests/backend/http_explorer.test.ts ./tests/backend/http_static.test.ts ./tests/backend/local_supervisor.test.ts ./tests/backend/no_git.test.ts ./tests/backend/standalone_import_check.test.ts ./tests/backend/supervisor_lifecycle.test.ts ./tests/backend/svg_check.test.ts ./tests/backend/test_check_cli.test.ts",
   );
 });
 

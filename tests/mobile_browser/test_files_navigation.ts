@@ -7,13 +7,10 @@ import {
   startServer,
   stopServer,
   type BrowserTest,
-} from "./common";
-import {
-  filePage,
-  fileShot,
-  filesSurface,
-  showFilesList,
-} from "./files_support";
+  openPage,
+  screenshot,
+} from "./harness";
+import { filesSurface, showFilesList } from "./files_support";
 
 interface ImageNavigationFixture {
   demo: string;
@@ -27,7 +24,9 @@ export const tests: BrowserTest[] = [
       base,
       "seed-image-navigation",
     )) as ImageNavigationFixture;
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     await page.goto(`${base}#agent=${fixture.demo}`, {
       waitUntil: "domcontentloaded",
     });
@@ -95,7 +94,7 @@ export const tests: BrowserTest[] = [
     await page.waitForFunction(
       "document.querySelector('.files-detail img')?.naturalWidth > 0",
     );
-    await fileShot(page, `files-viewer-desktop.png`);
+    await screenshot(page, `files-viewer-desktop`);
     await browserExpect(tabs).toHaveCount(1);
     await showFilesList(page);
     await pane
@@ -112,7 +111,10 @@ export const tests: BrowserTest[] = [
     expect(errors).toEqual([]);
     await context.close();
 
-    const phone = await filePage(browser, 412, 844, true);
+    const phone = await openPage(browser, {
+      viewport: { width: 412, height: 844 },
+      touch: true,
+    });
     await phone.page.goto(`${base}#agent=${fixture.demo}`, {
       waitUntil: "domcontentloaded",
     });
@@ -152,7 +154,9 @@ export const tests: BrowserTest[] = [
         text: "const saved = 1;",
       });
       const rootUrl = `${base}#agent=${encodeURIComponent(root)}`;
-      const { page: phone, context } = await filePage(browser, 1280, 800);
+      const { page: phone, context } = await openPage(browser, {
+        viewport: { width: 1280, height: 800 },
+      });
       await phone.goto(rootUrl);
       await showFilesList(phone);
       const saved = phone.locator('.files-card[aria-label="configuration.ts"]');
@@ -191,7 +195,9 @@ export const tests: BrowserTest[] = [
       await phone.locator("html.phone-list").waitFor({ state: "attached" });
       await context.close();
 
-      const { page: desktop } = await filePage(browser, 1280, 800);
+      const { page: desktop } = await openPage(browser, {
+        viewport: { width: 1280, height: 800 },
+      });
       await desktop.goto(rootUrl);
       await browserExpect(desktop.locator("#input")).toBeEnabled();
       await desktop.locator("#file-input").setInputFiles({

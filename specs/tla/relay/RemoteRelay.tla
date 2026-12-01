@@ -1,176 +1,186 @@
 ---------------------------- MODULE RemoteRelay ----------------------------
 EXTENDS Naturals, FiniteSets
 
-\* Bounded protocol, not implementation refinement. See README.md for the
-\* retained-write, availability, deadline and receiver-ledger assumptions.
-CONSTANT Bug
+\* One connection between a home and a remote, named by the home's backend
+\* key: the home's sends to the remote (Out), the remote's messages for the
+\* home (Back), the home's relay polls and check-ins, the remote's sleep
+\* answers, and the key's revocation, explicit successes and the home's
+\* restarts. See README.md for properties, bounds and controls. Code records
+\* every action with modelStep("RemoteRelay", ...) under the key's id;
+\* tests/dev/model_trace.ts conforms the traces without hidden steps.
+\* Every action is a code step; none is an environment action.
+CONSTANTS Out, Back, Ops, Bug, MaxRetries, MaxRevocations, MaxLoads
 VARIABLE s
+vars == <<s>>
 
-Peers == {"home", "remote"}
-Messages == {"outbound", "return"}
-Producer(m) == IF m = "outbound" THEN "home" ELSE "remote"
-Receiver(m) == IF m = "outbound" THEN "remote" ELSE "home"
-Idle == s.idle
-Available == (\A p \in Peers : s.phase[p] = "awake") /\ ~s.revoked
-WireId(m) == <<m, IF Bug = "unstable-id" /\ m \in s.retried THEN 1 ELSE 0>>
+Messages == Out \cup Back
+\* The wire id a message carries on its current attempt.
+WireId(m) == <<m, IF Bug = "unstable-id" /\ m \in Out THEN s.retries[m] ELSE 0>>
+\* A message for the home that keeps the remote from answering sleep: offered
+\* live and not yet answered (queued rows do not count; claims take them).
+Pending(m) ==
+  s.back[m] = "live" \/ (s.back[m] = "claimed" /\ m \notin s.stored)
 
 Init ==
-  s = [phase |-> [p \in Peers |-> "awake"], stopped |-> {},
-       work |-> [m \in Messages |-> "new"], seen |-> {},
-       delivered |-> [m \in Messages |-> 0], retried |-> {}, expired |-> {},
-       idle |-> TRUE, paused |-> FALSE, revoked |-> FALSE, dirty |-> FALSE,
-       revocations |-> 0, readded |-> FALSE, explicit |-> "none", issued |-> 0,
-       badAuto |-> FALSE, badPause |-> FALSE, badWake |-> FALSE,
-       badResume |-> FALSE]
+  s = [out |-> [m \in Out |-> "new"], back |-> [m \in Back |-> "new"],
+       stored |-> {}, seen |-> {}, delivered |-> [m \in Messages |-> 0],
+       retries |-> [m \in Out |-> 0], expired |-> {},
+       revoked |-> FALSE, token |-> 0, issued |-> [o \in Ops |-> 0],
+       captured |-> {}, check |-> "none", loads |-> 0,
+       early |-> FALSE, badPause |-> FALSE, badWake |-> FALSE,
+       badAuto |-> FALSE, badResume |-> FALSE]
 
+(***************************************************************************
+ Home to remote. A send is submitted once its first readiness check passes;
+ each attempt posts the same client_message_id. A response the home cannot
+ use (lost, refused while starting, server error) is a retry; an outcome
+ with a message id acknowledges it. Fail is the send's final outcome
+ without one; `refused` is a not-found or not-ready answer, which the home
+ accepts as final only after rechecking the remote.
+***************************************************************************)
 Submit(m) ==
-  /\ s.work[m] = "new" /\ s.phase[Producer(m)] = "awake"
-  /\ (m = "return" \/ ~s.revoked)
-  /\ s' = [s EXCEPT !.work[m] = "queued"]
+  IF m \in Out
+  THEN /\ s.out[m] = "new" /\ ~s.revoked
+       /\ s' = [s EXCEPT !.out[m] = "queued"]
+  ELSE /\ s.back[m] = "new"
+       /\ s' = [s EXCEPT !.back[m] = "live"]
+Send(m) ==
+  /\ m \in Out /\ s.out[m] = "queued"
+  /\ s' = [s EXCEPT !.out[m] = "inflight"]
+Retry(m) ==
+  /\ m \in Out /\ s.out[m] = "inflight" /\ s.retries[m] < MaxRetries
+  /\ s' = [s EXCEPT !.out[m] = "queued", !.retries[m] = @ + 1]
+Ack(m) ==
+  /\ m \in Out /\ s.out[m] = "inflight" /\ s.delivered[m] > 0
+  /\ s' = [s EXCEPT !.out[m] = "done"]
+Fail(m, refused) ==
+  /\ m \in Out /\ s.out[m] \in {"queued", "inflight"}
+  /\ (refused /\ s.retries[m] = 0) => Bug = "startup-drop"
+  /\ s' = [s EXCEPT !.out[m] = "failed",
+                   !.early = @ \/ (refused /\ s.retries[m] = 0)]
 
-\* A stopped producer retains acknowledged durable return-queue entries.
-\* Home cannot restart across an unfinished in-memory outbound submission.
-Stop(p) ==
-  /\ s.phase[p] = "awake" /\ p \notin s.stopped
-  /\ (IF p = "remote" THEN Idle
-      ELSE ~s.dirty /\ s.work["outbound"] \in {"new", "done", "failed"})
-  /\ s' = [s EXCEPT !.phase[p] = "sleeping", !.stopped = @ \cup {p},
-                   !.paused = IF p = "home" THEN FALSE ELSE @,
-                   !.explicit = IF p = "home" THEN "none" ELSE @]
-Wake(p) ==
-  /\ s.phase[p] = "sleeping"
-  /\ s' = [s EXCEPT !.phase[p] = "starting"]
-Ready(p) ==
-  /\ s.phase[p] = "starting"
-  /\ s' = [s EXCEPT !.phase[p] = "awake"]
-Activity ==
-  /\ s.phase["remote"] = "awake"
-  /\ s' = [s EXCEPT !.idle = ~@]
-Flush == /\ s.dirty /\ s' = [s EXCEPT !.dirty = FALSE]
-
-\* The startup control collapses recheck plus a second terminal refusal.
-Direct ==
-  /\ s.work["outbound"] = "queued"
-  /\ s.phase["home"] = "awake" /\ ~s.revoked
-  /\ LET base == [s EXCEPT !.badAuto = @ \/ s.revoked] IN
-       s' = CASE s.phase["remote"] = "sleeping" ->
-                   [base EXCEPT !.phase["remote"] = "starting", !.paused = FALSE]
-             [] s.phase["remote"] = "starting" /\ Bug = "startup-drop" ->
-                   [base EXCEPT !.work["outbound"] = "failed"]
-             [] s.phase["remote"] = "awake" ->
-                   [base EXCEPT !.work["outbound"] = "inflight", !.paused = FALSE]
-             [] OTHER -> base
-
-\* Ordinary polls use the persisted check-in before touching a sleeping web
-\* server. An authenticated callback deliberately permits one immediate poll.
-Poll(push) ==
-  /\ s.phase["home"] = "awake" /\ (push \/ ~s.paused)
-  /\ (~s.revoked \/ Bug = "revoked-poll")
-  /\ LET base == [s EXCEPT !.badAuto = @ \/ s.revoked] IN
-       s' = CASE s.phase["remote"] = "sleeping" ->
-                   IF push \/ Bug = "poll-wake"
-                   THEN [base EXCEPT !.phase["remote"] = "starting",
-                                     !.badWake = @ \/ ~push]
-                   ELSE [base EXCEPT !.paused = TRUE]
-             [] s.phase["remote"] = "awake" /\ s.work["return"] = "queued" ->
-                   [base EXCEPT !.work["return"] = "inflight", !.paused = FALSE]
-             [] s.phase["remote"] = "awake" /\ (Idle \/ Bug = "idle-pause") ->
-                   [base EXCEPT !.paused = TRUE, !.badPause = @ \/ ~Idle]
-             [] OTHER -> base
-
-\* Background health probes share the revocation gate. Unlike ordinary
-\* check-in polls they may wake a web server whose sleep has not been observed.
-AutoProbe ==
-  /\ s.phase["home"] = "awake" /\ ~s.paused
-  /\ (~s.revoked \/ Bug = "revoked-poll")
-  /\ s' = [s EXCEPT !.badAuto = @ \/ s.revoked,
-                   !.phase["remote"] = IF @ = "sleeping" THEN "starting" ELSE @]
-
-\* Timer/check-in or an explicit wake observes that the peer is available.
-CheckWake ==
-  /\ s.paused /\ Available
-  /\ s' = [s EXCEPT !.paused = FALSE]
-
-\* Atomic persistent receiver deduplication is an explicit abstraction boundary.
+\* The receiver admits a message under its wire id once (its persistent
+\* request ledger, assumed atomic). The remote admits any delivery made with
+\* the key, including ones another holder of the key sends directly; the
+\* home admits claimed messages, directly or by relaying them on.
 Accept(m) ==
-  /\ s.work[m] = "inflight" /\ s.phase[Receiver(m)] = "awake"
+  /\ m \in Back => s.back[m] \in {"claimed", "expired", "dropped"}
   /\ s' = [s EXCEPT !.seen = @ \cup {WireId(m)},
                    !.delivered[m] = IF WireId(m) \in s.seen THEN @ ELSE @ + 1]
-Ack(m) ==
-  /\ s.work[m] = "inflight" /\ s.delivered[m] > 0 /\ Available
-  /\ s' = [s EXCEPT !.work[m] = "done"]
-\* One lost response/expired claim, before or after acceptance, per message.
-Retry(m) ==
-  /\ s.work[m] = "inflight" /\ m \notin s.retried
-  /\ s' = [s EXCEPT !.work[m] = "queued", !.retried = @ \cup {m}]
-Expire ==
-  /\ s.work["outbound"] = "queued"
-  /\ s' = [s EXCEPT !.work["outbound"] = "failed",
-                   !.expired = @ \cup {"outbound"}]
 
-\* A 401 may complete after another request has already recorded revocation.
+(***************************************************************************
+ Remote to home. A message is offered live while the home polls, or queued
+ on disk (`stored`) for a home that is not; a live message nobody claims
+ before its deadline is queued, and one claimed but unanswered becomes
+ unconfirmed. Claims expire, so a claimed message may be claimed again. The
+ queue drops its oldest messages beyond its quotas.
+***************************************************************************)
+Queue(m) ==
+  /\ m \in Back /\ s.back[m] \in {"new", "live"}
+  /\ s' = [s EXCEPT !.back[m] = "queued", !.stored = @ \cup {m}]
+Claim(m) ==
+  /\ m \in Back /\ s.back[m] \in {"live", "queued", "claimed"}
+  /\ s' = [s EXCEPT !.back[m] = "claimed"]
+Result(m, ok) ==
+  /\ m \in Back /\ s.back[m] \in {"claimed", "expired", "dropped"}
+  /\ ok => s.delivered[m] > 0
+  /\ s' = [s EXCEPT !.back[m] = IF @ = "claimed"
+                                THEN IF ok THEN "done" ELSE "failed" ELSE @,
+                   !.stored = @ \ {m}]
+Unconfirm(m) ==
+  /\ m \in Back /\ s.back[m] = "claimed" /\ m \notin s.stored
+  /\ s' = [s EXCEPT !.back[m] = "expired", !.expired = @ \cup {m}]
+Drop(m) ==
+  /\ m \in Back /\ m \in s.stored /\ s.back[m] \in {"queued", "claimed"}
+  /\ s' = [s EXCEPT !.back[m] = "dropped", !.stored = @ \ {m},
+                   !.expired = @ \cup {m}]
+
+\* The remote answers a poll with sleep only while nothing for the home is
+\* pending.
+Pause ==
+  LET busy == \E m \in Back : Pending(m) IN
+  /\ ~busy \/ Bug = "idle-pause"
+  /\ s' = [s EXCEPT !.badPause = @ \/ busy, !.check = "none"]
+
+(***************************************************************************
+ Home polling. With a check-in address the home asks it before an ordinary
+ poll; a sleep answer means no poll reaches the remote's web server until
+ another check-in says otherwise. A one-off poll after a callback (`push`)
+ may wake it. Polls and background health probes start only while the key
+ is not revoked; requests already started may finish.
+***************************************************************************)
+CheckIn(sleep) ==
+  s' = [s EXCEPT !.check = IF sleep THEN "sleep" ELSE "wake"]
+PollWeb(push) ==
+  LET wakes == ~push /\ s.check = "sleep" IN
+  /\ ~s.revoked \/ Bug = "revoked-poll"
+  /\ ~wakes \/ Bug = "poll-wake"
+  /\ s' = [s EXCEPT !.check = "none", !.badAuto = @ \/ s.revoked,
+                   !.badWake = @ \/ wakes]
+Probe ==
+  /\ ~s.revoked \/ Bug = "revoked-poll"
+  /\ s' = [s EXCEPT !.badAuto = @ \/ s.revoked, !.check = "none"]
+
+(***************************************************************************
+ Credentials. Every 401 records a new revocation. An explicit request
+ (status check, transcript read) captures the latest one when it starts;
+ its success clears revocation only if no newer 401 was recorded since,
+ compared when the credential write commits. A home restart loads the
+ saved flag, which must equal the last one set, and loses in-memory state;
+ no send is in progress across it.
+***************************************************************************)
 Revoke ==
-  /\ s.phase["home"] = "awake" /\ s.revocations < 2
-  /\ s' = [s EXCEPT !.revoked = TRUE, !.revocations = @ + 1, !.dirty = TRUE]
-ExplicitStart ==
-  /\ s.phase["home"] = "awake" /\ s.explicit = "none"
-  /\ s' = [s EXCEPT !.explicit = "sent", !.issued = s.revocations,
-                   !.phase["remote"] = IF @ = "sleeping" THEN "starting" ELSE @]
-ExplicitSuccess ==
-  /\ s.explicit = "sent" /\ s.phase["remote"] = "awake"
-  /\ s' = [s EXCEPT !.explicit = "success"]
-\* Queue admission and credential-save commit are separate from response.
-Resume ==
-  /\ s.explicit = "success"
-  /\ LET allowed == s.issued = s.revocations \/ Bug = "stale-success" IN
-       s' = [s EXCEPT !.explicit = "none",
-                        !.revoked = IF allowed THEN FALSE ELSE @,
-                        !.dirty = @ \/ (s.revoked /\ allowed),
-                        !.badResume = @ \/ (s.revoked /\ allowed /\
-                                              s.issued # s.revocations)]
-\* Re-add retires the old record and may invalidate its queued return route.
-\* An outbound send crossing a credential replacement is outside this model.
-SignIn ==
-  /\ s.revoked /\ ~s.readded /\ s.phase["home"] = "awake"
-  /\ s.work["outbound"] \in {"new", "done", "failed"}
-  /\ s' = [s EXCEPT !.revoked = FALSE, !.readded = TRUE,
-                   !.explicit = "none", !.dirty = TRUE,
-                   !.expired = IF s.work["return"] \in {"queued", "inflight"}
-                               THEN @ \cup {"return"} ELSE @,
-                   !.work["return"] = IF @ \in {"queued", "inflight"}
-                                      THEN "failed" ELSE @]
+  /\ s.token < MaxRevocations
+  /\ s' = [s EXCEPT !.revoked = TRUE, !.token = @ + 1]
+Explicit(o) ==
+  /\ o \in Ops /\ o \notin s.captured
+  /\ s' = [s EXCEPT !.captured = @ \cup {o}, !.issued[o] = s.token]
+Resume(o) ==
+  /\ o \in s.captured /\ s.revoked
+  /\ s.issued[o] = s.token \/ Bug = "stale-success"
+  /\ s' = [s EXCEPT !.revoked = FALSE,
+                   !.badResume = @ \/ s.issued[o] # s.token]
+Load(r) ==
+  /\ r = s.revoked /\ s.loads < MaxLoads
+  /\ \A m \in Out : s.out[m] \notin {"queued", "inflight"}
+  /\ s' = [s EXCEPT !.check = "none", !.captured = {}, !.loads = @ + 1]
 
 Next ==
-  \/ \E m \in Messages : Submit(m) \/ Accept(m) \/ Ack(m) \/ Retry(m)
-  \/ \E p \in Peers : Stop(p) \/ Wake(p) \/ Ready(p)
-  \/ Activity \/ Flush \/ Direct \/ Poll(FALSE) \/ Poll(TRUE) \/ AutoProbe \/ CheckWake
-  \/ Expire \/ Revoke \/ ExplicitStart \/ ExplicitSuccess \/ Resume \/ SignIn
+  \/ \E m \in Messages :
+       Submit(m) \/ Send(m) \/ Retry(m) \/ Ack(m) \/ Accept(m) \/ Queue(m)
+       \/ Claim(m) \/ Unconfirm(m) \/ Drop(m)
+       \/ \E b \in BOOLEAN : Fail(m, b) \/ Result(m, b)
+  \/ Pause \/ Probe \/ Revoke
+  \/ \E b \in BOOLEAN : CheckIn(b) \/ PollWeb(b) \/ Load(b)
+  \/ \E o \in Ops : Explicit(o) \/ Resume(o)
 
-Spec == Init /\ [][Next]_s /\ WF_s(Direct) /\ WF_s(Poll(FALSE)) /\
-        WF_s(CheckWake) /\ (\A m \in Messages : WF_s(Accept(m)) /\ WF_s(Ack(m)))
+Spec == Init /\ [][Next]_vars /\
+        \A m \in Messages : WF_vars(Send(m)) /\ WF_vars(Accept(m)) /\
+          WF_vars(Ack(m)) /\ WF_vars(Fail(m, FALSE)) /\ WF_vars(Queue(m)) /\
+          WF_vars(Unconfirm(m))
 
 TypeOK ==
-  /\ s.phase \in [Peers -> {"awake", "sleeping", "starting"}]
-  /\ s.stopped \subseteq Peers
-  /\ s.work \in [Messages -> {"new", "queued", "inflight", "done", "failed"}]
-  /\ s.seen \subseteq Messages \X (0..1)
-  /\ s.delivered \in [Messages -> 0..2]
-  /\ s.retried \subseteq Messages /\ s.expired \subseteq Messages
-  /\ s.revocations \in 0..2 /\ s.issued \in 0..2
-  /\ s.explicit \in {"none", "sent", "success"}
-  /\ \A name \in {"idle", "paused", "revoked", "dirty", "readded",
-                  "badAuto", "badPause", "badWake", "badResume"} : s[name] \in BOOLEAN
+  /\ s.out \in [Out -> {"new", "queued", "inflight", "done", "failed"}]
+  /\ s.back \in [Back -> {"new", "live", "queued", "claimed", "done",
+                          "failed", "expired", "dropped"}]
+  /\ s.stored \subseteq Back /\ s.expired \subseteq Back
+  /\ \A w \in s.seen : w[1] \in Messages
+  /\ s.delivered \in [Messages -> Nat] /\ s.retries \in [Out -> Nat]
+  /\ s.captured \subseteq Ops /\ s.issued \in [Ops -> Nat]
+  /\ s.check \in {"none", "sleep", "wake"}
+  /\ \A name \in {"revoked", "early", "badPause", "badWake", "badAuto",
+                  "badResume"} : s[name] \in BOOLEAN
+
 SingleDelivery == \A m \in Messages : s.delivered[m] <= 1
-NoPrematureLoss == \A m \in Messages : s.work[m] = "failed" => m \in s.expired
+NoPrematureLoss == ~s.early
 PauseOnlyIdle == ~s.badPause
 NoPollingWake == ~s.badWake
 NoAutomaticWhileRevoked == ~s.badAuto
 RevocationOwnership == ~s.badResume
 
-\* No unconditional eventual-delivery claim: authentication/availability must
-\* stabilize without a send deadline expiring or a queued route being retired.
-DeliveryAfterWake ==
-  \A m \in Messages :
-    ((<>[]Available) /\ [](m \notin s.expired)) =>
-      ((s.work[m] # "new") ~> (s.delivered[m] > 0))
+\* Every send reaches an outcome, and no message for the home stays offered
+\* live past its deadline: it is answered, queued or unconfirmed.
+OutcomeReported ==
+  /\ \A m \in Out : (s.out[m] # "new") ~> (s.out[m] \in {"done", "failed"})
+  /\ \A m \in Back : Pending(m) ~> ~Pending(m)
 =============================================================================

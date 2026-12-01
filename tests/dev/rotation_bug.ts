@@ -1,11 +1,12 @@
-// Deliberate real rename while a native SQLite reader stays open.
+// Negative control for the StoreLifecycle trace check: a real rename while a
+// native SQLite reader stays open. Its recorded trace must not conform.
 import { mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { openFauxHarness } from "../backend/fixtures/durable_sqlite/harness";
 import { SqliteWorker } from "../../src/agents/durable/sqlite_worker";
 import { MessageSearch } from "../../src/search";
-import { tla } from "./rotation_record";
+import { modelStep } from "../../src/utils/model_step";
 
 const dir = process.argv[2]!;
 mkdirSync(dir, { recursive: true });
@@ -19,8 +20,9 @@ await search.sync({ cid: "bug", path });
 await search.close();
 const reader = await owner.openDatabase(path, undefined, undefined, true, true);
 await reader.get("SELECT count(*) FROM entries");
-tla("fence", { p: path, k: "page" });
-tla("rename", { paths: [path] });
+modelStep("StoreLifecycle", "BeginRotation", path);
 renameSync(path, join(dir, "moved.sqlite"));
+modelStep("StoreLifecycle", "Rename", path);
+modelStep("StoreLifecycle", "EndRotation", path);
 await reader.close();
 await owner.close();

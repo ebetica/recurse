@@ -174,7 +174,11 @@ function artifactAddress(hash: string) {
 }
 
 function startArtifactTrail(open: () => void): void {
-  if (artifactMount.current && !discardCurrent(artifactMount.current)) return;
+  if (
+    artifactMount.current &&
+    !discardCurrent(artifactMount.current, () => startArtifactTrail(open))
+  )
+    return;
   const depth = readArtifactHistory(state.selectedId)?.depth || 0;
   if (depth) {
     const rs = artifactMount.current?._rs;
@@ -208,9 +212,15 @@ export function openArtifactLink(hash = location.hash): void {
       if (saved?.visit === refused) return;
     }
     const pane = artifactMount.current;
-    if (saved && pane && !discardCurrent(pane)) {
+    const wentForward =
+      saved && pane && saved.depth >= (pane._rs.linkedDepth || 0);
+    if (
+      saved &&
+      pane &&
+      !discardCurrent(pane, () => history.go(wentForward ? 1 : -1))
+    ) {
       refusedArtifactVisit = pane._rs.linkedVisit;
-      history.go(saved.depth < (pane._rs.linkedDepth || 0) ? 1 : -1);
+      history.go(wentForward ? -1 : 1);
       return;
     }
     const { page, section, version } = artifactAddress(hash);
@@ -244,7 +254,13 @@ function openArtifact(
   )
     return;
   const current = artifactMount.current;
-  if (current && !discardCurrent(current)) return;
+  if (
+    current &&
+    !discardCurrent(current, () =>
+      openArtifact(id, section, returning, page, version),
+    )
+  )
+    return;
   linkedAgent = state.selectedId;
   const sameArtifact =
     current?._rs.agentId === state.selectedId && current._rs.selId === id;
@@ -346,7 +362,7 @@ document.addEventListener("click", (event) => {
     (pane._rs.sending ||
       pane._rs.restoring ||
       pane._rs.deleting ||
-      !discardCurrent(pane))
+      !discardCurrent(pane, () => link!.isConnected && link!.click()))
   )
     return;
   if (pane && fromDocument) {
@@ -508,7 +524,12 @@ function selectArtifact(
   fresh = true,
 ): boolean {
   const rs = pane._rs;
-  if (rs.sending || rs.restoring || rs.deleting || !discardCurrent(pane))
+  if (
+    rs.sending ||
+    rs.restoring ||
+    rs.deleting ||
+    !discardCurrent(pane, () => selectArtifact(pane, id, focus, fresh))
+  )
     return false;
   if (fresh) {
     startArtifactTrail(() => selectArtifact(pane, id, focus, false));
@@ -549,7 +570,7 @@ function selectVersion(pane: ArtifactEl, version: string, focus = false): void {
     rs.sending ||
     rs.restoring ||
     rs.deleting ||
-    !discardCurrent(pane)
+    !discardCurrent(pane, () => selectVersion(pane, version, focus))
   )
     return;
   resetContent(pane);
@@ -566,7 +587,11 @@ function browseArtifacts(pane: ArtifactEl, filter = false): void {
   const rs = pane._rs;
   if (coarsePointer.matches || rs.sending || rs.restoring || rs.deleting)
     return;
-  if (!rs.browsing && !discardCurrent(pane)) return;
+  if (
+    !rs.browsing &&
+    !discardCurrent(pane, () => browseArtifacts(pane, filter))
+  )
+    return;
   rs.browsing = true;
   rs.versionMenuOpen = false;
   renderComments(pane);
@@ -850,7 +875,8 @@ function renderShell(pane: ArtifactEl): void {
               rs.restoring ||
               rs.deleting}
               @click=${() => {
-                if (discardCurrent(pane)) void refreshArtifact(pane);
+                const refresh = () => void refreshArtifact(pane);
+                if (discardCurrent(pane, refresh)) refresh();
               }}
             >
               ${unsafeHTML(REFRESH_ICON)}

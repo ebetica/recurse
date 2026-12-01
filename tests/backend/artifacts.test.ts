@@ -1,15 +1,21 @@
 import { expect, test } from "bun:test";
 import {
+  chmod,
+  copyFile,
   lstat,
+  mkdir,
   mkdtemp,
   readFile,
   rm,
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { run } from "../../src/artifacts/page/index";
+import { git, searchArtifactGitIn } from "../../src/artifacts/store/git";
+import { context as resolveContext } from "../../src/artifacts/store/layout";
 import * as artifacts from "../../src/artifacts";
 import { makeContext } from "./fixtures/artifacts/operations";
 
@@ -17,11 +23,10 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-async function installPreCommitHook(
-  repo: string,
+async function writeHangingCommand(
   scratch: string,
   overflow: boolean,
-): Promise<{ groupPath: string; descendantPath: string }> {
+): Promise<{ script: string; groupPath: string; descendantPath: string }> {
   const groupPath = join(scratch, "git-group");
   const descendantPath = join(scratch, "git-descendant");
   const output = overflow
@@ -32,7 +37,7 @@ async function installPreCommitHook(
     "set -eu",
     "sleep 60 &",
     "child=$!",
-    `printf '%s\\n' "$PPID" > ${shellQuote(groupPath)}`,
+    `ps -o pgid= -p $$ | tr -d ' ' > ${shellQuote(groupPath)}`,
     `printf '%s\\n' "$child" > ${shellQuote(descendantPath)}`,
     output.trimEnd(),
     'wait "$child"',
@@ -40,10 +45,9 @@ async function installPreCommitHook(
   ]
     .filter((line) => line !== "")
     .join("\n");
-  await writeFile(join(repo, ".git", "hooks", "pre-commit"), hook, {
-    mode: 0o700,
-  });
-  return { groupPath, descendantPath };
+  const script = join(scratch, "hang.sh");
+  await writeFile(script, hook, { mode: 0o700 });
+  return { script, groupPath, descendantPath };
 }
 
 async function expectProcessGone(pid: number, label: string): Promise<void> {
@@ -87,23 +91,19 @@ for (const mode of ["timeout", "overflow"] as const) {
       });
       const repo = String(item.repo_path);
       await writeFile(join(repo, "updated.md"), "updated\n");
-      const hook = await installPreCommitHook(repo, temp, mode === "overflow");
-      const shortDeadline = { ...context, gitTimeoutMs: 3_000 };
-      const publish = artifacts.publish(
-        shortDeadline,
-        "agent-A",
-        String(item.id),
-        {
-          expected: String(item.version),
-        },
+      const hook = await writeHangingCommand(temp, mode === "overflow");
+      const command = git(
+        resolveContext({ ...context, gitTimeoutMs: 3_000 }),
+        repo,
+        ["-c", `alias.hang=!${hook.script}`, "hang"],
       );
       if (mode === "timeout") {
-        await expect(publish).rejects.toMatchObject({
+        await expect(command).rejects.toMatchObject({
           name: "ArtifactCorrupt",
           message: "artifact Git operation timed out",
         });
       } else {
-        await expect(publish).rejects.toMatchObject({
+        await expect(command).rejects.toMatchObject({
           name: "ArtifactLimit",
           message: "artifact Git output exceeds the limit",
         });
@@ -234,7 +234,27 @@ test("new content is a document or an app; older kinds stay readable", async () 
       old.version,
     );
     await writeFile(join(repo, "index.md"), "# Chart\n");
-    await rm(join(repo, ".git", "hooks", "post-commit"));
+    const hook = join(repo, ".git", "hooks", "post-commit");
+    const unsafeHook =
+      "ArtifactConflict: Artifact post-commit hook is not a small regular file; preserve it before enabling automatic publication";
+    await writeFile(
+      hook,
+      `#!/bin/sh\n# Recurse Artifact: commit = publish.\n${"#".repeat(70_000)}\n`,
+    );
+    expect(await refusal(artifacts.get(context, "agent-A", id))).toBe(
+      unsafeHook,
+    );
+    await rm(hook);
+    await symlink(join(temp, "chart.svg"), hook);
+    expect(await refusal(artifacts.get(context, "agent-A", id))).toBe(
+      unsafeHook,
+    );
+    await rm(hook);
+    await Bun.$`mkfifo ${hook}`.quiet();
+    expect(await refusal(artifacts.get(context, "agent-A", id))).toBe(
+      unsafeHook,
+    );
+    await rm(hook);
     await artifacts.get(context, "agent-A", id);
     await Bun.$`git -C ${repo} add --all`.quiet();
     const globalConfig = join(temp, "gitconfig");
@@ -442,3 +462,231 @@ test("build children see no parent secrets, and macros never run", async () => {
     await rm(temp, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("a repository whose .git is a symlink or redirects elsewhere is rejected", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "recurse-artifacts-gitlink-"));
+  const context = makeContext(join(temp, "instance"));
+  try {
+    const item = await artifacts.create(context, {
+      owner: "agent-A",
+      title: "Linked metadata",
+    });
+    const id = String(item.id);
+    const repo = String(item.repo_path);
+    const moved = join(temp, "elsewhere.git");
+    await Bun.$`mv ${join(repo, ".git")} ${moved}`;
+    await symlink(moved, join(repo, ".git"));
+    await writeFile(join(repo, "index.md"), "changed\n");
+    await expect(
+      artifacts.publish(context, "agent-A", id),
+    ).rejects.toMatchObject({ name: "ArtifactCorrupt" });
+    await expect(artifacts.get(context, "agent-A", id)).rejects.toMatchObject({
+      name: "ArtifactCorrupt",
+    });
+    await rm(join(repo, ".git"));
+    await Bun.$`mv ${moved} ${join(repo, ".git")}`;
+    await artifacts.get(context, "agent-A", id);
+    await writeFile(join(repo, ".git", "commondir"), `${moved}\n`);
+    await expect(artifacts.get(context, "agent-A", id)).rejects.toMatchObject({
+      name: "ArtifactCorrupt",
+    });
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}, 60_000);
+
+// Regression: #3774 server Git ran fsmonitor from an agent-written .git/config and agent hooks (fails at afc653d77: bun test tests/backend/artifacts.test.ts, expect(existsSync(configMarker)).toBe(false) Received: true)
+test("server-side Git never runs commands from repository config or hooks", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "recurse-artifacts-gitconfig-"));
+  const context = makeContext(join(temp, "instance"));
+  try {
+    const item = await artifacts.create(context, {
+      owner: "agent-A",
+      title: "Config commands",
+    });
+    const id = String(item.id);
+    const repo = String(item.repo_path);
+    const hookMarker = join(temp, "hook-ran");
+    const configMarker = join(temp, "config-ran");
+    const script = join(temp, "monitor.sh");
+    await writeFile(script, `#!/bin/sh\ntouch ${shellQuote(configMarker)}\n`, {
+      mode: 0o700,
+    });
+    await writeFile(
+      join(repo, ".git", "hooks", "pre-commit"),
+      `#!/bin/sh\ntouch ${shellQuote(hookMarker)}\n`,
+      { mode: 0o700 },
+    );
+    const agentGit = `git -C ${shellQuote(repo)}`;
+    await Bun.$`sh -c ${`${agentGit} remote add origin ${shellQuote(join(temp, "remote.git"))} && ${agentGit} config pull.rebase false && ${agentGit} config branch.main.remote origin && ${agentGit} config branch.main.merge refs/heads/main`}`;
+    const configPath = join(repo, ".git", "config");
+    const config = await readFile(configPath, "utf8");
+    await writeFile(join(repo, "index.md"), "changed\n");
+    for (const unsafe of [
+      `[core]\n\tfsmonitor = ${script}\n`,
+      `[core]\n\thookspath = x \\\n[recurse]\n\tsshCommand = ${script}\n`,
+    ]) {
+      await writeFile(configPath, `${config}${unsafe}`);
+      await expect(
+        artifacts.publish(context, "agent-A", id),
+      ).rejects.toMatchObject({ name: "ArtifactCorrupt" });
+    }
+    expect(existsSync(configMarker)).toBe(false);
+    await writeFile(configPath, config);
+    await artifacts.publish(context, "agent-A", id);
+    expect(existsSync(hookMarker)).toBe(false);
+    const title = 'A "quoted" \\ title; # not a comment';
+    await artifacts.rename(context, "agent-A", id, title);
+    expect((await artifacts.get(context, "agent-A", id)).title).toBe(title);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("a post-commit publish never lands inside a deletion, and a stale receipt stops hiding its repository", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "recurse-artifacts-delete-race-"));
+  const base = makeContext(join(temp, "instance"));
+  let during: (() => void) | null = null;
+  const context = {
+    ...base,
+    ids: () => {
+      const hook = during;
+      during = null;
+      hook?.();
+      return base.ids!();
+    },
+  };
+  try {
+    const source = join(temp, "index.md");
+    await writeFile(source, "# First\n");
+    const item = await artifacts.create(context, {
+      owner: "agent-A",
+      title: "Raced",
+      source,
+    });
+    const id = String(item.id);
+    const repo = join(context.artifactsDir, "agent-A", id);
+    const agentGit = `git -C ${shellQuote(repo)}`;
+    await writeFile(join(repo, "index.md"), "# Second\n");
+    await Bun.$`sh -c ${`${agentGit} -c user.name=a -c user.email=a@b -c core.hooksPath=/dev/null commit -qam second`}`;
+    let hookExit = -1;
+    let hookError = "";
+    during = () => {
+      // test-check-allow: T10 the post-commit publisher must run inside the synchronous ids() call that sits between the deletion's version check and its rename
+      const hook = Bun.spawnSync([
+        process.execPath,
+        join(import.meta.dir, "../../src/artifacts/publish_commit.ts"),
+        repo,
+      ]);
+      hookExit = hook.exitCode;
+      hookError = hook.stderr.toString();
+    };
+    const removed = await artifacts.deleteArtifact(
+      context,
+      "agent-A",
+      id,
+      String(item.version),
+    );
+    expect(hookExit).not.toBe(0);
+    expect(hookError).toContain('"code":"conflict"');
+    const displaced = join(context.artifactsDir, "agent-A", `.deleted-${id}`);
+    const left =
+      await Bun.$`git -C ${displaced} rev-parse refs/recurse/published`.text();
+    expect(left.trim()).toBe(String(removed.version));
+
+    await writeFile(source, "# Kept\n");
+    const kept = await artifacts.create(context, {
+      owner: "agent-A",
+      title: "Kept",
+      source,
+    });
+    const keptId = String(kept.id);
+    const keptRepo = join(context.artifactsDir, "agent-A", keptId);
+    const blocker = join(context.artifactsDir, "agent-A", `.deleted-${keptId}`);
+    await writeFile(blocker, "");
+    await expect(
+      artifacts.deleteArtifact(
+        context,
+        "agent-A",
+        keptId,
+        String(kept.version),
+      ),
+    ).rejects.toBeInstanceOf(artifacts.ArtifactCorrupt);
+    await rm(blocker);
+    const keptGit = `git -C ${shellQuote(keptRepo)}`;
+    await writeFile(join(keptRepo, "index.md"), "# Changed\n");
+    await Bun.$`sh -c ${`${keptGit} -c user.name=a -c user.email=a@b -c core.hooksPath=/dev/null commit -qam changed && ${keptGit} update-ref refs/recurse/published HEAD`}`;
+    const [receipt] = (await artifacts.recoverableDeletions(context)).filter(
+      (row) => row.id === keptId,
+    );
+    await expect(
+      artifacts.deleteArtifact(
+        context,
+        "agent-A",
+        keptId,
+        String(receipt!.version),
+      ),
+    ).rejects.toBeInstanceOf(artifacts.ArtifactConflict);
+    expect(
+      await artifacts.cancelStaleDeletion(
+        context,
+        "agent-A",
+        keptId,
+        String(receipt!.deletion_id),
+      ),
+    ).toBe(true);
+    expect((await artifacts.get(context, "agent-A", keptId)).title).toBe(
+      "Kept",
+    );
+    expect(
+      (await artifacts.recoverableDeletions(context)).map((row) => row.id),
+    ).toEqual([id]);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("without a trusted git, Artifacts say to install git; the list still loads", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "recurse-artifacts-no-git-"));
+  const context = makeContext(join(temp, "instance"));
+  const source = join(temp, "index.md");
+  await writeFile(source, "# Notes\n");
+  const outcome = (call: Promise<unknown>) =>
+    call.then(
+      () => "ok",
+      (error: Error) => `${error.name}: ${error.message}`,
+    );
+  const planted = join(dirname(context.artifactsDir), "bin");
+  await mkdir(planted, { recursive: true });
+  await copyFile(Bun.which("git")!, join(planted, "git"));
+  await chmod(join(planted, "git"), 0o755);
+  try {
+    const made = await artifacts.create(context, {
+      owner: "agent-A",
+      title: "Notes",
+      source,
+    });
+    const id = String(made.id);
+    const missing = "ArtifactGitMissing: Install git to use Artifacts.";
+    for (const dirs of [[join(temp, "empty")], [planted]]) {
+      searchArtifactGitIn(dirs);
+      expect([
+        await outcome(
+          artifacts.create(context, { owner: "agent-A", title: "New", source }),
+        ),
+        await outcome(artifacts.pageBytes(context, "agent-A", id)),
+        await outcome(artifacts.versions(context, "agent-A", id)),
+        await outcome(artifacts.listArtifacts(context, "agent-A")),
+      ]).toEqual([missing, missing, missing, "ok"]);
+    }
+    searchArtifactGitIn([planted, dirname(Bun.which("git")!)]);
+    expect(
+      await outcome(
+        artifacts.create(context, { owner: "agent-A", title: "New", source }),
+      ),
+    ).toBe("ok");
+  } finally {
+    searchArtifactGitIn();
+    await rm(temp, { recursive: true, force: true });
+  }
+});

@@ -135,6 +135,8 @@ export interface TreeRoutesDeps extends DeliverStopDeps {
   loopbackAuthenticated(ex: Exchange): boolean;
   /** conversation_store.projection_ready. */
   projectionReady(): boolean;
+  /** False when the last startup or refresh scan skipped an agent database. */
+  scanComplete(): boolean;
   /** agent_nodes.node_cids. */
   nodeCids(): readonly string[];
   /** Conversation rows shaped for the CLI. */
@@ -398,7 +400,9 @@ export function registerTreeRoutes(router: Router, deps: TreeRoutesDeps): void {
     const rows = await deps.cliIndex();
     const known = new Set(rows.map((row) => row.id));
     for (const cid of nodeCids) if (!known.has(cid)) rows.push({ id: cid });
-    return jsonResponse({ conversations: rows, complete: true });
+    // Invariant: A scan that skipped an agent database may omit live rows, so
+    // sweepers must retire nothing.
+    return jsonResponse({ conversations: rows, complete: deps.scanComplete() });
   });
 
   router.get(

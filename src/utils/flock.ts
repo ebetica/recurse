@@ -16,6 +16,8 @@ export class TreeLifecycleBusy extends Error {
 }
 
 export interface FlockOptions {
+  /** Called before each retry and after each attempt; expired ends it busy. */
+  step?: (event: "poll" | "attempt", expired: boolean) => void;
   /** Maximum elapsed time, including attempts. */
   timeoutMs?: number;
   // Receives the path, elapsed wait and outcome without exposing lock contents.
@@ -39,16 +41,21 @@ export async function flockExclusive(
   let delay = 5;
   let attempted = false;
   for (;;) {
-    if (attempted && performance.now() - start >= timeout) {
+    if (attempted) {
       const elapsed = performance.now() - start;
-      logWait(options, path, elapsed, "busy");
-      throw new TreeLifecycleBusy(`tree lifecycle is busy: ${path}`);
+      options.step?.("poll", elapsed >= timeout);
+      if (elapsed >= timeout) {
+        logWait(options, path, elapsed, "busy");
+        throw new TreeLifecycleBusy(`tree lifecycle is busy: ${path}`);
+      }
     }
     attempted = true;
     const [result, code] = slowSpan("file_lock_try", undefined, () => {
       const result = libc.flock(fd, LOCK_EX | LOCK_NB);
       return [result, result === 0 ? 0 : errno()] as const;
     });
+    const elapsed = performance.now() - start;
+    options.step?.("attempt", result !== 0 && elapsed >= timeout);
     if (result === 0) {
       logWait(options, path, performance.now() - start, "held");
       let released = false;
@@ -61,7 +68,6 @@ export async function flockExclusive(
       };
     }
     if (code !== EAGAIN && code !== EINTR) throw flockError(path, code);
-    const elapsed = performance.now() - start;
     if (elapsed >= timeout) {
       logWait(options, path, elapsed, "busy");
       throw new TreeLifecycleBusy(`tree lifecycle is busy: ${path}`);

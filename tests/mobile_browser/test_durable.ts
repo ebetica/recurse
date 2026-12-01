@@ -5,15 +5,19 @@ declare const window: any;
 declare const MutationObserver: any;
 import {
   captureErrors,
-  expectHitCorners,
-  focusComposer,
   postFixture,
-  recordJumpHighlight,
   screenshot,
-  visibleAndUncovered,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { recordJumpHighlight } from "./thread_helpers";
+import { focusComposer, waitForLayout } from "./app_page";
+import {
+  checkedHitPoint,
+  checkedTap,
+  expectHitCorners,
+  visibleAndUncovered,
+  answerDialog,
+} from "./page_checks";
 import { renderThemeCss, themeDefaults, themePalettes } from "../../src/themes";
 import type { TreeUpdate } from "../../src/web/tree_protocol";
 
@@ -122,6 +126,47 @@ export const tests: BrowserTest[] = [
             .innerText(),
         ).toBe("git log -2");
         await screenshot(page, `hook-rewritten-call-${width}`);
+        expect(errors).toEqual([]);
+      } finally {
+        await page.close();
+      }
+    }
+  },
+  async function test_hook_context_shows_the_text_sent(browser, base) {
+    const { agent } = await postFixture(base, "hook-context");
+    for (const width of [1280, 390]) {
+      const page = await browser.newPage({
+        viewport: { width, height: 900 },
+        hasTouch: width < 700,
+        isMobile: width < 700,
+      });
+      const errors = captureErrors(page);
+      try {
+        await page.goto(`${base}#agent=${agent}`);
+        await page.getByText("Two files changed on main.").waitFor();
+        const row = page.getByRole("button", {
+          name: "Show text added by hook branch.ts",
+        });
+        await browserExpect(row).toHaveText("Added by hook branch.ts");
+        await browserExpect(row).toHaveAttribute("aria-expanded", "false");
+        await browserExpect(page.locator(".hook-context pre")).toHaveCount(0);
+        if (width < 700)
+          await expectHitCorners(row, 44, {
+            horizontalInset: 1,
+            verticalInset: 1,
+          });
+        await screenshot(page, `hook-context-collapsed-${width}`);
+        if (width < 700) await checkedTap(row, { x: 1, y: 1 });
+        else {
+          const { x, y } = await checkedHitPoint(row, { x: 1, y: 1 });
+          await page.mouse.click(x, y);
+        }
+        const text = page.locator(".hook-context pre");
+        await browserExpect(text).toBeVisible();
+        expect(await text.innerText()).toBe(
+          'Hook "branch.ts" (local): Current branch: main\nUncommitted files: 2\n\nEnvironment set by hooks:\nGIT_BRANCH=main (branch.ts (local))',
+        );
+        await screenshot(page, `hook-context-open-${width}`);
         expect(errors).toEqual([]);
       } finally {
         await page.close();
@@ -618,13 +663,13 @@ export const tests: BrowserTest[] = [
         await route.fulfill({ response });
       });
       await page.locator("#input").fill("/clear");
-      page.once("dialog", (dialog) => void dialog.accept());
       const cleared = page.waitForResponse(
         `${base}api/conversations/${agent}/clear`,
       );
       await page
         .locator("#skill-menu .skill-option.action", { hasText: "/clear" })
         .click();
+      await answerDialog(page, "Clear");
       expect((await cleared).ok()).toBeTrue();
       await page
         .getByText("Before Durable clear.", { exact: true })

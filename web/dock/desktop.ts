@@ -115,7 +115,9 @@ export class DesktopDock {
     if (ownerId === this.ownerId) return;
     this.saveLayout();
     this.host?.reset();
-    this.callbacks.leaveFullscreen();
+    // Fullscreen chosen before the first conversation is selected (owner
+    // "" at boot) is kept; switching conversations leaves it.
+    if (this.ownerId) this.callbacks.leaveFullscreen();
     this.clearControlFocus();
     this.chatFocus = null;
     this.background.clear();

@@ -12,7 +12,6 @@ import {
   stat,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { copyFrontendAssets } from "./frontend_assets";
 import * as buildStamp from "../build_stamp.cli";
 import type { SourceState } from "../build_stamp.cli";
 import { entrypointEnv, subprocessEnv } from "./environment";
@@ -20,6 +19,9 @@ export { entrypointEnv, subprocessEnv } from "./environment";
 import { managedDependencyRoot } from "../local_dependencies";
 import { detail, logError, run, say, type RunResult } from "./system";
 import { flockExclusive } from "../utils/flock";
+
+/** Seconds scripts/bun.sh may take to download and unpack a Bun release. */
+const BUN_DOWNLOAD_SECONDS = 600;
 
 async function exists(path: string): Promise<boolean> {
   try {
@@ -30,9 +32,27 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-/** The Bun a checkout runs on: the Bun running this launcher. */
-export async function checkoutBun(_codeDir: string): Promise<string> {
-  return process.execPath;
+/** The Bun a checkout runs on: the release its .bun-version pins, which its
+ * scripts/bun.sh downloads and verifies on first use. This Bun serves when it
+ * is that release or the checkout pins none (releases up to 0.7.1). */
+export async function checkoutBun(codeDir: string): Promise<string> {
+  const pinned = await readFile(join(codeDir, ".bun-version"), "utf8").then(
+    (text) => text.trim(),
+    () => null,
+  );
+  if (pinned === null || pinned === Bun.version) return process.execPath;
+  const result = await run(
+    [Bun.which("bash") ?? "bash", join(codeDir, "scripts/bun.sh")],
+    {
+      cwd: codeDir,
+      env: entrypointEnv(),
+      timeoutSeconds: BUN_DOWNLOAD_SECONDS,
+      killDescendants: true,
+    },
+  );
+  if (result.returncode !== 0)
+    throw new Error(`could not install Bun ${pinned}: ${detail(result)}`);
+  return result.stdout.trim();
 }
 
 /** Recover the previous frontend when a kill orphaned its backup name. */
@@ -143,24 +163,14 @@ export async function buildFrontend(
     );
     await check(
       deps,
-      [
-        bun,
-        "build",
-        "web/app.ts",
-        "web/sidebar-worker.ts",
-        "web/document-preview.worker.ts",
-        "--splitting",
-        "--outdir",
-        staging,
-        "--target=browser",
-        "--minify",
-        "--define",
-        'process.env.NODE_ENV="production"',
-      ],
+      [bun, "src/launcher/frontend_assets.ts", "--bundle", "--out", staging],
       codeDir,
       300,
     );
-    await copyFrontendAssets(codeDir, staging);
+    // Invariant: checkouts older than `--bundle` only copy assets; never
+    // publish a staged frontend without its bundle.
+    if (!(await exists(join(staging, "app.js"))))
+      throw new Error("frontend build wrote no app.js");
     if (options.beforePublish && !(await options.beforePublish())) {
       say(
         "[supervisor] sources changed during frontend build; " +

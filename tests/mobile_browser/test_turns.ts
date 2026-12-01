@@ -3,19 +3,20 @@ import type { Page } from "playwright";
 import { test_history_survives_poll } from "./test_history_paging";
 import {
   captureErrors,
-  fixtureRows,
-  gotoRoot,
-  mockConversation,
   rootAgentId,
-  themeColors,
   runBrowserTests,
-  shellSurfaceBounds,
-  waitForLayout,
+  type BrowserTest,
+} from "./harness";
+import {
+  fixtureRows,
+  mockConversation,
   summary,
   turn,
   TURN_TOTAL_USAGE as usage,
-  type BrowserTest,
-} from "./common";
+} from "./conversation_mock";
+import { shellSurfaceBounds } from "./thread_helpers";
+import { gotoRoot, waitForLayout } from "./app_page";
+import { themeColors } from "./page_checks";
 
 const channels = (css: string) => {
   const srgb =
@@ -663,7 +664,6 @@ async function test_background_completion_renders_as_platform_message(
     "[Background shell completion] shell `done`: killed by SIGTERM.";
   const t = turn("shell-completion", "Run it", "Finished.", {
     cursor: 100,
-    includeRows: false,
   });
   t.segments.push({
     user: [],
@@ -681,7 +681,6 @@ async function test_background_completion_renders_as_platform_message(
     "[Background shell completion] shell `only`: killed by SIGTERM.";
   const only = turn("only-shell-completion", "Wait", "", {
     cursor: 200,
-    includeRows: false,
   });
   only.segments.at(-1).assistant.notices = [noticeOnlyCompletion];
   const thread = {
@@ -754,7 +753,7 @@ function expandable(
   reply: string,
   cursor: number,
 ): any {
-  const t = turn(id, ask, reply, { cursor, includeRows: false });
+  const t = turn(id, ask, reply, { cursor });
   t.segments = [
     {
       user: [
@@ -860,7 +859,7 @@ async function test_response_eyes_keyboard_shortcut(
     "latest-plain",
     "Latest plain question",
     "Latest plain answer.",
-    { cursor: 200, includeRows: false },
+    { cursor: 200 },
   );
   const plainThread = { ...thread, msg_count: 3, turns: [older, plain] };
   context = await browser.newContext({

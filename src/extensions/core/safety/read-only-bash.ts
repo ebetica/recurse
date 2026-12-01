@@ -266,46 +266,59 @@ function hasShortOption(args: readonly string[], letter: string): boolean {
   );
 }
 
+/** Prefixes that change what one command runs: pagers, diffs, imports. */
+const COMMAND_PREFIXES: Record<string, string> = {
+  git: "GIT_",
+  less: "LESS",
+  more: "LESS",
+  python: "PYTHON",
+  python3: "PYTHON",
+};
+
+/**
+ * The one deny list for inline (`NAME=x cmd`) and env-override (any command)
+ * names: hooks, libraries, executables, pagers, preprocessors and diffs.
+ */
+function deniedEnvironmentName(
+  name: string,
+  command: string | undefined,
+): boolean {
+  const upper = name.toUpperCase();
+  const prefixes =
+    command === undefined
+      ? Object.values(COMMAND_PREFIXES)
+      : [COMMAND_PREFIXES[command]].filter((prefix) => prefix !== undefined);
+  return (
+    !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
+    /(?:^|_)(?:PATH|ENV|HOME|SHELL|PAGER|EDITOR|PRELOAD|LIBRARY|OPTIONS|CONFIG)(?:_|$)/.test(
+      upper,
+    ) ||
+    upper.endsWith("HOME") ||
+    [
+      "IFS",
+      "BASHOPTS",
+      "SHELLOPTS",
+      "CDPATH",
+      "TMPDIR",
+      "TMP",
+      "TEMP",
+    ].includes(upper) ||
+    upper.startsWith("LD_") ||
+    upper.startsWith("DYLD_") ||
+    prefixes.some((prefix) => upper.startsWith(prefix))
+  );
+}
+
 function safeAssignments(
   assignments: readonly string[],
   command: string,
 ): boolean {
-  for (const assignment of assignments) {
+  return assignments.every((assignment) => {
     const equal = assignment.indexOf("=");
-    if (
-      equal < 1 ||
-      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(assignment.slice(0, equal))
-    ) {
-      return false;
-    }
-    const name = assignment.slice(0, equal).toUpperCase();
-    // Invariant: Environment overrides can inject hooks, libraries or
-    // executables, or launch pagers, preprocessors and external diffs.
-    if (
-      /(?:^|_)(?:PATH|ENV|HOME|SHELL|PAGER|EDITOR|PRELOAD|LIBRARY|OPTIONS|CONFIG)(?:_|$)/.test(
-        name,
-      ) ||
-      name.endsWith("HOME") ||
-      [
-        "IFS",
-        "BASHOPTS",
-        "SHELLOPTS",
-        "CDPATH",
-        "TMPDIR",
-        "TMP",
-        "TEMP",
-      ].includes(name) ||
-      name.startsWith("LD_") ||
-      name.startsWith("DYLD_") ||
-      command === "python" ||
-      command === "python3" ||
-      (command === "git" && name.startsWith("GIT_")) ||
-      ((command === "less" || command === "more") && name.startsWith("LESS"))
-    ) {
-      return false;
-    }
-  }
-  return true;
+    return (
+      equal >= 1 && !deniedEnvironmentName(assignment.slice(0, equal), command)
+    );
+  });
 }
 
 function safeGit(args: readonly string[]): boolean {
@@ -751,4 +764,9 @@ export function isReadOnlyBashCommand(source: string): boolean {
   if (typeof source !== "string" || source.trim() === "") return false;
   const tokens = tokenize(source);
   return tokens !== undefined && parseList(tokens, 0, false) === tokens.length;
+}
+
+/** Whether the conversation's env overrides keep read-only commands read-only. */
+export function safeEnvironmentOverrides(names: Iterable<string>): boolean {
+  return [...names].every((name) => !deniedEnvironmentName(name, undefined));
 }

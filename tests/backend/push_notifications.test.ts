@@ -102,7 +102,7 @@ function verifyVapid(header: string, publicKey: string, audience: string) {
   expect(claimed.sub).toBe("mailto:recurse@localhost");
 }
 
-// Regression: #2903 finished notices wait for owned background and monitored shells, then notify once after completion
+// Regression: #2903 finished notices wait for owned shells, then notify once; #3766 a stopped run keeps an earlier held reply's unread dot (fails at 6e5d3f68a: bun test tests/backend/push_notifications.test.ts, expect(await unread(child)).toBe(true) Received: false)
 test("finished notices wait for shells and descendants; top-level and taken-over agents push once per device, children and removed devices get none", async () => {
   const ua = createECDH("prime256v1");
   ua.generateKeys();
@@ -143,6 +143,9 @@ test("finished notices wait for shells and descendants; top-level and taken-over
   const fixture = fauxHost(join(root, "faux"));
   const beta = Promise.withResolvers<void>();
   const slowly = Promise.withResolvers<void>();
+  const later = Promise.withResolvers<void>();
+  const stuck = Promise.withResolvers<void>();
+  let quiet = false;
   const reply: FauxResponseFactory = async (request) => {
     fixture.faux.appendResponses([reply]);
     const last = JSON.stringify(request.messages.at(-1)?.content);
@@ -160,7 +163,10 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     const word = /say (\w+)/.exec(last)?.[1];
     if (word === "beta") await beta.promise;
     if (word === "slowly") await slowly.promise;
-    if (word === "silent") return fauxAssistantMessage([]);
+    if (word === "hush") await later.promise;
+    if (word === "stuck") await stuck.promise;
+    if (word === "silent" || word === "hush" || (quiet && !word))
+      return fauxAssistantMessage([]);
     return fauxAssistantMessage(`**Done**: ${word}\nsecond line`);
   };
   fixture.faux.setResponses([reply]);
@@ -390,6 +396,33 @@ test("finished notices wait for shells and descendants; top-level and taken-over
       body: "Parent read it",
     });
 
+    await acknowledge(child);
+    await json(`/api/conversations/${grandchild}/deliver`, {
+      content: "say hush",
+    });
+    await until(() => durable.liveStatus(grandchild)[0] === "running");
+    const heldBefore = logs.length;
+    await json(`/api/conversations/${child}/deliver`, { content: "say theta" });
+    await until(() =>
+      logs
+        .slice(heldBefore)
+        .some(
+          (line) =>
+            line.includes("event=durable_report_held") && line.includes(child),
+        ),
+    );
+    const childReports = reported(child);
+    await json(`/api/conversations/${child}/deliver`, { content: "say stuck" });
+    await until(() => durable.liveStatus(child)[0] === "running");
+    expect(await durable.stop(child)).toBe(true);
+    quiet = true;
+    later.resolve();
+    await until(() => reported(child) > childReports);
+    expect(await unread(child)).toBe(true);
+    await until(() => pushes.length === 5);
+    quiet = false;
+    stuck.resolve();
+
     await app.instance.durable.setSafetyReviewOff(top, true);
     for (const mode of ["shell", "monitor"]) {
       await acknowledge(top);
@@ -441,7 +474,7 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     await reporter!.kick();
     expect(await unread(top)).toBe(false);
     await say(top, "delta");
-    expect(pushes.length).toBe(6);
+    expect(pushes.length).toBe(7);
     expect(await unread(top)).toBe(true);
 
     await json("/api/settings/notifications/devices", {
@@ -456,11 +489,12 @@ test("finished notices wait for shells and descendants; top-level and taken-over
       "/device",
       "/device",
       "/device",
+      "/device",
       "/gone",
     ]);
     expect(logs.join("\n")).toContain("status=410");
     await say(top, "zeta");
-    expect(pushes.length).toBe(7);
+    expect(pushes.length).toBe(8);
     expect(JSON.parse(await readFile(file, "utf8")).devices).toEqual([]);
 
     await json("/api/settings/notifications/devices", {

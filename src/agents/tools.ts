@@ -2,6 +2,7 @@
 import { join } from "node:path";
 import type { Config } from "../config";
 import { EFFORT_LEVELS, isEffortLevel } from "../effort_levels";
+import { findGit, gitMissing } from "../git_available";
 import { skillHelp, type SkillContext } from "../skill_context";
 const CORE_TOOLS = ["subagent", "worktree"] as const;
 
@@ -175,7 +176,12 @@ export class AgentTools {
       ...this.effortBlockLines(),
     );
     out.push("");
-    if ((await this.deps.gitReady()) && (await this.deps.targetIsGitRepo()))
+    const git = (await findGit()) !== null;
+    if (
+      git &&
+      (await this.deps.gitReady()) &&
+      (await this.deps.targetIsGitRepo())
+    )
       item("$RECURSE_SRC/tools/worktree.ts", this.help.get("worktree")!);
     out.push("");
     out.push(
@@ -184,7 +190,9 @@ export class AgentTools {
       "",
     );
     out.push(
-      "If Git reports no author identity, ask the operator; never make one up.",
+      git
+        ? "If Git reports no author identity, ask the operator; never make one up."
+        : `Git is not installed here. If a task needs Git (commits, worktrees, Artifacts, Changes), tell the user: ${gitMissing("<feature>")}`,
     );
     out.push("");
     out.push("Read `$RECURSE_SRC/AGENTS.md` before working on Recurse itself.");

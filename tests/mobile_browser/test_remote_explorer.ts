@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { answerDialog } from "./page_checks";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,12 +8,12 @@ import { retire } from "../../src/utils/trash";
 import {
   LOGIN,
   addServerCookie,
-  dispatchArtifactSelection,
   postFixture,
   startServer,
   stopServer,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { dispatchArtifactSelection } from "./artifact_support";
 import { waitForPaneTransition } from "./pane_layout";
 
 export const tests: BrowserTest[] = [
@@ -88,7 +89,6 @@ export const tests: BrowserTest[] = [
         root: homeRoot,
         path: "home-only.ts",
         canonicalPath: join(homeRoot, "home-only.ts"),
-        promptResource: false,
         size: Buffer.byteLength("Sibling folder file\n"),
         version: expect.any(String),
         kind: "text",
@@ -192,7 +192,7 @@ export const tests: BrowserTest[] = [
             await tree.locator("#explorer-search").fill("remoteonly");
           } else {
             await file
-              .getByRole("button", { name: "Files", exact: true })
+              .getByRole("button", { name: "Back to files", exact: true })
               .click();
             await tree.locator("#explorer-search").fill("remoteonly");
           }
@@ -225,6 +225,7 @@ export const tests: BrowserTest[] = [
             await page
               .getByRole("button", { name: "Close Explorer", exact: true })
               .click();
+            await answerDialog(page, "Keep comments");
           } else {
             await page.locator(".dv-tab", { hasText: "Chat" }).click();
           }

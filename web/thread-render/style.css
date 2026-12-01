@@ -213,6 +213,8 @@
   background-size: 240% 100%; -webkit-background-clip: text; background-clip: text;
   color: transparent; animation: thinking-shimmer 2.4s linear infinite;
 }
+@keyframes thinking-shimmer { from { background-position: 140% 0; }
+  to { background-position: -40% 0; } }
 @media (prefers-reduced-motion: reduce) {
   .turn-thinking-toggle.live-thinking-step .turn-thinking-line,
   .turn-thinking-toggle.live-thinking-step .thinking-elapsed {
@@ -613,3 +615,7 @@ button.agent-attachment:focus-visible, .agent-attachment-file-download:focus-vis
     }
   }
 }
+/* Text a hook sent ahead of an input: a one-line, accent-marked row. */
+.hook-context > .turn-series-toggle { align-items: center;
+  line-height: var(--text-line-pitch); padding: 0 0 0 var(--space-3);
+  border-left: 2px solid var(--accent); }

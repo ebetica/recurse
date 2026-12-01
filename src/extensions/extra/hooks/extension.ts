@@ -1,9 +1,11 @@
 // tool_call/tool_result on ToolTask (codemode's nested calls too) before safety
 // review; before_agent_start, context and agent_before_settle on
 // GenerationTask, session_before_compact on CompactionTask (agent_settled in
-// host/follow.ts). Each stops with the Durable task, as on Stop.
+// host/follow.ts). Each stops with the Durable task; run-start text is kept.
 import type {
   CompactionTask,
+  Conversation,
+  ConversationDocToken,
   defineExtension,
   GenerationTask,
   hook,
@@ -16,6 +18,7 @@ import type {
 import type { Context } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import type { HookScope, Hooks } from "./hooks";
+import type { HookEnvironmentChange, HookVariable } from "./environment";
 
 type Durable = {
   defineExtension: typeof defineExtension;
@@ -24,6 +27,9 @@ type Durable = {
   ToolTask: typeof ToolTask;
   CompactionTask: typeof CompactionTask;
   LiveDoc: typeof LiveDoc;
+  HookEnvironmentDoc: ConversationDocToken<{
+    vars: Record<string, HookVariable>;
+  }>;
 };
 
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -32,13 +38,32 @@ const object = (value: unknown): value is Record<string, unknown> =>
 /** How many tool tasks may hold `tool_call` notes and arguments for later. */
 const MAX_PENDING = 1024;
 
+/** The entry that records the run-start text hooks added to a request. */
+const HOOK_CONTEXT_ENTRY = "recurse.hook-context";
+
+/** What the thread shows of hook env changes: one row per name. */
+const shownEnvironment = (changes: HookEnvironmentChange[]) =>
+  changes.flatMap(({ label, env }) =>
+    Object.entries(env).map(([name, value]) => ({ name, value, hook: label })),
+  );
+
 /** `rt` is the Durable API, passed in so this module stays light to import. */
 export function hooksExtension(
   rt: Durable,
   hooks: Hooks,
   cid: string,
   scope: HookScope,
+  conversation: (id: Conversation["id"]) => Promise<Conversation>,
 ) {
+  // Committed in the Durable task that ran the hooks, so a replay re-applies it.
+  const commitEnvironment = async (
+    tx: Parameters<Parameters<Conversation["commit"]>[0]>[0],
+    id: Conversation["id"],
+    changes: HookEnvironmentChange[],
+  ) => {
+    const doc = await tx.doc(rt.HookEnvironmentDoc, id);
+    doc.vars = await hooks.changedEnvironment(cid, doc.vars, changes);
+  };
   const pending = new Map<string, { notes: string[]; input?: JsonObject }>();
   // The run a request belongs to: the input that started it, which every
   // generation it hands over to keeps.
@@ -51,6 +76,7 @@ export function hooksExtension(
         ? `${run.inputs[0] ?? `entry ${run.first ?? run.taskId}`}`
         : `task ${api.taskId}`,
       signal: context.abortSignal,
+      input: run?.first,
     };
   };
   return rt.defineExtension({
@@ -58,10 +84,28 @@ export function hooksExtension(
     hooks: [
       rt.hook(rt.GenerationTask, {
         beforeRequest: async ({ messages }, api, context) => {
-          const changed = await hooks.beforeRequest(cid, scope, {
-            ...(await request(api, context)),
-            messages,
-          });
+          const { input, ...key } = await request(api, context);
+          const {
+            messages: changed,
+            added,
+            env = [],
+          } = await hooks.beforeRequest(cid, scope, { ...key, messages });
+          // Recorded for the thread only; the model never sees this entry.
+          if (added || env.length)
+            await (
+              await conversation(api.conversationId)
+            ).commit(async (tx) => {
+              if (env.length)
+                await commitEnvironment(tx, api.conversationId, env);
+              await tx.appendEntry(api.conversationId, {
+                kind: HOOK_CONTEXT_ENTRY,
+                data: {
+                  ...(added ?? { text: "", hooks: [] }),
+                  ...(env.length && { env: shownEnvironment(env) }),
+                  ...(input !== undefined && { input: String(input) }),
+                },
+              });
+            }, context);
           return changed && { messages: changed as Message[] };
         },
         onYield: async (answer, api, context) => {
@@ -108,6 +152,16 @@ export function hooksExtension(
             () => request(api, context),
             context.abortSignal,
           );
+          if (after.env.length)
+            await (
+              await conversation(api.conversationId)
+            ).commit(
+              (tx) => commitEnvironment(tx, api.conversationId, after.env),
+              context,
+            );
+          const env = after.env.length
+            ? shownEnvironment(after.env)
+            : undefined;
           const notes = [...before, ...after.notes];
           if (!after.result && !notes.length && !input) return undefined;
           const details = after.result ? after.result.details : result.details;
@@ -126,8 +180,13 @@ export function hooksExtension(
             ...result,
             output,
             ...((after.result || input) && {
-              details: (input && (details === undefined || object(details))
-                ? { ...details, recurseHookArguments: input }
+              details: ((input || env) &&
+              (details === undefined || object(details))
+                ? {
+                    ...details,
+                    ...(input && { recurseHookArguments: input }),
+                    ...(env && { recurseHookEnvironment: env }),
+                  }
                 : details) as ToolExecutionResult["details"],
             }),
             ...(after.result && { isError: after.result.isError }),

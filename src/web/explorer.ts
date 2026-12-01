@@ -1,10 +1,9 @@
-// Operator-only reads of a conversation's current working folder, and file
-// views and saves at any path (absolute, home or folder-relative). Workers pin
-// filesystem descriptors; bounded directory pages and text chunks keep first
-// paint small. Filename search borrows the agents' fff child.
+// Operator-only working-folder reads and file views/saves at any path, via a
+// descriptor-pinned Worker with bounded pages; search returns fff's page as is.
+// Homes forward operator reads via the backend proxy (API revision 8+). Saves
+// stay out of the conversation; Markdown/prompt-resource saves show a warning.
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
-import { resolveRoots } from "../local_roots";
 import { contentDisposition } from "../agents/runtime/attachments/published";
 import type { FileNameSearch } from "../extensions/extra/fff/fff_worker";
 import {
@@ -25,7 +24,6 @@ interface ExplorerRoutesDeps {
     signal: AbortSignal,
   ): Promise<FileNameSearch>;
   signal?: AbortSignal;
-  agentDir?: string;
 }
 const SAFE_HEADERS = {
   "cache-control": "private, no-store",
@@ -90,8 +88,6 @@ export function registerExplorerRoutes(
     if (path.length > 4096) throw new HttpError(422, "file path is too long");
     return {
       owner,
-      contextRoot: root,
-      agentDir: deps.agentDir ?? resolveRoots().piAgent,
       ...(anywhere ? locate(root, path) : { root, path }),
     };
   };

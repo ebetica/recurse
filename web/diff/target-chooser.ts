@@ -385,12 +385,17 @@ export function createTargetChooser(actions: TargetChooserActions) {
   // Enter/Apply previews the typed ref via ?base=, then persists it via PATCH.
   // Either request failing shows the server error inline and leaves the pane
   // (and its pending comments) untouched. An empty box clears the override.
-  async function applyBase(agentId: string): Promise<void> {
+  async function applyBase(agentId: string, confirmed = false): Promise<void> {
     const ed = baseEditors.get(agentId);
     if (!ed || !ed.open || ed.busy) return;
     const value = ed.input.value.trim();
     const count = pendingCount(agentId);
-    if (actions.selectedPr(agentId) && count && !confirmDiscard(count)) return;
+    if (
+      !confirmed &&
+      actions.selectedPr(agentId) &&
+      !confirmDiscard(count, () => void applyBase(agentId, true))
+    )
+      return;
     ed.busy = true;
     ed.applyBtn.disabled = true;
     ed.applyBtn.textContent = "Applying\u2026";

@@ -2,8 +2,9 @@
 # Record whether a supported RTK is installed. `./recurse` and each generation
 # build run this; the Durable bash hook (src/extensions/extra/rtk/rtk.ts) rewrites
 # commands through `rtk rewrite` only while <checkout>/.recurse/.rtk-status
-# reads `ready:<version>`. RTK is optional: when it is missing or too old the
-# status reads `disabled`, one warning is printed, and startup continues.
+# reads `ready:<version>:<absolute rtk path>`; it runs only that path. RTK is
+# optional: when it is missing or too old the status reads `disabled`, one
+# warning is printed, and startup continues.
 set -euo pipefail
 umask 077
 
@@ -39,12 +40,12 @@ disable() {
 rm -rf "$BUILD_DIR/rtk-pi"
 
 rtk_bin="$(command -v rtk 2>/dev/null || true)"
-if [ -z "$rtk_bin" ] || [ ! -f "$rtk_bin" ] || [ ! -x "$rtk_bin" ]; then
+if [ -z "$rtk_bin" ] || [[ "$rtk_bin" != /* ]] || [ ! -f "$rtk_bin" ] || [ ! -x "$rtk_bin" ]; then
   disable "no usable RTK executable was found"
 elif ! rtk_supported "$rtk_bin"; then
   disable "the installed RTK version is unsupported"
 else
-  write_status "ready:$RTK_VERSION"
+  write_status "ready:$RTK_VERSION:$rtk_bin"
   printf '[recurse] %s detected; shell output compression enabled.\n' \
     "$("$rtk_bin" --version 2>/dev/null | head -1)" >&2
 fi

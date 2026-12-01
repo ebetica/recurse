@@ -1,5 +1,6 @@
 // Settings → Hooks: the operator's hook files and the "Run hooks" switch.
 // Code stays collapsed until asked for; an open editor is never overwritten.
+import { askToConfirm } from "../confirm-dialog.js";
 import { api, jpost } from "../api.js";
 import { settingsDetail } from "./layout.js";
 
@@ -125,8 +126,14 @@ export function buildHooksSection(body: HTMLElement): void {
     remove.className = "secondary danger";
     remove.textContent = "Delete";
     remove.setAttribute("aria-label", `Delete ${file.name}`);
-    remove.onclick = () => {
-      if (confirm(`Delete the hook ${file.name}? Its code can't be restored.`))
+    remove.onclick = async () => {
+      if (
+        await askToConfirm({
+          title: `Delete the hook ${file.name}? Its code can't be restored.`,
+          keep: "Cancel",
+          confirm: "Delete",
+        })
+      )
         void change("/delete", { name: file.name });
     };
     info.append(title, detail);

@@ -31,7 +31,6 @@ import { fauxHost } from "./fixtures/durable_host/host";
 
 type EditPreview = ExplorerPreview & {
   canonicalPath: string;
-  promptResource: boolean;
 };
 
 async function editor() {
@@ -179,55 +178,6 @@ test("Explorer refuses changed canonical destinations even with overwrite", asyn
       expect(await readFile(join(edit.dir, name, "secret.env"), "utf8")).toBe(
         `${name}\n`,
       );
-  } finally {
-    await edit.close();
-  }
-});
-
-// Regression: #3384 prompt warnings include imports and all Markdown files.
-test("Explorer identifies instruction files and recursively imported prompt resources", async () => {
-  const edit = await editor();
-  try {
-    await mkdir(join(edit.work, "docs"));
-    await writeFile(
-      join(edit.work, "AGENTS.md"),
-      "Instructions\n@docs/imported.md\n`@unrelated.md`\n",
-    );
-    await writeFile(join(edit.work, "docs/imported.md"), "@nested.md\n");
-    await writeFile(join(edit.work, "docs/nested.md"), "Nested instructions\n");
-    await writeFile(join(edit.work, "unrelated.md"), "Not imported\n");
-    await writeFile(join(edit.work, "private.txt"), "Not imported\n");
-    await writeFile(join(edit.work, "x.markdown."), "Not imported\n");
-    await symlink(join(edit.work, "private.txt"), join(edit.work, "notes.MD"));
-    await symlink(
-      join(edit.work, "docs/imported.md"),
-      join(edit.work, "alias"),
-    );
-    const paths = [
-      "AGENTS.md",
-      "docs/imported.md",
-      "docs/nested.md",
-      "alias",
-      "unrelated.md",
-      "docs/MISSING.Md",
-      "notes.MD",
-      "x.markdown.",
-      "docs/MISSING.mdx.",
-    ];
-    const flags: boolean[] = [];
-    for (const path of paths)
-      flags.push((await edit.preview(path)).promptResource);
-    expect(flags).toEqual([
-      true,
-      true,
-      true,
-      true,
-      true,
-      true,
-      true,
-      true,
-      true,
-    ]);
   } finally {
     await edit.close();
   }

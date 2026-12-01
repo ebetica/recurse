@@ -8,10 +8,10 @@
 #   ./recurse update           # update this checkout on its install channel
 #   ./recurse update --check   # print the installed and available versions
 #
-# A thin wrapper over `bun src/local.ts`: it requires the user's Bun, records the
-# RTK status, ensures the built frontend exists (running ./scripts/setup.sh once when
-# the frontend is missing), then hands every argument straight through to
-# src/local.ts. See src/local.ts / the README for options. The environment passes
+# A thin wrapper over `bun src/local.ts`: it runs the checkout's pinned Bun
+# (scripts/bun.sh), records the RTK status, ensures the built frontend exists
+# (running ./scripts/setup.sh once when the frontend is missing), then hands
+# every argument straight through to src/local.ts. See src/local.ts / the README for options. The environment passes
 # through unchanged.
 set -euo pipefail
 
@@ -21,27 +21,6 @@ if [ -n "${RECURSE_CODE_HOME+x}" ]; then
   echo "RECURSE_CODE_HOME is no longer used; tools build under <checkout>/.recurse" >&2
   unset RECURSE_CODE_HOME
 fi
-
-# Require the user's Bun before any setup work.
-MIN_BUN_VERSION=1.4.0
-require_bun() {
-  local version major minor patch
-  command -v bun >/dev/null 2>&1 || {
-    echo "[recurse] error: Bun >= $MIN_BUN_VERSION is required; install it with: curl -fsSL https://bun.sh/install | bash" >&2
-    return 127
-  }
-  version="$(bun --version 2>/dev/null || true)"
-  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "[recurse] error: Bun >= $MIN_BUN_VERSION is required; found ${version:-unknown}. Install it with: curl -fsSL https://bun.sh/install | bash" >&2
-    return 2
-  fi
-  IFS=. read -r major minor patch <<< "$version"
-  if (( major < 1 || (major == 1 && (minor < 4 || (minor == 4 && patch < 0))) )); then
-    echo "[recurse] error: Bun >= $MIN_BUN_VERSION is required; found $version. Install it with: curl -fsSL https://bun.sh/install | bash" >&2
-    return 2
-  fi
-}
-require_bun || exit $?
 
 # Update before any setup work: install.sh --update moves this checkout in
 # place, and a running supervisor rebuilds and restarts into it.
@@ -55,11 +34,17 @@ if [ "${1:-}" = update ]; then
   esac
 fi
 
+# Run on the Bun release this checkout pins (scripts/bun.sh downloads it once).
+# Its directory leads PATH, so setup steps, the server and agents' shells all
+# run that Bun rather than any other on PATH.
+BUN="$(bash scripts/bun.sh)"
+export PATH="$PWD/.recurse/bun/bin:$PATH"
+
 # Report the release before any setup work, so it works on a fresh checkout.
 for arg in "$@"; do
   case "$arg" in
     --) break ;;
-    --version) exec bun src/release.ts ;;
+    --version) exec "$BUN" src/release.ts ;;
   esac
 done
 
@@ -72,10 +57,10 @@ done
 if [ ! -f web/dist/app.js ]; then
   RECURSE_SETUP_QUIET=1 ./scripts/setup.sh
 else
-  bun src/launcher/dependencies.ts --managed-only
+  "$BUN" src/launcher/dependencies.ts --managed-only
 fi
 
 # src/local.ts may need to finish a mismatched generation's frontend build. This
 # flag records that ./scripts/ensure-rtk.sh completed successfully in this launcher.
 export RECURSE_MANAGED_BUILD_READY=1
-exec bun src/local.ts "$@"
+exec "$BUN" src/local.ts "$@"

@@ -15,13 +15,6 @@ a web frontend enables anybody to access it with ssh tunnel access.
 
 ## Quickstart
 
-Recurse needs [Bun](https://bun.sh) 1.4.0 or newer and `git`. Install Bun if
-you do not have it:
-
-```bash
-curl -fsSL https://bun.sh/install | bash
-```
-
 To install Recurse:
 
 ```bash

@@ -1,15 +1,13 @@
 import { expect } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { expect as browserExpect, type Locator } from "playwright/test";
+import { captureErrors, postFixture, type BrowserTest } from "./harness";
+import { waitForLayout } from "./app_page";
 import {
-  captureErrors,
   checkedTap,
   expectHitCorners,
-  postFixture,
   visibleAndUncovered,
-  waitForLayout,
-  type BrowserTest,
-} from "./common";
+} from "./page_checks";
 import { expectActivityRowCorners } from "./test_activity_lines";
 
 export const tests: BrowserTest[] = [

@@ -159,13 +159,6 @@ export async function procIds(root = PROC): Promise<string[]> {
   return emulated(root) ? macIds() : readdir(root);
 }
 
-export function procIdsSync(root = PROC): string[] {
-  return slowSpan("process_ids_read_sync", undefined, () => {
-    // oxlint-disable-next-line no-restricted-properties -- known: main-thread process identity/safety probes still use synchronous procfs helpers
-    return emulated(root) ? macIds() : fs.readdirSync(root);
-  });
-}
-
 /** Names under `root`, streamed on Linux; on macOS, every pid. */
 export async function procEntries(root = PROC): Promise<AsyncIterable<string>> {
   if (emulated(root)) {
@@ -187,20 +180,6 @@ export async function procEntry(root = PROC, pid?: number): Promise<void> {
     return;
   }
   if (pid !== undefined) macStat(pid);
-}
-
-export function procEntryExists(pid: number | string, root = PROC): boolean {
-  if (!emulated(root))
-    return slowSpan("process_exists_sync", undefined, () =>
-      // oxlint-disable-next-line no-restricted-properties -- known: main-thread process identity/safety probes still use synchronous procfs helpers
-      fs.existsSync(`${root}/${pid}`),
-    );
-  try {
-    macStat(Number(pid));
-    return true;
-  } catch (error) {
-    return (error as { code?: string }).code !== "ENOENT";
-  }
 }
 
 /** The kernel boot id: Linux boot_id, macOS kern.bootsessionuuid. */

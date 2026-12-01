@@ -1,5 +1,5 @@
 diff --git a/dist/codemode/codemode.d.ts b/dist/codemode/codemode.d.ts
-index 18b1278..7c1fd4a 100644
+index 18b1278..ee236a2 100644
 --- a/dist/codemode/codemode.d.ts
 +++ b/dist/codemode/codemode.d.ts
 @@ -45,7 +45,7 @@ import { type CodemodeNamespace } from "./describe.ts";
@@ -11,8 +11,17 @@ index 18b1278..7c1fd4a 100644
  export declare const CODEMODE_TOOL_NAME = "codemode";
  /** One tool as the script sees it: `tools.<jsName>`. */
  /**
+@@ -161,6 +161,8 @@ export type CodemodeToolOptions = {
+     readonly inlineBudget?: number;
+     /** Give scripts `models.*`: the model catalog, classifiers, and image generation. Default true. */
+     readonly models?: boolean;
++    /** Recurse: output budget of scripts without a max_output_tokens option. Default 10000. */
++    readonly maxOutputTokens?: number;
+     /** @internal Host functions scripts call as globals. */
+     readonly globals?: readonly CodemodeGlobal[];
+ };
 diff --git a/dist/codemode/codemode.js b/dist/codemode/codemode.js
-index aa51bd5..d6a929f 100644
+index aa51bd5..f4a718b 100644
 --- a/dist/codemode/codemode.js
 +++ b/dist/codemode/codemode.js
 @@ -15,7 +15,7 @@ import { DEFAULT_MAX_OUTPUT_TOKENS, formatResult } from "./output.js";
@@ -36,6 +45,41 @@ index aa51bd5..d6a929f 100644
      if (!result.isError || (structured && value !== undefined))
          return { ok: true, value };
      const message = structured ? "" : value;
+@@ -233,7 +236,7 @@ class CodemodeCall {
+                     tools,
+                     namespaces,
+                     globals,
+-                    maxOutputTokens: sourceOptions.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
++                    maxOutputTokens: sourceOptions.maxOutputTokens ?? this.options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+                     store: copyJson(store.values),
+                 };
+             }
+diff --git a/dist/codemode/output.js b/dist/codemode/output.js
+index d28306e..39f2b7d 100644
+--- a/dist/codemode/output.js
++++ b/dist/codemode/output.js
+@@ -2,6 +2,8 @@
+ const LINE_MARGIN = 100;
+ /** Default token budget for script output. */
+ export const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
++/** Recurse: token cap on a script's whole output; maxOutputTokens limits each output piece. */
++const MAX_TOTAL_OUTPUT_TOKENS = 100_000;
+ /** Characters per token when estimating. */
+ const CHARS_PER_TOKEN = 4;
+ /** File extensions of the image types `image()` accepts. */
+@@ -155,7 +157,11 @@ export async function formatResult(result, options) {
+             text: `Note: models.generateImages() returned ${generated} image${generated === 1 ? "" : "s"} that the script did not show. Show each image block of result.output with image(block).`,
+         });
+     }
+-    const truncated = await truncate(joinAdjacentText(items), options.maxOutputTokens, options.limits, options.write);
++    // Recurse: cut each output piece on its own, so batching N reads costs no more than N direct calls.
++    const pieces = await Promise.all(items.map(async (item, index) => item.type === "text"
++        ? (await truncate([item], options.maxOutputTokens, options.limits, (_name, data) => options.write(`output-${index + 1}.txt`, data))).items[0]
++        : item));
++    const truncated = await truncate(joinAdjacentText(pieces), Math.max(MAX_TOTAL_OUTPUT_TOKENS, options.maxOutputTokens), options.limits, options.write);
+     // After truncation, which joins the text items and moves images after them, so each path stays next to its image.
+     const content = joinAdjacentText(await saveImages(truncated.items, options.write));
+     const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${(options.wallMs / 1000).toFixed(1)} seconds\nOutput:\n`;
 diff --git a/dist/harness/generation.js b/dist/harness/generation.js
 index 27e60bb..f1e3f88 100644
 --- a/dist/harness/generation.js

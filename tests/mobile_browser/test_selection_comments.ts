@@ -11,18 +11,17 @@ import {
 
 import {
   captureErrors,
-  dispatchArtifactSelection,
-  expectHitCorners,
-  gotoRoot,
-  mockConversation,
   openPage,
   postFixture,
   runBrowserTests,
   rootAgentId,
   screenshot,
-  turn,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { mockConversation, turn } from "./conversation_mock";
+import { gotoRoot } from "./app_page";
+import { expectHitCorners } from "./page_checks";
+import { dispatchArtifactSelection } from "./artifact_support";
 
 const shots =
   process.env.RECURSE_SCREENSHOT_DIR ??

@@ -779,12 +779,12 @@ test("CLI caps README indexes and rejects increases in code or history", async (
   await withRepo(async ({ put, read, run }) => {
     const router = "tests/README.md";
     const otherReadme = "docs/example/README.md";
-    const browserSource = "tests/mobile_browser/common.ts";
+    const browserSource = "tests/mobile_browser/app_page.ts";
     const clockSource = "tests/web/connection-health.test.ts";
     const oldParagraph =
       "Browser geometry baselines use settled layout: `waitForLayout` also waits for\ndesktop Chat to sit in its window.\n";
     const routed =
-      "- `tests/mobile_browser/common.ts`: [Browser helpers](mobile_browser/common.ts)\n";
+      "- `tests/mobile_browser/app_page.ts`: [Browser helpers](mobile_browser/app_page.ts)\n";
     const initialCaps = JSON.stringify({ [otherReadme]: 1, [router]: 2 });
     await put(
       clockSource,
@@ -802,7 +802,7 @@ test("CLI caps README indexes and rejects increases in code or history", async (
     await put(
       browserSource,
       readFileSync(
-        new URL("../mobile_browser/common.ts", import.meta.url),
+        new URL("../mobile_browser/app_page.ts", import.meta.url),
         "utf8",
       ),
     );
@@ -810,7 +810,7 @@ test("CLI caps README indexes and rejects increases in code or history", async (
     await put("AGENTS.md", oldParagraph);
     await put(
       otherReadme,
-      '[A linked `waitForLayout`](../../tests/mobile_browser/common.ts) and <a href="../../tests/web/connection-health.test.ts">`FakeClock` #1234</a>. `unrelated.FakeClock` is not a symbol.\n',
+      '[A linked `waitForLayout`](../../tests/mobile_browser/app_page.ts) and <a href="../../tests/web/connection-health.test.ts">`FakeClock` #1234</a>. `unrelated.FakeClock` is not a symbol.\n',
     );
     await put(router, "🐾".repeat(4000));
     const tooLong = await run("docs_check");

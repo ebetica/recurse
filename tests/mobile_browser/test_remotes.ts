@@ -11,9 +11,9 @@ import {
   startServer,
   stopServer,
   type BrowserTest,
-  openSettingsPanel,
-  expectHitCorners,
-} from "./common";
+} from "./harness";
+import { openSettingsPanel } from "./app_page";
+import { expectHitCorners } from "./page_checks";
 
 export const tests: BrowserTest[] = [
   // Regression: #3555 A remote that recovers with unchanged rows shows connected again. (also Feature #2769 Signed-in remotes retain agents and credentials through offline periods.; #2814 A hung remote read held back home tree updates, and removing a remote left its read running.; #2819 A remote tree read dropped a pending rename of a remote agent.; #3000 Revoked sign-in remains visible in Settings; #3034 Legacy remote fixtures omit API headers and newer fixtures advertise consistent versions.)

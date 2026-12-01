@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { answerDialog } from "./page_checks";
 import { mkdir } from "node:fs/promises";
 import type { Page } from "playwright";
 
@@ -8,16 +9,14 @@ async function shot(page: Page, pane: string, width: number): Promise<void> {
   await mkdir(dir, { recursive: true });
   await page.screenshot({ path: `${dir}/${pane}-refresh-${width}.png` });
 }
+import { rootAgentId, runBrowserTests, type BrowserTest } from "./harness";
+import { gotoRoot } from "./app_page";
 import {
   ARTIFACT,
   ARTIFACT_VERSION,
   OLDER_ARTIFACT_VERSION,
   dispatchArtifactSelection,
-  gotoRoot,
-  rootAgentId,
-  runBrowserTests,
-  type BrowserTest,
-} from "./common";
+} from "./artifact_support";
 
 export const tests: BrowserTest[] = [
   async function test_comments_survive_refresh(browser, base) {
@@ -173,11 +172,13 @@ export const tests: BrowserTest[] = [
       );
       expect(await activeText()).toBe("Changes draft still being typed  ");
       await shot(page, "changes", width);
-      page.once("dialog", (dialog) => dialog.dismiss());
       await page.locator(".diff-sendbar-clear").click();
+      await page.locator("dialog.confirm-dialog").waitFor();
+      await shot(page, "discard-confirm", width);
+      await answerDialog(page, "Keep comments");
       expect(await inputs.first().inputValue()).toBe("Staged Changes note");
-      page.once("dialog", (dialog) => dialog.accept());
       await page.locator(".diff-sendbar-clear").click();
+      await answerDialog(page, "Discard");
       expect(await inputs.count()).toBe(0);
       expect(await page.locator("#input").inputValue()).toBe(
         "Composer draft survives refresh",

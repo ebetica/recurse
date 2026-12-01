@@ -108,6 +108,7 @@ import {
 import * as startupMetrics from "../observability/startup_metrics";
 import { retireConversationDetails } from "../tool_details";
 import { abortable, ignoringCancelled, TaskSet } from "../utils/tasks";
+import { modelStep } from "../utils";
 import { gitEnv } from "../git";
 import { PullRequests } from "../pull_request";
 import { WorkdirGit } from "../workdir_git";
@@ -305,6 +306,7 @@ export async function buildInstance(options: InstanceOptions) {
     {
       exists: (cid) => conversations.convRowExists(cid),
       load: (cid, options) => conversations.load(cid, options),
+      neverCommitted: (cid) => conversations.neverCommitted(cid),
       log: conversations.hooks.log,
     },
     () => conversations.ids(),
@@ -636,6 +638,7 @@ export async function buildInstance(options: InstanceOptions) {
     claimWorkdir: async (cid, cwd, signal) => {
       await worktrees.hold(cwd, cid, signal, true);
     },
+    cwdChanged: (cid, cwd) => conversations.recordCwd(cid, cwd),
     // Invariant: A side conversation runs on its parent's model: the parent's
     // Harness has one compaction policy, sized to the parent's window.
     settings: (conv) =>
@@ -659,7 +662,6 @@ export async function buildInstance(options: InstanceOptions) {
       const localTmpdir = await agentTemp.agentRuntimePath(conv);
       phase("temp");
       const model = conversations.conversationSettings(conv)[0];
-      const safetyOff = Boolean(conv.safety_off);
       phase("settings");
       const workspaceRoot = await piSafetyWorkspaceRoot(safetyRoots);
       const worktreesRoot = await piSafetyWorktreesRoot(safetyRoots);
@@ -669,7 +671,6 @@ export async function buildInstance(options: InstanceOptions) {
         agentTmpdir,
         localTmpdir,
         model,
-        safetyOff,
         workspaceRoot,
         worktreesRoot,
         workdir: conversations.effectiveWorkdir(conv),
@@ -711,8 +712,8 @@ export async function buildInstance(options: InstanceOptions) {
     rowChanged: refreshTreeRow,
     prsCreated: (cid, urls, since) =>
       conversationPrs.recordCreated(cid, urls, since),
-    replyFinished: (cid, text, current, writeNote) =>
-      replyImageNotices.check(cid, { text, current, writeNote }),
+    replyFinished: (cid, text, current, report) =>
+      replyImageNotices.check(cid, { text, current, report }),
     titleSettings: () => config.levels.resolveEffortLevel(1),
     applyTitle: (cid, title) => {
       const current = conversations.metadataSnapshot(cid);
@@ -760,16 +761,17 @@ export async function buildInstance(options: InstanceOptions) {
         outcome === "done" &&
         row &&
         typeof row.side_of !== "string" &&
-        report.finalText
+        (report.finalText || report.replyAt !== undefined)
       ) {
         const viewedAt = conversations.viewedAt(cid);
-        await conversations.finishUnread(
-          cid,
-          report.key,
+        const unread =
           !notifications.hasViewer(cid) &&
-            (viewedAt === undefined ||
-              (report.replyAt !== undefined && report.replyAt > viewedAt)),
-        );
+          (viewedAt === undefined ||
+            (report.replyAt !== undefined && report.replyAt > viewedAt));
+        await conversations.finishUnread(cid, report.key, unread);
+        modelStep("ConversationRun", "Judge", durable.traceInstance(cid), {
+          state: { u: { unread, "...": 0 } },
+        });
       }
       if (notify) {
         notifiedRuns.delete(cid);
@@ -1118,6 +1120,7 @@ export async function buildInstance(options: InstanceOptions) {
     reconciler,
     logins: {
       importClaudeCodeLogin: () => anthropic.importClaudeCodeLogin(),
+      removeCodexCliImport: () => codex.removeCodexCliImport(),
     },
     agentTemp,
     processes,

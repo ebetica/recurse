@@ -1,16 +1,13 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
-import { idleConv, row, tree } from "./fixtures";
+import { idleConv, row, tree, mockConversation } from "./conversation_mock";
+import { runBrowserTests, type BrowserTest } from "./harness";
+import { gotoRoot, waitForLayout } from "./app_page";
 import {
   checkedTap,
   expectHitCorners,
-  gotoRoot,
-  mockConversation,
-  runBrowserTests,
   visibleAndUncovered,
-  waitForLayout,
-  type BrowserTest,
-} from "./common";
+} from "./page_checks";
 
 const rows = Array.from({ length: 24 }, (_, i) =>
   row(

@@ -46,7 +46,9 @@ version so it opens the same revision in another tab. Other files use the shared
 [Files](../files/README.md) viewers. A list refresh can temporarily omit the
 open Artifact; [the list cache](list-cache.ts) preserves it unless the server
 confirms its deletion. A confirmed deletion removes the preview without
-removing unsent comments.
+removing unsent comments. Previews and version restores share
+[error handling](list-cache.ts) so both can show the server’s instructions when
+Artifacts are unavailable.
 
 The [document review action](../document-review.ts) shares the pane’s bottom
 edge with the comment controls so both stay reachable while reading.

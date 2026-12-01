@@ -19,6 +19,7 @@ import {
   safetyOffRevision,
   safetyReviewOff,
 } from "../../src/extensions/core/safety/durable";
+import type { DurableHost } from "../../src/agents/durable/host";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import {
   MAX_PER_AGENT_OPS,
@@ -134,7 +135,7 @@ test("operator conversation actions require operator authentication", async () =
     expect((await call(path, { off: true }, { cookie })).status).toBe(200);
     expect(app.instance.durable.safetyOffActive(cid)).toBe(true);
     expect((await call(path, { off: false }, bearer)).status).toBe(200);
-    expect(app.instance.durable.safetyReviewOff(cid)).toBe(false);
+    expect(app.instance.durable.safetyOffActive(cid)).toBe(false);
   } finally {
     await running.close();
     await app.instance.shutdown();
@@ -441,6 +442,10 @@ const outcome = (reply: Promise<[ConversationRecord, Promise<boolean>]>) =>
   );
 
 const model = "recurse-test/scripted";
+const documentSaysOff = async (host: DurableHost, cid: string) => {
+  const { harness, conversation } = await host.open(cid);
+  return safetyReviewOff(harness, conversation, context);
+};
 
 // Regression: #3665 an older request's Durable commit could overwrite a newer request.
 test("an older request's Durable commit writes nothing once a newer request is accepted", async () => {
@@ -543,11 +548,10 @@ test("review stays ON after a restart between an OFF's record flush and its Dura
       safety_off: true,
       safety_rev: conversations.load("held")?.safety_rev,
     });
-    expect(durable.safetyReviewOff("held")).toBe(true);
+    expect(await documentSaysOff(durable, "held")).toBe(true);
     expect(durable.safetyOffActive("held")).toBe(false);
     await durable.close();
-    await world.host.open("held");
-    expect(world.host.safetyReviewOff("held")).toBe(true);
+    expect(await documentSaysOff(world.host, "held")).toBe(true);
     expect(world.host.safetyOffActive("held")).toBe(false);
   } finally {
     restore();
@@ -562,7 +566,7 @@ test("an accepted ON is restored when the server stops before Durable commits it
     const { conversations, create, durable, nodes } = world.instance;
     await create.create({ cid: "held", model });
     await settled(nodes.node("held").setSafety(true));
-    expect(durable.safetyReviewOff("held")).toBe(true);
+    expect(durable.safetyOffActive("held")).toBe(true);
     await durable.close();
     await expect(nodes.node("held").setSafety(false)).rejects.toThrow(
       "server is stopping",
@@ -571,7 +575,7 @@ test("an accepted ON is restored when the server stops before Durable commits it
     const stored = await conversations.loadCanonicalMetadata("held");
     expect(Boolean(stored?.safety_off)).toBe(false);
     await world.host.open("held");
-    expect(world.host.safetyReviewOff("held")).toBe(false);
+    expect(world.host.safetyOffActive("held")).toBe(false);
   } finally {
     await world.close();
   }
@@ -678,12 +682,12 @@ test("an ON whose record write is refused still turns Durable review ON and supe
     const refused = refuseOn();
     started.push(refused);
     await reach(fallback.reached, refused);
-    expect(durable.safetyReviewOff("held")).toBe(true);
+    expect(await documentSaysOff(durable, "held")).toBe(true);
     expect(durable.safetyOffActive("held")).toBe(false);
     fallback.release();
     expect(await refused).toContain("safety record write refused");
     expect(conversations.load("held")?.safety_off).toBe(true);
-    expect(durable.safetyReviewOff("held")).toBe(false);
+    expect(durable.safetyOffActive("held")).toBe(false);
     expect(await conversations.agentStore.flush("held")).toBe(true);
     const commit = hold();
     const older = outcome(nodes.node("held").setSafety(true));
@@ -693,7 +697,6 @@ test("an ON whose record write is refused still turns Durable review ON and supe
     expect(await refuseOn()).toContain("safety record write refused");
     commit.release();
     expect(await older).toBe("superseded");
-    expect(durable.safetyReviewOff("held")).toBe(false);
     expect(durable.safetyOffActive("held")).toBe(false);
     expect(await conversations.agentStore.flush("held")).toBe(true);
     await settled(nodes.node("held").setSafety(true));
@@ -717,7 +720,6 @@ test("an ON whose record write is refused still turns Durable review ON and supe
     ).toContain("safety record write refused");
     overtaken.release();
     expect(await on).toContain("safety record write refused");
-    expect(durable.safetyReviewOff("held")).toBe(false);
     expect(durable.safetyOffActive("held")).toBe(false);
     expect(await conversations.agentStore.flush("held")).toBe(true);
     await settled(nodes.node("held").setSafety(true));
@@ -741,7 +743,6 @@ test("an ON whose record write is refused still turns Durable review ON and supe
       cid === "held" ? canonical : null,
     );
     await reopened.open("held");
-    expect(reopened.safetyReviewOff("held")).toBe(false);
     expect(reopened.safetyOffActive("held")).toBe(false);
   } finally {
     durable.setSafetyReviewOff = setter;
@@ -809,7 +810,6 @@ test("an ON whose flush failed still turns Durable review ON after a newer faile
       cid === "held" ? canonical : null,
     );
     await reopened.open("held");
-    expect(reopened.safetyReviewOff("held")).toBe(false);
     expect(reopened.safetyOffActive("held")).toBe(false);
   } finally {
     agentStore.flush = flush;

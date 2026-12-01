@@ -1,14 +1,12 @@
 declare const getComputedStyle: any;
 import { expect } from "bun:test";
-import { tree as fixtureTree } from "./fixtures";
 import {
-  captureErrors,
-  gotoRoot,
+  tree as fixtureTree,
   mockConversation,
-  runBrowserTests,
   turn,
-  type BrowserTest,
-} from "./common";
+} from "./conversation_mock";
+import { captureErrors, runBrowserTests, type BrowserTest } from "./harness";
+import { gotoRoot } from "./app_page";
 
 export const tests: BrowserTest[] = [
   async function test_active_agents_use_sidebar_rows(browser, base) {

@@ -3,6 +3,7 @@ export {
   ArtifactConflict,
   ArtifactCorrupt,
   ArtifactError,
+  ArtifactGitMissing,
   ArtifactInvalid,
   ArtifactLimit,
   ArtifactNotFound,

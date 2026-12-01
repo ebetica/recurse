@@ -1,4 +1,4 @@
-// @tla specs/tla/send/OperatorSend.tla: Stop preserves the committed inbox.
+// @tla specs/tla/conversation/ConversationRun.tla: Stop preserves the committed inbox.
 // One Harness per conversation; runs outlive HTTP. Keep handles, live rows and
 // per-conversation order. Settings owns auth.
 // Reap, clear and recovery verify group cleanup before retiring.
@@ -16,6 +16,7 @@ import { ServerStoppingError } from "../stopping_error";
 import { needsRecovery } from "./recovery";
 import { Promotions, type PromotionRecord } from "./promotion";
 import type { AbortScope } from "../../../utils/tasks";
+import { modelStep } from "../../../utils";
 import { join } from "node:path";
 import { pendingUserFields, unavailable } from "../../view";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -43,7 +44,7 @@ import type {
 } from "../prompt_resources.ts";
 import type { DurableReport, ReportOutcome } from "../report.ts";
 import type { ConnectedBackends } from "../../../backends/connected";
-import type { ShellGroup } from "../../../extensions/core/shells/shells.ts";
+import type { ShellGroup } from "../../../extensions/core/shells/index.ts";
 import type { OwnedProcess } from "../../../process_lifecycle.ts";
 import type { EnvironmentChange } from "../../../extensions/core/environment/managed_tools.ts";
 import type { UsageLimits } from "../../../extensions/extra/usage-limits/usage-limits.ts";
@@ -97,6 +98,8 @@ export interface DurableHostDeps extends PromotionRecord {
   liveIds(): string[];
   /** Protect a managed checkout before a cwd change commits. */
   claimWorkdir?(cid: string, cwd: string, signal?: AbortSignal): Promise<void>;
+  /** Record the chdir cwd (null after clear) for reads that skip the runtime. */
+  cwdChanged?(cid: string, cwd: string | null): void;
   /** The existing file collection, without loading the tool environment. */
   collectionPath?(conv: Rec): string;
   /** The environment the conversation's tools run with. */
@@ -132,12 +135,12 @@ export interface DurableHostDeps extends PromotionRecord {
   rowChanged?(cid: string): void;
   /** A tool call printed the URLs of pull requests it created. */
   prsCreated?(cid: string, urls: string[], since: number): void;
-  /** One final assistant reply was committed in this conversation. */
+  /** A final reply was committed; `report` names its unreadable images. */
   replyFinished?(
     cid: string,
     text: string,
     current: () => boolean,
-    writeNote: (text: string) => Promise<void>,
+    report: (missing: string[]) => Promise<void>,
   ): void;
   /** Effort-1 settings for best-effort top-level conversation naming. */
   titleSettings?(): [string, string];
@@ -235,7 +238,13 @@ export class DurableHost {
   }
 
   invalidatePromptCache(cid: string): void {
+    modelStep("ConversationRun", "Invalidate", this.traceInstance(cid));
     for (const warmer of this.cacheWarmers) warmer.cancel(cid);
+  }
+
+  /** The conversation's model-step trace while it is open and recorded. */
+  traceInstance(cid: string): string | undefined {
+    return this.liveRows.get(cid)?.trace;
   }
 
   reconcileCacheWarmers(): void {
@@ -333,7 +342,8 @@ export class DurableHost {
     this.archive = new AgentArchive(
       join(deps.dataDir, "agent-archive"),
       async (path) => this.sqlite(await runtime()).openDatabase(path),
-      (paths, operation) => this.messageSearch.withStores(paths, operation),
+      (paths, operation) =>
+        this.messageSearch.withStores(paths, operation, true),
     );
   }
 
@@ -431,7 +441,7 @@ export class DurableHost {
       const target = this.searchTarget(cid);
       return retained
         ? await this.messageSearch.rotate(target, move)
-        : await this.messageSearch.withStores([target.path], move);
+        : await this.messageSearch.withStores([target.path], move, true);
     } catch (error) {
       this.deps.log(
         "durable_archive_failed",
@@ -675,7 +685,13 @@ export class DurableHost {
         if ((await needsRecovery(this, cid)) && !this.closing)
           await this.getOpened(cid, true);
         this.promotions.resume(cid);
-      } catch {}
+      } catch (error) {
+        this.deps.log(
+          "durable_open_live_failed",
+          { cid, error: String(error) },
+          WARNING,
+        );
+      }
     }
   }
 
@@ -695,6 +711,7 @@ export class DurableHost {
   /** Run `step` after the conversation's earlier sends and clear requests. */
   serial<T>(cid: string, step: () => Promise<T>): Promise<T> {
     const result = (this.chains.get(cid) ?? Promise.resolve()).then(step);
+    // The caller awaits `result` and sees its failure; `tail` only orders steps.
     const tail = result.catch(() => undefined);
     this.chains.set(cid, tail);
     void tail.then(() => {
@@ -758,18 +775,19 @@ export class DurableHost {
     )
       return;
     this.rotating.add(cid);
-    // Spec: @tla fence {p:this.storagePath(cid), k:"page"}
     this.deps.log("durable_clear", { cid, held: clear.held.length });
     // Invariant: Rotation retires the storage that holds the forks.
     this.deps.clearingSides?.(cid);
     const rotation = (async () => {
       try {
+        // A run's agent_settled hooks read their cwd from this session.
+        await this.hooks.prepared(cid);
         await closeHarness(this, cid, opened);
         await retireCleared(this, cid, clear);
+        this.deps.cwdChanged?.(cid, null);
         return await openHarness(this, cid);
       } finally {
         this.rotating.delete(cid);
-        // Spec: @tla unfence {p:this.storagePath(cid), k:"page"}
         this.idle.retain(cid);
         this.viewChanged(cid);
       }
@@ -988,11 +1006,6 @@ export class DurableHost {
   safetyOffActive(cid: string): boolean {
     const rev = this.liveRows.get(cid)?.safetyOffRev;
     return rev !== undefined && this.safetyOffAllowed(cid, rev);
-  }
-
-  /** Whether recurse.safety turns review off, once the Harness has read it. */
-  safetyReviewOff(cid: string): boolean | undefined {
-    return this.liveRows.get(cid)?.safetyOff;
   }
 
   /** Load the Durable runtime modules (the server does before listening). */
@@ -1261,7 +1274,11 @@ export class DurableHost {
     const failures = await closeAll(this);
     await this.waitStorageReads();
     await this.messageSearch.close();
-    await this.archive.close().catch(() => undefined);
+    await this.archive
+      .close()
+      .catch((error) =>
+        this.deps.log("durable_archive_close_failed", { error: String(error) }),
+      );
     await this.worker?.close();
     await this.searchWorker?.close();
     await this.retiredSearch;

@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { createServer } from "node:http";
 import type { FrameLocator, Locator, Page } from "playwright";
 import { expect as browserExpect } from "playwright/test";
-import { captureErrors } from "../common";
+import { captureErrors } from "../harness";
 
 export async function watchResourceHints() {
   let connections = 0;

@@ -854,13 +854,15 @@ test("passive probes allow sleep and revoked connections stay stopped until sign
   }
 }, 30_000);
 
-// Regression: #3286 A successful explicit read issued before a newer 401 cannot resume polling.
+// Regression: #3286 A successful explicit read issued before a newer 401 cannot resume polling; #3781 relayed older-remote transcripts showed stored credentials.
 test("a queued wire reply wakes and stale success cannot resume revoked polling", async () => {
   await withRemoteWire(true, async (home, remote) => {
     let holdTranscript = false;
     let held = false;
     let reject = false;
     let authenticatedCalls = 0;
+    let olderRemote = false;
+    const storedKey = "sk-proj-fakeRelayedKey4Hn";
     const release = Promise.withResolvers<void>();
     let staleRead: Promise<Response> | undefined;
     const gateway = Bun.serve({
@@ -870,6 +872,29 @@ test("a queued wire reply wakes and stale success cannot resume revoked polling"
         if (incoming.headers.has("authorization")) authenticatedCalls++;
         if (reject) return new Response(null, { status: 401 });
         const response = await forward(remote, incoming);
+        if (
+          olderRemote &&
+          new URL(incoming.url).pathname.endsWith("/transcript")
+        )
+          return Response.json({
+            rows: [
+              [
+                1,
+                {
+                  type: "message",
+                  timestamp: new Date(0).toISOString(),
+                  message: {
+                    role: "assistant",
+                    content: [],
+                    stopReason: "error",
+                    errorMessage: `401 invalid key ${storedKey}`,
+                  },
+                },
+              ],
+            ],
+            prev: 0,
+            next: 2,
+          });
         if (
           holdTranscript &&
           new URL(incoming.url).pathname.endsWith("/transcript")
@@ -917,6 +942,13 @@ test("a queued wire reply wakes and stale success cannot resume revoked polling"
           await home.app.instance.durable.view(home.agent),
         ).includes("queued wire received"),
       );
+      olderRemote = true;
+      const relayed = await (
+        await request(home, `/api/relay/transcript/R/${remote.agent}`)
+      ).text();
+      olderRemote = false;
+      expect(relayed).toContain("401 invalid key [redacted]");
+      expect(relayed).not.toContain(storedKey);
       await until(() => settled(home));
       await until(
         async () => !(await readFile(queuePath, "utf8")).includes(id),

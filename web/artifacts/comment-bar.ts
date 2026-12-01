@@ -1,6 +1,7 @@
 // Artifact comment bar and mutations. This module owns the comment
 // list/cards, the message composer, submit, and the version restore and
 // delete actions.
+import { askToConfirm } from "../confirm-dialog.js";
 import { backendFor } from "../backends/backend.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
 import { artifactWorkingPath } from "../../src/artifacts/working_path.js";
@@ -19,7 +20,13 @@ import {
 import { confirmDiscard } from "../comments.js";
 import { reviewDocument } from "../document-review.js";
 import { DRAFT, state } from "../state.js";
-import { entry, errorText, refreshList, selectedInfo } from "./list-cache.js";
+import {
+  entry,
+  errorText,
+  failureText,
+  refreshList,
+  selectedInfo,
+} from "./list-cache.js";
 import {
   canEditPendingComment,
   cancelSelectionComment,
@@ -425,9 +432,10 @@ export function renderBar(pane: CommentPane): void {
       <button
         class="btn quiet report-sendbar-clear"
         @click=${clear}
+        aria-label="Clear comments"
         ?disabled=${!total || rs.sending || rs.deleting}
       >
-        Clear comments
+        Clear<span class="report-sendbar-long"> comments</span>
       </button>
       <button
         class="btn primary report-sendbar-send"
@@ -444,20 +452,32 @@ export function renderBar(pane: CommentPane): void {
             : rs.sendFailed
               ? "Retry"
               : "Submit"
-          : sendLabel}
+          : sendLabel === "Submit comments"
+            ? html`Submit<span class="report-sendbar-long"> comments</span>`
+            : sendLabel}
       </button>
     </div>`,
     bar,
   );
 }
 
-export function discardCurrent(pane: CommentPane): boolean {
+/** True when nothing is pending; otherwise asks, and Discard drops, then `retry`. */
+export function discardCurrent(pane: CommentPane, retry: () => void): boolean {
   const id = currentCommentKey(pane);
-  if (!confirmDiscard(pendingFor(id))) return false;
-  cancelSelectionComment(pane);
-  if (id) dropComments(id);
-  for (const root of commentRoots(pane)) unmarkAll(root);
-  notifyCommentChange(pane);
+  const drop = () => {
+    cancelSelectionComment(pane);
+    if (id) dropComments(id);
+    for (const root of commentRoots(pane)) unmarkAll(root);
+    notifyCommentChange(pane);
+  };
+  if (
+    !confirmDiscard(pendingFor(id), () => {
+      drop();
+      retry();
+    })
+  )
+    return false;
+  drop();
   return true;
 }
 
@@ -475,9 +495,18 @@ export async function restoreSelected(pane: ArtifactEl): Promise<void> {
   )
     return;
   if (
-    !confirm(
-      `Restore version ${version.slice(0, 8)} of “${info.title}”?\n\nThis changes the published version; existing history remains available.`,
-    )
+    !(await askToConfirm({
+      title: `Restore version ${version.slice(0, 8)} of “${info.title}”?`,
+      keep: "Cancel",
+      confirm: "Restore",
+    })) ||
+    // List refreshes replace info objects while the dialog is open; compare
+    // the selection by id and version, never by object identity.
+    selectedInfo(pane)?.id !== info.id ||
+    selectedInfo(pane)?.version !== info.version ||
+    rs.selectedVersion !== version ||
+    rs.restoring ||
+    !rs.agentId
   )
     return;
   const requestedAgent = rs.agentId,
@@ -502,7 +531,9 @@ export async function restoreSelected(pane: ArtifactEl): Promise<void> {
     );
     if (!currentRequest()) return;
     if (!response.ok)
-      throw new Error(errorText("Couldn’t restore this version", response));
+      throw new Error(
+        await failureText("Couldn’t restore this version", response),
+      );
     rs.notice = "Published version restored";
     rs.noticeError = false;
     rs.versionMenuOpen = false;
@@ -556,12 +587,22 @@ export async function deleteSelected(pane: ArtifactEl): Promise<void> {
     return;
   const pendingComments = pendingFor(currentCommentKey(pane));
   const commentWarning = pendingComments
-    ? `\n\nThis also discards ${pendingComments} unsent ${pendingComments === 1 ? "comment" : "comments"}.`
+    ? ` and ${pendingComments} unsent ${pendingComments === 1 ? "comment" : "comments"}`
     : "";
   if (
-    !confirm(
-      `Delete “${info.title}”?\n\nThis permanently deletes every version of this Artifact.${commentWarning}`,
-    )
+    !(await askToConfirm({
+      title: `Delete every version of “${info.title}”${commentWarning}?`,
+      keep: "Cancel",
+      confirm: "Delete",
+    })) ||
+    // List refreshes replace info objects while the dialog is open; compare
+    // the selection by id and version, never by object identity.
+    selectedInfo(pane)?.id !== info.id ||
+    selectedInfo(pane)?.version !== expectedVersion ||
+    rs.deleting ||
+    rs.sending ||
+    rs.restoring ||
+    !rs.agentId
   )
     return;
   const requestedAgent = rs.agentId,

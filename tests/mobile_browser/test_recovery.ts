@@ -5,17 +5,13 @@ import { EventEmitter, once } from "node:events";
 import {
   ROOT,
   captureErrors,
-  conversationRead,
-  gotoRoot,
-  mockConversation,
-  openSettingsPanel,
   rootAgentId,
   runBrowserTests,
-  startNewAgent,
-  themeColors,
-  visibleAndUncovered,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { conversationRead, mockConversation } from "./conversation_mock";
+import { gotoRoot, openSettingsPanel, startNewAgent } from "./app_page";
+import { themeColors, visibleAndUncovered } from "./page_checks";
 import { fillIconSlots } from "../../src/web/static";
 
 const t = (id: string, ask: string, reply: string, cursor = 0): any => ({

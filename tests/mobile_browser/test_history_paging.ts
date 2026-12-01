@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
-import { postFixture, waitForLayout, type BrowserTest } from "./common";
+import { postFixture, type BrowserTest } from "./harness";
+import { waitForLayout } from "./app_page";
 
 // Regression: #3005 a background poll discarded history loaded by scrolling up.
 export const test_history_survives_poll: BrowserTest = async (

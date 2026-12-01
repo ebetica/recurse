@@ -38,6 +38,7 @@ import {
   type ConversationCase,
 } from "./fixtures/conversation_store/spec";
 import fixture from "./fixtures/conversation_store/cases.json";
+import { captureFixture } from "./fixture_subprocess";
 
 const roots: string[] = [];
 async function temp(): Promise<string> {
@@ -713,4 +714,40 @@ test("a record without a backend retains its legacy provenance", async () => {
   await store.save(row);
   expect(store.load("legacy")!.backend).toBe(LEGACY_BACKEND);
   expect(store.load("legacy")!.session_id).toBe("claude-session");
+});
+
+describe("startup scan after a hard kill during an agent write", () => {
+  const child = new URL("./fixtures/agent_store/kill_child.ts", import.meta.url)
+    .pathname;
+  for (const mode of ["spill", "schema"] as const)
+    // Regression: #3841 a hard kill mid-write hid committed rows from the startup scan.
+    test(`${mode}: the scan stays complete and keeps only committed rows`, async () => {
+      const root = await temp();
+      const agents = join(root, "agents");
+      const result = await captureFixture(
+        [process.execPath, child, agents, "killed", mode],
+        { timeoutMs: 30_000 },
+      );
+      expect(result.exitCode).toBe(137);
+      const journal = await readFile(
+        join(agents, "killed.sqlite-journal"),
+      ).then(
+        (bytes) => bytes.length,
+        () => 0,
+      );
+      expect(journal > 0).toBe(mode === "spill");
+      const store = fixtureStore(root);
+      const events: string[] = [];
+      store.hooks.log = (event) => void events.push(event);
+      try {
+        await store.refreshProjection();
+        expect(events).not.toContain("agent_metadata_scan_skipped");
+        expect(store.scanComplete()).toBe(true);
+        expect(store.load("killed", { withPending: false })?.title).toBe(
+          mode === "spill" ? "committed" : undefined,
+        );
+      } finally {
+        await store.agentStore.dispose();
+      }
+    }, 60_000);
 });

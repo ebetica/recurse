@@ -1,4 +1,4 @@
-// @tla specs/tla/send/OperatorSend.tla: Admit deduplicates before interrupt.
+// @tla specs/tla/conversation/ConversationRun.tla: Admit deduplicates before interrupt.
 // One content delivery path for the composer, remote sends and API v1.
 // Startup rejects admission with a retryable response before resolving ids.
 import { pyStrip } from "../auth";

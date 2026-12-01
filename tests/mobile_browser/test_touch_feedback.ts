@@ -6,9 +6,9 @@ import {
   postFixture,
   runBrowserTests,
   screenshot,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { waitForLayout } from "./app_page";
 
 async function visibleFieldSizes(
   page: Page,

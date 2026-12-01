@@ -49,6 +49,7 @@ export function fixtureBindings(
     {
       exists: (cid) => store.convRowExists(cid),
       load: (cid, options) => store.load(cid, options),
+      neverCommitted: (cid) => store.neverCommitted(cid),
       log: store.hooks.log,
     },
     () => store.ids(),

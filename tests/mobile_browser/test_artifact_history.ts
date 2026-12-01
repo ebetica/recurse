@@ -1,15 +1,16 @@
 import { expect } from "bun:test";
+import { answerDialog } from "./page_checks";
 import { expect as browserExpect } from "playwright/test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as artifacts from "../../src/artifacts";
 import {
   captureErrors,
-  dispatchArtifactSelection,
   rootAgentId,
   runBrowserTests,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { dispatchArtifactSelection } from "./artifact_support";
 
 export const tests: BrowserTest[] = [
   // Feature: #3434 linked Artifacts retain their own Back trail and reading positions.
@@ -117,14 +118,9 @@ export const tests: BrowserTest[] = [
         .locator("textarea")
         .fill("Keep this linked-document comment");
       await popover.locator(".report-comment-popover-submit").click();
-      let dialogs = 0;
-      const cancel = async (dialog: import("playwright").Dialog) => {
-        dialogs++;
-        await dialog.dismiss();
-      };
-      page.on("dialog", cancel);
       const middleUrl = page.url();
       await page.goBack();
+      await answerDialog(page, "Keep comments");
       await page.waitForURL(middleUrl);
       if (!phone) {
         await pane.locator(".report-doc").focus();
@@ -133,9 +129,9 @@ export const tests: BrowserTest[] = [
         await page
           .getByRole("option", { name: "artifact/Trail start", exact: true })
           .click();
+        await answerDialog(page, "Keep comments");
         expect(page.url()).toBe(middleUrl);
-        expect(dialogs).toBe(2);
-      } else expect(dialogs).toBe(1);
+      }
       await browserExpect
         .poll(() =>
           pane.locator(".report-comment .report-comment-text").textContent(),
@@ -143,7 +139,6 @@ export const tests: BrowserTest[] = [
         .toBe("Keep this linked-document comment");
       await pane.locator(".report-comment-del").click();
       await browserExpect(pane.locator(".report-comment")).toHaveCount(0);
-      page.off("dialog", cancel);
       await writeFile(
         join(String(a!.repo_path), "index.md"),
         sources[0]!.replace("# Trail start", "# Updated trail start"),

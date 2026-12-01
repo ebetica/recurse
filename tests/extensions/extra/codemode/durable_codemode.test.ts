@@ -452,12 +452,18 @@ describe("codemode on Durable", () => {
     const { host, faux, root, work } = setup("cm-capabilities");
     const config = await readFile(join(root, "mcp.json"), "utf8");
     writeFileSync(join(root, "mcp.json"), JSON.stringify({ mcpServers: {} }));
-    writeFileSync(join(work, "note"), "normal tool result");
+    for (const index of [1, 2, 3])
+      writeFileSync(
+        join(work, `note${index}`),
+        Array.from({ length: 1500 }, (_, line) =>
+          line === 750 ? `normal tool result ${index}` : "x".repeat(31),
+        ).join("\n"),
+      );
     const initial = script(
       faux,
       [
         codemode(
-          "text(await tools.read({path:'note'})); await tools.write({path:'denied',content:'x'});",
+          "for (const path of ['note1','note2','note3']) text(await tools.read({path})); await tools.write({path:'denied',content:'x'});",
         ),
         fauxAssistantMessage("done"),
       ],
@@ -469,10 +475,15 @@ describe("codemode on Durable", () => {
       const before = JSON.parse(
         (await (await host.open("c1")).captures.latest("c1"))!.json,
       );
-      expect(
-        before.context.messages[0].toolsAdded.map((tool: Rec) => tool.name),
-      ).toContain("codemode");
-      expect(initial.requests.join("\n")).toContain("normal tool result");
+      const offered = before.context.messages[0].toolsAdded as Rec[];
+      expect(offered.map((tool) => tool.name)).toContain("codemode");
+      expect(initial.requests.join("\n")).not.toContain(
+        "Warning: truncated output",
+      );
+      for (const index of [1, 2, 3])
+        expect(initial.requests.join("\n")).toContain(
+          `normal tool result ${index}`,
+        );
       expect(initial.reviews).toHaveLength(1);
       expect(initial.reviews[0]).toContain("codemode");
       expect(initial.reviews[0]).toContain("write");
@@ -589,6 +600,34 @@ describe("codemode on Durable", () => {
       );
       expect(requests.length).toBeGreaterThan(0);
       expect(final.requests.length).toBe(1);
+    } finally {
+      await host.close();
+    }
+  });
+  test("each output piece is cut on its own and the whole output is capped", async () => {
+    const { host, faux } = setup("cm-output-cap");
+    try {
+      await host.setSafetyReviewOff("c1", true);
+      const piece = script(faux, [
+        codemode("text('a'.repeat(60000) + 'M' + 'ID' + 'b'.repeat(60000));"),
+        fauxAssistantMessage("done"),
+      ]);
+      await host.send("c1", "one oversized piece", "cap1");
+      await until(idle(host));
+      expect(piece.requests[1]).toContain(
+        "Warning: truncated output (original token count: 30001)",
+      );
+      expect(piece.requests[1]).not.toContain("MID");
+      const total = script(faux, [
+        codemode("for (let i = 0; i < 5; i++) text('c'.repeat(90000));"),
+        fauxAssistantMessage("done"),
+      ]);
+      await host.send("c1", "many pieces", "cap2");
+      await until(idle(host));
+      expect(total.requests.join("\n")).toContain(
+        "Warning: truncated output (original token count: 112",
+      );
+      expect(total.requests.join("\n")).toContain("[Full output: ");
     } finally {
       await host.close();
     }

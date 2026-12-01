@@ -22,6 +22,7 @@ import {
 import { WARNING } from "../../../observability/runtime_logging";
 import { startSlowSpan } from "../../../observability/slow-span";
 import { modelRef } from "../model_selection";
+import { modelStep, modelTracing } from "../../../utils";
 import type { Opening } from "./open.ts";
 import type { Runtime } from "./load.ts";
 
@@ -32,10 +33,13 @@ const FILE_DESCRIPTIONS: Record<string, string> = {
   edit: "Replace exact, unique, non-overlapping original-file text (not incrementally). Merge overlapping/nearby changes; omit large unchanged spans.",
 };
 
+/** Default output budget of codemode scripts: room for one full read and more. */
+const CODEMODE_MAX_OUTPUT_TOKENS = 25_000;
+
 const CODEMODE_DESCRIPTION =
   "Run raw JavaScript (no JSON/fences) as a restart-resumable async function body in QuickJS; await/return work. No Node, filesystem, network or timers.\n" +
-  "await tools.name(args) returns a string or declared object. Thrown errors reject; object-returning tools may report failure in fields—check them. Pending calls are cancelled on script end; completed calls are not replayed after restart.\n" +
-  'Optional first line: // @options: {"max_output_tokens":10000,"timeout_ms":60000}\n' +
+  "await tools.name(args) returns a string or declared object. Thrown errors reject; batch independent calls with Promise.allSettled. Object-returning tools may report failure in fields—check them. Pending calls are cancelled on script end; completed calls are not replayed after restart.\n" +
+  'Optional first line: // @options: {"max_output_tokens":25000,"timeout_ms":60000}; each text()/return piece over it (default 25000) is cut in the middle.\n' +
   "Output via text(value), image(dataUrlOrImageBlock), console.log(...) or return; exit() stops. Images also report a saved temporary path.\n" +
   "store(key,value)/load(key) persist JSON across calls. Native tools use the same arguments. Discover others with ALL_TOOLS, searchTools(query,{limit?,namespace?}), describeTool(name), describeNamespace(name).";
 
@@ -56,7 +60,14 @@ export interface Tools {
   /** Model-bound copies of messages: the clock, then Codex replay cleanup. */
   transforms: ReturnType<Runtime["createModelClock"]>;
   /** The cwd and tool environment of the conversation's next tool call. */
-  scope(): Promise<{ cwd: string; env: Record<string, string> }>;
+  scope(): Promise<{
+    cwd: string;
+    env: Record<string, string>;
+    /** Names the conversation's env tool overrides in `env`. */
+    overrides: string[];
+    /** What hooks set for bash commands (hooks/environment.ts). */
+    hookEnvironment?: { text: string; names: string[]; shown: string[] };
+  }>;
   /** The same cwd, with the environment hook files run in. */
   hookScope(): Promise<{ cwd: string; env: Record<string, string> }>;
   /** Close the shells, search, codemode workers and MCP servers. */
@@ -66,7 +77,7 @@ export interface Tools {
 function reviewCaptureFailed(host: DurableHost, cid: string): void {
   try {
     host.deps.log("safety_review_capture_failed", { cid }, WARNING);
-  } catch {}
+  } catch {} // The logger itself failed; nothing is left to report to.
 }
 
 /** Log a failure as `event`, with the conversation and the error's message. */
@@ -103,6 +114,23 @@ export async function installTools(
       )
     )?.overrides;
     const effectiveCwd = agent.cwd ?? cwd;
+    const names = Object.keys(rt.unprotectedOverrides(overrides ?? {}));
+    const hookVars = (
+      await target.harness!.snapshot(
+        rt.HookEnvironmentDoc,
+        conversation.id,
+        context,
+      )
+    )?.vars;
+    // Bash only: hook processes, codemode and MCP never get these.
+    const hookEnvironment =
+      hookVars && Object.keys(hookVars).length
+        ? rt.hookEnvironmentText(
+            hookVars,
+            new Set((await host.hooks.files(cid)).map((file) => file.path)),
+            names,
+          )
+        : undefined;
     return {
       cwd: effectiveCwd,
       env: {
@@ -112,6 +140,8 @@ export async function installTools(
         RECURSE_COLLECTION_DIR: host.collection(cid, baseEnv),
         RECURSE_WORKDIR: effectiveCwd,
       },
+      overrides: names,
+      hookEnvironment,
     };
   };
   // Invariant: Each Harness owns its Registry; safety hooks resolve their
@@ -202,6 +232,7 @@ export async function installTools(
       (cwd, signal) =>
         host.deps.claimWorkdir?.(cid, cwd, signal) ?? Promise.resolve(),
       (change) => host.changeEnvironment(cid, change),
+      async (cwd) => host.deps.cwdChanged?.(cid, cwd),
     ),
   );
   registry.install(rt.createPublish(host.collection(cid, baseEnv), cid));
@@ -311,6 +342,10 @@ export async function installTools(
     clock: host.deps.warmingClock,
     changed: (id) => host.viewChanged(id),
     report: report("durable_cache_warm_failed"),
+    ...(modelTracing && {
+      modelStep: (model, action, id, observation) =>
+        modelStep(model, action, host.traceInstance(id), observation),
+    }),
   });
   host.cacheWarmers.add(warmer);
   registry.install(warmer.extension);
@@ -447,7 +482,12 @@ export function installHooks(
   };
   const codemode = {
     extensions: [
-      rt.createCodemodeExtension({ sandbox, namespaces, models: false }),
+      rt.createCodemodeExtension({
+        sandbox,
+        namespaces,
+        models: false,
+        maxOutputTokens: CODEMODE_MAX_OUTPUT_TOKENS,
+      }),
       rt.defineExtension({
         name: "recurse-codemode",
         wraps: [
@@ -543,13 +583,13 @@ export function installHooks(
     tools.search,
     {
       extensions: [
-        hooksExtension(rt, host.hooks, cid, hookScope),
+        hooksExtension(rt, host.hooks, cid, hookScope, byId),
         prompt,
         review,
       ],
     },
     codemode,
-    rt.createRtk({ scope, buildDir: BUILD_DIR }),
+    rt.createRtk({ scope, buildDir: BUILD_DIR, baseEnv }),
     transforms,
   ])
     for (const extension of extra.extensions) registry.install(extension);

@@ -313,6 +313,7 @@ export async function run(input: {
       agent: async () => ({
         id: "c1",
         env: {},
+        overrides: [],
         cwd: input.root,
         conversation,
         stopRun: () => undefined,

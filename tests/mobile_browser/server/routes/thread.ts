@@ -263,6 +263,61 @@ export function routes(fx: Fixture): Routes {
         await unlink(file);
       }
     },
+    "hook-context": async () => {
+      const file = join(tmpdir(), `import-pi-hook-context-${hex()}.jsonl`);
+      const at = Date.parse("2026-11-30T05:45:46.110Z");
+      const entry = (id: string, parentId: string | null, value: object) => ({
+        id,
+        parentId,
+        timestamp: new Date(at).toISOString(),
+        ...value,
+      });
+      await writeFile(
+        file,
+        [
+          { type: "session", version: 3, id: "hook-context-pi", cwd: tmpdir() },
+          entry("c1", null, {
+            type: "message",
+            message: {
+              role: "user",
+              content: "## Message\n[recurse-origin: operator]\nWhat changed?",
+              timestamp: at,
+            },
+          }),
+          entry("c2", "c1", {
+            type: "custom",
+            customType: "recurse.hook-context",
+            data: {
+              text: 'Hook "branch.ts" (local): Current branch: main\nUncommitted files: 2',
+              hooks: ["branch.ts"],
+              env: [
+                {
+                  name: "GIT_BRANCH",
+                  value: "main",
+                  hook: "branch.ts (local)",
+                },
+              ],
+            },
+          }),
+          entry("c3", "c2", {
+            type: "message",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "Two files changed on main." }],
+              stopReason: "stop",
+              timestamp: at,
+            },
+          }),
+        ]
+          .map((line) => JSON.stringify(line))
+          .join("\n") + "\n",
+      );
+      try {
+        return await importRecordedPi(file);
+      } finally {
+        await unlink(file);
+      }
+    },
     "seed-side-history": async () => {
       const cid = "side-history";
       await create(cid, "Side history");

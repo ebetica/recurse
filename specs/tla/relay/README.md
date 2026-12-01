@@ -1,119 +1,90 @@
-# Remote relay protocol
+# Remote relay
 
-[RemoteRelay.tla](RemoteRelay.tla) and [its configuration](RemoteRelay.cfg)
-check a bounded protocol, not full implementation refinement. The bulk
-`tests/check.sh tla` stage runs the positive model, its temporal property and
-all six negative controls. Run a case independently with
-`bash specs/tla/check.sh relay` or one of the control names below.
+## Source files
+
+- [RemoteRelay.tla](RemoteRelay.tla), [configuration](RemoteRelay.cfg): one
+  connection between a home and a remote, named by the home's backend key,
+  from its first poll until the trace ends.
+- [Runner](../check.sh): `specs/tla/check.sh relay` runs the fixed case and
+  every `relay-` control below ([cases.txt](../cases.txt) lists them). Each case has a 110-second
+  deadline, one worker and 3 GiB of address space.
+
+## Why this model
+
+A connection has two sides that each keep part of its state. The home sends
+to the remote and retries with the same message id; it polls the remote for
+messages addressed to it, asks the remote's check-in address first while the
+remote sleeps, and stops automatic requests once the remote rejects its key.
+The remote offers messages for the home live or keeps them on disk, answers
+polls with sleep when nothing is pending, and admits each message once. The
+failures worth checking cross the two sides: a retry admitted twice, a send
+given up while the remote is still starting, a sleep answer while a message
+waits, a poll that wakes a sleeping remote, a request after revocation, or an
+old success clearing a newer revocation.
+
+Every action is a model step at the code site that takes it, which
+[the model-step check](../../../tests/checks/model_steps.ts) requires; there
+are no environment actions. `bash specs/tla/check.sh relay-trace` runs
+[the trace check](../../../tests/dev/model_trace.ts): it records
+[remote sends](../../../tests/backend/remote_send.test.ts) and
+[idle remotes](../../../tests/backend/remote_idle.test.ts), where real
+homes and remotes run in one test process, and conforms one trace per
+backend key with `everystate conform` and no hidden steps.
 
 ## Properties
 
-- **SingleDelivery:** one receiver admission per logical submission, including
-  a lost acknowledgement and retry. Its `client_message_id` stays stable and
-  the receiver checks its persistent request ledger before admitting input.
-  The scope is one unchanged receiver conversation and authenticated sender
-  identity, not a global deduplication key across different senders or keys.
-- **NoPrematureLoss:** startup cannot terminalize a send before its retry budget
-  ends. Intentional deadline expiry and retirement of a queued credential route
-  are distinguished from this premature failure.
-- **PauseOnlyIdle:** a sleep answer is issued only when the remote is idle and
-  no eligible queued return message takes precedence. This checks the decision,
-  not that a paused remote remains idle forever.
-- **NoPollingWake:** a sleep answer from a learned, working check-in service
-  does not start the sleeping web server. Explicit sends/reads, authenticated
-  one-off callback polls and background health probes are not this property.
-- **NoAutomaticWhileRevoked:** automatic polls, callbacks and health probes
-  cannot issue after rejection is recorded. Ordinary sends are gated too.
-  Requests already in flight may finish.
-- **RevocationOwnership:** only a successful explicit check/read issued under
-  the latest recorded rejection may clear revocation. Every 401 advances this
-  ownership, even when already revoked. The comparison occurs at the serialized
-  credential-save commit, not merely when HTTP succeeds. Signing in retires the
-  old record and its outstanding completion.
-- **DeliveryAfterWake:** submitted, retained work eventually reaches the receiver
-  **if both processes eventually remain awake and authorized**, that message's
-  deadline does not expire and its queued credential route is not retired. Weak fairness is
-  assumed for direct retry, ordinary polling, wake observation, receiver
-  acceptance and acknowledgement. Wake/startup itself is an environmental
-  assumption, not a promise that an unavailable host eventually starts.
+- **SingleDelivery:** the receiver admits each message once, across lost
+  responses, retries and claims offered again.
+- **NoPrematureLoss:** a send ends on a not-found or not-ready answer only
+  after the home rechecked the remote and tried again.
+- **PauseOnlyIdle:** the remote answers a poll with sleep only while no
+  message for that home is offered live or claimed and unanswered.
+- **NoPollingWake:** after the check-in address answers sleep, no ordinary
+  poll reaches the remote's web server until a later check-in says otherwise.
+  One-off polls after a callback may.
+- **NoAutomaticWhileRevoked:** polls and background health probes do not
+  start while the key is revoked; requests already started may finish.
+- **RevocationOwnership:** an explicit success clears revocation only if no
+  401 was recorded after the request started.
+- **OutcomeReported** (temporal, fixed case only): every send reaches an
+  outcome, and a message offered live is answered, queued or unconfirmed.
 
-The temporal property is checked by TLC, not inferred from the safety checks.
-It deliberately makes no unconditional eventual-delivery claim.
+## Bounds and assumptions
 
-## Source correspondence
+| Case  | Messages     | Retries | 401s | Explicit requests | Restarts | Distinct states | Time |
+| ----- | ------------ | ------- | ---- | ----------------- | -------- | --------------- | ---- |
+| fixed | one each way | 1       | 2    | 1                 | 1        | 17,472          | 1 s  |
 
-| Model boundary                                | Production boundary                                                                                                                                                                                                                                                                                                                                             |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Submit`, `Retry`, `Ack`                      | [`relay.ts`](../../../src/web/relay.ts) owns background sends and stable wire ids; [`relay_inbox.ts`](../../../src/web/relay_inbox.ts) claims/reoffers return messages and accepts results.                                                                                                                                                                     |
-| Retained return work across stop/start        | [`relay_queue.ts`](../../../src/web/relay_queue.ts) serializes atomic queue writes; the model retains completed writes, not uncommitted ones.                                                                                                                                                                                                                   |
-| `Direct`, startup refusal                     | The retry loop in `relay.ts` and the readiness check before conversation lookup in [`deliver_message.ts`](../../../src/web/deliver_message.ts).                                                                                                                                                                                                                 |
-| `Poll`, `CheckWake`                           | Inbox sleep/claim ordering and [`ConnectedBackends.poll`, `pollWait`, `wake`](../../../src/backends/connected.ts), including the persisted check-in URL.                                                                                                                                                                                                        |
-| Abstract idle input                           | The production idle predicate includes active agents, pending work, background shells, sends and recent home activity. These sources are abstracted together to `idle`, rather than recomputing each subsystem's busy state.                                                                                                                                    |
-| `AutoProbe`                                   | `ConnectedBackends.refreshStale` excludes revoked and observed-asleep connections. An unobserved sleeping web server may still be started by a health probe.                                                                                                                                                                                                    |
-| `Accept`                                      | [`delivery.ts`](../../../src/agents/supervisor/delivery.ts) maps `client_message_id` into the origin/sender-scoped request id passed through [`host/send.ts`](../../../src/agents/durable/host/send.ts) to Pi Durable's `conversation.submit`. The atomic persistent check-and-insert is the receiver abstraction, not a proof of Pi's database implementation. |
-| `Revoke`, `ExplicitStart`, `Resume`, `SignIn` | Connected-backend automatic-request gates, explicit probe/transcript requests, per-record rejection tokens and serialized credential writes. A retired record cannot clear the replacement's flag.                                                                                                                                                              |
+Traces run with as many messages, retries, 401s, explicit requests and
+restarts as they record.
 
-## Bounds and exclusions
+The receiver's request ledger admits a wire id atomically and survives
+restarts. The remote may also admit deliveries that another holder of the key
+sends directly. Claims expire at any time, so a claimed message may be
+claimed again. The remote's other idle conditions (running agents, operator
+use) and its sleep and wake are outside the model; a sleep answer is judged
+only against this connection's messages. A home restart loads the revocation
+flag it last set and starts with no send in progress. Signing in again or
+reconnecting creates a new key and so a new trace. Routes, labels, quotas
+other than the queue's drops, and keyless connections are excluded.
 
-Two peers, one logical message in each direction, one lost response/expired
-claim per message, one stop/start cycle per peer, two observed rejections, one
-re-add and one outstanding explicit-operation slot. Explicit operations may
-repeat sequentially. The second rejection explores a newer 401 overtaking an
-already-revoked request's completion.
+## Controls
 
-Routes have already been learned and are unambiguous, current and keyed.
-Queue quotas, migrations, malformed routes and actual credential invalidation
-may intentionally discard work; they are not retention guarantees. Re-add may
-retire an outstanding return route, recorded in `expired` alongside direct-send
-deadline expiry. No unfinished outbound send crosses a home restart or
-credential replacement. Receiver deletion/clear, changing sender identity,
-archive generations, failed I/O and crashes during credential/queue writes are
-outside this model. Credential writes must complete before a home restart.
+Each must exit 12 naming its property; they remove current guards and are not
+claims of production races.
 
-The receiver ledger and completed return writes survive the modeled restart.
-Atomic receiver admission and durable storage semantics are assumed at that
-boundary. Lost responses do not roll back admission. Real deadlines and claim
-leases are abstract transitions, not simulated clocks; bounded retries and
-weak fairness exclude arbitrary perpetual transport failure.
+| Case            | Expected property         | Change                                               |
+| --------------- | ------------------------- | ---------------------------------------------------- |
+| `relay-id`      | `SingleDelivery`          | A retry sends a new wire id.                         |
+| `relay-startup` | `NoPrematureLoss`         | A send ends on its first not-found answer (#3148).   |
+| `relay-idle`    | `PauseOnlyIdle`           | The remote answers sleep while a message is pending. |
+| `relay-wake`    | `NoPollingWake`           | An ordinary poll skips the check-in answer (#3145).  |
+| `relay-revoked` | `NoAutomaticWhileRevoked` | Polls and probes ignore revocation (#3000).          |
+| `relay-stale`   | `RevocationOwnership`     | Any explicit success clears revocation (#3286).      |
 
-The non-waking poll property requires a persisted, valid check-in URL whose
-service answers sleep. Missing URLs, service errors and the deliberate web
-fallback can wake an instance and are not covered by that property. Callback
-polls deliberately permit a wake, but never bypass revocation.
+## Rules for changes
 
-## Negative controls and history
-
-Each case must fail with TLC exit 12 at the named invariant; another error is
-not a successful control. These are small protocol counterfactuals, not whole
-historical source reverts.
-
-| Case            | Expected invariant        | Provenance                                                                                                                                                                                |
-| --------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `relay-id`      | `SingleDelivery`          | Synthetic: assign a new wire id on retry. Inspection rejected #3029 (`04b7fff6e`) as an id-history witness: it changes readiness/version ordering, not id propagation.                    |
-| `relay-startup` | `NoPrematureLoss`         | Historical failure pattern from #3148 (`3f99b0845`): startup lookup could return terminal 404 before the conversation index was ready. The model collapses recheck plus terminal refusal. |
-| `relay-idle`    | `PauseOnlyIdle`           | Synthetic: bypass the inbox idle predicate. Inspection rejected #2994 (`0b7dfb43e`) as this witness: its poll backoff/probe exclusion is a different boundary.                            |
-| `relay-wake`    | `NoPollingWake`           | Historical pattern from #3145 (`6f4164387`): missing persisted check-in/use-before-web ordering could start a sleeping web server.                                                        |
-| `relay-revoked` | `NoAutomaticWhileRevoked` | Historical pattern from #3000 (`8e45c28b0`): automatic requests lacked the persisted rejected-key gate. The control removes the poll/probe gates, not authentication.                     |
-| `relay-stale`   | `RevocationOwnership`     | Missing ownership check in base `f63aca2fd9c9448058850bc5400c60cf54460034`: an old successful explicit request could clear a newer 401.                                                   |
-
-Real-path coverage remains in
-[`remote_send.test.ts`](../../../tests/backend/remote_send.test.ts) and
-[`remote_idle.test.ts`](../../../tests/backend/remote_idle.test.ts): actual HTTP,
-CLI processes, queue files, Pi Durable and the fake provider. It retains service,
-agent and callback authorization; actual key revocation and callback removal;
-colliding, third-hop and multi-home routes; qualified sends, reads and paging;
-unconfirmed outcomes, oversized and archived reads; telemetry, probe avoidance,
-compatibility ordering, passive-request idleness and check-in error fallback.
-Queue migration, quotas and secret redaction also remain real-path assertions.
-
-The tests shorten injected poll/idle intervals, fixture check-in intervals and
-the delivery-confirmation deadline, observing conditions instead of fixed sleeps.
-A real home claims a request, advances the claim clock and authenticates another
-poll that must reoffer the same request id, then never reports a result. The
-clock is restored before the real expiry independently returns unconfirmed to
-the CLI and outcome reader. The production deadline stays 90 seconds. Malformed delivery responses separately exercise uncertain admission. The artificial 31-second readiness delay is replaced by
-`NoPrematureLoss`; the real lost-ack retry and telemetry assertions remain.
-The stale-success regression retains its held real response. The independent
-[`cold_start_delivery.test.ts`](../../../tests/backend/cold_start_delivery.test.ts)
-still exercises real startup readiness. Neither the model nor these tests
-replace browser geometry, drafts, compatibility UI or other security boundaries.
+Update the model, its code steps and controls when sends and retries, the
+inbox's offers, claims and queue, polling and check-ins, or revocation
+change. Keep the traced tests; the trace check covers the recorded runs, not
+every run.

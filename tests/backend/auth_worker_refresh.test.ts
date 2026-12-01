@@ -16,6 +16,9 @@ const BODY_MARKER = "FAKE_TOKEN_BODY_MARKER_7f3a";
 let work = "";
 let server: ReturnType<typeof Bun.serve>;
 let fail = false;
+const rotations: string[] = [];
+let issued = 1;
+const spent = new Set<string>();
 
 beforeAll(() => {
   work = mkdtempSync(join(tmpdir(), "recurse-auth-worker-"));
@@ -24,6 +27,19 @@ beforeAll(() => {
     hostname: "127.0.0.1",
     async fetch(request) {
       const body = (await request.json()) as Record<string, unknown>;
+      if (new URL(request.url).pathname === "/rotating") {
+        const used = String(body.refresh_token);
+        rotations.push(used);
+        if (spent.has(used) || used !== `rotating-${issued}`)
+          return Response.json({ error: "invalid_grant" }, { status: 400 });
+        spent.add(used);
+        issued += 1;
+        return Response.json({
+          access_token: `sk-ant-oat01-rotated-${issued}`,
+          refresh_token: `rotating-${issued}`,
+          expires_in: 3600,
+        });
+      }
       if (fail || body.grant_type !== "refresh_token")
         return new Response(`{"error":"${BODY_MARKER}"}`, { status: 400 });
       return Response.json({
@@ -149,4 +165,55 @@ test("a Settings login leaves an existing 0644 auth.json at 0600", async () => {
     "$recurse.openai-choice": { type: "api_key", env: { RECORDED: "1" } },
   });
   expect((await stat(authPath)).mode & 0o777).toBe(0o600);
+}, 60_000);
+
+test("concurrent model requests in one Durable process spend a single-use refresh token once", async () => {
+  const dir = join(work, "rotating");
+  const authPath = join(dir, "auth.json");
+  mkdirSync(dir);
+  writeFileSync(
+    authPath,
+    JSON.stringify({
+      anthropic: {
+        type: "oauth",
+        access: "sk-ant-oat01-expired",
+        refresh: "rotating-1",
+        expires: Date.now() - 60_000,
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const script = join(dir, "requests.ts");
+  writeFileSync(
+    script,
+    `import { durableModels } from ${JSON.stringify(join(CHECKOUT_ROOT, "src/agents/durable/models.ts"))};
+const models = durableModels(${JSON.stringify(dir)}, () => {});
+await models.refresh({ allowNetwork: false });
+const auths = await Promise.all([models.getAuth("anthropic"), models.getAuth("anthropic")]);
+console.log(JSON.stringify(auths.map((auth) => auth?.auth.apiKey)));
+`,
+  );
+  const child = Bun.spawn(
+    [process.execPath, "--preload", join(work, "preload.ts"), script],
+    {
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HOME: dir,
+        PI_OFFLINE: "1",
+        FAKE_TOKEN_URL: `http://127.0.0.1:${server.port}/rotating`,
+        FAKE_RECORD: join(dir, "urls.txt"),
+      },
+      stdout: "pipe",
+    },
+  );
+  const stdout = await new Response(child.stdout).text();
+  expect(await child.exited).toBe(0);
+  expect(rotations).toEqual(["rotating-1"]);
+  expect(JSON.parse(stdout)).toEqual([
+    "sk-ant-oat01-rotated-2",
+    "sk-ant-oat01-rotated-2",
+  ]);
+  expect(JSON.parse(readFileSync(authPath, "utf8")).anthropic.refresh).toBe(
+    "rotating-2",
+  );
 }, 60_000);

@@ -4,21 +4,21 @@ import type { Locator } from "playwright";
 import { EFFORT_LEVELS } from "../../src/effort_levels";
 import {
   captureErrors,
-  checkedTap,
   closeWithRoutes,
-  expectHitCorners,
-  focusComposer,
-  gotoRoot,
   openPage,
   postFixture,
-  routeArtifacts,
   runBrowserTests,
   screenshot,
-  visibleAndUncovered,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
-import { ALL_REASONING_LEVELS as ALL_LEVELS } from "./fixtures";
+} from "./harness";
+import { focusComposer, gotoRoot, waitForLayout } from "./app_page";
+import {
+  checkedTap,
+  expectHitCorners,
+  visibleAndUncovered,
+} from "./page_checks";
+import { routeArtifacts } from "./artifact_support";
+import { ALL_REASONING_LEVELS as ALL_LEVELS } from "./settings_support";
 
 async function expectVisuallyHidden(status: Locator) {
   await browserExpect(status).toHaveCSS("position", "absolute");

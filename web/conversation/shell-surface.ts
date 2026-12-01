@@ -389,7 +389,8 @@ function agentSurfaceT(conv: Conversation): TemplateResult | typeof nothing {
   const title = conv.title || conv.id;
   const open = (event: Event, id: string) => {
     event.preventDefault();
-    if (id !== state.selectedId && !guardLeaveComments()) return;
+    if (id !== state.selectedId && !guardLeaveComments(() => open(event, id)))
+      return;
     closeAgentSurface(false);
     state.cursorId = id;
     openAgent(id);

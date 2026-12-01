@@ -1,16 +1,11 @@
 import { expect } from "bun:test";
 import { mkdir } from "node:fs/promises";
 declare const getComputedStyle: any;
-import { row, tree } from "./fixtures";
+import { row, tree, mockConversation } from "./conversation_mock";
 import steeredOperatorRows from "../web/fixtures/steered-operator-rows.json";
-import {
-  expectHitCorners,
-  gotoRoot,
-  mockConversation,
-  reloadConversation,
-  waitForLayout,
-  type BrowserTest,
-} from "./common";
+import { type BrowserTest } from "./harness";
+import { gotoRoot, reloadConversation, waitForLayout } from "./app_page";
+import { expectHitCorners } from "./page_checks";
 import { expectActivityRowCorners } from "./test_activity_lines";
 
 const tool = (id: string) =>

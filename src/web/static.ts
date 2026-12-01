@@ -20,6 +20,7 @@ import {
 } from "../branding";
 import type { Release } from "../release";
 import { readTheme } from "../themes";
+import { HASHED_CHUNK } from "../launcher/hashed_chunk";
 import {
   IMMUTABLE_YEAR,
   PRIVATE_REVALIDATE,
@@ -44,8 +45,6 @@ const STATIC_TYPES: Readonly<Record<string, string>> = {
 };
 const FRONTEND_ASSET_NAMES = ["app.js", "app.css"] as const;
 const FRONTEND_REFRESH_MS = 1000;
-/** Split chunks carry a content hash (bun: name-<hash>.js). */
-const SPLIT_CHUNK_RE = /-[A-Za-z0-9]{6,}\.js$/;
 const CID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 type FrontendSnapshot = readonly [
@@ -809,7 +808,7 @@ export function registerStaticRoutes(
     const fullExt = suffix(full);
     const media = STATIC_TYPES[fullExt] ?? "application/octet-stream";
     const isEntry = (FRONTEND_ASSET_NAMES as readonly string[]).includes(name);
-    const isChunk = fullExt === ".js" && !isEntry && SPLIT_CHUNK_RE.test(name);
+    const isChunk = fullExt === ".js" && !isEntry && HASHED_CHUNK.test(name);
     // Invariant: Never execute a new bundle inside an older HTML shell.
     if (fullExt === ".js" && isEntry && requested !== current)
       return reloadResponse(current);

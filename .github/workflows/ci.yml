@@ -28,7 +28,7 @@ jobs:
       - name: Set up bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.2"
+          bun-version-file: .bun-version
 
       - name: Frontend tests, type-check and build
         run: tests/check.sh web

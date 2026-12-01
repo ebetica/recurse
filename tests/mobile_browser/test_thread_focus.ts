@@ -4,9 +4,9 @@ import {
   postFixture,
   rootAgentId,
   runBrowserTests,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { waitForLayout } from "./app_page";
 declare const getComputedStyle: any;
 
 export const tests: BrowserTest[] = [

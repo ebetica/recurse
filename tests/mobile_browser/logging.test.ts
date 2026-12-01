@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdtemp, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,8 +65,11 @@ for (const mode of ["pass", "fail"]) {
       } else {
         expect(output).not.toContain("Browser server log:");
         const retired = await readdir(join(directory, ".trash"));
-        expect(retired.length).toBe(1);
-        logPath = join(directory, ".trash", retired[0]!, "logging.log");
+        const logs = retired.filter((entry) =>
+          existsSync(join(directory, ".trash", entry, "logging.log")),
+        );
+        expect(logs.length).toBe(1);
+        logPath = join(directory, ".trash", logs[0]!, "logging.log");
       }
       const log = await Bun.file(logPath).text();
       for (const stream of ["stdout", "stderr"])

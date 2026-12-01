@@ -12,34 +12,20 @@ import { until } from "./fixtures/durable_host/host";
 import { seedPiModelList } from "./pi_model_list_fixture";
 import { appWorld } from "./web_app_support";
 
-// Feature: #3690 tell the agent about a missing image without starting a turn.
-test("a missing reply image adds one platform note for the next turn", async () => {
+// Feature: #3690 tell the agent about a missing image; #3821 repair it in one reviewed turn.
+test("a missing reply image starts one reviewed repair turn", async () => {
   const { root, env } = appWorld();
   seedPiModelList(join(root, "data", "config"));
-  const instance = await buildInstance({
-    config: new Config({ env }),
-    sink: { write() {} },
-  });
-  const { create, delivery, durable } = instance;
-  const workdir = join(root, "target");
-  const noticeFor = (path: string) =>
-    `Images in your last reply could not be opened: "${path}". Check the path, publish the file, or remove the reference.`;
-  const notice = noticeFor("missing.png");
+  const listed = (path: string) =>
+    `Images in your last reply could not be opened: "${path}".`;
+  const repairFor = (path: string) =>
+    `${listed(path)} Fix each path or publish the file, or remove the reference, then reply with the corrected message.`;
+  const noteFor = (path: string) =>
+    `${listed(path)} Check the path, publish the file, or remove the reference.`;
   const stamp = (text: string) => `[recurse-origin: platform]\n${text}`;
-  const stampedNotice = stamp(notice);
-  const nextAnswer = "![Outdated](outdated.png)";
-  const newerAnswer = "![Updated](updated.png)";
-  const staleReady = Promise.withResolvers<void>();
-  const releaseStale = Promise.withResolvers<void>();
-  const replyFinished = durable.deps.replyFinished!;
-  durable.deps.replyFinished = (cid, text, current, write) =>
-    replyFinished(cid, text, current, async (note) => {
-      if (note === noticeFor("outdated.png")) {
-        staleReady.resolve();
-        await releaseStale.promise;
-      }
-      await write(note);
-    });
+  const stillMissing = "![Still](missing.png)";
+  const outdated = "![Outdated](outdated.png)";
+  const offAnswer = "![Off](off.png)";
   const initial = [
     "![Missing](missing.png)",
     "![Local][plot]",
@@ -51,110 +37,138 @@ test("a missing reply image adds one platform note for the next turn", async () 
     "",
     "[plot]: <&#32;valid%20plot&amp;legend.svg&#32;>",
   ].join("\n");
-  const nextInputs: string[][] = [];
+  const repairs: string[] = [];
   const faux = fauxProvider({ tokensPerSecond: 20_000 });
-  const models = createModels();
-  models.setProvider(faux.provider);
   faux.setResponses(
-    Array.from({ length: 6 }, () => (request) => {
+    Array.from({ length: 40 }, () => (request) => {
       const input = request.messages.at(-1)?.content;
-      if (typeof input === "string" && input.includes("Show the plots"))
+      if (typeof input !== "string") return fauxAssistantMessage("Unexpected");
+      if (input.includes("Show the plots"))
         return fauxAssistantMessage(
           input.startsWith("[recurse-origin: operator]")
             ? initial
             : "Unexpected origin",
         );
-      if (typeof input === "string" && input.includes("turn started"))
-        return fauxAssistantMessage("Report received");
-      if (
-        typeof input === "string" &&
-        input.includes("Continue the plot discussion")
-      ) {
-        nextInputs.push(
-          request.messages
-            .filter((message) => message.role === "user")
-            .map((message) => String(message.content)),
-        );
-        return fauxAssistantMessage(nextAnswer);
+      if (input.includes("then reply with the corrected message")) {
+        repairs.push(input);
+        return fauxAssistantMessage(stillMissing);
       }
-      if (typeof input === "string" && input.includes("Show the updated plot"))
-        return fauxAssistantMessage(newerAnswer);
+      if (input.includes("turn started"))
+        return fauxAssistantMessage("Report received");
+      if (input.includes("Show the old plot"))
+        return fauxAssistantMessage(outdated);
+      if (input.includes("Describe it instead"))
+        return fauxAssistantMessage("A described plot");
+      if (input.includes("Draw without review"))
+        return fauxAssistantMessage(offAnswer);
       return fauxAssistantMessage("Unexpected turn");
     }),
   );
-  durable.deps.models = models;
-  durable.deps.settings = () => ["faux/faux-1", "off"];
+  const boot = async () => {
+    const instance = await buildInstance({
+      config: new Config({ env }),
+      sink: { write() {} },
+    });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    instance.durable.deps.models = models;
+    instance.durable.deps.settings = () => ["faux/faux-1", "off"];
+    await instance.start();
+    await until(() => instance.lifecycle.readinessSnapshot().ready);
+    return instance;
+  };
+  let instance = await boot();
+  const staleReady = Promise.withResolvers<void>();
+  const releaseStale = Promise.withResolvers<void>();
   try {
+    const { create, delivery } = instance;
+    const replyFinished = instance.durable.deps.replyFinished!;
+    instance.durable.deps.replyFinished = (cid, text, current, report) =>
+      replyFinished(cid, text, current, async (missing) => {
+        if (missing.includes("outdated.png")) {
+          staleReady.resolve();
+          await releaseStale.promise;
+        }
+        await report(missing);
+      });
+    const workdir = join(root, "target");
     await writeFile(
       join(workdir, "valid plot&legend.svg"),
       '<svg xmlns="http://www.w3.org/2000/svg"/>',
     );
-    await instance.start();
-    await until(() => instance.lifecycle.readinessSnapshot().ready);
     const parent = String((await create.create({ title: "Parent" })).id);
     const child = String(
       (await create.create({ title: "Plot maker", parent, workdir })).id,
     );
     const rows = async (cid: string) =>
-      (await durable.view(cid)).blocks as {
+      (await instance.durable.view(cid)).blocks as {
         text: string;
         role: string;
         origin: string;
       }[];
+    const platform = async (cid: string) =>
+      (await rows(cid))
+        .filter((row) => row.origin === "platform")
+        .map((row) => row.text);
+    const settled = async (cid: string) =>
+      !instance.durable.isRunning(cid) &&
+      !instance.tasks.names().includes("reply_image_notice");
     await delivery.deliver(child, "Show the plots", { origin: "operator" });
+    const firstChain = [
+      stamp(repairFor("missing.png")),
+      stamp(noteFor("missing.png")),
+    ];
     await until(
       async () =>
-        (await rows(parent)).some((row) => row.text === "Report received") &&
-        !durable.reportHolds.mayHaveUnreportedReply(child),
+        (await platform(child)).length === 2 && (await settled(child)),
     );
-    await until(() => !instance.tasks.names().includes("reply_image_notice"));
-    const childRows = await rows(child);
+    expect(await platform(child)).toEqual(firstChain);
+    expect(repairs).toHaveLength(1);
+    expect(repairs[0]!.startsWith(stamp(repairFor("missing.png")))).toBe(true);
     expect(
-      childRows
-        .filter((row) => row.origin === "platform")
-        .map((row) => row.text),
-    ).toEqual([stampedNotice]);
-    expect(durable.reportHolds.settled(child)).toBe(true);
-    expect(
-      childRows
+      (await rows(child))
         .filter((row) => row.role === "assistant")
         .map((row) => row.text),
-    ).toEqual([initial]);
-    expect(faux.state.callCount).toBe(2);
-    const transcript = await durable.transcript(child, { limit: 50 });
-    expect(JSON.stringify(transcript)).toContain(JSON.stringify(stampedNotice));
+    ).toEqual([initial, stillMissing]);
+    const transcript = await instance.durable.transcript(child, { limit: 50 });
+    expect(JSON.stringify(transcript)).toContain(
+      JSON.stringify(stamp(repairFor("missing.png"))),
+    );
     const parentInputs = (await rows(parent)).filter(
       (row) => row.role === "user",
     );
-    expect(parentInputs).toHaveLength(1);
-    expect(parentInputs[0]!.text).not.toContain(notice);
-    await delivery.deliver(child, "Continue the plot discussion", {
-      origin: "operator",
-    });
-    await until(async () =>
-      (await rows(child)).some((row) => row.text === nextAnswer),
-    );
-    expect(nextInputs).toHaveLength(1);
     expect(
-      nextInputs[0]!.filter((text) => text.startsWith(stampedNotice)),
-    ).toHaveLength(1);
+      parentInputs.some((row) => row.text.includes(listed("missing.png"))),
+    ).toBe(false);
+
+    await delivery.deliver(child, "Show the old plot", { origin: "operator" });
     await staleReady.promise;
-    await delivery.deliver(child, "Show the updated plot", {
+    await delivery.deliver(child, "Describe it instead", {
       origin: "operator",
     });
     await until(async () =>
-      (await rows(child)).some((row) => row.text === newerAnswer),
+      (await rows(child)).some((row) => row.text === "A described plot"),
     );
     releaseStale.resolve();
-    const lastNotice = stamp(noticeFor("updated.png"));
-    await until(async () =>
-      (await rows(child)).some((row) => row.text === lastNotice),
+    await until(() => settled(child));
+    expect(await platform(child)).toEqual(firstChain);
+    expect(repairs).toHaveLength(1);
+
+    const off = String(
+      (await create.create({ title: "Unreviewed", parent, workdir })).id,
     );
-    expect(
-      (await rows(child))
-        .filter((row) => row.origin === "platform")
-        .map((row) => row.text),
-    ).toEqual([stampedNotice, lastNotice]);
+    await instance.nodes.node(off).setSafety(true, () => {});
+    await delivery.deliver(off, "Draw without review", { origin: "operator" });
+    await until(async () => (await platform(off)).length === 2);
+    await until(() => settled(off));
+    expect((await platform(off))[1]).toBe(stamp(noteFor("off.png")));
+    expect(repairs).toHaveLength(1);
+
+    await instance.shutdown();
+    instance = await boot();
+    await until(() => settled(child));
+    expect(await platform(child)).toEqual(firstChain);
+    expect(repairs).toHaveLength(1);
   } finally {
     releaseStale.resolve();
     await instance.shutdown();

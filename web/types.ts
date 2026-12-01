@@ -288,6 +288,8 @@ export interface MessageEntry extends Message {
   has_summary?: boolean;
   // shell-notice full text, or a compact marker's notice line
   detail?: string;
+  // hook-context markers for the text hooks sent ahead of this input
+  hook_context?: MessageEntry[];
 }
 
 export interface TurnSegment {
@@ -651,8 +653,12 @@ export interface PaneDef {
   navigate?(el: HTMLElement, command: PaneNavigation): boolean;
   // Poll refresh detects changes to avoid rebuilding steady panes.
   refresh?(el: HTMLElement, ctx: PaneContext): void;
-  /** Confirm discards on user close. Preserving comments still checks edits. */
-  guardClose?(el: HTMLElement, preserveComments: boolean): boolean;
+  /** Confirm discards on close (edits even when keeping comments); async asks call `retry`. */
+  guardClose?(
+    el: HTMLElement,
+    preserveComments: boolean,
+    retry: () => void,
+  ): boolean;
   /** Called just before the open body leaves the page. */
   leave?(el: HTMLElement): void;
 }

@@ -2,15 +2,13 @@ import { expect } from "bun:test";
 import type { Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import { loadRecording } from "../backend/fixtures/model_response/replay";
+import { captureErrors, closeWithRoutes, type BrowserTest } from "./harness";
+import { focusComposer, waitForLayout } from "./app_page";
 import {
-  captureErrors,
-  closeWithRoutes,
   expectHitCorners,
-  focusComposer,
   visibleAndUncovered,
-  waitForLayout,
-  type BrowserTest,
-} from "./common";
+  answerDialog,
+} from "./page_checks";
 
 export const tests: BrowserTest[] = [
   // Regression: #3249 #2408 #3565 report the served model, reject pre-clear data, and keep warnings reachable in narrow Chat windows.
@@ -186,13 +184,13 @@ export const tests: BrowserTest[] = [
       const oldView = await (await page.request.get(viewUrl)).json();
       const oldSession = oldView.session;
       await page.locator("#input").fill("/clear");
-      page.once("dialog", (dialog) => void dialog.accept());
       const cleared = page.waitForResponse(
         `${base}api/conversations/${agent}/clear`,
       );
       await page
         .locator("#skill-menu .skill-option.action", { hasText: "/clear" })
         .click();
+      await answerDialog(page, "Clear");
       expect((await cleared).ok()).toBeTrue();
       await page
         .locator(".msg.assistant")
@@ -392,6 +390,19 @@ export const tests: BrowserTest[] = [
         .getByRole("button", { name: "Turn off safety review", exact: true })
         .click();
       expect((await safetySaved).ok()).toBeTrue();
+      await browserExpect
+        .poll(async () => {
+          const view = await (
+            await desktop.request.get(`${base}api/conversations/${agent}/view`)
+          ).json();
+          return {
+            noticeTurnFailed: JSON.stringify(view.blocks).includes(
+              "No more faux responses queued",
+            ),
+            turn: view.turn_status,
+          };
+        })
+        .toEqual({ noticeTurnFailed: true, turn: "idle" });
       await seed(true, agent);
       await desktop.reload();
       await desktop.locator("#downgrade-chip").waitFor();

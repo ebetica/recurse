@@ -426,12 +426,12 @@ function rowT(
     (!open && deleteArmed && n.id === state.cursorId ? " armed" : "");
   const onClick = () => {
     if (rowTouch.takeTap()) return;
-    if (n.id !== state.selectedId && !guardLeaveComments()) return;
+    if (n.id !== state.selectedId && !guardLeaveComments(onClick)) return;
     state.cursorId = n.id;
     selectAgent(n.id);
   };
   const onDbl = () => {
-    if (n.id !== state.selectedId && !guardLeaveComments()) return;
+    if (n.id !== state.selectedId && !guardLeaveComments(onDbl)) return;
     selectAgent(n.id);
   };
   // Invariant: data-id lets inline rename, swipe, and drag find this row. The
@@ -546,11 +546,8 @@ export function renderSidebar(): void {
   const entries = visibleTree();
   const rows = entries.flatMap((e) => (e.n ? [e.n] : []));
   // Invariant: A vanished cursor cannot retain an armed delete.
-  if (deleteArmed && !rows.find((n) => n.id === state.cursorId)) {
-    deleteArmed = false;
-    clearTimeout(disarmTimer);
-    titleEl.classList.remove("armed");
-  }
+  if (deleteArmed && !rows.find((n) => n.id === state.cursorId))
+    clearDeleteArm();
   const focused = document.activeElement;
   const hadListFocus =
     focused instanceof HTMLElement && listEl.contains(focused);
@@ -729,7 +726,7 @@ function currentParent(): string | null {
 function goUp(): boolean {
   const target = currentParent();
   if (!target) return false;
-  if (!guardLeaveComments()) return false;
+  if (!guardLeaveComments(() => void goUp())) return false;
   selectAgent(target);
   return true;
 }
@@ -865,7 +862,7 @@ function openHistoryEntry(traversed: boolean, listed = false): void {
   // Invariant: Unsent comments undo refused navigation, never push
   // replacements. Repeated Back must not grow history or discard the original
   // entry.
-  if (!guardLeaveComments()) {
+  if (!guardLeaveComments(() => history.go(traversed ? -1 : 1))) {
     if (traversed) history.go(1);
     else history.back();
     return;
@@ -972,14 +969,17 @@ export function armDelete(timeoutMs = 3000): void {
   if (timeoutMs > 0)
     disarmTimer = setTimeout(disarmDelete, timeoutMs) as unknown as number;
 }
-export function disarmDelete(): void {
-  if (!deleteArmed) return;
+function clearDeleteArm(): void {
   deleteArmed = false;
   clearTimeout(disarmTimer);
   titleEl.classList.remove("armed");
   trashBtn.classList.remove("armed");
   trashBtn.querySelector(".action-label")!.textContent = "Delete agent";
   trashHold.hide();
+}
+export function disarmDelete(): void {
+  if (!deleteArmed) return;
+  clearDeleteArm();
   renderSidebar();
 }
 document.addEventListener(
@@ -1360,7 +1360,8 @@ const sidebar = $("#sidebar")!;
 const menuBtn = $<HTMLButtonElement>("#menu-btn")!;
 menuBtn.onclick = () => {
   if (phoneNavigation()) {
-    if (!phoneListEntry() && guardLeaveComments()) history.back();
+    if (!phoneListEntry() && guardLeaveComments(() => history.back()))
+      history.back();
     return;
   }
   const hidden = sidebar.classList.toggle("desktop-hidden");

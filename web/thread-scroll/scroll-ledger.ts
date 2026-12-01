@@ -1,8 +1,9 @@
 // The thread's only offset writer and its batched scroll/edge controls.
 // App offsets are recorded; other offsets (scrollbar, find-in-page, scripts)
 // release the thread's holds. Hidden threads record their reset. Modeled by
-// specs/tla/ViewportHolds.tla; dom.ts types the scroller read-only elsewhere.
+// specs/tla/viewport/ViewportHolds.tla; dom.ts types the scroller read-only elsewhere.
 import { msgsEl, scrollBtn, scrollEl as readOnly } from "../dom.js";
+import { modelStep } from "../model-step/index.js";
 import { BOTTOM_FOLLOW_THRESHOLD_PX } from "./scroll-anchor.js";
 
 const scrollEl = readOnly as unknown as HTMLElement;
@@ -62,6 +63,7 @@ export function threadJumpAwaited(): boolean {
 
 /** Moves the thread for reader input that sends no event of its own. */
 export function scrollThreadForReader(top: number): void {
+  modelStep("ViewportHolds", "PaneKeys", "thread");
   scrollEl.dispatchEvent(new Event("recurse:reader-scroll"));
   scrollEl.scrollTop = top;
 }
@@ -80,6 +82,7 @@ export function threadScrolledByReader(): boolean {
   )
     return false;
   jumpTarget = null;
+  modelStep("ViewportHolds", "ForeignScroll", "thread");
   return true;
 }
 

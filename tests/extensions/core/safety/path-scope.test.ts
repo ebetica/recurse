@@ -7,7 +7,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   allowedByPathScope,
   loadTrustedPathScope,
@@ -349,6 +349,13 @@ describe("file action path scope", () => {
     const alias = join(workspace, "hook-alias");
     symlinkSync(hooks, alias);
     expect(allowed(join(alias, "gate.ts"))).toBe(false);
+    const gate = join(hooks, "agents", "a1", "gate.ts");
+    mkdirSync(dirname(gate), { recursive: true });
+    writeFileSync(gate, "export {};\n");
+    const hardLink = join(workspace, "gate-copy.ts");
+    linkSync(gate, hardLink);
+    expect(allowed(hardLink)).toBe(false);
+    expect(protectedFileTarget(config, workspace, "gate-copy.ts")).toBe(hooks);
     const state = join(workspace, "hook-state");
     mkdirSync(join(state, "hooks", "agents", "other"), { recursive: true });
     expect(

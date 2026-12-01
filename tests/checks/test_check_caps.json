@@ -11,7 +11,6 @@
     "tests/backend/server_smoke.test.ts": 1
   },
   "T6 positive visibility snapshot; wait with locator.waitFor() or browserExpect(locator).toBeVisible()": {
-    "tests/mobile_browser/common.ts": 1,
     "tests/mobile_browser/test_active_agents.ts": 1,
     "tests/mobile_browser/test_agent_navigation.ts": 3,
     "tests/mobile_browser/test_artifact_comments.ts": 10,
@@ -48,9 +47,11 @@
   },
   "T6 explicit browser timeout": {
     "tests/mobile_browser/artifact_reopen.ts": 1,
-    "tests/mobile_browser/common.ts": 1,
     "tests/mobile_browser/logging.test.ts": 1,
     "tests/mobile_browser/parallel.test.ts": 3,
+    "tests/mobile_browser/remote_sidebar/new_agent.ts": 1,
+    "tests/mobile_browser/remote_sidebar/revocation.ts": 1,
+    "tests/mobile_browser/remote_sidebar/world.ts": 1,
     "tests/mobile_browser/test_agent_navigation.ts": 1,
     "tests/mobile_browser/test_artifact_updates.ts": 5,
     "tests/mobile_browser/test_changes_expand.ts": 7,
@@ -63,7 +64,6 @@
     "tests/mobile_browser/test_panes_artifacts.ts": 1,
     "tests/mobile_browser/test_platform_commands.ts": 1,
     "tests/mobile_browser/test_recovery.ts": 2,
-    "tests/mobile_browser/test_remote_sidebar.ts": 3,
     "tests/mobile_browser/test_remotes.ts": 5,
     "tests/mobile_browser/test_stop_confirm.ts": 4,
     "tests/mobile_browser/test_themes.ts": 1,

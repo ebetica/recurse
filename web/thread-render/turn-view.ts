@@ -353,12 +353,15 @@ interface ServedToolData {
   tool_output_tail?: string;
   calls?: CodemodeCall[] | null;
   ran_args?: string;
+  hook_env?: string;
 }
 
 interface ToolExpansion {
   args: string | null;
   /** The arguments that ran, when a hook changed them. */
   ranArgs?: string | null;
+  /** The env changes `tool_result` hooks made. */
+  hookEnv?: string | null;
   output: string | null;
   outputTruncated: boolean;
   calls?: CodemodeCall[] | null;
@@ -456,10 +459,12 @@ export function toolExpansion(
   else if (tail && (!output || outputTruncated))
     output = output ? `${output}\n\n${tail}` : tail;
   const ranArgs = block?.ran_args || null;
+  const hookEnv = block?.hook_env || null;
   if (entry.name === "codemode" && block)
     return {
       args: block.args ? codemodeScript(block.args) : null,
       ranArgs,
+      hookEnv,
       output,
       outputTruncated,
       calls: block.calls?.length ? block.calls : null,
@@ -470,6 +475,7 @@ export function toolExpansion(
         ? full
         : null,
     ranArgs,
+    hookEnv,
     output,
     outputTruncated,
   };

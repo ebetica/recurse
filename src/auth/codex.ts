@@ -1,11 +1,14 @@
 // Settings stores ChatGPT OAuth as openai-codex, API keys as openai.
 // The credentials are independent; neither route authenticates the other.
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   accountId,
   OPENAI_PROVIDER,
   allowsCodexCli,
   CODEX_PROVIDER,
+  codexCliRefreshDigest,
   readCodexCliAccess,
   type CodexCliOptions,
 } from "./codex_cli";
@@ -36,6 +39,7 @@ const SCOPES = "openid profile email offline_access";
 const ORIGINATOR = "pi";
 const PENDING_FILE_NAME = "codex_oauth_pending.json";
 const RESTART_HINT = "“Sign in with ChatGPT”";
+const CLI_IMPORT_RECORD = "recurse-codex-cli-import-removal.json";
 const NO_LOGIN =
   "No login in progress. Start over with “Sign in with ChatGPT”.";
 type Json = Record<string, unknown>;
@@ -126,6 +130,50 @@ export class CodexAuth {
       subscription: cli ? "codex_cli" : null,
       api_key: ambient.OPENAI_API_KEY ? "environment" : null,
     };
+  }
+
+  /** Once per Pi agent dir, remove the Codex CLI copy releases before #3675
+   * imported. Returns what happened, or null when already recorded or the
+   * sign-ins are read-only. Failures and a missing CLI sign-in are not
+   * recorded, so they retry at the next startup. */
+  async removeCodexCliImport(): Promise<
+    | "none"
+    | "removed"
+    | "unclassified"
+    | "kept_openai_key"
+    | "no_cli_sign_in"
+    | null
+  > {
+    if (this.options.ambient.RECURSE_READ_ONLY_SIGN_INS) return null;
+    const record = join(await this.store.agentDir(), CLI_IMPORT_RECORD);
+    try {
+      await readFile(record);
+      return null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const stored = (await this.store.readAuth())[CODEX_PROVIDER];
+    let outcome: "none" | "removed" | "unclassified" | "kept_openai_key" =
+      "none";
+    if (isRecord(stored) && stored.type === "oauth") {
+      const digest = await codexCliRefreshDigest(this.options.ambient);
+      // Invariant: a missing CLI sign-in may be temporary; retry next startup.
+      if (!digest) return "no_cli_sign_in";
+      const result = await this.store.nativeRequest({
+        action: "remove_codex_cli_import",
+        refresh_sha256: digest,
+      });
+      if (
+        result.kind !== "complete" ||
+        !["none", "removed", "unclassified", "kept_openai_key"].includes(
+          result.outcome as string,
+        )
+      )
+        throw new Error("Pi could not check the imported Codex CLI sign-in");
+      outcome = result.outcome as typeof outcome;
+    }
+    await this.store.writePrivate(record, { version: 1, outcome });
+    return outcome;
   }
 
   async logout(): Promise<void> {

@@ -1,13 +1,8 @@
 import { expect } from "bun:test";
 import recorded from "../backend/fixtures/conversation_title/recording.json";
 import { join } from "node:path";
-import {
-  gotoRoot,
-  postFixture,
-  runBrowserTests,
-  type BrowserTest,
-  startNewAgent,
-} from "./common";
+import { postFixture, runBrowserTests, type BrowserTest } from "./harness";
+import { gotoRoot, startNewAgent } from "./app_page";
 
 export const tests: BrowserTest[] = [
   // Feature: #2449 automatic naming updates the top-level title live.

@@ -25,6 +25,7 @@ import { defaultIconUrl } from "../branding";
 import { CHECKOUT_ROOT } from "../build_dir";
 import { piAgentDir, resolveRoots, preparePiAgentDir } from "../local_roots";
 import { Config, SETTINGS_RECHECK_MS } from "../config";
+import { findGit, GIT_TARGET, GitMissing } from "../git_available";
 import { prepareGitIdentity } from "../git_identity";
 import {
   ERROR,
@@ -428,6 +429,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
     },
     loopbackAuthenticated: loopback,
     projectionReady: () => conversations.projectionReady(),
+    scanComplete: () => conversations.scanComplete(),
     nodeCids: () => nodes.nodeCids(),
     cliIndex: async () =>
       cliIndex(
@@ -656,7 +658,6 @@ export async function buildApp(options: AppOptions): Promise<App> {
   registerFileRoutes(router, filesDeps);
   const explorer = registerExplorerRoutes(router, {
     cwd: filesDeps.imageCwd,
-    agentDir: credentialRoots.piAgent,
     signal: instance.shutdownController.signal,
     search: (cid, cwd, query, signal) =>
       durable.searchService(FffWorker).fileNames(cid, cwd, query, signal),
@@ -717,11 +718,17 @@ export async function buildApp(options: AppOptions): Promise<App> {
   };
 
   const requireWorkingArea = async (): Promise<void> => {
-    if (!(await fenced(() => instance.workdirGit.ready())))
+    if (!(await fenced(() => instance.workdirGit.ready()))) {
+      if (
+        (await instance.workdirGit.targetIsGitRepo()) &&
+        (await findGit(options.env)) === null
+      )
+        throw new GitMissing(GIT_TARGET);
       throw new Error(
         "working area not ready: run setup (`./recurse <target>`) " +
           "or redeploy the instance",
       );
+    }
     if (await fenced(() => instance.workdirGit.cloneTargetMismatch()))
       throw new Error(
         "working area belongs to a different target: run setup fresh " +
@@ -844,6 +851,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
       );
     track("git-identity", async () => {
       if (
+        (await findGit(options.env)) !== null &&
         (await instance.workdirGit.targetIsGitRepo()) &&
         !(await prepareGitIdentity(paths.REPO_DIR, options.env))
       )

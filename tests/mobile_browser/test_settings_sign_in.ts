@@ -1,14 +1,9 @@
 import { expect } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  captureErrors,
-  gotoRoot,
-  runBrowserTests,
-  type BrowserTest,
-  openSettingsPanel,
-  expectHitCorners,
-} from "./common";
+import { captureErrors, runBrowserTests, type BrowserTest } from "./harness";
+import { gotoRoot, openSettingsPanel } from "./app_page";
+import { expectHitCorners } from "./page_checks";
 import { closeDetails, expectModalSheet, openDetail } from "./settings_support";
 import { expect as browserExpect } from "playwright/test";
 
@@ -61,6 +56,8 @@ export const tests: BrowserTest[] = [
     }
     const page = await context.newPage();
     const errors = captureErrors(page);
+    const loggedOut = () =>
+      page.waitForResponse(`${base}api/pi/codex-auth/logout`);
     const requests: Record<string, string>[] = [];
     const replies: [number, string][] = [
       [
@@ -129,7 +126,10 @@ export const tests: BrowserTest[] = [
       await browserExpect(confirm).toBeHidden();
       await browserExpect(disconnect).toBeFocused();
       await disconnect.tap();
-      await confirm.getByRole("button", { name: "Disconnect Codex" }).tap();
+      await Promise.all([
+        loggedOut(),
+        confirm.getByRole("button", { name: "Disconnect Codex" }).tap(),
+      ]);
       await browserExpect(
         cliSection.locator(".openai-subscription .credential-status"),
       ).toHaveText("Not signed in");
@@ -261,7 +261,7 @@ export const tests: BrowserTest[] = [
       ).toBeVisible();
       await chatgpt.edit.click();
       await chatgpt.saveKey();
-      await removeSub.click();
+      await Promise.all([loggedOut(), removeSub.click()]);
       await browserExpect(
         subCard.getByText("Not signed in", { exact: true }),
       ).toBeVisible();

@@ -5,7 +5,7 @@ import {
   captureErrors,
   postFixture,
   runBrowserTests,
-} from "./common";
+} from "./harness";
 declare const requestAnimationFrame: any;
 
 export const tests: BrowserTest[] = [
@@ -941,8 +941,8 @@ export const tests: BrowserTest[] = [
     expect(await geometry()).toEqual(fittedGeometry);
     await touch.send("Emulation.setCPUThrottlingRate", { rate: 40 });
     await doubleTap(sendFrom);
-    await browserExpect.poll(scale).toBe(2);
     await touch.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+    await browserExpect.poll(scale).toBe(2);
     const zoomedGeometry = await geometry();
     await dragBox(sendFrom, true);
     await input.fill("Zoomed mobile image note");

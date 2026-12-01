@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { retire } from "../../src/utils/trash";
+import { freePort } from "./harness";
 
 export async function standalonePhone(base: string) {
   const scratch = await mkdtemp(join(tmpdir(), "recurse-standalone-"));
@@ -52,15 +53,7 @@ export async function standalonePhone(base: string) {
     } finally {
       reader.releaseLock();
     }
-    const probe = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response(),
-    });
-    const port = probe.port;
-    await probe.stop(true);
-    if (!port || port === 8000)
-      throw new Error("Standalone browser needs a private port");
+    const port = await freePort();
     const chrome = Bun.spawn(
       [
         chromium.executablePath(),

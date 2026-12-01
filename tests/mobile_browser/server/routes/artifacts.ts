@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import * as artifacts from "../../../../src/artifacts";
 import { type Fixture, type Routes, hex } from "../fixture";
+import { searchArtifactGitIn } from "../../../../src/artifacts/store/git";
 
 export function routes(fx: Fixture): Routes {
   const { load, rootAgentId, once, dirs, instance } = fx;
@@ -12,6 +13,12 @@ export function routes(fx: Fixture): Routes {
   const { seedHistory } = fx.history;
   const { PNG_1X1 } = fx.media;
   return {
+    "hide-git": async ({ hidden }) => {
+      searchArtifactGitIn(
+        hidden ? [await mkdtemp(join(tmpdir(), "browser-no-git-"))] : undefined,
+      );
+      return {};
+    },
     "seed-named-artifacts": async (body) => {
       const { agent, titles } = body as {
         agent: string;
@@ -146,7 +153,9 @@ export function routes(fx: Fixture): Routes {
               ).join("")
             : reader === "viewport"
               ? '<main style="height:100vh">Viewport-sized app</main><p>App footer</p>'
-              : ""),
+              : reader === "fill"
+                ? '<meta name="recurse-fill-pane"><main id="slide" style="position:fixed;top:0;left:0;width:min(100vw,calc(100vh*1512/982));aspect-ratio:1512/982;background:var(--accent)">Slide</main>'
+                : ""),
       );
       await Bun.write(
         join(repo, "style.css"),
@@ -217,10 +226,16 @@ export function routes(fx: Fixture): Routes {
           action,
           ...(id !== undefined && { id }),
           ...(action === "list" && { all: true }),
+          ...(action === "create" && {
+            title: "Notes",
+            from_file: join(scratch, "index.md"),
+          }),
           ...(replacement !== undefined && {
             set_file: join(scratch, "state.json"),
           }),
         };
+        if (action === "create")
+          await Bun.write(join(scratch, "index.md"), "# Notes\n");
         if (replacement !== undefined) {
           await Bun.write(args.set_file!, JSON.stringify(replacement));
         }
@@ -241,11 +256,13 @@ export function routes(fx: Fixture): Routes {
         const request =
           action === "delete"
             ? `Delete Artifact ${id}.`
-            : action === "list"
-              ? "List all Artifacts."
-              : replacement === undefined
-                ? "Read the saved app state."
-                : "Replace the saved app state with the supplied JSON.";
+            : action === "create"
+              ? "Create an Artifact."
+              : action === "list"
+                ? "List all Artifacts."
+                : replacement === undefined
+                  ? "Read the saved app state."
+                  : "Replace the saved app state with the supplied JSON.";
         await submitDurable(
           actor,
           `## Message\n[recurse-origin: operator]\n${request}`,

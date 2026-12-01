@@ -6,11 +6,13 @@ import {
   rootAgentId,
   runBrowserTests,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { type Locator } from "playwright";
+import { answerDialog, expectHitCorners } from "./page_checks";
 
 async function useArtifactTool(
   base: string,
-  action: "state" | "list" | "delete",
+  action: "state" | "list" | "delete" | "create",
   id?: string,
   replacement?: unknown,
 ) {
@@ -306,19 +308,154 @@ export const tests: BrowserTest[] = [
       `${other.repo_path}/.git/recurse-app-state.json`,
     );
     expect(await otherState.json()).toEqual({ attendees: 1 });
-    page.once("dialog", (dialog) => void dialog.accept());
     const deletion = page.waitForResponse(
       (response) =>
         response.request().method() === "DELETE" &&
         response.url().endsWith(`/api/artifacts/${other.id}`),
     );
     await page.locator(".artifact-delete-btn").click();
+    await answerDialog(page, "Delete");
     expect((await deletion).status()).toBe(200);
     await browserExpect(
       picker.locator(`option[value="${other.id}"]`),
     ).toHaveCount(0);
     expect(await otherState.exists()).toBe(false);
     await page.close();
+  },
+  // Regression: #3839 App Artifacts were refused fullscreen, modals and the network.
+  async function test_app_capabilities(browser, base) {
+    const app = await postFixture(base, "seed-saved-app-state");
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 844 },
+    });
+    const dialogs: string[] = [];
+    page.on("dialog", (dialog) => {
+      dialogs.push(dialog.message());
+      void dialog.dismiss();
+    });
+    await page.goto(`${base}#agent=${rootAgentId()}&artifact=${app.id}`);
+    const frame = page.locator("iframe.artifact-embed-page").contentFrame();
+    const body = frame.locator("body");
+    await body.evaluate((element) => {
+      const button = document.createElement("button");
+      button.textContent = "Present";
+      button.onclick = () =>
+        document.documentElement.requestFullscreen().then(
+          () => (element.dataset.fullscreen = "entered"),
+          (error: Error) => (element.dataset.fullscreen = error.message),
+        );
+      element.append(button);
+    });
+    await frame.getByRole("button", { name: "Present" }).click();
+    await browserExpect(body).toHaveAttribute("data-fullscreen", "entered");
+    expect(
+      await page.evaluate(() => document.fullscreenElement?.className),
+    ).toContain("artifact-embed-page");
+    const reach = await body.evaluate(async (_, url) => {
+      alert("hello");
+      const image = await fetch("data:text/plain,network").then((r) =>
+        r.text(),
+      );
+      const api = await fetch(url, { credentials: "include" }).then(
+        (r) => `read ${r.status}`,
+        () => "refused",
+      );
+      let parentDom = "refused";
+      try {
+        parentDom = String(window.parent.document.title);
+      } catch {}
+      let storage = "refused";
+      try {
+        localStorage.setItem("k", "v");
+        storage = "allowed";
+      } catch {}
+      return { origin: self.origin, image, api, parentDom, storage };
+    }, `${base}api/artifacts?agent=${rootAgentId()}`);
+    expect(reach).toEqual({
+      origin: "null",
+      image: "network",
+      api: "refused",
+      parentDom: "refused",
+      storage: "refused",
+    });
+    expect(dialogs).toEqual(["hello"]);
+    await page.close();
+  },
+  // Regression: #3827 Restore shows the server’s missing-git error.
+  async function test_artifacts_without_git(browser, base) {
+    const agent = rootAgentId();
+    const { id, version } = (await postFixture(
+      base,
+      "publish-review-artifact",
+      {
+        agent,
+        markdown: "# Saved notes",
+      },
+    )) as { id: string; version: string };
+    await postFixture(base, "publish-review-artifact", {
+      agent,
+      id,
+      markdown: "# Updated notes",
+    });
+    const url = `${base}#agent=${agent}&artifact=${id}`;
+    const phone = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const tap = async (control: Locator) => {
+      await expectHitCorners(control, 44, {
+        horizontalInset: 4,
+        verticalInset: 4,
+      });
+      await control.tap();
+    };
+    try {
+      await phone.goto(`${url}&version=${version}`);
+      await browserExpect(
+        phone.getByRole("heading", { name: "Saved notes", exact: true }),
+      ).toBeVisible();
+      await tap(phone.getByRole("button", { name: "Version history" }));
+      await browserExpect(phone.getByRole("menuitemradio")).toHaveCount(2);
+      await tap(phone.getByRole("menuitem", { name: /^Restore selected/ }));
+      const restore = phone.getByRole("dialog").getByRole("button", {
+        name: "Restore",
+        exact: true,
+      });
+      await browserExpect(restore).toBeVisible();
+      await expectHitCorners(restore);
+      await postFixture(base, "hide-git", { hidden: true });
+      const [response] = await Promise.all([
+        phone.waitForResponse((r) =>
+          r.url().endsWith(`/api/artifacts/${id}/restore`),
+        ),
+        restore.tap(),
+      ]);
+      expect(response.status()).toBe(503);
+      await browserExpect(phone.locator(".artifact-notice.error")).toHaveText(
+        "Install git to use Artifacts.",
+      );
+      const created = await useArtifactTool(base, "create");
+      expect(created.isError).toBe(true);
+      expect(created.output).toMatchObject({
+        text: expect.stringContaining(
+          "[error] Install git to use Artifacts.\n",
+        ),
+      });
+      for (const width of [1280, 390]) {
+        const page = await browser.newPage({
+          viewport: { width, height: 844 },
+        });
+        await page.goto(url);
+        await browserExpect(
+          page.getByText("Install git to use Artifacts.", { exact: true }),
+        ).toBeVisible();
+        await page.close();
+      }
+    } finally {
+      await postFixture(base, "hide-git", { hidden: false });
+      await phone.close();
+    }
   },
 ];
 

@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
-import { runBrowserTests, waitForLayout, type BrowserTest } from "./common";
+import { runBrowserTests, type BrowserTest } from "./harness";
+import { waitForLayout } from "./app_page";
 
 export const tests: BrowserTest[] = [
   // Regression: #2405 async predicates returned before real layout settled.

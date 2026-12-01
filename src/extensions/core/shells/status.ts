@@ -18,6 +18,9 @@ interface BackgroundReminderOptions {
   maxCommandChars?: number;
 }
 
+// Notification command cap; logs and trimmed output retain details.
+const COMMAND_CHARS_IN_MESSAGES = 300;
+
 const ANSI_ESCAPE_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 const FORMAT_CONTROL_RE = /\p{Cf}/u;
 const DEFAULT_BACKGROUND_REMINDER_MAX_ENTRIES = 12;
@@ -142,8 +145,30 @@ export function formatStillRunningShell(
   return `Shell \`${shell.id}\` (${middleElide(shell.command, maxCommandChars)}) still running \u2014 pid ${shell.pid}, pgid ${pgid}, ${fmtElapsed(shell.elapsedMs)} elapsed.\nStop it (whole group): kill -- -${pgid}\nLog: ${shell.logPath}\nLast: ${shell.lastLine}`;
 }
 
+/** Completion notice: exit status, elapsed time, pid/pgid, log and output. */
+export function formatShellCompletion(
+  shell: Pick<
+    StillRunningShell,
+    "id" | "command" | "pid" | "pgid" | "logPath"
+  > & {
+    exitCode: number | null;
+    signal: string | null;
+    startedAt: number;
+    endedAt?: number;
+  },
+  output: string,
+): string {
+  const how = shell.signal
+    ? `killed by ${shell.signal}`
+    : `exited ${shell.exitCode}`;
+  const elapsed = fmtElapsed(
+    (shell.endedAt ?? shell.startedAt) - shell.startedAt,
+  );
+  return `Shell \`${shell.id}\` (${middleElide(shell.command, COMMAND_CHARS_IN_MESSAGES)}) ${how} after ${elapsed} (was pid ${shell.pid ?? "?"}, pgid ${shell.pgid ?? "?"}).\nLog: ${shell.logPath}\n${output}`;
+}
+
 /** Human-friendly elapsed time: `12s`, `3m4s`, `1h2m`. */
-export function fmtElapsed(ms: number): string {
+function fmtElapsed(ms: number): string {
   const s = Math.floor(Math.max(0, ms) / 1000);
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);

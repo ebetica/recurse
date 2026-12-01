@@ -3,18 +3,15 @@ import type { Page } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import { renderThemeCss, themePalettes } from "../../src/themes";
 import {
-  expectHitCorners,
-  gotoRoot,
-  mockConversation,
   openPage,
   postFixture,
   runBrowserTests,
   screenshot,
-  themeColors,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
-import { idleConv, row, tree } from "./fixtures";
+} from "./harness";
+import { mockConversation, idleConv, row, tree } from "./conversation_mock";
+import { gotoRoot, waitForLayout } from "./app_page";
+import { expectHitCorners, themeColors } from "./page_checks";
 
 const screenshotStage = process.env.RECURSE_SCREENSHOT_STAGE || "after";
 const headerShot = (page: Page, name: string) =>
@@ -771,7 +768,7 @@ export const tests: BrowserTest[] = [
       await context.close();
     }
   },
-  // Regression: #3250 Phone menus paint above the header fade; #3233 header geometry waits for mounted desktop Chat.
+  // Regression: #3250 Phone menus paint above the header fade; #3233 header geometry waits for mounted desktop Chat.; #3801 touch tablets keep a 44 px Chat fullscreen target.
   async function test_single_row_header(browser, base) {
     await postFixture(base, "seed-artifact-app", { reader: "long" });
     for (const [width, height, theme] of [
@@ -1065,6 +1062,18 @@ export const tests: BrowserTest[] = [
       expect(deletes).toBe(1);
       await context.close();
     }
+    const tablet = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+      touch: true,
+    });
+    await gotoRoot(tablet.page, base);
+    const chatFullscreen = tablet.page.locator('.fs[data-pane="chat"]');
+    await chatFullscreen.waitFor();
+    await expectHitCorners(chatFullscreen, 44, { scroll: false });
+    await screenshot(tablet.page, "l11-touch-chat-fullscreen-1280");
+    await tablet.page.setViewportSize({ width: 390, height: 844 });
+    await screenshot(tablet.page, "l11-touch-chat-fullscreen-390");
+    await tablet.context.close();
   },
   async function test_live_count_icons(browser, base) {
     const observed: { text: string; icons: number }[] = [];

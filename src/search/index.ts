@@ -5,7 +5,7 @@ import { awaitedSpan, slowSpan } from "../observability/slow-span";
 import { dirname, join } from "node:path";
 import type { CommitPublication } from "@earendil-works/pi-durable";
 import type { Work } from "./search.worker";
-import { abortable } from "../utils/tasks";
+import { abortable, modelStep } from "../utils";
 import type { TranscriptRole } from "./transcript";
 
 export interface SearchTarget {
@@ -153,6 +153,7 @@ export class MessageSearch {
   private backfillFailed = false;
   private indexedLive = new Set<string>();
   private rotating = new Set<string>();
+  private reads = 0;
 
   constructor(
     private readonly log: Log = () => {},
@@ -219,12 +220,21 @@ export class MessageSearch {
         { cid: request.target.cid, holder: "store rotation" },
         INFO,
       );
-    const work = withFiles(
-      [request.target.path],
-      () =>
-        /* Spec: @tla hold tlaRead(request) */
-        this.syncTarget(request.target, signal, project) /* Spec: @tla held */,
-    );
+    const { path } = request.target;
+    const work = withFiles([path], async () => {
+      const params = { r: String(++this.reads) };
+      modelStep("StoreLifecycle", "AdmitRead", path, {
+        params: { ...params, kind: "search" },
+      });
+      try {
+        const stats = await this.syncTarget(request.target, signal, project);
+        modelStep("StoreLifecycle", "OpenRead", path, { params });
+        modelStep("StoreLifecycle", "Sync", path);
+        return stats;
+      } finally {
+        modelStep("StoreLifecycle", "ReleaseRead", path, { params });
+      }
+    });
     return (signal ? abortable(work, signal) : work).finally(() => {
       if (waiting)
         this.log(
@@ -238,8 +248,13 @@ export class MessageSearch {
     });
   }
 
-  /** Fence file moves until admitted search readers have closed. */
-  withStores<T>(paths: string[], operation: () => Promise<T>): Promise<T> {
+  /** Fence file moves until admitted search readers have closed; a
+   * `rotation` may move or retire the stores. */
+  withStores<T>(
+    paths: string[],
+    operation: () => Promise<T>,
+    rotation = false,
+  ): Promise<T> {
     const unique = [...new Set(paths)];
     const waiting = unique.filter((path) => filesInFlight.has(path));
     const started = performance.now();
@@ -256,16 +271,18 @@ export class MessageSearch {
           { paths: waiting, wait_ms: Math.round(performance.now() - started) },
           INFO,
         );
-      for (const path of unique) this.rotating.add(path);
-      // Spec: @tla fence {paths:unique, k:"search"}
+      for (const path of unique) {
+        this.rotating.add(path);
+        if (rotation) modelStep("StoreLifecycle", "BeginRotation", path);
+      }
       try {
         return await operation();
       } finally {
         for (const path of unique) {
           this.rotating.delete(path);
           this.indexedLive.delete(path);
+          if (rotation) modelStep("StoreLifecycle", "EndRotation", path);
         }
-        // Spec: @tla unfence {paths:unique, k:"search"}
       }
     });
   }
@@ -276,10 +293,15 @@ export class MessageSearch {
     operation: () => Promise<T>,
   ): Promise<T> {
     await this.drain();
-    return this.withStores([target.path], async () => {
-      await this.syncTarget(target);
-      return operation();
-    });
+    return this.withStores(
+      [target.path],
+      async () => {
+        await this.syncTarget(target);
+        modelStep("StoreLifecycle", "Sync", target.path);
+        return operation();
+      },
+      true,
+    );
   }
 
   private dispatch<T>(
@@ -294,10 +316,7 @@ export class MessageSearch {
       worker = slowSpan(
         "message_search_worker_create",
         undefined,
-        () =>
-          /* Spec: @tla worker */ new Worker(
-            new URL("./search.worker.ts", import.meta.url).href,
-          ),
+        () => new Worker(new URL("./search.worker.ts", import.meta.url).href),
       );
       this.workers.set(shard, worker);
       const current = worker;
@@ -336,7 +355,6 @@ export class MessageSearch {
     const id = this.next++;
     const waiter = Promise.withResolvers<unknown>();
     this.waiting.set(id, { worker, waiter });
-    // Spec: @tla dispatch {request, scope:worker, id}
     slowSpan("search_request_clone", undefined, () =>
       worker.postMessage({ ...request, id }),
     );

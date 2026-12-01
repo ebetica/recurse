@@ -2,6 +2,7 @@
 // send-lock.ts serializes upload/send/discard across tabs even on HTTP,
 // without a lease expiring and exposing a paused send's crops to deletion.
 // Crop identity and recipient stay fixed; saved bytes are indexed by send.
+import { askToConfirm } from "../confirm-dialog.js";
 import { html, type TemplateResult } from "lit";
 import { backendFor, resolveUrl } from "../backends/backend.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
@@ -367,11 +368,14 @@ async function discard(send: Send, ask = true): Promise<void> {
   const confirmedDeliveryMode = send.data.deliveryMode;
   if (
     ask &&
-    !confirm(
-      confirmedDeliveryMode
+    (!(await askToConfirm({
+      title: confirmedDeliveryMode
         ? "Delivery may have succeeded. Discard this retry?"
         : "Discard these comments?",
-    )
+      keep: "Keep comments",
+      confirm: "Discard",
+    })) ||
+      send.busy)
   )
     return;
   await withSendLock(send, async () => {

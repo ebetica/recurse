@@ -34,6 +34,7 @@ export function buildSafetyReviewRow(body: HTMLElement): void {
         model: string | null;
         invalid: boolean;
         route?: string;
+        level_one_unusable?: string;
         models: { id: string; label: string; route?: string }[];
       };
       const models = [{ id: "", label: DEFAULT, route: "" }, ...state.models];
@@ -90,9 +91,13 @@ export function buildSafetyReviewRow(body: HTMLElement): void {
       summary = nameOf(saved);
       detail.refresh();
       showModelRoute(row, routes.get(saved) ?? state.route ?? "");
-      message.textContent = state.invalid
-        ? "Choose a model to restore safety review."
-        : "Changes apply to the next run.";
+      if (state.level_one_unusable && saved === "") {
+        message.className = "msg err";
+        message.textContent = `Level 1 is ${state.level_one_unusable}, which can't run safety review, so Automatic uses another model. Choose a safety review model here or another level 1 model.`;
+      } else
+        message.textContent = state.invalid
+          ? "Choose a model to restore safety review."
+          : "Changes apply to the next run.";
     })
     .catch(() => {
       summary = "Couldn't load";

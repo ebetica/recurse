@@ -17,6 +17,7 @@ import { createShells } from "../../src/extensions/core/shells/shells";
 import { rtkExtension } from "../../src/extensions/extra/rtk/rtk";
 import { stopGroup } from "../extensions/core/shells/fixtures/durable_harness";
 import {
+  mkdir,
   mkdtemp,
   readFile,
   readdir,
@@ -25,10 +26,11 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { chromium } from "playwright";
 import * as artifacts from "../../src/artifacts";
 import { ArtifactCheck, checkPage } from "../../src/artifacts/check";
-import { runBrowserTests, type BrowserTest } from "./common";
+import { runBrowserTests, type BrowserTest } from "./harness";
 
 const BROKEN_APP: Record<string, string> = {
   "index.html":
@@ -121,7 +123,7 @@ export const tests: BrowserTest[] = [
       stopGroup,
     });
     registry.install(shells.extension);
-    registry.install(rtkExtension(scope, true));
+    registry.install(rtkExtension(scope, Bun.which("rtk") ?? undefined, env));
     const sandbox = new CodemodeSandbox({
       memoryLimitBytes: 256 * 1024 * 1024,
     });
@@ -215,8 +217,9 @@ export const tests: BrowserTest[] = [
       const report = await checkPage(built.html, built.sourceMap, out);
       expect(await Bun.$`git -C ${repo} status --porcelain`.text()).toBe("");
       expect(report.ok).toBe(false);
-      const cdn = report.issues.find((i) => i.message.includes("cdn.example"));
-      expect(cdn?.fix).toContain("npm");
+      expect(
+        report.issues.filter((i) => i.message.includes("cdn.example")),
+      ).toEqual([]);
       const crash = report.issues.find((i) =>
         i.message.startsWith("TypeError"),
       );
@@ -351,6 +354,58 @@ export const tests: BrowserTest[] = [
       expect(await child.exited).toBe(0);
       expect(output).toContain("ArtifactCheck");
       expect(output).toContain("playwright install chromium");
+      await expectBrowserGone(join(root, "check"));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+
+  // Regression: #3848 a missing system library named only "the browser could not start".
+  async function test_check_names_a_missing_system_library() {
+    const real = dirname(dirname(dirname(chromium.executablePath())));
+    const [shell] = await Array.fromAsync(
+      new Bun.Glob("chromium_headless_shell-*/*/chrome-headless-shell").scan({
+        cwd: real,
+      }),
+    );
+    expect(shell).toBeDefined();
+    const root = await mkdtemp(join(tmpdir(), "recurse-artifact-check-"));
+    try {
+      const fake = join(root, "browsers", shell!);
+      await mkdir(dirname(fake), { recursive: true });
+      await writeFile(
+        join(
+          root,
+          "browsers",
+          dirname(dirname(shell!)),
+          "INSTALLATION_COMPLETE",
+        ),
+        "",
+      );
+      await writeFile(
+        fake,
+        '#!/bin/sh\necho "$0: error while loading shared libraries: libgbm.so.1: cannot open shared object file: No such file or directory" >&2\nexit 127\n',
+        { mode: 0o755 },
+      );
+      const script = join(root, "run.ts");
+      await writeFile(
+        script,
+        `import { checkPage } from ${JSON.stringify(join(import.meta.dir, "../../src/artifacts/check"))};\n` +
+          `await checkPage(Buffer.from("<p>x</p>"), null, ${JSON.stringify(join(root, "check"))})` +
+          ".then(() => console.log('ran'), (e) => console.log(e.name, e.message));\n",
+      );
+      const child = Bun.spawn([process.execPath, script], {
+        env: {
+          PATH: process.env.PATH ?? "",
+          PLAYWRIGHT_BROWSERS_PATH: join(root, "browsers"),
+        },
+        stdout: "pipe",
+      });
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      expect(output).toBe(
+        "ArtifactCheck the browser could not start: missing system libraries such as libgbm.so.1; install them with `bun x playwright install --with-deps chromium` in $RECURSE_SRC (needs root)\n",
+      );
       await expectBrowserGone(join(root, "check"));
     } finally {
       await rm(root, { recursive: true, force: true });

@@ -2,14 +2,12 @@ import { expect } from "bun:test";
 import type { Page } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
-  checkedHitPoint,
-  checkedTap,
-  expectHitCorners,
   openPage,
   runBrowserTests,
   screenshot,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { checkedHitPoint, checkedTap, expectHitCorners } from "./page_checks";
 
 async function holdSend(page: Page) {
   const { x, y } = await checkedHitPoint(

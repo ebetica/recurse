@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
-import { captureErrors, postFixture, type BrowserTest } from "./common";
+import { captureErrors, postFixture, type BrowserTest } from "./harness";
 import recordedThinking from "./fixtures/thinking-stream.json";
 
 function withThinkingCleanup(

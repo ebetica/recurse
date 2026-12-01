@@ -1,5 +1,5 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -193,6 +193,192 @@ test("a provider error hides the sent credential without changing failure handli
   } finally {
     await host.close();
     server.stop(true);
+  }
+});
+
+// Regression: #3776 ChatGPT refresh errors echoed the token endpoint body.
+test("a failed ChatGPT sign-in refresh hides the token the endpoint echoed", async () => {
+  const refresh = "fake-codex-refresh-r8Kd";
+  const tokenBodies: string[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      tokenBodies.push(await request.text());
+      return Response.json(
+        { error: "invalid_grant", refresh_token: refresh },
+        { status: 400 },
+      );
+    },
+  });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
+    const [input, init] = args;
+    const url = input instanceof Request ? input.url : String(input);
+    return url === "https://auth.openai.com/oauth/token"
+      ? realFetch(`${server.url.origin}/oauth/token`, init)
+      : realFetch(...args);
+  }) as typeof fetch;
+  const dataDir = mkdtempSync(join(root, "codex-refresh-"));
+  writeFileSync(
+    join(dataDir, "auth.json"),
+    JSON.stringify({
+      "openai-codex": {
+        type: "oauth",
+        access: "fake-expired-access",
+        refresh,
+        expires: Date.now() - 60_000,
+        accountId: "fake-account",
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const record = { id: "c1", backend: "durable", workdir: dataDir };
+  const host = new DurableHost(
+    testDeps(
+      dataDir,
+      () => record,
+      () => [record.id],
+      "openai-codex/gpt-6-sol",
+    ),
+  );
+  try {
+    await host.send("c1", "Refresh the sign-in", "r1");
+    await until(async () => (await rows(host)).some((row) => row.error));
+    await until(idle(host));
+    expect(tokenBodies.some((body) => body.includes(refresh))).toBe(true);
+    const { harness, conversation } = await host.open("c1");
+    const entries = await conversation.entries({}, 10, undefined, context);
+    const surfaces = {
+      view: JSON.stringify(await rows(host)),
+      persisted: JSON.stringify({
+        entries: entries.items,
+        live: await harness.snapshot(LiveDoc, conversation.id, context),
+      }),
+    };
+    expect(surfaces.view).toContain(
+      "OAuth refresh failed for openai-codex: OpenAI Codex token refresh failed (400)",
+    );
+    expect(
+      Object.entries(surfaces)
+        .filter(([, text]) => text.includes(refresh))
+        .map(([name]) => name),
+    ).toEqual([]);
+  } finally {
+    globalThis.fetch = realFetch;
+    await host.close();
+    server.stop(true);
+  }
+});
+
+// Regression: #3777 credentials from SDK custom header variables reached stored errors.
+test("a provider error hides credentials sent from SDK custom header variables", async () => {
+  const gateway = "fake-gateway-token-m4Tq";
+  const sent: (string | null)[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      await request.json();
+      const header = request.headers.get("x-gateway-token");
+      sent.push(header);
+      return Response.json(
+        { error: { message: `Gateway rejected token ${header}.` } },
+        { status: 400 },
+      );
+    },
+  });
+  const previous = process.env.OPENAI_CUSTOM_HEADERS;
+  process.env.OPENAI_CUSTOM_HEADERS = `X-Gateway-Token: ${gateway}\nX-Trace: on`;
+  const dataDir = mkdtempSync(join(root, "custom-headers-"));
+  const record = { id: "c1", backend: "durable", workdir: dataDir };
+  const host = new DurableHost({
+    ...testDeps(
+      dataDir,
+      () => record,
+      () => [record.id],
+      "local-llm/small",
+    ),
+    customProviders: () => ({
+      "local-llm": {
+        base_url: `http://127.0.0.1:${server.port}/v1`,
+        env_key: "LOCAL_LLM_KEY",
+        wire_api: "completions",
+        models: [{ id: "small", context_window: 100000, effort: null }],
+      },
+    }),
+    customProviderEnvValue: () => "q7Pz",
+  });
+  try {
+    await host.send("c1", "Use the gateway", "r1");
+    await until(async () => (await rows(host)).some((row) => row.error));
+    await until(idle(host));
+    expect(sent).toEqual([gateway]);
+    const { harness, conversation } = await host.open("c1");
+    const entries = await conversation.entries({}, 10, undefined, context);
+    const surfaces = {
+      view: JSON.stringify(await rows(host)),
+      persisted: JSON.stringify({
+        entries: entries.items,
+        live: await harness.snapshot(LiveDoc, conversation.id, context),
+      }),
+    };
+    expect(surfaces.view).toContain("Gateway rejected token");
+    expect(
+      Object.entries(surfaces)
+        .filter(([, text]) => text.includes(gateway))
+        .map(([name]) => name),
+    ).toEqual([]);
+  } finally {
+    if (previous === undefined) delete process.env.OPENAI_CUSTOM_HEADERS;
+    else process.env.OPENAI_CUSTOM_HEADERS = previous;
+    await host.close();
+    server.stop(true);
+  }
+});
+
+// Regression: #3781 error text stored before #3711 showed credentials when read.
+test("error text stored before masking is masked when rows and transcripts are read", async () => {
+  const ordinary = [
+    "conversation cd47cfa15b2d",
+    "commit 322dfe181",
+    "request 123e4567-e89b-12d3-a456-426614174000",
+  ];
+  const leaked = [
+    "sk-ant-api03-fakeStoredKey9Q",
+    "fakeStoredBearer7Lm2",
+    "AIzaFakeStoredGeminiKey12345",
+    "fakeStoredHeaderValue31",
+    "gsk_fakeStoredGroqKey8",
+  ];
+  const { host } = hostOn([
+    fauxAssistantMessage("", {
+      stopReason: "error",
+      errorMessage: `401 invalid key ${leaked[0]}; Authorization: Bearer ${leaked[1]}; key=${leaked[2]} rejected; x-api-key: ${leaked[3]}; ${leaked[4]}; ${ordinary.join("; ")}`,
+    }),
+  ]);
+  try {
+    await host.send("c1", "Use the old key", "r1");
+    await until(async () => (await rows(host)).some((row) => row.error));
+    await until(idle(host));
+    const { conversation } = await host.open("c1");
+    const entries = await conversation.entries({}, 10, undefined, context);
+    expect(JSON.stringify(entries.items)).toContain(leaked[0]);
+    const surfaces = {
+      view: JSON.stringify(await rows(host)),
+      transcript: JSON.stringify(await host.transcript("c1", { limit: 20 })),
+    };
+    for (const text of Object.values(surfaces)) {
+      expect(text).toContain("401 invalid key [redacted]");
+      for (const id of ordinary) expect(text).toContain(id);
+    }
+    expect(
+      Object.entries(surfaces).flatMap(([name, text]) =>
+        leaked.filter((value) => text.includes(value)).map(() => name),
+      ),
+    ).toEqual([]);
+  } finally {
+    await host.close();
   }
 });
 

@@ -3,11 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type Fixture, type Routes, type Json } from "../fixture";
+import { closeHarness } from "../../../../src/agents/durable/host/close.ts";
+import { noGitPath } from "../../../backend/fixtures/no_git_path";
 
 export function routes(fx: Fixture): Routes {
   const { instance, load, save, rootAgentId, once } = fx;
   const { conversations } = instance;
-  const { create, sayDurable } = fx.agents;
+  const { create, sayDurable, script, submitDurable } = fx.agents;
+  const pathWithGit = process.env.PATH;
   const { user, seedHistory } = fx.history;
   async function git(cwd: string, ...args: string[]): Promise<string> {
     const child = Bun.spawn(
@@ -27,6 +30,25 @@ export function routes(fx: Fixture): Routes {
   }
 
   return {
+    "hide-git-path": async ({ hidden }) => {
+      process.env.PATH = hidden
+        ? noGitPath(await mkdtemp(join(tmpdir(), "browser-no-git-")))
+        : pathWithGit;
+      return {};
+    },
+    "capture-model-request": async () => {
+      const cid = `prompt-${crypto.randomUUID().slice(0, 8)}`;
+      await create(cid, "Prompt capture", null);
+      let sent = "";
+      script(cid).setResponses([
+        (request) => {
+          sent = JSON.stringify(request);
+          return fauxAssistantMessage("Done.");
+        },
+      ]);
+      await submitDurable(cid, "## Message\n[recurse-origin: operator]\nHi.");
+      return { sent };
+    },
     "seed-pr-references": async () => {
       const root = await mkdtemp(
         join(instance.config.paths.DATA_DIR, "pr-references-"),
@@ -76,6 +98,36 @@ exec ${Bun.$.escape(realGit)} "$@"
       process.env.PATH = `${bin}:${process.env.PATH}`;
       return { checkout: "pr-checkout", plain: "pr-plain", started, release };
     },
+    "seed-chdir-pr-reference": async () => {
+      const root = await mkdtemp(
+        join(instance.config.paths.DATA_DIR, "chdir-pr-reference-"),
+      );
+      const checkout = join(root, "other-repo");
+      await mkdir(checkout);
+      await git(checkout, "init");
+      await git(
+        checkout,
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/Owner/Chdir",
+      );
+      const cid = "chdir-pr-reference";
+      await create(cid, cid, rootAgentId(), undefined, root);
+      await sayDurable(cid, "Look at the other repo", "Merged #7.", [
+        fauxAssistantMessage(fauxToolCall("chdir", { directory: checkout }), {
+          stopReason: "toolUse",
+        }),
+      ]);
+      const { durable } = instance;
+      durable.idle.forget(cid);
+      await closeHarness(durable, cid, durable.opened.get(cid));
+      durable.opened.delete(cid);
+      return { cid };
+    },
+    "durable-opened": async (body) => ({
+      opened: instance.durable.opened.has(String(body.cid)),
+    }),
     "seed-cross-repo-references": async () => {
       const root = await mkdtemp(
         join(instance.config.paths.DATA_DIR, "cross-repo-references-"),

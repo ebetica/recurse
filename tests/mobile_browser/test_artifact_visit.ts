@@ -2,15 +2,14 @@ import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import { tests as artifactHistory } from "./test_artifact_history";
 import {
-  expectHitCorners,
-  gotoRoot,
   postFixture,
   rootAgentId,
   runBrowserTests,
-  waitForLayout,
   captureErrors,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot, waitForLayout } from "./app_page";
+import { expectHitCorners } from "./page_checks";
 
 export const tests: BrowserTest[] = [
   ...artifactHistory,

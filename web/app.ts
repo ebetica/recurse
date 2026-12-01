@@ -278,9 +278,10 @@ window.visualViewport?.addEventListener("resize", syncVisibleHeight);
 window.visualViewport?.addEventListener("scroll", syncVisibleHeight);
 syncVisibleHeight();
 
-configureAgentFinderNavigation((id: string) => {
+configureAgentFinderNavigation(function openFound(id: string): boolean {
   if (!state.nodes[id]) return false;
-  if (id !== state.selectedId && !guardLeaveComments()) return false;
+  if (id !== state.selectedId && !guardLeaveComments(() => openFound(id)))
+    return false;
   selectAgent(id);
   focusAgentTree();
   return true;
@@ -502,7 +503,8 @@ function navigate(command: "next" | "previous"): void {
 function openCursor(): void {
   if (treeExpandIfCollapsed()) return;
   if (!state.nodes[state.cursorId]) return;
-  if (state.cursorId !== state.selectedId && !guardLeaveComments()) return;
+  if (state.cursorId !== state.selectedId && !guardLeaveComments(openCursor))
+    return;
   keepSubagentsOpen(state.cursorId);
   selectAgent(state.cursorId);
 }

@@ -25,8 +25,10 @@ registerPane({
   navigate: navigateBrowser,
   cache: browserCache,
   leave: leaveBrowser,
-  guardClose(element, preserveComments) {
-    return guardViewerClose(element, preserveComments, guardLeaveComments);
+  guardClose(element, preserveComments, retry) {
+    return guardViewerClose(element, preserveComments, retry, () =>
+      guardLeaveComments(retry),
+    );
   },
   render: renderBrowser,
 });

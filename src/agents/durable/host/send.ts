@@ -1,4 +1,4 @@
-// @tla specs/tla/send/OperatorSend.tla: atomic request deduplication/admission.
+// @tla specs/tla/conversation/ConversationRun.tla: atomic request deduplication/admission.
 // Admit and withdraw input. Sends and cancels run in order per conversation
 // (DurableHost.serial); input that arrives while a clear waits is held for
 // the fresh storage. Model and effort changes apply only at idle boundaries.

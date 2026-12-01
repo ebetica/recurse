@@ -5,16 +5,14 @@ declare const MutationObserver: any;
 declare const requestAnimationFrame: any;
 import {
   captureErrors,
-  gotoRoot,
-  mockConversation,
   postFixture,
-  recordJumpHighlight,
   runBrowserTests,
-  themeColors,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
-import { idleConv, row, tree } from "./fixtures";
+} from "./harness";
+import { mockConversation, idleConv, row, tree } from "./conversation_mock";
+import { recordJumpHighlight } from "./thread_helpers";
+import { gotoRoot, waitForLayout } from "./app_page";
+import { themeColors } from "./page_checks";
 import { ConversationView } from "../../src/agents/view/conversation";
 import captured from "../backend/fixtures/compaction/real-shapes.json";
 import { SERVER_COMPACTION_MARKER } from "../../src/extensions/core/context/server-compaction";

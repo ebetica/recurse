@@ -64,6 +64,7 @@ async function buildTreeApp(world: World) {
     tree: async () => world.tree,
     loopbackAuthenticated: (ex) => loopbackAuthenticated(ex, token),
     projectionReady: () => state.ready && state.projection,
+    scanComplete: () => true,
     nodeCids: () => [...seed.node_cids],
     cliIndex: async () => structuredClone(seed.cli_index),
     transcript: async () => null,

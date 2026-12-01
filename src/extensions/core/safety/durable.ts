@@ -27,6 +27,7 @@ import {
   ToolTask,
   type ToolExecutionResult,
   type ToolHookCall,
+  type Tx,
 } from "@earendil-works/pi-durable";
 import { formatRedactedLogText } from "../../../tool_projection/index";
 import { DENIAL_LIMIT, DenialCircuitBreaker } from "./circuit-breaker.ts";
@@ -58,7 +59,16 @@ import {
   protectedFileTarget,
   type TrustedPathScope,
 } from "./path-scope.ts";
-import { isReadOnlyBashCommand } from "./read-only-bash.ts";
+import { createHash } from "node:crypto";
+import {
+  HOOK_ENVIRONMENT_KEY,
+  keepCheckedEnvironment,
+} from "../checked_environment/index.ts";
+import { plainEnvironmentOverrides } from "./environment-state.ts";
+import {
+  isReadOnlyBashCommand,
+  safeEnvironmentOverrides,
+} from "./read-only-bash.ts";
 import { updateReviewerJournal } from "./review-journal.ts";
 import { ReviewHistory } from "./review-history.ts";
 import {
@@ -161,17 +171,20 @@ class Refused extends Error {}
 
 // Admit input only while the document says ON and `refuse()` is false, checked
 // in the admission's own commit before and after the submission, which rolls
-// back if an OFF was requested meanwhile. Null when refused.
+// back if an OFF was requested meanwhile. `admits` reads other documents in
+// that commit. Null when refused.
 export async function submitReviewed(
   conversation: Conversation,
   draft: SubmissionDraft,
   refuse: () => boolean,
   context: Context,
+  admits?: (tx: Tx) => Promise<boolean>,
 ): Promise<SubmissionId | null> {
   try {
     return await conversation.commit(async (tx) => {
       if ((await tx.doc(SafetyDoc, conversation.id)).off || refuse())
         return null;
+      if (admits && !(await admits(tx))) return null;
       const id = await conversation.submit(tx, draft);
       if (refuse()) throw new Refused();
       return id;
@@ -242,6 +255,25 @@ function unavailableReason(outcome: Outcome): string {
   return "provider error";
 }
 
+/** Whether the conversation's shell runs a read-only command as written. */
+async function readOnlyShellEnvironment(
+  agent: DurableSafetyAgent,
+  callId: string,
+): Promise<boolean> {
+  const file = await plainEnvironmentOverrides(agent.env);
+  const hooks = agent.hookEnvironment;
+  return (
+    file !== undefined &&
+    safeEnvironmentOverrides([
+      ...agent.overrides,
+      ...file.names,
+      ...(hooks?.names ?? []),
+    ]) &&
+    (file.path === undefined ||
+      keepCheckedEnvironment(file.path, callId, file.text!))
+  );
+}
+
 type DurableSafetyAgent = {
   // Host conversation id, independent of Durable's numeric id.
   id: string;
@@ -249,6 +281,10 @@ type DurableSafetyAgent = {
   title?: string;
   // Conversation tool environment, not the server environment.
   env: NodeJS.ProcessEnv;
+  /** Names in `env` the conversation's env tool overrides. */
+  overrides: readonly string[];
+  /** What hooks set for bash commands, ahead of env.sh. */
+  hookEnvironment?: { text: string; names: string[]; shown: string[] };
   /** The working directory the conversation's tools run in. */
   cwd: string;
   conversation: Conversation;
@@ -309,11 +345,17 @@ type RunState = {
   stopPending: boolean;
 };
 
+const HOOK_ENVIRONMENT_FULL =
+  "[pi-safety] Tool call blocked because too many approved commands are waiting to start; try again.";
 const CANCELLED = "[pi-safety] Agent run cancelled.";
 const BREAKER_OPEN = `[pi-safety] Tool call blocked because the circuit breaker opened after ${DENIAL_LIMIT} denied actions; the current agent run has been stopped.`;
 const REVIEWED_TOOLS = reviewedToolNames();
 
-const memoKey = (callId: string) => `recurse.safety:${callId}`;
+// A call's review is replayed only for the same hook environment.
+const memoKey = (callId: string, hookText?: string) =>
+  hookText === undefined
+    ? `recurse.safety:${callId}`
+    : `recurse.safety:${callId}:${createHash("sha256").update(hookText).digest("hex")}`;
 
 function reviewContext(
   models: Models,
@@ -433,6 +475,8 @@ export function createDurableSafety(host: SafetyOptions): Extension {
     string,
     { ms: number; operatorFailure?: ReviewFailureDetail }
   >();
+  // By task and call: the memo key of a call reviewed with hook variables.
+  const memoKeys = new Map<string, string>();
 
   // A run starts with its first input; a new run gets a fresh denial budget
   // and reloads the policy, as a new Pi agent loop does.
@@ -585,7 +629,9 @@ export function createDurableSafety(host: SafetyOptions): Extension {
                 calledBy: { tool: "codemode", toolCallId: nested.parentCallId },
                 mcpServer: nested.mcpServer,
               }
-            : undefined,
+            : name === "bash" && agent.hookEnvironment
+              ? { environmentSetByHooks: agent.hookEnvironment.shown }
+              : undefined,
         );
 
     const rows = reviewRows(await agent.conversation.context(context));
@@ -771,7 +817,16 @@ export function createDurableSafety(host: SafetyOptions): Extension {
     const changed = Object.keys(args).some(
       (field) => args[field] !== call.arguments[field],
     );
+    const hookText =
+      call.name === "bash" ? agent.hookEnvironment?.text : undefined;
     const allow = (operatorFailure?: ReviewFailureDetail) => {
+      // Invariant: The shell runs only the hook lines kept here for this
+      // call, none when there were none, never ones set after this check.
+      if (
+        hookText !== undefined &&
+        !keepCheckedEnvironment(HOOK_ENVIRONMENT_KEY, call.id, hookText)
+      )
+        return { block: HOOK_ENVIRONMENT_FULL };
       // Invariant: Aborts skip afterTool removal, so the pending map is bounded.
       if (started.size >= 1024) started.delete(started.keys().next().value!);
       started.set(`${api.taskId}\u0000${call.id}`, {
@@ -804,15 +859,22 @@ export function createDurableSafety(host: SafetyOptions): Extension {
     if (
       call.name === "bash" &&
       typeof args.command === "string" &&
-      isReadOnlyBashCommand(args.command)
+      isReadOnlyBashCommand(args.command) &&
+      (await readOnlyShellEnvironment(agent, call.id))
     ) {
       return allow();
     }
 
+    const memo = memoKey(call.id, hookText);
+    // In memory only: after a restart, afterTool misses this call's timing.
+    if (hookText !== undefined) {
+      if (memoKeys.size >= 1024) memoKeys.delete(memoKeys.keys().next().value!);
+      memoKeys.set(`${api.taskId}\u0000${call.id}`, memo);
+    }
     const release = await acquireReviewSlot(key);
     try {
       if (run.open && !resumedDenial) return { block: BREAKER_OPEN };
-      let outcome = await api.memo<Outcome>(memoKey(call.id), context);
+      let outcome = await api.memo<Outcome>(memo, context);
       let operatorFailure: ReviewFailureDetail | undefined;
       if (!outcome) {
         const review = await reviewCall(
@@ -825,11 +887,7 @@ export function createDurableSafety(host: SafetyOptions): Extension {
           context,
           nested,
         );
-        outcome = await api.memo<Outcome>(
-          memoKey(call.id),
-          review.outcome,
-          context,
-        );
+        outcome = await api.memo<Outcome>(memo, review.outcome, context);
         operatorFailure = review.operatorFailure;
       }
       if (context.abortSignal?.aborted) return { block: CANCELLED };
@@ -874,7 +932,9 @@ export function createDurableSafety(host: SafetyOptions): Extension {
     const startKey = `${api.taskId}\u0000${call.id}`;
     const pending = started.get(startKey);
     started.delete(startKey);
-    const outcome = await api.memo<Outcome>(memoKey(call.id), context);
+    const memo = memoKeys.get(startKey) ?? memoKey(call.id);
+    memoKeys.delete(startKey);
+    const outcome = await api.memo<Outcome>(memo, context);
     const prior =
       result.details &&
       typeof result.details === "object" &&

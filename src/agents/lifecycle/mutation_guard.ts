@@ -18,6 +18,8 @@ import {
   flockExclusive,
   lstatAt,
   mkdirAt,
+  modelStep,
+  modelTracing,
   openPinnedDirectory,
   openPinnedLockFile,
 } from "../../utils";
@@ -53,7 +55,14 @@ const logSnapshot = (snap: HolderSnapshot): Record<string, unknown> => ({
 
 export interface LeaseToken {
   readonly kind: string;
+  /** Its caller in the AgentTree model, while a trace check records steps. */
+  readonly trace?: { readonly tree: string; readonly caller: number };
 }
+let tracedTrees = 0;
+/** A token's AgentTree step parameters: the caller. */
+const caller = (token: LeaseToken | null | undefined) => ({
+  params: [token?.trace?.caller],
+});
 interface TokenState {
   live: boolean;
   spent: boolean;
@@ -94,6 +103,9 @@ interface TreeLifecycleOptions {
 }
 
 export class TreeLifecycle {
+  /** This tree's AgentTree trace instance, while a trace check records. */
+  readonly modelTree = modelTracing ? `tree${++tracedTrees}` : undefined;
+  private tracedCallers = 0;
   private owner: LeaseToken | null = null;
   private depth = 0;
   private holder: LifecycleHolder | null = null;
@@ -119,15 +131,22 @@ export class TreeLifecycle {
 
   /** A fresh caller identity; `kind` appears as waiter_kind/holder_kind. */
   newToken(kind = "task"): LeaseToken {
-    const token = Object.freeze({ kind });
+    const trace = this.modelTree && {
+      tree: this.modelTree,
+      caller: ++this.tracedCallers,
+    };
+    const token = Object.freeze({ kind, ...(trace && { trace }) });
     this.tokens.set(token, { live: false, spent: false });
     return token;
   }
 
   private checkToken(token: LeaseToken | undefined): LeaseToken | undefined {
     if (token === undefined) return undefined;
-    if (!this.tokens.get(token)?.live || this.owner !== token)
+    if (!this.tokens.get(token)?.live || this.owner !== token) {
+      if (this.tokens.get(token)?.spent)
+        modelStep("AgentTree", "ReuseSpent", token.trace?.tree, caller(token));
       throw new Error("inactive lifecycle lease token");
+    }
     return token;
   }
 
@@ -149,13 +168,17 @@ export class TreeLifecycle {
   ): boolean {
     if (this.owner === token) {
       this.depth += 1;
+      modelStep("AgentTree", "NestedEnter", token.trace?.tree, caller(token));
       return true;
     }
-    if (this.tokens.get(token)?.spent)
+    if (this.tokens.get(token)?.spent) {
+      modelStep("AgentTree", "ReuseSpent", token.trace?.tree, caller(token));
       throw new Error("inactive lifecycle lease token");
+    }
     if (this.owner !== null)
       throw new TreeLifecycleBusy("tree lifecycle is busy in this process");
     this.claim(token, site, cid);
+    modelStep("AgentTree", "Reserve", token.trace?.tree, caller(token));
     return false;
   }
 
@@ -170,7 +193,12 @@ export class TreeLifecycle {
   /** Drop one level; at zero wake queued waiters and report a slow hold. */
   release(): void {
     this.depth -= 1;
-    if (this.depth > 0) return;
+    const tree = this.owner?.trace?.tree;
+    if (this.depth > 0) {
+      modelStep("AgentTree", "NestedExit", tree, caller(this.owner));
+      return;
+    }
+    modelStep("AgentTree", "Release", tree, caller(this.owner));
     const state = this.owner ? this.tokens.get(this.owner) : undefined;
     if (state) {
       state.live = false;
@@ -307,7 +335,11 @@ export class TreeLifecycle {
       } catch (error) {
         if (!(error instanceof TreeLifecycleBusy)) throw error;
       }
-      if (this.now() >= deadline) {
+      const expired = this.now() >= deadline;
+      if (expired)
+        modelStep("AgentTree", "Expire", token.trace?.tree, caller(token));
+      modelStep("AgentTree", "Reserve", token.trace?.tree, caller(token));
+      if (expired) {
         this.reportBusy(token, this.now() - started, site, cid);
         throw new TreeLifecycleBusy("tree lifecycle admission timed out");
       }
@@ -321,6 +353,7 @@ export class TreeLifecycle {
         this.reportBusy(token, waited, site, cid);
       }
       await wake;
+      modelStep("AgentTree", "Wake", token.trace?.tree, caller(token));
     }
   }
 
@@ -328,6 +361,7 @@ export class TreeLifecycle {
   async openLease(
     nonblocking: boolean,
     deadline = Number.POSITIVE_INFINITY,
+    token?: LeaseToken,
   ): Promise<TreeLease> {
     const { dataDir } = this.options;
     const lockDirName = basename(this.options.muteLockDir);
@@ -359,7 +393,16 @@ export class TreeLifecycle {
       lockFd = await openPinnedLockFile(LOCK_NAME, locksFd);
       // Invariant: Expired setup allows one lock attempt, not contention waits.
       const remaining = Math.max(0, deadline - this.now());
+      modelStep("AgentTree", "Prepare", token?.trace?.tree, caller(token));
       unlock = await flockExclusive(dataFd.fd, dataDir, {
+        step: (event, expired) => {
+          if (expired)
+            modelStep("AgentTree", "Expire", token?.trace?.tree, caller(token));
+          if (event === "poll")
+            modelStep("AgentTree", "Poll", token?.trace?.tree, caller(token));
+          else
+            modelStep("AgentTree", "Flock", token?.trace?.tree, caller(token));
+        },
         timeoutMs: nonblocking ? 0 : remaining * 1000,
         log: ({ waitMs, outcome }) => {
           if (
@@ -392,6 +435,7 @@ export class TreeLifecycle {
       unlock?.();
       for (const fd of [lockFd, locksFd, dataFd])
         await fd?.close().catch(() => undefined);
+      modelStep("AgentTree", "Close", token?.trace?.tree, caller(token));
       throw error;
     }
   }
@@ -415,7 +459,7 @@ export class TreeLifecycle {
       throw new Error("tree-lifecycle directory/lock changed during use");
   }
 
-  async closeLease(lease: TreeLease): Promise<void> {
+  async closeLease(lease: TreeLease, token?: LeaseToken): Promise<void> {
     let failure: unknown;
     try {
       await this.verifyLease(lease);
@@ -423,8 +467,10 @@ export class TreeLifecycle {
       failure = error;
     } finally {
       lease.unlock();
+      modelStep("AgentTree", "Unlock", token?.trace?.tree, caller(token));
       for (const fd of [lease.lockFd, lease.locksFd, lease.dataFd])
         await fd.close().catch(() => undefined);
+      modelStep("AgentTree", "Close", token?.trace?.tree, caller(token));
     }
     if (failure !== undefined) throw failure;
   }
@@ -438,13 +484,14 @@ export class TreeLifecycle {
   ): Promise<T> {
     try {
       if (nested) return await fn(token, null);
-      const lease = await this.openLease(nonblocking, deadline);
+      const lease = await this.openLease(nonblocking, deadline, token);
       try {
         return await fn(token, lease);
       } finally {
+        modelStep("AgentTree", "Finish", token.trace?.tree, caller(token));
         // Invariant: Close before releasing, so no in-process caller reaches
         // the kernel while this process still holds the flock.
-        await this.closeLease(lease);
+        await this.closeLease(lease, token);
       }
     } finally {
       this.release();
@@ -464,8 +511,11 @@ export class TreeLifecycle {
     try {
       nested = this.reserve(token, site, cid);
     } catch (error) {
-      if (error instanceof TreeLifecycleBusy)
+      if (error instanceof TreeLifecycleBusy) {
+        modelStep("AgentTree", "Expire", token.trace?.tree, caller(token));
+        modelStep("AgentTree", "Reserve", token.trace?.tree, caller(token));
         this.reportBusy(token, 0, site, cid);
+      }
       throw error;
     }
     return this.body(token, nested, options.nonblocking ?? true, fn);

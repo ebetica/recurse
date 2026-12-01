@@ -76,6 +76,19 @@ export function errorText(prefix: string, response?: Response): string {
   return response ? `${prefix} (${response.status})` : prefix;
 }
 
+/** The server's own sentence for a 503 (such as "Install git to use
+ * Artifacts."), else errorText. */
+export async function failureText(
+  prefix: string,
+  response: Response,
+): Promise<string> {
+  if (response.status === 503) {
+    const detail = (await response.json().catch(() => null))?.detail;
+    if (typeof detail === "string") return detail;
+  }
+  return errorText(prefix, response);
+}
+
 export async function refreshList(
   agentId: string,
   invalidate = false,

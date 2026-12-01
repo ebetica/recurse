@@ -162,6 +162,27 @@ export function mapStreamMessages(
   });
 }
 
+/** The Anthropic and OpenAI SDKs add these variables' "Name: value" lines to
+ * every request, after Pi's options; parsed the way the SDKs parse them. */
+function sdkCustomHeaders(): [string, string][] {
+  return [
+    process.env.ANTHROPIC_CUSTOM_HEADERS,
+    process.env.OPENAI_CUSTOM_HEADERS,
+  ].flatMap(
+    (variable) =>
+      variable?.split("\n").flatMap((line) => {
+        const colon = line.indexOf(":");
+        return colon < 0
+          ? []
+          : [[line.slice(0, colon).trim(), line.slice(colon + 1).trim()]];
+      }) ?? [],
+  ) as [string, string][];
+}
+
+// Masks credential-like names only; a secret named e.g. X-Tenant still shows.
+const CREDENTIAL_HEADER =
+  /auth|key|token|secret|password|cookie|sign|credential|session/i;
+
 function requestCredentials(
   options: ProviderRequestOptions | undefined,
 ): string[] {
@@ -183,6 +204,12 @@ function requestCredentials(
         break;
     }
   }
+  for (const [name, value] of sdkCustomHeaders())
+    if (value && CREDENTIAL_HEADER.test(name))
+      values.push(
+        value,
+        /^(?:Bearer|Basic)\s+(.+)$/i.exec(value)?.[1] ?? value,
+      );
   return values.flatMap((value) =>
     value ? [value, value.trim()].filter(Boolean) : [],
   );

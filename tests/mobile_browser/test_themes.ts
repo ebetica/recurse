@@ -10,16 +10,18 @@ import {
 import captured from "../backend/fixtures/pull_request_diff.json";
 import {
   closeWithRoutes,
+  postFixture,
+  runBrowserTests,
+  type BrowserTest,
+} from "./harness";
+import {
   focusComposer,
   gotoRoot,
-  postFixture,
   reloadConversation,
-  runBrowserTests,
-  themeColors,
-  type BrowserTest,
   openSettingsPanel,
   MERMAID_DIAGRAM,
-} from "./common";
+} from "./app_page";
+import { themeColors } from "./page_checks";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -306,23 +308,15 @@ export const tests: BrowserTest[] = [
           await browserExpect.poll(() => themeCornersHit(message)).toBe(false);
           await link.click();
           const view = page.locator(".pane-col.file-tab .explorer").last();
-          const destinationBar = view.locator(".explorer-alias");
+          const destinationBar = view.locator(".explorer-filename");
+          await browserExpect(destinationBar).toHaveText(destination);
+          await view.getByRole("button", { name: "Edit", exact: true }).click();
           await browserExpect(destinationBar).toHaveText(
-            `Opens ${openedPath} → saves to ${destination}`,
+            `Saves to ${destination}`,
           );
-          const modelWarning = view.locator(
-            '[data-theme-protected="model-file-warning"]',
-          );
-          await browserExpect(modelWarning).toContainText(
-            "Don’t save secrets here.",
-          );
-          await browserExpect
-            .poll(() => themeCornersHit(modelWarning))
-            .toBe(true);
           await browserExpect
             .poll(() => themeCornersHit(destinationBar))
             .toBe(true);
-          await view.getByRole("button", { name: "Edit", exact: true }).click();
           await browserExpect
             .poll(() =>
               themeCornersHit(

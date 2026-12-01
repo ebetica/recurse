@@ -2,22 +2,18 @@ type HTMLElement = any;
 declare const innerWidth: number;
 declare const requestAnimationFrame: any;
 import { expect } from "bun:test";
-import { tree as fixtureTree } from "./fixtures";
-import { seedRevealThread } from "./thread_helpers";
 import {
-  captureErrors,
+  tree as fixtureTree,
   conversationRead,
   fixtureRows,
-  gotoRoot,
   mockConversation,
-  postFixture,
-  recordJumpHighlight,
   summary,
-  visibleAndUncovered,
-  waitForLayout,
   turn,
-  type BrowserTest,
-} from "./common";
+} from "./conversation_mock";
+import { recordJumpHighlight, seedRevealThread } from "./thread_helpers";
+import { captureErrors, postFixture, type BrowserTest } from "./harness";
+import { gotoRoot, waitForLayout } from "./app_page";
+import { visibleAndUncovered } from "./page_checks";
 
 export const liveTests: BrowserTest[] = [
   async function test_running_tail_renders_latest_reply(browser, base) {

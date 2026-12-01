@@ -27,6 +27,9 @@ server-thread blocking rules. Public entrypoints keep their installed names.
 
 The CLI and Settings update paths run the checkout's installer. The supervisor
 then builds and validates the new generation before replacing the server.
+Each checkout runs the Bun release it pins, which
+[../../scripts/bun.sh](../../scripts/bun.sh) downloads and verifies, so an
+update that moves the pin restarts the supervisor and server on the new Bun.
 Failed builds leave the last good frontend and server available. Old process
 groups must be gone before restart. [frontend_assets.ts](frontend_assets.ts)
 copies the browser assets used by both package and staged builds. Both builds

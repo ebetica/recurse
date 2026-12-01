@@ -163,6 +163,8 @@ export function artifactFailure(error: unknown): never {
             : "storage_or_validation",
     );
   }
+  if (error instanceof artifacts.ArtifactGitMissing)
+    throw new HttpError(503, error.message);
   if (error instanceof artifacts.ArtifactNotFound)
     throw new HttpError(404, "artifact not found");
   if (error instanceof artifacts.ArtifactConflict)
@@ -954,7 +956,7 @@ export function registerFileRoutes(
         const headers = {
           ...ARTIFACT_SAFE_HEADERS,
           "content-disposition": 'inline; filename="index.html"',
-          "content-security-policy": artifacts.ARTIFACT_ACTIVE_CSP,
+          "content-security-policy": artifacts.ARTIFACT_APP_PAGE_CSP,
         };
         return /^[0-9a-f]{40}$/i.test(str(ex, "version") || "")
           ? conditionalBytes(

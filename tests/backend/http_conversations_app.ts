@@ -304,6 +304,11 @@ export async function buildConversationsApp(
         if (typeof conv.workdir !== "string") throw new KeyError("workdir");
         return conv.workdir;
       },
+      toolCwd(conv) {
+        return typeof conv.cwd === "string"
+          ? conv.cwd
+          : this.effectiveWorkdir(conv);
+      },
     },
     delivery: {
       deliver: (cid, content, o) => world.deliver(cid, content, o),

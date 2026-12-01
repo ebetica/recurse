@@ -1,6 +1,7 @@
 // Owns row/latest jumps and the viewport bindings that request older pages.
 // Thread paint follows expansion of hidden jump targets.
 
+import { modelStep } from "../model-step/index.js";
 import { state } from "../state.js";
 import { msgsEl, scrollBtn, scrollEl } from "../dom.js";
 import {
@@ -170,6 +171,7 @@ async function jumpToRowMessage(
   // Invariant: Explicit jumps override bottom-follow queued by paint.
   releaseBottomFollow();
   queueThreadJump(true);
+  modelStep("ViewportHolds", "RowJump", "thread");
   try {
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => resolve()),
@@ -252,5 +254,6 @@ scrollEl.addEventListener(
 export function scrollToLatest(): void {
   followLatestReply();
   jumpThreadScroll(scrollEl.scrollHeight, "smooth");
+  modelStep("ViewportHolds", "Jump", "thread");
 }
 scrollBtn.addEventListener("click", scrollToLatest);

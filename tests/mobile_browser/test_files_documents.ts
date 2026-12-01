@@ -5,14 +5,14 @@ import { expect as browserExpect } from "playwright/test";
 import {
   captureErrors,
   closeWithRoutes,
-  gotoRoot,
   postFixture,
   runBrowserTests,
   type BrowserTest,
-} from "./common";
+  openPage,
+  screenshot,
+} from "./harness";
+import { gotoRoot } from "./app_page";
 import {
-  filePage,
-  fileShot,
   showFilesList,
   openListedFile,
   openReplyFile,
@@ -147,12 +147,10 @@ window.addEventListener('hashchange', () => { result.dataset.section = location.
       fallbackFiles,
     });
     for (const width of [1280, 412]) {
-      const { context, page, errors } = await filePage(
-        browser,
-        width,
-        850,
-        width === 412,
-      );
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 850 },
+        touch: width === 412,
+      });
       try {
         const outbound: string[] = [];
         hints.watch(page);
@@ -220,7 +218,7 @@ window.addEventListener('hashchange', () => { result.dataset.section = location.
           await expectPhoneTapArea(source);
           await expectPhoneTapArea(preview);
         }
-        await fileShot(page, `${width}-files-html-preview.png`);
+        await screenshot(page, `${width}-files-html-preview`);
         await source.press("Enter");
         const code = details.locator(".files-source code");
         await browserExpect(code).toHaveAttribute(
@@ -230,7 +228,7 @@ window.addEventListener('hashchange', () => { result.dataset.section = location.
         expect(await code.textContent()).toBe(markup);
         await browserExpect(heading).toHaveCount(0);
         await browserExpect(source).toBeFocused();
-        await fileShot(page, `${width}-files-html-source.png`);
+        await screenshot(page, `${width}-files-html-source`);
         await page.keyboard.press("Tab");
         await browserExpect(preview).toBeFocused();
         await page.keyboard.press("Space");
@@ -277,7 +275,9 @@ window.addEventListener('hashchange', () => { result.dataset.section = location.
     }
   },
   async function test_pdf_pages_draw_in_the_detail_view(browser, base) {
-    const { context, page, errors } = await filePage(browser, 1280, 800);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
     const { demo } = (await postFixture(base, "seed-published-pdf")) as {
       demo: string;
     };
@@ -450,7 +450,10 @@ window.addEventListener('hashchange', () => { result.dataset.section = location.
       body: new Uint8Array(pdf),
     });
     const { demo } = (await seeded.json()) as { demo: string };
-    const { context, page, errors } = await filePage(browser, 412, 915, true);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 412, height: 915 },
+      touch: true,
+    });
     const older =
       "delete Promise.try; delete Math.sumPrecise;" +
       "for (const name of ['getOrInsert', 'getOrInsertComputed']) {" +

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { retirePath } from "../../../utils/trash-sweep";
+import { modelStep } from "../../../utils";
 import { slowSpan } from "../../../observability/slow-span";
 import { isDirectory } from "../archive.ts";
 import type { DurableHost } from "./host.ts";
@@ -110,7 +111,7 @@ export async function retireCleared(
   clear.archive ??= randomBytes(4).toString("hex");
   if (
     !(await host.keepStore(cid, "clear", `clear-${clear.archive}`, async () => {
-      // Spec: @tla rename {paths:[host.storagePath(cid)]}
+      modelStep("StoreLifecycle", "Retire", host.storagePath(cid));
       await retirePath(join(host.storagePath(cid), ".."), host.deps.trashDir);
       return true;
     }))

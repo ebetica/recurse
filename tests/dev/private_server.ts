@@ -31,7 +31,14 @@ export function privateEnv(
   extra: Record<string, string> = {},
 ): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const name of ["PATH", "LANG", "TERM", "USER", "TZ"])
+  for (const name of [
+    "PATH",
+    "LANG",
+    "TERM",
+    "USER",
+    "TZ",
+    "RECURSE_MODEL_TRACE_DIR",
+  ])
     if (process.env[name] !== undefined) env[name] = process.env[name]!;
   return Object.assign(env, {
     HOME: join(root, "home"),

@@ -8,6 +8,10 @@ import {
   artifactRelativePath,
   isMarkdownPath,
 } from "./model.js";
+import {
+  ARTIFACT_APP_ALLOW,
+  ARTIFACT_APP_SANDBOX,
+} from "../../src/artifacts/index.js";
 import { nextArtifactFrameDescriptionId } from "../document-media/index.js";
 import {
   imagePlaceholder,
@@ -51,6 +55,11 @@ function receiveArtifactHeight(event: MessageEvent): void {
       continue;
     }
     if (event.source !== frame.contentWindow) continue;
+    if (event.data?.recurseArtifactFill === true) {
+      frame.style.height = "";
+      frame.classList.add("artifact-embed-fill");
+      return;
+    }
     const height: unknown = event.data?.recurseArtifactHeight;
     // Invariant: Opaque-origin artifact code is untrusted, including its size
     // reports.
@@ -74,14 +83,16 @@ function appendLiveEmbed(
 ): void {
   // Invariant: The live preview is the app page the server built at publish:
   // its sandboxing CSP plus this iframe's sandbox give scripts an opaque origin
-  // and no session reach, so the page runs as built.
+  // and no session reach, so the page runs as built. Everything else (network,
+  // popups, fullscreen, forms) is open: published apps are trusted.
   const frame = document.createElement("iframe");
   const description = document.createElement("p");
   description.className = "sr-only";
   description.id = nextArtifactFrameDescriptionId();
-  description.textContent = `Live offline preview for ${info.title}. Download original is available above.`;
+  description.textContent = `Live preview for ${info.title}. Download original is available above.`;
   frame.className = "report-embed artifact-embed artifact-embed-page";
-  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("sandbox", ARTIFACT_APP_SANDBOX);
+  frame.allow = ARTIFACT_APP_ALLOW;
   frame.title = `${info.title} live preview`;
   frame.setAttribute("aria-describedby", description.id);
   const agent = pane._rs.agentId!;

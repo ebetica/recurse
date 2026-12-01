@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import type { Route } from "playwright";
-import { postFixture, runBrowserTests, type BrowserTest } from "./common";
+import { postFixture, runBrowserTests, type BrowserTest } from "./harness";
 
 export const tests: BrowserTest[] = [
   // Regression: #2847 a failed optimistic delete restores the last side conversation and reports the error

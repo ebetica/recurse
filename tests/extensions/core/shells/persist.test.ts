@@ -10,11 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import {
-  getBootId,
-  prepareBootId,
   RegistryStore,
   type ShellRecord,
 } from "../../../../src/extensions/core/shells/persist.ts";
+import {
+  getBootId,
+  prepareBootId,
+} from "../../../../src/extensions/core/shells/process-groups.ts";
 
 const dirs: string[] = [];
 function tmpBase(): string {
@@ -51,7 +53,6 @@ function rec(over: Partial<ShellRecord> = {}): ShellRecord {
 test("store: session id scopes the directory; write then readAll round-trips", async () => {
   const base = tmpBase();
   const store = new RegistryStore(base, "sess-A");
-  assert.ok(store.sessionScoped);
   assert.ok(store.dir.includes("sess-A"));
   const active = store.write(rec({ id: "one" }));
   const queued = store.write(rec({ id: "one", command: "sleep 300" }));
@@ -100,14 +101,6 @@ test("store: session id scopes the directory; write then readAll round-trips", a
     assert.equal(result.requests, 3);
     assert.deepEqual(result.blocking, []);
   }
-});
-
-test("store: missing session id degrades to an unscoped dir but still works", async () => {
-  const base = tmpBase();
-  const store = new RegistryStore(base, undefined);
-  assert.equal(store.sessionScoped, false);
-  await store.write(rec({ id: "x" }));
-  assert.equal((await store.readAll()).length, 1);
 });
 
 test("store: write is atomic — no torn/temp files are left behind", async () => {

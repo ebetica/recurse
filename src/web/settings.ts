@@ -529,10 +529,12 @@ export function registerSettingsRoutes(
     const route = PI_MODEL_ROUTES.find(
       ([id]) => id === model?.split("/")[0],
     )?.[1];
+    const unusable = config.safetyReview.unusableLevelOnePin();
     return json({
       model: model ?? null,
       invalid: model === undefined,
       ...(route && { route }),
+      ...(unusable && { level_one_unusable: unusable }),
       models: await config.safetyReview.modelsForSignIns(
         await deps.credentials.storedModelProviders(),
       ),
@@ -780,6 +782,8 @@ export function registerSettingsRoutes(
   }
 
   const claude = "/api/pi/auth";
+  // Each OpenAI route changes alone; subscription usage survives key changes.
+  // Codex CLI sign-in auto-imports only before either is saved or removed.
   const openai = "/api/pi/codex-auth";
   oauthRoutes(
     claude,

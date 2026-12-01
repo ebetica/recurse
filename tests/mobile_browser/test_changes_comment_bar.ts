@@ -1,6 +1,8 @@
 import { expect } from "bun:test";
+import { answerDialog } from "./page_checks";
 import { mkdir } from "node:fs/promises";
-import { gotoRoot, runBrowserTests, type BrowserTest } from "./common";
+import { runBrowserTests, type BrowserTest } from "./harness";
+import { gotoRoot } from "./app_page";
 
 export const tests: BrowserTest[] = [
   // Regression: #2433 wait for the real comment button to be actionable.
@@ -119,8 +121,8 @@ export const tests: BrowserTest[] = [
             path: `${dir}/changes-${lines === 2 ? "short" : "long"}-${width}.png`,
           });
         }
-        page.once("dialog", (dialog) => dialog.accept());
         await page.locator(".diff-sendbar-clear").click();
+        await answerDialog(page, "Discard");
         await bar.waitFor({ state: "hidden" });
         await scroller.evaluate((node) => {
           node.scrollTop = 0;

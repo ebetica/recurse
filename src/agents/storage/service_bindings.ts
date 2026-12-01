@@ -95,6 +95,7 @@ export class ServiceBindings {
         cid: string,
         options: { withPending: false },
       ): ConversationRecord | null;
+      neverCommitted(cid: string): boolean | null;
       log?(event: string, fields: Record<string, unknown>): void;
     },
     private readonly ids: () => string,
@@ -163,6 +164,45 @@ export class ServiceBindings {
     )
       this.conflict(path, "target");
     return conv;
+  }
+  // Invariant: Drop the key and service leaves of a create that never
+  // committed; each unlink matches principal, key, conversation and token.
+  async reclaimNeverCommitted(principal: string, key: string): Promise<void> {
+    const path = this.externalPath(principal, key);
+    const record = await readExternalLeaf(path);
+    if (record === null || record === malformed || record === unreadable)
+      return;
+    const cid = record.conversation_id;
+    const token = record.create_token;
+    const service = typeof cid === "string" ? this.servicePath(cid) : null;
+    if (
+      record.principal !== principal ||
+      record.external_key !== key ||
+      typeof cid !== "string" ||
+      !service ||
+      typeof token !== "string"
+    )
+      return;
+    const never = this.hooks.neverCommitted(cid);
+    if (never === null && !this.hooks.load(cid, { withPending: false }))
+      this.hooks.log?.("service_create_leftover_kept", {
+        conversation_id: cid,
+        principal,
+        reason: "scan_incomplete",
+      });
+    if (never !== true) return;
+    await this.unbindCreateLeaf(path, {
+      principal,
+      external_key: key,
+      conversation_id: cid,
+      create_token: token,
+    });
+    await this.unbindCreateLeaf(service, { principal, create_token: token });
+    this.hooks.log?.("service_create_leftover_reclaimed", {
+      conversation_id: cid,
+      principal,
+      steps: "external_key,service_binding",
+    });
   }
   async bindExternalKey(
     principal: string,
@@ -353,6 +393,7 @@ export class ServiceBindings {
     let count = 0;
     for (const file of files.filter((f) => f.endsWith(".json")))
       if (
+        this.hooks.neverCommitted(file.slice(0, -5)) !== true &&
         (await this.readService(
           join(this.paths.serviceBindingsDir, file),
           true,

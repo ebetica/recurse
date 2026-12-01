@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import { retire } from "../../src/utils/trash";
-import type { BrowserContext, Route } from "playwright";
+import type { BrowserContext, Locator, Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
   editExplorerHtml,
@@ -19,14 +19,34 @@ import {
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
-  dispatchArtifactSelection,
-  expectHitCorners,
   openPage,
   postFixture,
   runBrowserTests,
   screenshot,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { expectHitCorners, answerDialog } from "./page_checks";
+import { dispatchArtifactSelection } from "./artifact_support";
+
+async function expectCompactHeader(pane: Locator, content: string) {
+  const layout = await pane.evaluate((element, content) => {
+    const box = (selector: string) =>
+      element.querySelector(selector)!.getBoundingClientRect();
+    const bar = element.querySelector(".explorer-filebar")!;
+    const back = box(".explorer-back");
+    return {
+      oneRow: [...bar.children].every(
+        (child) => child.getBoundingClientRect().top < back.bottom,
+      ),
+      barGap: box(".explorer-filebar").top - box(".pane-head").bottom,
+      contentGap: box(content).top - back.bottom,
+      control: back.height,
+    };
+  }, content);
+  expect(layout.oneRow).toBe(true);
+  expect(layout.barGap).toBeLessThan(layout.control);
+  expect(layout.contentGap).toBeLessThan(layout.control);
+}
 
 export const tests: BrowserTest[] = [
   async function explorer_pages_previews_and_fuzzy_search(browser, base, data) {
@@ -202,7 +222,7 @@ export const tests: BrowserTest[] = [
               .click();
           else
             await envFile
-              .getByRole("button", { name: "Files", exact: true })
+              .getByRole("button", { name: "Back to files", exact: true })
               .click();
           const src = pane.locator(".explorer-row", { hasText: "src" });
           if (width === 1280) {
@@ -580,7 +600,7 @@ export const tests: BrowserTest[] = [
             expect(
               await pane
                 .locator(".explorer-filebar")
-                .getByRole("button", { name: "Files", exact: true })
+                .getByRole("button", { name: "Back to files", exact: true })
                 .count(),
             ).toBe(0);
           }
@@ -609,7 +629,6 @@ export const tests: BrowserTest[] = [
                 .locator('.explorer-row[data-path="src/application.ts"]')
                 .count(),
             ).toBe(1);
-            page.once("dialog", (dialog) => dialog.dismiss());
             await page
               .locator(".dv-tab", { hasText: "application.ts" })
               .getByRole("button", {
@@ -617,12 +636,13 @@ export const tests: BrowserTest[] = [
                 exact: true,
               })
               .click();
+            await answerDialog(page, "Keep comments");
           } else {
-            page.once("dialog", (dialog) => dialog.dismiss());
             await pane
               .locator(".explorer-filebar")
-              .getByRole("button", { name: "Files", exact: true })
+              .getByRole("button", { name: "Back to files", exact: true })
               .click();
+            await answerDialog(page, "Keep comments");
           }
           expect(await pane.locator(".report-comment").isVisible()).toBe(true);
           const cachedBody = await pane.locator(".pane-body").elementHandle();
@@ -814,7 +834,7 @@ export const tests: BrowserTest[] = [
           else
             await pane
               .locator(".explorer-filebar")
-              .getByRole("button", { name: "Files", exact: true })
+              .getByRole("button", { name: "Back to files", exact: true })
               .click();
           pane = tree;
           await pane
@@ -846,7 +866,7 @@ export const tests: BrowserTest[] = [
           else
             await complexPane
               .locator(".explorer-filebar")
-              .getByRole("button", { name: "Files", exact: true })
+              .getByRole("button", { name: "Back to files", exact: true })
               .click();
           hints.expectQuiet();
           await tree
@@ -967,12 +987,12 @@ export const tests: BrowserTest[] = [
           expect(requests).toHaveLength(afterReopen);
           await pane.locator(".report-comment").scrollIntoViewIfNeeded();
           await screenshot(page, `explorer/${width}-html-source-comments`);
-          page.once("dialog", (dialog) => dialog.accept());
           if (width === 1280) {
             await page
               .locator(".dv-tab", { hasText: "page.html" })
               .getByRole("button", { name: "Close page.html", exact: true })
               .click();
+            await answerDialog(page, "Discard");
             await pane.waitFor({ state: "detached" });
             const notes = await tree
               .locator('.explorer-row[data-path^="notes-"]')
@@ -1009,11 +1029,13 @@ export const tests: BrowserTest[] = [
               await tab.waitFor({ state: "detached" });
             }
             await page.locator('.dv-tab[data-dock-panel="chat"]').click();
-          } else
+          } else {
             await pane
               .locator(".explorer-filebar")
-              .getByRole("button", { name: "Files", exact: true })
+              .getByRole("button", { name: "Back to files", exact: true })
               .click();
+            await answerDialog(page, "Discard");
+          }
           pane = tree;
           if (width === 412) {
             await pane
@@ -1115,6 +1137,13 @@ export const tests: BrowserTest[] = [
           if (phone) {
             await expectHitCorners(source);
             await expectHitCorners(preview);
+            await expectHitCorners(
+              guide.getByRole("button", { name: "Back to files" }),
+            );
+            await expectHitCorners(
+              guide.getByRole("link", { name: "Download file" }),
+            );
+            await expectCompactHeader(guide, ".explorer-markdown h1");
           }
           await screenshot(page, `${width}-markdown-preview`);
           const code = guide.locator(".explorer-source code");
@@ -1157,7 +1186,7 @@ export const tests: BrowserTest[] = [
           }
 
           const files = tree.getByRole("button", {
-            name: "Files",
+            name: "Back to files",
             exact: true,
           });
           if (phone) await activate(files);
@@ -1189,6 +1218,8 @@ export const tests: BrowserTest[] = [
           );
           const editor = guide.getByRole("textbox", { name: "File text" });
           await browserExpect(editor).toHaveValue(text);
+          if (phone) await expectCompactHeader(guide, ".explorer-editor");
+          await screenshot(page, `${width}-markdown-edit`);
           const edited = text.replace(title, "Updated workspace guide");
           await editor.fill(edited);
           await activate(

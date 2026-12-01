@@ -2,8 +2,10 @@
 import { Buffer } from "node:buffer";
 import {
   chmod,
+  constants,
   lstat,
   mkdir,
+  open,
   readFile,
   readdir,
   writeFile,
@@ -77,6 +79,34 @@ export async function migrateCommitHooks(
   await writeFileAtomic(ctx, marker, ownedBytes(Buffer.from("1\n")));
 }
 
+const MAX_HOOK_BYTES = 64 * 1024;
+const UNSAFE_HOOK =
+  "Artifact post-commit hook is not a small regular file; preserve it before enabling automatic publication";
+
+/** A missing hook reads as ""; only small regular files are read, never via a symlink. */
+async function readHook(path: string): Promise<string> {
+  const handle = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  ).catch((error) => {
+    if (isMissing(error)) return null;
+    if (error?.code === "ELOOP") return undefined;
+    throw error;
+  });
+  if (handle === null) return "";
+  try {
+    const info = await handle?.stat();
+    if (!handle || !info?.isFile() || info.size > MAX_HOOK_BYTES)
+      throw new ArtifactConflict(UNSAFE_HOOK);
+    const buffer = new Uint8Array(MAX_HOOK_BYTES + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead > MAX_HOOK_BYTES) throw new ArtifactConflict(UNSAFE_HOOK);
+    return new TextDecoder().decode(buffer.subarray(0, bytesRead));
+  } finally {
+    await handle?.close();
+  }
+}
+
 async function installCommitHook(
   ctx: ResolvedContext,
   repo: string,
@@ -85,10 +115,7 @@ async function installCommitHook(
   const path = join(repo, ".git", "hooks", "post-commit");
   const marker = "#!/bin/sh\n# Recurse Artifact: commit = publish.\n";
   const hook = `${marker}if [ "$RECURSE_ARTIFACT_COMMIT" != 1 ]; then\n  exec ${quote(process.execPath)} ${quote(join(CHECKOUT_ROOT, "src/artifacts/publish_commit.ts"))} .\nfi\n`;
-  const current = await readFile(path, "utf8").catch((error) => {
-    if (isMissing(error)) return "";
-    throw error;
-  });
+  const current = await readHook(path);
   if (current === hook) return;
   if (current && !current.startsWith(marker))
     throw new ArtifactConflict(

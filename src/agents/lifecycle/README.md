@@ -11,7 +11,8 @@ persisted intent; lease imports do not load the stores used by retry.
 ## Rules for changes
 
 - Keep lock ordering, token nesting and cancellation at their existing boundaries.
-  The [admission model](../../../specs/tla/LifecycleAdmission.tla) covers reservation,
-  deadlines and release ordering.
+  The [agent tree model](../../../specs/tla/tree/README.md) covers reservation,
+  deadlines and release ordering, and the creates, moves and deletions that
+  run under the lease.
 - Keep retries keyed to the deferred intent, and leave coordinator policy outside
   this module.

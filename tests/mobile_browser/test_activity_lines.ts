@@ -5,16 +5,13 @@ import { expect as browserExpect, type Locator } from "playwright/test";
 declare const getComputedStyle: any;
 import {
   captureErrors,
-  checkedTap,
-  expectHitCorners,
-  gotoRoot,
-  mockConversation,
   postFixture,
   screenshot,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
-import { row } from "./fixtures";
+} from "./harness";
+import { mockConversation, row } from "./conversation_mock";
+import { gotoRoot, waitForLayout } from "./app_page";
+import { checkedTap, expectHitCorners } from "./page_checks";
 import recorded from "./fixtures/activity-lines.json";
 import thinking from "./fixtures/activity-thinking.json";
 
@@ -268,6 +265,7 @@ export const testExpandedActivityCard: BrowserTest = async (browser, base) => {
   }
 };
 
+// Regression: #3795 the live thinking shimmer named missing keyframes
 export const testRecordedActivityLines: BrowserTest = async (browser, base) => {
   for (const mobile of [false, true]) {
     const context = await browser.newContext({
@@ -580,6 +578,28 @@ export const testRecordedActivityLines: BrowserTest = async (browser, base) => {
       expect(await page.locator(".status-bar-box").innerText()).toContain(
         "Reviewing",
       );
+      thread.rows = [
+        row("untitled-user", "user", "continue"),
+        row("untitled-thinking", "assistant", "", {
+          live: true,
+          has_thinking: true,
+          live_thinking: true,
+          thinking_elapsed_ms: 2100,
+        }),
+      ];
+      await page.reload();
+      const liveLine = page.locator(".live-thinking-step .turn-thinking-line");
+      await liveLine.waitFor();
+      expect(
+        await liveLine.evaluate((element) =>
+          element
+            .getAnimations()
+            .map((animation) => [
+              (animation as CSSAnimation).animationName,
+              animation.playState,
+            ]),
+        ),
+      ).toEqual([["thinking-shimmer", "running"]]);
       expect(errors).toEqual([]);
     } finally {
       await context.close();

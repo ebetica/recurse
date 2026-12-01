@@ -10,6 +10,8 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { captureFixture } from "./fixture_subprocess";
+import { until } from "./fixtures/durable_host/host";
+import { noGitPath } from "./fixtures/no_git_path";
 import {
   privateEnv,
   startPrivateServer,
@@ -27,6 +29,7 @@ interface Case {
     olderCommit?: boolean;
     remote?: "updated" | "unmapped" | "unavailable";
     files?: Record<string, string>;
+    path?: string;
     api?: {
       conversations?: Record<string, unknown>[];
       spawn_status?: string;
@@ -46,6 +49,7 @@ interface Case {
     agent: string | null;
   }>;
 }
+
 const tool = resolve(import.meta.dir, "../../tools/subagent.ts");
 const token = "subagent-fixture-token";
 
@@ -256,6 +260,7 @@ async function runOne(spec: Case): Promise<{
     env.RECURSE_BIN_DIR = join(root, "bin");
     env.WORKTREE_ROOT = data;
     if (spec.input.agent) env.RECURSE_AGENT_ID = spec.input.agent;
+    if (spec.input.path) env.PATH = spec.input.path;
     if (spec.input.spawn_wait !== undefined)
       env.RECURSE_SPAWN_WAIT_SECONDS = spec.input.spawn_wait;
     const cwd = spec.input.repo ? repo : root;
@@ -306,7 +311,7 @@ async function runOne(spec: Case): Promise<{
   }
 }
 
-// Feature: #3172 CLI and HTTP moves preserve the subtree and worktree when returning an agent to top level.
+// Feature: #3172 CLI and HTTP moves preserve the subtree and worktree when returning an agent to top level. (also Regression #3741 opposite concurrent moves both passed the cycle check and formed a parent cycle.)
 test("subagent move returns a live agent to top level", async () => {
   const root = await mkdtemp(join(tmpdir(), "subagent-move-"));
   const data = join(root, "data");
@@ -422,6 +427,37 @@ test("subagent move returns a live agent to top level", async () => {
       moved: true,
     });
     expect(await agent(child)).toMatchObject({ parent: null, workdir });
+    const left = await create();
+    const right = await create();
+    const opposite = await Promise.all([
+      post(`/api/conversations/${left}/reparent`, { parent: right }),
+      post(`/api/conversations/${right}/reparent`, { parent: left }),
+    ]);
+    expect(opposite.map((r) => r.status).sort()).toEqual([200, 409]);
+    const parents = [(await agent(left)).parent, (await agent(right)).parent];
+    expect(parents.filter((p) => p === null)).toHaveLength(1);
+    const doomed = await create();
+    const leaving = await create(doomed);
+    const arriving = await create();
+    const [moveOut, moveIn, removed] = await Promise.all([
+      post(`/api/conversations/${leaving}/reparent`, { parent: null }),
+      post(`/api/conversations/${arriving}/reparent`, { parent: doomed }),
+      fetch(`${server.base}/api/conversations/${doomed}`, {
+        method: "DELETE",
+        headers,
+      }),
+    ]);
+    expect(removed.status).toBe(202);
+    const exists = async (id: string) =>
+      (await fetch(`${server.base}/api/v1/agents/${id}`, { headers }))
+        .status === 200;
+    await until(async () => !(await exists(doomed)));
+    expect(await exists(leaving)).toBe(moveOut.status === 200);
+    if (moveOut.status === 200)
+      expect((await agent(leaving)).parent).toBe(null);
+    if (await exists(arriving))
+      expect((await agent(arriving)).parent).not.toBe(doomed);
+    expect([200, 409]).toContain(moveIn.status);
   } catch (error) {
     throw new Error(await readFile(join(root, "server.log"), "utf8"), {
       cause: error,
@@ -551,4 +587,16 @@ test("subagent create rejects invalid worktree flags before spawning", async () 
     expect(got.err).toContain(message);
     expect(got.calls).toEqual([]);
   }
+  const noGit = await runOne({
+    input: {
+      args: createArgs("--worktree", "kid"),
+      repo: true,
+      path: noGitPath(mkdtempSync(join(tmpdir(), "subagent-no-git-"))),
+    },
+  } as Case);
+  expect([noGit.exit, noGit.err, noGit.calls]).toEqual([
+    1,
+    "Install git to use worktrees.\n",
+    [],
+  ]);
 });

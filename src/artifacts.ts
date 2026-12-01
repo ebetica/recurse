@@ -68,13 +68,17 @@ export type AppPage = { html: Buffer; sourceMap: string | null };
 
 const WIRE_MAX_BYTES = 100 * 1024 * 1024;
 
-export { ARTIFACT_ACTIVE_CSP } from "./artifact_frame_policy.js";
+export {
+  ARTIFACT_ACTIVE_CSP,
+  ARTIFACT_APP_PAGE_CSP,
+} from "./artifact_frame_policy.js";
 export {
   ArtifactBuild,
   ArtifactConflict,
   type ArtifactContext,
   ArtifactCorrupt,
   ArtifactError,
+  ArtifactGitMissing,
   ArtifactInvalid,
   ArtifactLimit,
   ArtifactNotFound,

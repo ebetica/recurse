@@ -4,15 +4,15 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { WorkdirGit } from "../../src/workdir_git";
 import {
-  ARTIFACT,
   captureErrors,
-  gotoRoot,
   postFixture,
   runBrowserTests,
-  routeArtifacts,
   rootAgentId,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot } from "./app_page";
+import { ARTIFACT, routeArtifacts } from "./artifact_support";
+import { answerDialog } from "./page_checks";
 
 export const tests: BrowserTest[] = [
   // Regression: #2300 phone pane bars reveal on scroll-up; #2861 pane menu actions dismiss their owning menu; #3197 containment uses one geometry snapshot after dock resize.
@@ -263,10 +263,10 @@ export const tests: BrowserTest[] = [
           await menu.getByRole("menuitemradio").last()[act]();
           expect(await menu.count()).toBe(0);
           await history[act]();
-          page.once("dialog", (dialog) => dialog.dismiss());
           await menu
             .getByRole("menuitem", { name: /^Restore selected/ })
             [act]();
+          await answerDialog(page, "Cancel");
           expect(await menu.count()).toBe(0);
         }
         if (id === "diff" || id === "files") {

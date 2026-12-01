@@ -15,6 +15,7 @@ import {
 } from "../observability/runtime_logging";
 import { cleanTitle } from "../title_text";
 import { Cancelled, checkAbort } from "../utils/tasks";
+import { modelStep } from "../utils";
 import type { ActionRequest, ParkedActions } from "./compaction";
 import {
   AgentClosed,
@@ -327,6 +328,16 @@ export class AgentTree {
       typeof rows.find((c) => c.id === id)?.side_of === "string";
     if (side(cid) || side(newParent))
       return "side conversations cannot be moved or receive agents.";
+    const deleting = (id: string | null) => {
+      const row = rows.find((c) => c.id === id);
+      return (
+        row !== undefined &&
+        (truthy(row.reap_deferred) || this.deps.nodes.retiring(String(row.id)))
+      );
+    };
+    if (deleting(cid)) return `'${cid}' is being deleted and cannot be moved.`;
+    if (deleting(newParent))
+      return `'${newParent}' is being deleted; choose another target.`;
     if (
       newParent !== null &&
       conversations.descendants(cid, rows).includes(newParent)
@@ -344,19 +355,37 @@ export class AgentTree {
     newParent: string | null,
     _options: { by?: string | null } = {},
   ): Promise<Json> {
-    const { conversations } = this.deps;
-    const conv = conversations.load(cid, { withPending: false });
-    if (conv === null) return { ok: false, error: `no such agent '${cid}'.` };
-    const err = this.reparentError(cid, newParent);
-    if (err) return { ok: false, error: err };
-    const oldParent = conv.parent ?? null;
-    if (oldParent === newParent)
-      return { ok: true, from: oldParent, to: newParent, moved: false };
-    conv.parent = newParent;
-    conv.updated = this.deps.now();
-    await conversations.save(conv);
-    this.bumpTreeTopology();
-    return { ok: true, from: oldParent, to: newParent, moved: true };
+    // Invariant: Validate, save and advance the topology under the tree
+    // lifecycle, like create and reap, so concurrent moves cannot both pass
+    // the cycle check and a reap fence never trusts a scan from before it.
+    return this.deps.lifecycle.guardAsync(
+      "reparent",
+      cid,
+      async (token): Promise<Json> => {
+        const { conversations } = this.deps;
+        const { tree, caller: p } = token.trace ?? {};
+        const conv = conversations.load(cid, { withPending: false });
+        const err =
+          conv === null
+            ? `no such agent '${cid}'.`
+            : this.reparentError(cid, newParent);
+        modelStep("AgentTree", "CheckMove", tree, {
+          params: { p, a: cid, to: newParent },
+        });
+        if (conv === null || err) return { ok: false, error: err };
+        const oldParent = conv.parent ?? null;
+        if (oldParent === newParent)
+          return { ok: true, from: oldParent, to: newParent, moved: false };
+        conv.parent = newParent;
+        conv.updated = this.deps.now();
+        await conversations.save(conv);
+        this.bumpTreeTopology();
+        modelStep("AgentTree", "SaveMove", tree, { params: [p] });
+        return { ok: true, from: oldParent, to: newParent, moved: true };
+      },
+      undefined,
+      { timeoutSeconds: 3 },
+    );
   }
 
   /** Abort one live run directly. Thin route to the node's abort. */

@@ -4,6 +4,7 @@
 // A side conversation's fork is withdrawn from its parent's Harness.
 import { join } from "node:path";
 import { retirePath } from "../../../utils/trash-sweep";
+import { modelStep } from "../../../utils";
 import type { DurableHost } from "./host.ts";
 import { closeHarness } from "./close.ts";
 import type { Opened } from "./open.ts";
@@ -20,7 +21,6 @@ export async function retire(
   host.viewChanged(cid);
   const parent = host.deps.load(cid, ["side_of"])?.side_of;
   if (typeof parent === "string") return retireSide(host, cid, parent);
-  // Spec: @tla fence tlaDeleted(host,cid)
   const opened = host.opened.get(cid);
   if (opened === undefined && !host.owns(host.deps.load(cid, ["backend"])))
     return true;
@@ -59,7 +59,10 @@ export async function retire(
     cid,
     "reap",
     typeof key === "string" ? key : undefined,
-    () => retireStore(host, cid),
+    () => {
+      modelStep("StoreLifecycle", "Retire", host.storagePath(cid));
+      return retireStore(host, cid);
+    },
   );
 }
 
@@ -94,7 +97,6 @@ async function retireSide(
 
 async function retireStore(host: DurableHost, cid: string): Promise<boolean> {
   try {
-    // Spec: @tla rename {paths:[host.storagePath(cid)]}
     await retirePath(
       join(host.deps.dataDir, "conversations", cid),
       host.deps.trashDir,

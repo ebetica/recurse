@@ -8,6 +8,7 @@
 // Managed entry writes holders; cleanup requires complete membership.
 // Dependency preparation and lifecycle utilities remain dependency-free.
 // The server subprocess only claims holders; CLI sweeps own cleanup.
+import { findGit, gitMissing } from "../src/git_available";
 import {
   appendFileSync,
   closeSync,
@@ -1327,6 +1328,10 @@ async function main(args = process.argv.slice(2)): Promise<number> {
     );
     process.stdout.write(`${result}\n`);
     return 0;
+  }
+  if ((await findGit()) === null) {
+    process.stderr.write(`${gitMissing("worktrees")}\n`);
+    return 1;
   }
   return runEnter(parsed);
 }

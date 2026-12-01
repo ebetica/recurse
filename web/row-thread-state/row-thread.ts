@@ -115,6 +115,7 @@ function rowEqual(a: ViewBlock, b: ViewBlock): boolean {
     a.name === b.name &&
     a.args === b.args &&
     a.ran_args === b.ran_args &&
+    a.hook_env === b.hook_env &&
     a.result === b.result &&
     a.result_truncated === b.result_truncated &&
     a.tool_output_tail === b.tool_output_tail &&
@@ -884,6 +885,42 @@ export function rowsToTurns(
             lastClosed = null;
           }
         }
+        return;
+      }
+      if (row.role === "hook-context") {
+        // Invariant: Run-start text from hooks rides the input it was added
+        // ahead of (the run's first input, else the newest); with none
+        // loaded it is its own marker, so it is never hidden.
+        const hook: MessageEntry = {
+          kind: "system",
+          offset: row.offset ?? -1,
+          role: "marker",
+          marker: "hook-context",
+          content: row.text,
+          id: `row:${row.id}`,
+          detail: noticeBody(row) ?? "",
+        };
+        const users = build?.turn.segments.flatMap((segment) => segment.user);
+        const anchor = (row.meta as { input?: unknown } | null)?.input;
+        const input =
+          users?.find((user) => user.id === `row:${String(anchor)}`) ??
+          users?.at(-1);
+        if (input) {
+          input.hook_context = [...(input.hook_context ?? []), hook];
+          return;
+        }
+        turns.push({
+          turn_id: `row:${row.id}`,
+          cursor: index,
+          started_at: null,
+          ended_at: null,
+          open: false,
+          status: "marker",
+          summary: null,
+          segments: [],
+          partial: false,
+          system: hook,
+        });
         return;
       }
       if (row.role === "shell-notice") {

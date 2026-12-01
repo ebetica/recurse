@@ -1,5 +1,7 @@
 // Authenticated bundled-tool search and bounded plain-text transcript reads.
 // Targets come from live records or the archive index, never caller file paths.
+// `all` searches live agents; `deleted` adds retained reaped agents; explicit
+// archive ids also read cleared history.
 import { isOperator } from "./request_auth";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";

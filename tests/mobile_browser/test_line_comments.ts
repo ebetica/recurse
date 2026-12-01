@@ -7,11 +7,11 @@ import type { Page } from "playwright";
 import {
   captureErrors,
   closeWithRoutes,
-  gotoRoot,
   postFixture,
   runBrowserTests,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot } from "./app_page";
 
 const PATCH = [
   "diff --git a/src/small.txt b/src/small.txt",

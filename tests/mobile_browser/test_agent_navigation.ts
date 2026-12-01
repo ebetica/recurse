@@ -4,18 +4,21 @@ import type { Page, Route } from "playwright";
 import {
   captureErrors,
   closeWithRoutes,
-  gotoRoot,
-  mockConversation,
   openPage,
   postFixture,
   runBrowserTests,
   screenshot,
-  startNewAgent,
-  turn,
-  visibleAndUncovered,
   type BrowserTest,
-} from "./common";
-import { idleConv, row, tree } from "./fixtures";
+} from "./harness";
+import {
+  mockConversation,
+  turn,
+  idleConv,
+  row,
+  tree,
+} from "./conversation_mock";
+import { gotoRoot, startNewAgent } from "./app_page";
+import { visibleAndUncovered } from "./page_checks";
 
 async function mockConv(
   page: Page,
@@ -31,7 +34,6 @@ async function mockConv(
     status: "idle",
     turns: [
       turn(`${id}-turn`, `Ask ${id}`, `${title} thread body`, {
-        includeRows: false,
         rowIds: { user: `${id}-user`, assistant: `${id}-assistant` },
         usage: {},
       }),

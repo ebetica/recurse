@@ -1,5 +1,7 @@
-// Check finalized replies for missing local image files without opening them.
-// Checks are best effort and not persisted: restarting before admission can lose a notice.
+// Check finalized replies for missing local image files without opening them,
+// and report their references to the host (repair turn or note: open.ts).
+// Checks are best effort and not persisted: restarting before admission can
+// lose a report.
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { resolveImagePath } from "../image_path";
@@ -16,7 +18,7 @@ const MAX_WAITING = 64;
 type Check = {
   text: string;
   current(): boolean;
-  writeNote(text: string): Promise<void>;
+  report(missing: string[]): Promise<void>;
 };
 
 async function imagePaths(reply: string): Promise<Map<string, string>> {
@@ -105,12 +107,8 @@ export class ReplyImageNotices {
     const missing: string[] = [];
     for (const [path, href] of paths) {
       if (!current()) return;
-      if (!(await readableImageFile(cwd, path)))
-        missing.push(JSON.stringify(href));
+      if (!(await readableImageFile(cwd, path))) missing.push(href);
     }
-    if (missing.length && current())
-      await check.writeNote(
-        `Images in your last reply could not be opened: ${missing.join(", ")}. Check the path, publish the file, or remove the reference.`,
-      );
+    if (missing.length && current()) await check.report(missing);
   }
 }

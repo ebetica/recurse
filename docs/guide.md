@@ -35,11 +35,12 @@ it from anywhere you can run a browser.
 
 ### 1. Install Recurse
 
-Recurse needs [Bun](https://bun.sh) 1.4.0 or newer and `git`. It does not need
-Node.js or Python.
+Recurse needs `git`, and `unzip` on Linux. The installer downloads the
+[Bun](https://bun.sh) release Recurse runs on, checked against a checksum in
+the Recurse repository. It does not need Node.js or Python. Agents' shells
+run that Bun too, ahead of any other `bun` on your path.
 
 ```bash
-curl -fsSL https://bun.sh/install | bash
 curl -fsSL https://github.com/ebetica/recurse/releases/latest/download/install.sh | bash
 ```
 

@@ -49,6 +49,7 @@ const DURABLE_METADATA_KEYS: ReadonlySet<string> = new Set([
   "model_choice_version",
   "pending_model",
   "workdir",
+  "cwd",
   "muted",
   "taken_over",
   "taken_over_order",
@@ -312,7 +313,9 @@ export class ConversationStore {
   /** Detached database truth; read jobs stay off the event loop. */
   async collectAgentMetadata(): Promise<Record<string, ConversationRecord>> {
     const snapshot: Record<string, ConversationRecord> = {};
-    this.lastScanComplete = true;
+    // Invariant: Membership reads stay incomplete until this scan finishes.
+    this.lastScanComplete = false;
+    let complete = true;
     for (const cid of await this.agentStore.allAgentIds()) {
       try {
         const [metadata] = await this.agentStore.loadPersistedAgent(cid);
@@ -335,7 +338,7 @@ export class ConversationStore {
           snapshot[cid] = row;
         }
       } catch (error) {
-        this.lastScanComplete = false;
+        complete = false;
         this.hooks.log?.("agent_metadata_scan_skipped", {
           conversation_id: cid,
           error_type:
@@ -343,6 +346,7 @@ export class ConversationStore {
         });
       }
     }
+    this.lastScanComplete = complete;
     return snapshot;
   }
   private applyConvProjection(
@@ -451,6 +455,22 @@ export class ConversationStore {
   }
   projectionReady(): boolean {
     return this.projectionReadyState;
+  }
+  /**
+   * Whether `cid` never committed a row: no row, reservation or mailbox after a
+   * complete scan. null when the scan was incomplete or the projection stale.
+   */
+  neverCommitted(cid: string): boolean | null {
+    if (!this.projectionReadyState || !this.lastScanComplete) return null;
+    return (
+      !this.projection.has(cid) &&
+      !this.reservedRows.has(cid) &&
+      !this.agentStore.hasMailbox(cid)
+    );
+  }
+  /** False when the last scan skipped any agent database. */
+  scanComplete(): boolean {
+    return this.lastScanComplete;
   }
 
   private enqueueDurableMetadata(
@@ -603,6 +623,25 @@ export class ConversationStore {
     this.projection.set(cid, next);
     this.notifyRowsChanged(cid);
     return true;
+  }
+  /**
+   * Persist the conversation's committed chdir directory; null drops it. Old
+   * records without it fall back to `workdir` in toolCwd.
+   */
+  recordCwd(cid: string, cwd: string | null): void {
+    const current = this.projection.get(cid);
+    if (!current || (current.cwd ?? null) === cwd) return;
+    const next = { ...current };
+    if (cwd === null) delete next.cwd;
+    else next.cwd = cwd;
+    if (!this.enqueueDurableMetadata(cid, next)) return;
+    this.projection.set(cid, next);
+    this.notifyRowsChanged(cid);
+  }
+  /** The directory tools run in: the last chdir, else the workdir. */
+  toolCwd(record: ConversationRecord | null): string {
+    const cwd = record?.cwd;
+    return typeof cwd === "string" && cwd ? cwd : this.effectiveWorkdir(record);
   }
   effectiveWorkdir(record: ConversationRecord | null): string {
     if (record === null) return this.paths.dataDir;

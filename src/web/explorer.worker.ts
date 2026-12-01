@@ -15,8 +15,6 @@ import {
   unlinkAt,
 } from "../utils/dir_fd";
 import { runBounded, safeGitEnv } from "../git";
-import { loadPromptContextFiles } from "../agents/durable/prompt_resources";
-import { resolveRoots } from "../local_roots";
 import {
   EXPLORER_CHUNK_BYTES,
   EXPLORER_DOWNLOAD_BYTES,
@@ -295,26 +293,6 @@ async function destination(scope: ExplorerScope): Promise<string> {
   }
 }
 
-async function promptResource(
-  scope: ExplorerScope,
-  canonicalPath: string,
-): Promise<boolean> {
-  if (
-    [scope.path, canonicalPath].some((path) =>
-      /\.(md|markdown|mdx)\.*$/i.test(path),
-    )
-  )
-    return true;
-  const files = await loadPromptContextFiles(
-    scope.contextRoot ?? scope.root,
-    scope.agentDir ?? resolveRoots().piAgent,
-  );
-  for (const file of files)
-    if ((await realpath(file.path).catch(() => file.path)) === canonicalPath)
-      return true;
-  return false;
-}
-
 async function preview(
   scope: ExplorerScope & { offset: number; version?: string },
 ): Promise<ExplorerPreview> {
@@ -325,7 +303,6 @@ async function preview(
       root: scope.root,
       path: scope.path,
       canonicalPath,
-      promptResource: await promptResource(scope, canonicalPath),
       size: 0,
       version: "",
       kind: "missing",
@@ -333,7 +310,6 @@ async function preview(
     };
   const { handle, stats } = file;
   try {
-    const warning = await promptResource(scope, canonicalPath);
     const version = versionOf(stats);
     if (scope.offset && scope.version !== version)
       refuse(409, "the file changed; reopen it");
@@ -366,7 +342,6 @@ async function preview(
       size: stats.size,
       version,
       canonicalPath,
-      promptResource: warning,
       kind: text ? "text" : "binary",
       ...(text ? { text: text.text } : {}),
       next: next < stats.size ? next : null,

@@ -7,11 +7,11 @@ import * as artifacts from "../../src/artifacts";
 import {
   captureErrors,
   closeWithRoutes,
-  gotoRoot,
   postFixture,
   rootAgentId,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot } from "./app_page";
 
 async function observeRevision(page: Page, owner: string): Promise<void> {
   await page.evaluate((agentId) => {

@@ -1,7 +1,7 @@
 import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runBrowserTests, type BrowserTest } from "./common";
+import { runBrowserTests, type BrowserTest } from "./harness";
 
 const probe: BrowserTest = async (browser, base, _data, serverPid) => {
   const page = await browser.newPage();

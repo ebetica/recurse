@@ -1,13 +1,10 @@
 import { expect } from "bun:test";
-import type { Page, Route } from "playwright";
+import type { Page } from "playwright";
 import { expect as browserExpect } from "playwright/test";
-import {
-  gotoRoot,
-  openSettingsPanel,
-  runBrowserTests,
-  type BrowserTest,
-  expectHitCorners,
-} from "./common";
+import { runBrowserTests, type BrowserTest } from "./harness";
+import { gotoRoot, openSettingsPanel } from "./app_page";
+import { expectHitCorners } from "./page_checks";
+import { holdRoutes } from "./route_queue";
 
 const AVAILABLE = {
   release: { version: "0.1.0", commit: "abc1234" },
@@ -29,26 +26,14 @@ const progress = (state: string, detail: string | null = null) => ({
 });
 
 async function routeUpdates(page: Page, base: string) {
-  const held: Route[] = [];
-  let arrived = () => {};
   const statusUrl = `${base}api/settings/update`;
-  await page.route(
+  const updates = await holdRoutes(
+    page,
     (url) => url.href === statusUrl || url.href === `${statusUrl}/check`,
-    (route) => {
-      held.push(route);
-      arrived();
-    },
   );
   return {
-    async next(method: string, url = statusUrl): Promise<Route> {
-      while (!held.length)
-        await new Promise<void>((resolve) => (arrived = resolve));
-      const route = held.shift()!;
-      expect(route.request().method()).toBe(method);
-      expect(route.request().url()).toBe(url);
-      return route;
-    },
-    pending: () => held.length,
+    next: (method: string, url = statusUrl) => updates.next(method, url),
+    pending: updates.pending,
   };
 }
 

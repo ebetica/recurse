@@ -1,4 +1,6 @@
 // Loaded lazily by DurableHost; keep the server's --check import path light.
+import { defineDoc } from "@earendil-works/pi-durable";
+import { hookEnvironmentDoc } from "../../../extensions/extra/hooks/index.ts";
 export {
   AgentDoc,
   CompactionTask,
@@ -45,9 +47,12 @@ export { FffWorker } from "../../../extensions/extra/fff/fff_worker.ts";
 export {
   EnvironmentDoc,
   scopedEnvironment,
+  unprotectedOverrides,
   managedTools,
   changedOverrides,
 } from "../../../extensions/core/environment/managed_tools.ts";
+export { hookEnvironmentText } from "../../../extensions/extra/hooks/index.ts";
+export const HookEnvironmentDoc = defineDoc(hookEnvironmentDoc);
 export { createPublish } from "../../../extensions/core/environment/publish.ts";
 export { createArtifact } from "../../../extensions/core/environment/artifact.ts";
 export { createSettings } from "../../../extensions/core/settings/settings.ts";
@@ -93,7 +98,7 @@ export {
   groupOf,
   RegistryStore,
   SHELL_TASK,
-} from "../../../extensions/core/shells/shells.ts";
+} from "../../../extensions/core/shells/index.ts";
 export {
   writeContinuationNote,
   continuationNote,

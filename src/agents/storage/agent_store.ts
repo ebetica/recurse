@@ -417,6 +417,10 @@ export class AgentStore {
       box.changed.add(done);
     });
   }
+  /** Whether a write for this agent may still be queued, running or unsettled. */
+  hasMailbox(cid: string): boolean {
+    return this.mailboxes.has(cid);
+  }
   /** Whether this agent has a mailbox or may have files; a missing parent is absence. */
   async storageExists(cid: string): Promise<boolean> {
     return this.mailboxes.has(cid) || (await this.filesPresent(cid));

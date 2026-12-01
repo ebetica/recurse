@@ -44,6 +44,7 @@ import {
   resolveWorktreeSource,
   rootFromEnv,
 } from "./worktree.ts";
+import { findGit, gitMissing } from "../src/git_available";
 import { cleanTitle } from "../src/title_text";
 import { validBackendLabel } from "../src/backends/label";
 import { toolHelp } from "./_help.ts";
@@ -335,6 +336,8 @@ async function enterChildWorktree(
   commit?: string,
 ): Promise<string> {
   if (!name) parserFailure("create --worktree needs a name");
+  if ((await findGit()) === null)
+    throw new CliFailure(`${gitMissing("worktrees")}\n`);
   const cwd = process.cwd();
   let source: string;
   try {

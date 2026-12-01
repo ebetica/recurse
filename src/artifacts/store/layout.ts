@@ -1,4 +1,5 @@
 // Validate Artifact repository paths and keep bounded reads and atomic writes in one place.
+import { gitMissing } from "../../git_available";
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants, type Stats } from "node:fs";
@@ -12,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { timed } from "../../observability";
+import { flockExclusive, TreeLifecycleBusy } from "../../utils";
 
 const GIT_TIMEOUT = 30;
 const TITLE_MAX = 200;
@@ -64,6 +66,12 @@ export class ArtifactConflict extends ArtifactError {}
 export class ArtifactLimit extends ArtifactError {}
 export class ArtifactInvalid extends ArtifactError {}
 export class ArtifactCorrupt extends ArtifactError {}
+/** No working git is installed; Artifacts are Git repositories. */
+export class ArtifactGitMissing extends ArtifactError {
+  constructor() {
+    super(gitMissing("Artifacts"));
+  }
+}
 /** An app failed to build; the message carries the end of Bun's output. */
 export class ArtifactBuild extends ArtifactError {}
 
@@ -348,6 +356,33 @@ export async function changed(
   );
 }
 
+// Invariant: Published-ref updates and deletions hold this lock on the owner
+// directory, so no publish lands between a deletion's version check and its
+// rename, and none lands after its receipt.
+export async function withOwnerLock<T>(
+  root: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const handle = await open(root, DIRECTORY_FLAGS | fsConstants.O_NOFOLLOW);
+  try {
+    let unlock: () => void;
+    try {
+      unlock = await flockExclusive(handle.fd, `${root}:artifact-refs`);
+    } catch (error) {
+      if (error instanceof TreeLifecycleBusy)
+        throw new ArtifactConflict("artifact is busy; retry shortly");
+      throw error;
+    }
+    try {
+      return await work();
+    } finally {
+      unlock();
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
 export function deletionReceiptName(artifactId: string): string {
   return `.deleted-${artifactId}.json`;
 }
@@ -404,14 +439,46 @@ export async function openRepository(
     if (repoInfo.isSymbolicLink() || !repoInfo.isDirectory()) {
       throw new ArtifactCorrupt("artifact repository is invalid");
     }
-    const gitInfo = await stat(join(repo, ".git"));
-    if (!gitInfo.isDirectory())
-      throw new ArtifactCorrupt("artifact repository is invalid");
+    await (await pinRepositoryGitDir(repo)).close();
     return repo;
   } catch (error) {
     if (error instanceof ArtifactError) throw error;
     if (isMissing(error)) throw new ArtifactNotFound("artifact not found");
     throw new ArtifactCorrupt("artifact repository is invalid");
+  }
+}
+
+/** Metadata files that would send Git to objects, refs or config elsewhere. */
+const REDIRECTING_GIT_FILES = ["commondir", "objects/info/alternates"];
+
+/**
+ * Open the repo's own `.git` without following links; on Linux return the open
+ * descriptor's /proc path so swapping `.git` after the check cannot redirect Git.
+ */
+export async function pinRepositoryGitDir(
+  repo: string,
+): Promise<{ path: string; close: () => Promise<void> }> {
+  const handle = await open(
+    join(repo, ".git"),
+    fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+  );
+  try {
+    const procPath = `/proc/${process.pid}/fd/${handle.fd}`;
+    const path = (await pathExists(procPath)) ? procPath : join(repo, ".git");
+    for (const name of REDIRECTING_GIT_FILES) {
+      const found = await lstat(join(path, name)).then(
+        () => true,
+        (error: unknown) => {
+          if (isMissing(error)) return false;
+          throw error;
+        },
+      );
+      if (found) throw new ArtifactCorrupt("artifact repository is invalid");
+    }
+    return { path, close: () => handle.close() };
+  } catch (error) {
+    await handle.close();
+    throw error;
   }
 }
 

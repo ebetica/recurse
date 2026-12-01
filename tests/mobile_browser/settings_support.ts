@@ -25,3 +25,13 @@ export async function showCategory(page: Page, cat: string): Promise<void> {
   if (await back.isVisible()) await back.click();
   await page.locator(`#settings-nav button[data-cat="${cat}"]`).click();
 }
+
+export const ALL_REASONING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
