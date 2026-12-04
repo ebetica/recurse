@@ -158,7 +158,6 @@ const MODELS: Record<string, Traced> = {
           "tests/backend/api_v1_messages.test.ts",
           "tests/backend/durable_interrupt.test.ts",
           "tests/backend/durable_deliver.test.ts",
-          "tests/backend/pi_interrupt_patch.test.ts",
           "tests/backend/durable_cache_warm.test.ts",
           "tests/backend/push_notifications.test.ts",
         ],

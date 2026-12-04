@@ -17,7 +17,7 @@ import type { BrowserContext } from "playwright";
 export const ROOT = join(import.meta.dir, "../../..");
 export const LOGIN = "browser-test-password";
 let rootId: string | undefined;
-export async function freePort(): Promise<number> {
+async function freePort(): Promise<number> {
   const probe = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,

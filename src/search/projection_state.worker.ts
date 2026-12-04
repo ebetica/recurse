@@ -10,18 +10,14 @@ import {
   type Stats,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { searchFile } from "./transcript";
 
-export const SEARCH_FILE = "transcript.txt";
 export const STATE_FILE = "message-search-state.json";
 export interface ProjectionState {
   version: number;
   file: string;
   database: string;
   prefix: string;
-}
-
-export function searchFile(path: string): string {
-  return join(dirname(path), SEARCH_FILE);
 }
 
 /** Volume timestamps survive remounts; device and inode aliases do not. */

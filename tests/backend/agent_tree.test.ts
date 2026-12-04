@@ -225,7 +225,8 @@ function setup() {
         if (o.origin !== undefined) kw.origin = o.origin;
         if (o.sender !== undefined) kw.sender = o.sender;
         if (o.source !== undefined) kw.source = o.source;
-        if (o.start !== undefined) kw.start = o.start;
+        if (o.requestLegacyRun !== undefined)
+          kw.requestLegacyRun = o.requestLegacyRun;
         calls.push(["deliver", cid, content, kw]);
         if (script.deliverHook) return script.deliverHook(cid, content);
         const s = (script.deliver ?? {})[cid];

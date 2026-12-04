@@ -225,4 +225,22 @@ export async function prepareManagedDependencies(
     unlock?.();
     await fd.close();
   }
+  await installRipgrep(checkout);
+}
+
+/** Install the ripgrep the checkout's scripts/ripgrep.sh pins for search;
+ * releases without the script have nothing to install. A failed download
+ * only warns: Recurse runs, and message search names the missing ripgrep. */
+export async function installRipgrep(checkout: string): Promise<void> {
+  const script = join(checkout, "scripts/ripgrep.sh");
+  if (!(await stat(script).catch(() => null))) return;
+  const child = Bun.spawn([Bun.which("bash") ?? "/bin/bash", script], {
+    cwd: checkout,
+    stdout: "ignore",
+    stderr: "inherit",
+  });
+  if ((await child.exited) !== 0)
+    process.stderr.write(
+      "[recurse] warning: ripgrep is not installed, so message search is unavailable; rerun scripts/ripgrep.sh once github.com is reachable\n",
+    );
 }

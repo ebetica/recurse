@@ -183,8 +183,15 @@ export function routes(fx: Fixture): Routes {
       const gate = join(cwd, "advance");
       const finish = join(cwd, "release");
       const started = join(cwd, "started");
-      void hold(agent, "advance", () => writeFile(gate, "advance"));
-      void hold(agent, "finish", async () => {
+      let backgrounded = () => {};
+      const answering = new Promise<void>(
+        (resolve) => (backgrounded = resolve),
+      );
+      void hold(agent, "advance", async () => {
+        await answering;
+        await writeFile(gate, "advance");
+      });
+      const finished = hold(agent, "finish", async () => {
         await release(agent, "advance");
         await writeFile(finish, "release");
       });
@@ -202,7 +209,12 @@ export function routes(fx: Fixture): Routes {
           ],
           { stopReason: "toolUse" },
         ),
-        fauxAssistantMessage("Publication finished."),
+        async () => {
+          backgrounded();
+          await finished;
+          return fauxAssistantMessage("Publication finished.");
+        },
+        fauxAssistantMessage("The script finished."),
       ]);
       await instance.durable.setSafetyReviewOff(agent, true);
       return { agent };

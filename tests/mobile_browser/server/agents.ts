@@ -18,6 +18,19 @@ import { recordedModels } from "../../backend/fixtures/provider_replay/models.ts
 import type { Instance } from "../../../src/agents/instance";
 import type { Conv, Json, Storage } from "./fixture";
 import { nowSeconds } from "./fixture";
+function copiedPublish(paths: string[]) {
+  return fauxToolCall("bash", {
+    command: [
+      process.execPath,
+      join(import.meta.dir, "legacy_copied_publication.ts"),
+      ...paths,
+    ]
+      .map((part) => JSON.stringify(part))
+      .concat("# tools/publish.ts")
+      .join(" "),
+  });
+}
+
 export function createAgents(instance: Instance, { rootAgentId }: Storage) {
   const { nodes } = instance;
   const agents = new Map<
@@ -280,23 +293,34 @@ export function createAgents(instance: Instance, { rootAgentId }: Storage) {
       directory,
       reply = `${Object.keys(files).join(", ")} is attached.`,
       beforePublish,
+      live,
     }: {
       directory?: string;
       reply?: string;
       beforePublish?: Promise<void>;
+      live?: boolean;
     } = {},
   ): Promise<string> {
     const workdir = directory ?? (await mkdtemp(join(tmpdir(), "published-")));
     for (const [name, body] of Object.entries(files))
       await writeFile(join(workdir, name), body);
-    const call = fauxToolCall("publish", {
-      paths: Object.keys(files).map((name) => join(workdir, name)),
-    });
+    const paths = Object.keys(files).map((name) => join(workdir, name));
+    const call = live
+      ? fauxToolCall("publish", { paths })
+      : copiedPublish(paths);
     const response = fauxAssistantMessage([call], { stopReason: "toolUse" });
+    if (!live) await reviewOff(cid);
     await sayDurable(cid, "Publish the files.", reply, [
       beforePublish ? async () => (await beforePublish, response) : response,
     ]);
     return call.id;
+  }
+
+  async function reviewOff(cid: string): Promise<void> {
+    script(cid);
+    await (
+      await nodes.node(cid).setSafety(true)
+    )[1];
   }
 
   async function publishedId(cid: string, call: string): Promise<string> {
@@ -329,5 +353,7 @@ export function createAgents(instance: Instance, { rootAgentId }: Storage) {
     appendNative,
     publishFiles,
     publishedId,
+    copiedPublish,
+    reviewOff,
   };
 }

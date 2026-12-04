@@ -393,6 +393,14 @@ width: min(300px, calc(100vw - 16px)); }
   }
 }
 #conv-controls #downgrade-chip { height: 28px; min-height: 28px; }
+/* The touch field also takes the card padding above it. Below it, Chromium's
+   touch adjustment gives taps within a few px of a control to that control, so
+   growing into the control row would not reach the field. */
+@media (pointer: coarse) {
+  html:not([data-embed]) #composer #input { max-height: calc(180px + var(--space-2));
+    margin-block-start: calc(-1 * var(--space-2));
+    padding-block-start: calc(var(--composer-input-padding) + var(--space-2)); }
+}
 @media (max-width: 480px) {
   #composer-wrap { padding-inline: var(--space-3); }
   #context-control { width: 44px; }

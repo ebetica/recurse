@@ -14,6 +14,7 @@ import { basename, dirname, join } from "node:path";
 export function noGitPath(dir: string, stub = false): string {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
+  const linked = new Set<string>();
   const dirs = [
     dirname(process.execPath),
     ...(process.env.PATH ?? "").split(":"),
@@ -21,7 +22,8 @@ export function noGitPath(dir: string, stub = false): string {
   for (const source of dirs) {
     if (!source || !existsSync(source)) continue;
     for (const name of readdirSync(source)) {
-      if (name.startsWith("git") || existsSync(join(bin, name))) continue;
+      if (name.startsWith("git") || linked.has(name)) continue;
+      linked.add(name);
       symlinkSync(join(source, name), join(bin, name));
     }
   }
@@ -29,7 +31,7 @@ export function noGitPath(dir: string, stub = false): string {
     writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 1\n");
     chmodSync(join(bin, "git"), 0o755);
   }
-  if (!existsSync(join(bin, basename(process.execPath))))
+  if (!linked.has(basename(process.execPath)))
     symlinkSync(process.execPath, join(bin, basename(process.execPath)));
   return bin;
 }

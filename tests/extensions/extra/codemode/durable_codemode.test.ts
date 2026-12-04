@@ -288,7 +288,7 @@ describe("codemode on Durable", () => {
     }
   });
 
-  test("parallel servers complete long calls and invalid arguments produce an error row", async () => {
+  test("parallel servers complete long calls, invalid arguments produce an error row, and a removed server loses its tools", async () => {
     const { host, faux, root } = setup("cm-parallel");
     const probe = { command: process.execPath, args: [FIXTURE] };
     writeFileSync(
@@ -300,6 +300,10 @@ describe("codemode on Durable", () => {
         "text(await Promise.all([tools.mcp__a__sleep({ms:3000}), tools.mcp__b__sleep({ms:3000})])); try { await tools.mcp__a__echo({}); } catch (error) { text(error.message); }",
       ),
       fauxAssistantMessage("done"),
+      codemode(
+        "text(await describeNamespace('mcp__a')); try { await tools.mcp__b__echo({text:'gone'}); } catch (error) { text(error.message); }",
+      ),
+      fauxAssistantMessage("after removal"),
     ]);
     try {
       await host.setSafetyReviewOff("c1", true);
@@ -314,13 +318,28 @@ describe("codemode on Durable", () => {
         "ok",
         "error",
       ]);
+      writeFileSync(
+        join(root, "mcp.json"),
+        JSON.stringify({ mcpServers: { a: probe } }),
+      );
+      await host.send("c1", "after b is removed", "removed");
+      await until(idle(host));
+      const removed = await latest(host, "pi.tool-result");
+      expect(removed).toContain('"name":"mcp__a","description":"MCP server a"');
+      expect(removed).toContain("tools.mcp__b__echo does not exist");
+      expect(
+        removed!.split("Available:")[1]!.split(". ALL_TOOLS")[0],
+      ).toContain("mcp__a__echo");
+      expect(
+        removed!.split("Available:")[1]!.split(". ALL_TOOLS")[0],
+      ).not.toContain("mcp__b__");
     } finally {
       await host.close();
     }
   });
 
-  // Regression: #3013 module-3 scripts started on Pi 1.4 must still return read images after a Pi 1.5 restart.
-  test("a restarted legacy script reconnects MCP and reads an image", async () => {
+  // Regression: #3013 a script killed mid-run reconnects MCP and still returns read images after a restart.
+  test("a restarted script reconnects MCP and reads an image", async () => {
     const { root, host, faux, work } = setup("cm-restart");
     writeFileSync(
       join(work, "pixel.png"),
@@ -332,7 +351,11 @@ describe("codemode on Durable", () => {
         mcpServers: {
           probe: {
             command: process.execPath,
-            args: [FIXTURE, `--attempts=${join(root, "restart-attempts")}`],
+            args: [
+              FIXTURE,
+              `--attempts=${join(root, "restart-attempts")}`,
+              `--calls=${join(root, "restart-calls")}`,
+            ],
           },
         },
       }),
@@ -455,8 +478,8 @@ describe("codemode on Durable", () => {
     for (const index of [1, 2, 3])
       writeFileSync(
         join(work, `note${index}`),
-        Array.from({ length: 1500 }, (_, line) =>
-          line === 750 ? `normal tool result ${index}` : "x".repeat(31),
+        Array.from({ length: 750 }, (_, line) =>
+          line === 375 ? `normal tool result ${index}` : "x".repeat(31),
         ).join("\n"),
       );
     const initial = script(
@@ -604,28 +627,45 @@ describe("codemode on Durable", () => {
       await host.close();
     }
   });
-  test("each output piece is cut on its own and the whole output is capped", async () => {
+  test("the whole output is cut at the default budget unless the script sets its own", async () => {
     const { host, faux } = setup("cm-output-cap");
     try {
       await host.setSafetyReviewOff("c1", true);
-      const piece = script(faux, [
-        codemode("text('a'.repeat(60000) + 'M' + 'ID' + 'b'.repeat(60000));"),
+      const pieces = script(faux, [
+        codemode(
+          "for (let i = 0; i < 3; i++) text('a'.repeat(24000) + 'MID' + i);",
+        ),
         fauxAssistantMessage("done"),
       ]);
-      await host.send("c1", "one oversized piece", "cap1");
+      await host.send("c1", "three large pieces", "cap1");
       await until(idle(host));
-      expect(piece.requests[1]).toContain(
-        "Warning: truncated output (original token count: 30001)",
+      expect(pieces.requests.join("\n")).toContain("MID2");
+      expect(pieces.requests.join("\n")).not.toContain(
+        "Warning: truncated output",
       );
-      expect(piece.requests[1]).not.toContain("MID");
+      const own = script(faux, [
+        codemode(
+          '// @options: {"timeout_ms":60000}\ntext("d".repeat(60000) + "END");',
+        ),
+        codemode(
+          '// @options: {"max_output_tokens":1000}\ntext("e".repeat(8000));',
+        ),
+        fauxAssistantMessage("done"),
+      ]);
+      await host.send("c1", "own options", "cap3");
+      await until(idle(host));
+      expect(own.requests.join("\n")).toContain("dEND");
+      expect(own.requests.join("\n")).toContain(
+        "Warning: truncated output (original token count: 2000)",
+      );
       const total = script(faux, [
-        codemode("for (let i = 0; i < 5; i++) text('c'.repeat(90000));"),
+        codemode("for (let i = 0; i < 5; i++) text('c'.repeat(24000));"),
         fauxAssistantMessage("done"),
       ]);
       await host.send("c1", "many pieces", "cap2");
       await until(idle(host));
       expect(total.requests.join("\n")).toContain(
-        "Warning: truncated output (original token count: 112",
+        "Warning: truncated output (original token count: 300",
       );
       expect(total.requests.join("\n")).toContain("[Full output: ");
     } finally {
@@ -975,6 +1015,188 @@ describe("codemode on Durable", () => {
       expect(denied.calls).toBe(3);
       expect(denied.run.denied).toHaveLength(3);
       expect(denied.run.denied[2]).toMatch(/^\d+$/);
+    } finally {
+      await host.close();
+    }
+  }, 60_000);
+
+  // Feature: #3886 long scripts continue in the background with reviewed calls, notices, wait, Stop and restart.
+  test("a script past the foreground window backgrounds, stays reviewed, notifies once, and stops or resumes", async () => {
+    const { host, faux, root, work } = setup("cm-background");
+    host.deps.shellConfig = { foregroundWaitMs: 300 };
+    const call = (id: string, code: string) =>
+      fauxAssistantMessage([fauxToolCall("codemode", { code }, { id })], {
+        stopReason: "toolUse",
+      });
+    const gated = (gate: string, log: string) =>
+      [
+        `await tools.bash({ command: "echo run >> ${log}" });`,
+        `while (!String(await tools.bash({ command: "sleep 0.05; cat ${gate}" })).includes("go")) {}`,
+        `await tools.bash({ command: "touch after-${gate}.txt" });`,
+        `return "finished ${gate}";`,
+      ].join("\n");
+    const users = async (current: DurableHost) => {
+      const view = await (
+        await current.open("c1")
+      ).conversation.context(context);
+      return view.entries
+        .filter((entry) => entry.kind === "pi.user")
+        .map((entry) => JSON.stringify((entry.model![0] as Rec).content ?? ""));
+    };
+    const live = async (current: DurableHost) => {
+      const { harness } = await current.open("c1");
+      return (await harness.inspect(context)).tasks
+        .map((task) => task.record)
+        .filter(
+          (record) =>
+            ["recurse.script", "pi.tool"].includes(record.kind) &&
+            record.state.status !== "terminal",
+        );
+    };
+    const { reviews, reviewTurns, requests } = script(faux, [
+      call("first", gated("gate1", "first.log")),
+      fauxAssistantMessage([fauxToolCall("wait", {}, { id: "w" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage("saw first"),
+      call("second", gated("never", "second.log")),
+      fauxAssistantMessage("second started"),
+      call(
+        "timed",
+        `// @options: {"timeout_ms": 1500}\n${gated("never", "timed.log")}`,
+      ),
+      fauxAssistantMessage("timed started"),
+      fauxAssistantMessage("saw timed"),
+      call("third", gated("gate3", "third.log")),
+      fauxAssistantMessage("third started"),
+    ]);
+    try {
+      await host.send("c1", "go", "r1");
+      await until(
+        async () =>
+          (await latest(host, "pi.tool-result", "first"))?.includes(
+            "backgrounded as script",
+          ) === true,
+      );
+      const first = /script `([^`]+)`/.exec(
+        (await latest(host, "pi.tool-result", "first"))!,
+      )![1]!;
+      await until(() => host.shells("c1").items.length === 1);
+      expect(host.shells("c1").items).toEqual([
+        expect.objectContaining({
+          id: first,
+          mode: "background",
+          command: expect.stringContaining("codemode: await tools.bash"),
+        }),
+      ]);
+      await until(() => requests.length >= 2);
+      writeFileSync(join(work, "gate1"), "go");
+      await until(
+        async () => (await latest(host, "pi.assistant")) === "saw first",
+      );
+      await until(idle(host));
+      expect(await latest(host, "pi.tool-result", "w")).toBe(
+        "A backgrounded shell reported; its notice follows this result.",
+      );
+      const notices = (await users(host)).filter((text) =>
+        text.includes(`Script \`${first}\``),
+      );
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain("finished:");
+      expect(notices[0]).toContain("finished gate1");
+      expect(existsSync(join(work, "after-gate1.txt"))).toBe(true);
+      const reviewed = reviewTurns.findIndex((turns) =>
+        turns.join("").includes("touch after-gate1.txt"),
+      );
+      expect(reviewed).toBeGreaterThan(-1);
+      expect(reviewTurns[reviewed]!.join("")).toContain(
+        `backgrounded as script`,
+      );
+      expect(reviews.some((review) => review.includes("first.log"))).toBe(true);
+      expect(host.shells("c1").items).toEqual([]);
+
+      await host.send("c1", "second", "r2");
+      await until(
+        async () => (await latest(host, "pi.assistant")) === "second started",
+      );
+      await until(idle(host));
+      await until(() => host.shells("c1").items.length === 1);
+      await host.stopProcesses("c1");
+      await until(() => host.shells("c1").items.length === 0);
+      await until(async () => (await live(host)).length === 0);
+      expect(
+        (await users(host)).filter((text) => text.includes("Script `")),
+      ).toHaveLength(1);
+
+      await host.send("c1", "timed", "rt");
+      await until(
+        async () => (await latest(host, "pi.assistant")) === "saw timed",
+      );
+      await until(idle(host));
+      const timed = /script `([^`]+)`/.exec(
+        (await latest(host, "pi.tool-result", "timed"))!,
+      )![1]!;
+      const expired = (await users(host)).filter((text) =>
+        text.includes(`Script \`${timed}\``),
+      );
+      expect(expired).toHaveLength(1);
+      expect(expired[0]).toContain("failed:");
+      expect(expired[0]).toContain("timed out");
+
+      await host.send("c1", "third", "r3");
+      await until(
+        async () => (await latest(host, "pi.assistant")) === "third started",
+      );
+      await until(idle(host));
+      const third = /script `([^`]+)`/.exec(
+        (await latest(host, "pi.tool-result", "third"))!,
+      )![1]!;
+      await host.close();
+      const restarted = fauxHost(root, undefined, true);
+      restarted.host.deps.shellConfig = { foregroundWaitMs: 300 };
+      const denied = script(
+        restarted.faux,
+        [
+          fauxAssistantMessage("saw third"),
+          call(
+            "fourth",
+            `${gated("gate4", "fourth.log").replace(/return .*$/, "")}for (;;) await tools.bash({ command: "touch denied-4" }).catch(() => undefined);`,
+          ),
+          fauxAssistantMessage("fourth started"),
+        ],
+        (action) => (action.includes("denied-4") ? "DENY: not allowed" : "OK"),
+      );
+      try {
+        await restarted.host.openLive();
+        writeFileSync(join(work, "gate3"), "go");
+        await until(
+          async () =>
+            (await latest(restarted.host, "pi.assistant")) === "saw third",
+        );
+        await until(idle(restarted.host));
+        const resumed = (await users(restarted.host)).filter((text) =>
+          text.includes(`Script \`${third}\``),
+        );
+        expect(resumed).toHaveLength(1);
+        expect(resumed[0]).toContain("finished gate3");
+        expect(await readFile(join(work, "third.log"), "utf8")).toBe("run\n");
+
+        await restarted.host.send("c1", "fourth", "r4");
+        await until(
+          async () =>
+            (await latest(restarted.host, "pi.assistant")) === "fourth started",
+        );
+        await until(idle(restarted.host));
+        writeFileSync(join(work, "gate4"), "go");
+        await until(async () => (await live(restarted.host)).length === 0);
+        expect(restarted.host.shells("c1").items).toEqual([]);
+        expect(
+          denied.reviews.filter((review) => review.includes("denied-4")),
+        ).toHaveLength(3);
+        expect(existsSync(join(work, "denied-4"))).toBe(false);
+      } finally {
+        await restarted.host.close();
+      }
     } finally {
       await host.close();
     }

@@ -14,7 +14,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { DurableHost } from "./host.ts";
-import type { LiveRow, ShellInput } from "../follow.ts";
+import type { LiveRow } from "../follow.ts";
 import type { Reporter } from "../report.ts";
 import type { RequestCaptures } from "../request_capture.ts";
 import { modelRef, requireModel } from "../model_selection";
@@ -364,6 +364,7 @@ async function prepare(
   timing.envStep("dir");
   await yieldToFocus();
   timing.begin("env_build");
+  refuseDeleting(host, cid);
   const env = await slowSpan("durable_agent_env_call", cid, () =>
     host.deps.agentEnv(conv, timing.env),
   );
@@ -371,10 +372,19 @@ async function prepare(
   timing.begin("env_files");
   // Invariant: Every run, resumed or new, runs on an open Harness: publishing
   // works from its first tool call, as TurnPrep's admission gives a Pi turn.
+  refuseDeleting(host, cid);
   await host.deps.admitFiles?.(conv);
   timing.envStep("files");
   timing.phase("env");
   return { rt, conv, models, model, effort, cwd, path, env, clear };
+}
+
+// Invariant: An open fails before it waits for a conversation guard once a
+// reap recorded its deletion: the reap holds those guards while it waits for
+// this open to settle.
+function refuseDeleting(host: DurableHost, cid: string): void {
+  if (host.deleting(cid))
+    throw new Error(`conversation is being deleted: ${cid}`);
 }
 
 /** The open's close: sides, captures, the Harness (or its unopened storage),
@@ -693,12 +703,11 @@ async function showShells(
   const conversation = target.conversation!;
   // Invariant: Before resume() no task runs, so no shell task changes until
   // the commit listener above takes over.
-  for (const { record } of inspection.tasks)
-    if (
-      record.kind === rt.SHELL_TASK &&
-      record.conversationId === conversation.id
-    )
-      row.shells.set(record.id, record.input as unknown as ShellInput);
+  for (const { record } of inspection.tasks) {
+    const shell = rt.listedShell(record.kind, record.input, record.state);
+    if (shell && record.conversationId === conversation.id)
+      row.shells.set(record.id, shell);
+  }
   if (row.runId !== undefined || row.shells.size) host.deps.rowChanged?.(cid);
 }
 
@@ -899,7 +908,7 @@ async function reportMissingImages(
   }
   await conversation.commit(async (tx) => {
     if (!(await idle(tx))) return;
-    await conversation.submit(
+    await conversation.admit(
       tx,
       held(
         `reply-image-notice:${reply}`,

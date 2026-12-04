@@ -122,7 +122,7 @@ export function installReferenceImageViewer(
 ): void {
   const activate = (event: MouseEvent) => {
     const image = (event.target as Element).closest?.("img");
-    if (!image || image.closest("button, a")) return;
+    if (!image || image.closest("button, a, .explorer-binary")) return;
     const owner = imageDocument(image);
     if (event.type === "dblclick") {
       if (!owner?.doubleClickImages) return;
@@ -182,7 +182,7 @@ export function installReferenceImageViewer(
       open(cid, {
         key: path,
         image_url: path,
-        storage: "published",
+        storage: "path",
         name,
         size: 0,
         media_type: "application/octet-stream",

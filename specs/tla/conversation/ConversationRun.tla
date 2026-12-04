@@ -9,8 +9,8 @@ EXTENDS Naturals, Sequences, FiniteSets
 \* See README.md for bounds, fairness and controls. Code records the other
 \* actions with modelStep("ConversationRun", ...); tests/dev/model_trace.ts
 \* checks those traces with Bounded = FALSE, which lifts the one-shot bounds.
-\* Environment actions: Reload Restart CutStream Change Tick Jump FinishTick CompactionDone Notice Poll TreeServe TreeApply
-\* (a page reload, a server restart, Pi cutting a provider stream, a settings,
+\* Environment actions: Reload Restart ToolCalls Change Tick Jump FinishTick CompactionDone Notice Poll TreeServe TreeApply
+\* (a page reload, a server restart, a reply that calls tools, a settings,
 \* context-size or background-work change, time, a clock jump, Pi finishing an
 \* admitted compaction, and the per-backend tree read that serves every row).
 CONSTANTS Bug, Messages, Devices, MaxOpens, Caching, Bounded
@@ -213,9 +213,9 @@ Reload ==
          IF Bug = "reload-id" /\ s.client[m] = "flight" THEN 1 ELSE s.version[m]]]
   /\ UNCHANGED <<c, u>>
 
-\* Interrupting the provider stream preserves the durable steer; tool work
-\* continues. The next tools/final boundary drains all operator steers in order.
-CutStream ==
+\* A reply ends with tool calls while steers wait; nothing cuts a stream, so
+\* the next tools/final boundary drains all operator steers in order.
+ToolCalls ==
   /\ s.turn = "stream" /\ Len(s.queue) > 0
   /\ s' = [s EXCEPT !.turn = "tools"]
   /\ UNCHANGED <<c, u>>
@@ -430,7 +430,7 @@ TreeApply(d) ==
 Next ==
   \/ \E m \in Messages : Save(m) \/ Attempt(m) \/ Admit(m) \/ Reject(m) \/
                          Respond(m) \/ Resend(m) \/ Retry(m) \/ Withdraw(m)
-  \/ Reload \/ CutStream \/ Boundary \/ Complete \/ Stop \/ Restart \/ Promote
+  \/ Reload \/ ToolCalls \/ Boundary \/ Complete \/ Stop \/ Restart \/ Promote
   \/ Capture \/ Change \/ Invalidate \/ Tick \/ Jump \/ DispatchCompact
   \/ AdmitCompaction \/ CompactionDone \/ Replay \/ FinishTick \/ Judge
   \/ \E d \in Devices : Open(d) \/ Leave(d) \/ Notice(d) \/ Poll(d) \/

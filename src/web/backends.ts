@@ -32,7 +32,11 @@ export function registerBackendRoutes(
   store: ConnectedBackends,
   agents: {
     title: (cid: string) => string | undefined;
-    deliverPlatformNote: (cid: string, text: string) => Promise<unknown>;
+    deliverPlatformNote: (
+      cid: string,
+      text: string,
+      options?: { startTurn?: boolean },
+    ) => Promise<unknown>;
   } = { title: () => undefined, deliverPlatformNote: async () => {} },
 ): void {
   const requester = (ex: Exchange) => {
@@ -73,15 +77,21 @@ export function registerBackendRoutes(
       .find(
         (row) => row.label === label && row.state === "pending",
       )?.requested_by;
+    // Invariant: Only a successful sign-in wakes the requester (it may be
+    // waiting to use the backend); each failed retry waits for its next turn.
     let text = `Backend ${label} is now connected`;
+    let startTurn = true;
     try {
       await store.signIn(label, body.url, body.password, body.code);
     } catch (error) {
+      startTurn = false;
       text = `Signing in to backend ${label} failed: ${error instanceof HttpError ? error.message : "Sign-in failed"}`;
       throw error;
     } finally {
       if (cid && agents.title(cid) !== undefined)
-        await agents.deliverPlatformNote(cid, text).catch(() => {});
+        await agents
+          .deliverPlatformNote(cid, text, { startTurn })
+          .catch(() => {});
     }
     return jsonResponse({ ok: true });
   });

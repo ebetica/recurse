@@ -39,10 +39,9 @@ export const tests: BrowserTest[] = [
       await page.locator("#input").press("Enter");
       expect((await (await delivery).json()).steer).toBeTrue();
       await page.getByText("Public steer message.", { exact: true }).waitFor();
-      await page
-        .getByText("RECORDED_PROVIDER_OK", { exact: true })
-        .first()
-        .waitFor();
+      const replies = page.getByText("RECORDED_PROVIDER_OK", { exact: true });
+      await replies.nth(1).waitFor();
+      await browserExpect(page.locator("#send.stop")).toHaveCount(0);
       await browserExpect
         .poll(async () => {
           const status = await (
@@ -57,11 +56,14 @@ export const tests: BrowserTest[] = [
           return { requests: status.requests, turn: view.turn_status };
         })
         .toEqual({ requests: 2, turn: "idle" });
-      await browserExpect(page.locator("#send.stop")).toHaveCount(0);
-      await page
-        .getByText("RECORDED_PROVIDER_OK", { exact: true })
-        .last()
-        .waitFor();
+      const view = JSON.stringify(
+        await (
+          await page.request.get(`${base}api/conversations/${agent}/view`)
+        ).json(),
+      );
+      const steer = view.indexOf("Public steer message.");
+      expect(view.indexOf("RECORDED_PROVIDER_OK")).toBeLessThan(steer);
+      expect(view.lastIndexOf("RECORDED_PROVIDER_OK")).toBeGreaterThan(steer);
       const status = await page.request.post(
         `${base}__browser-test/provider-replay-status`,
         { data: { agent, close: true } },

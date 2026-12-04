@@ -192,6 +192,12 @@
 #shortcut-pane > summary { cursor: pointer; color: var(--text); font-size: 0.71875rem;
   font-weight: 600; list-style-position: inside; }
 #shortcut-pane[open] > summary { margin-bottom: var(--space-3); }
+/* Touch takes the footer's own padding for the summary's target. */
+@media (pointer: coarse) {
+  #sidebar-foot { padding-block: 0; }
+  #shortcut-pane > summary { min-height: 44px; padding-block: var(--space-4); }
+  #shortcut-pane[open] { padding-bottom: var(--space-4); }
+}
 #sidebar-foot .shortcut-group + .shortcut-group { margin-top: var(--space-3); }
 #sidebar-foot .shortcut-title { color: var(--text); font-size: 0.6875rem;
   font-weight: 600; margin-bottom: var(--space-1); }
@@ -279,6 +285,8 @@
   gap: var(--space-2); padding: var(--space-2) var(--space-3) 0; border: 0; border-radius: 8px;
   background: none; color: var(--muted); font: inherit; font-size: 0.6875rem; font-weight: 700;
   text-align: start; cursor: pointer; }
+/* Touch fold targets are full height at every width; the rows below leave no room to extend into. */
+@media (pointer: coarse) and (width > 700px) { .tree-section-toggle { min-height: 44px; align-items: center; } }
 .tree-section-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tree-section-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-section-count { flex: none; font-weight: 400; letter-spacing: 0; }

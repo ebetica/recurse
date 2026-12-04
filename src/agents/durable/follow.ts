@@ -21,7 +21,13 @@ import { pendingRows } from "./durable_rows.ts";
 import { lostTasks, taskFailures } from "./failure_log.ts";
 import { ReportDoc, type Reporter } from "./report.ts";
 import { forConversation } from "./side_conversations.ts";
-import { SHELL_TASK } from "../../extensions/core/shells/index.ts";
+import {
+  SCRIPT_TASK,
+  scriptBackgrounded,
+  type ScriptInput,
+  scriptLabel,
+  SHELL_TASK,
+} from "../../extensions/core/shells/index.ts";
 import {
   continuationNote,
   queuedCompaction,
@@ -46,13 +52,34 @@ export type RunEnd = {
   run?: string;
 };
 
-export interface ShellInput {
+interface ShellInput {
   pid: number;
   identity: string;
   shellId: string;
   command: string;
   mode: "background" | "monitor";
   startedAt: number;
+}
+
+/** A live shell or backgrounded-script task as the shell list shows it; a
+ * script has no process. */
+export function listedShell(
+  kind: string,
+  input: unknown,
+  state: { status: string; checkpoint?: unknown },
+): ShellInput | undefined {
+  if (state.status === "completing" || state.status === "terminal") return;
+  if (kind === SHELL_TASK) return input as ShellInput;
+  if (kind !== SCRIPT_TASK || !scriptBackgrounded(state.checkpoint)) return;
+  const script = input as ScriptInput;
+  return {
+    pid: 0,
+    identity: "",
+    shellId: script.scriptId,
+    command: `codemode: ${scriptLabel(script.code)}`,
+    mode: "background",
+    startedAt: script.startedAt,
+  };
 }
 
 export interface LiveRow {
@@ -475,14 +502,15 @@ export async function followConversation(input: FollowInput): Promise<{
         )?.items?.length;
       else if (
         change.type === "task" &&
-        change.value.kind === SHELL_TASK &&
+        (change.value.kind === SHELL_TASK ||
+          change.value.kind === SCRIPT_TASK) &&
         change.value.conversationId === conversation.id
       ) {
-        const { id, state, input } = change.value;
+        const { id, state, input, kind } = change.value;
         const before = row.shells.size;
-        if (state.status === "completing" || state.status === "terminal")
-          row.shells.delete(id);
-        else row.shells.set(id, input as unknown as ShellInput);
+        const shell = listedShell(kind, input, state);
+        if (shell) row.shells.set(id, shell);
+        else row.shells.delete(id);
         moved ||= row.shells.size !== before;
       }
     if (traced && placed.some((id) => id !== startedNow))

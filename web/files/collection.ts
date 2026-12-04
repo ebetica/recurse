@@ -413,6 +413,7 @@ export async function attachmentFile(
 }
 
 export function downloadHref(cid: string, file: SessionFile): string | null {
+  if (file.download_url) return file.download_url;
   if (file.image_url)
     return file.image_url.replace(
       /^(\/api\/[^#]*\/path-image\?[^#]*)$/,
@@ -434,6 +435,7 @@ export function imageHref(cid: string, file: SessionFile): string | null {
 }
 
 export function mediaHref(cid: string, file: SessionFile): string | null {
+  if (file.media_url) return file.media_url;
   const base = downloadHref(cid, file);
   if (!base || (file.preview !== "audio" && file.preview !== "video"))
     return null;

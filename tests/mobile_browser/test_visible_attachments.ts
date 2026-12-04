@@ -8,8 +8,8 @@ export const tests: BrowserTest[] = [
   // Regression: #3339 native publication summaries name the published files.
   async function test_native_publication_summary(browser, base) {
     for (const [fixture, expected] of [
-      ["seed-published-sizes", ["Published 1 file", "Published 1 file"]],
-      ["seed-published-bash", ["Published 2 files"]],
+      ["seed-live-publications", ["Published 1 file", "Published 1 file"]],
+      ["seed-live-pair", ["Published 2 files"]],
     ] as const) {
       const { demo } = await postFixture(base, fixture);
       const page = await browser.newPage();
@@ -165,7 +165,7 @@ export const tests: BrowserTest[] = [
       await page.close();
     }
   },
-  // Feature: #2951 live publications reach the open thread and Files while the turn continues.
+  // Feature: #2951 live publications reach the open thread and Files while the turn continues (also Regression: #3887 a backgrounded script's publications stayed off the open thread.)
   async function test_live_publication_arrives_on_open_stream(browser, base) {
     const { agent } = await postFixture(base, "seed-live-publication");
     const page = await browser.newPage({
@@ -251,7 +251,8 @@ export const tests: BrowserTest[] = [
         for (let i = 0; i < 5; i++) {
           const name = `${prefix}-report-${i}.txt`;
           await page
-            .getByRole("button", { name: `Open ${name} in Files` })
+            .locator("#messages")
+            .getByRole("link", { name: `Open ${name}`, exact: true })
             .waitFor();
           await pane.locator(".files-card", { hasText: name }).waitFor();
         }
@@ -268,7 +269,8 @@ export const tests: BrowserTest[] = [
       await reconnected;
       await postFixture(base, "release", { agent, gate: "advance" });
       await page
-        .getByRole("button", { name: "Open recovered-report.txt in Files" })
+        .locator("#messages")
+        .getByRole("link", { name: "Open recovered-report.txt", exact: true })
         .waitFor();
       await pane
         .locator(".files-card", { hasText: "recovered-report.txt" })
@@ -316,7 +318,7 @@ export const tests: BrowserTest[] = [
       await browserExpect(
         page.locator(".activity-group-summary .turn-summary"),
       ).toHaveText(
-        "Ran 3 commands, published 11 files, 1 background shell finished",
+        "Ran 2 commands, published 11 files, 1 background shell finished",
       );
     } finally {
       await postFixture(base, "release", { agent, gate: "finish" });
@@ -718,10 +720,8 @@ export const tests: BrowserTest[] = [
         for (const name of ["first-report.txt", "second-report.txt"])
           expect(
             await page
-              .getByRole("button", {
-                name: `Open ${name} in Files`,
-                exact: true,
-              })
+              .locator("#messages")
+              .getByRole("link", { name: `Open ${name}`, exact: true })
               .isVisible(),
           ).toBeTrue();
         const group = page.locator(".activity-group-toggle").last();

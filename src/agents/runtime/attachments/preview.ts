@@ -184,6 +184,7 @@ export function publicMetadata(manifest: Manifest): Manifest {
     ...(typeof manifest.source_path === "string"
       ? { source_path: manifest.source_path }
       : {}),
+    ...(typeof manifest.path === "string" ? { path: manifest.path } : {}),
     source: Object.hasOwn(manifest, "source")
       ? manifest.source
       : SOURCE_PUBLICATION,

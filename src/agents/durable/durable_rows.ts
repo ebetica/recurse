@@ -546,9 +546,18 @@ export class DurableRows {
       this.scheduleOlderThinking(conversation, context, run.first, notify)
     );
     this.view.rows.syncLive(liveRows, true);
-    const active = (live?.tools ?? [])
-      .filter((slot) => slot.name === "codemode" && slot.status === "running")
-      .map((slot) => slot.callId);
+    // A backgrounded script's calls outlive its codemode call's slot; they
+    // keep that call publishing.
+    const active = [
+      ...new Set([
+        ...(live?.tools ?? [])
+          .filter(
+            (slot) => slot.name === "codemode" && slot.status === "running",
+          )
+          .map((slot) => slot.callId),
+        ...(live?.nestedTools ?? []).map((call) => call.parentCallId),
+      ]),
+    ];
     const completed = new Map<string, string[]>();
     for (const call of live?.nestedTools ?? []) {
       if (call.name !== "publish" || call.status !== "done") continue;

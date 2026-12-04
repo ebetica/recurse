@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { createFauxCore } from "@earendil-works/pi-ai/providers/faux";
-import { AuthStorage } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
+import { FileSignIns } from "../../src/agents/durable/pi_files.ts";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import {
   durableModels,
@@ -40,7 +40,7 @@ test("model changes rebuild trusted safety policy and apply reviewer verdicts", 
   const installed = durableModels(authDir);
   const trusted = trustedModelCatalog(installed);
   const models = createModels({
-    credentials: AuthStorage.createLazy(join(authDir, "auth.json")),
+    credentials: new FileSignIns(join(authDir, "auth.json")),
     authContext: STORED_CREDENTIALS_ONLY,
   });
   const fakeTransport = (provider: Provider) =>

@@ -135,7 +135,8 @@ export interface DeliverOptions {
   interrupt?: boolean;
   onInterrupt?: (interrupted: boolean) => void;
   senderTitle?: string | null;
-  start?: boolean;
+  /** Non-Durable only (Durable ignores it; notes use nextTurnOnly). */
+  requestLegacyRun?: boolean;
   source?: string;
   sender?: string | null;
   origin?: string | null;
@@ -235,7 +236,7 @@ export function deliverRelayed(
   interrupt: boolean,
 ): Promise<string | null> {
   return delivery.deliver(cid, content, {
-    start: false,
+    requestLegacyRun: false,
     source: "spawn",
     origin: "agent",
     sender: from.sender,
@@ -366,7 +367,7 @@ export class SupervisorDelivery {
       cid,
       msg,
       selected!,
-      options.start ?? true,
+      options.requestLegacyRun ?? true,
     );
     return admitted === null ? null : (msg.id as string);
   }
@@ -381,7 +382,7 @@ export class SupervisorDelivery {
       source?: string;
       sender?: string | null;
       targetParent?: string | null;
-      start?: boolean;
+      requestLegacyRun?: boolean;
     } = {},
   ): Promise<boolean> {
     return (await this.upward(conv, content, options)) !== "dropped";
@@ -398,7 +399,7 @@ export class SupervisorDelivery {
       source?: string;
       sender?: string | null;
       targetParent?: string | null;
-      start?: boolean;
+      requestLegacyRun?: boolean;
       clientMessageId?: string;
     },
   ): Promise<"sent" | "dropped" | "refused"> {
@@ -429,7 +430,7 @@ export class SupervisorDelivery {
         let outcome: "sent" | "refused" = "sent";
         for (const message of messages) {
           const id = await this.deliver(target as string, message, {
-            start: options.start ?? true,
+            requestLegacyRun: options.requestLegacyRun ?? true,
             source: options.source ?? "report",
             sender: options.sender ?? null,
             ...(options.clientMessageId === undefined
@@ -585,20 +586,6 @@ export class SupervisorDelivery {
   }
 
   // Claim client key and admit await-free, preventing reap between them.
-  // Return admitted store ID, replayed message ID or null, then drive side
-  // effects.
-  async admitAndDrive(
-    cid: string,
-    msg: JsonObject,
-    options: { start: boolean; first: boolean },
-  ): Promise<string | null> {
-    const admitted = await this.deps.configActions.withNodeGuard(
-      cid,
-      async () => this.admit(cid, msg, options),
-    );
-    return this.finishAdmission(cid, msg, admitted, options.start);
-  }
-
   private admit(
     cid: string,
     msg: JsonObject,
@@ -647,12 +634,12 @@ export class SupervisorDelivery {
     cid: string,
     msg: JsonObject,
     admitted: { id: string | null; replayed: boolean },
-    start: boolean,
+    requestLegacyRun: boolean,
   ): Promise<string | null> {
     if (admitted.id === null || admitted.replayed) return admitted.id;
     await this.applyOperatorModel(cid, msg);
     this.deps.refreshTreeRow(cid);
-    if (start) this.requestRun(cid);
+    if (requestLegacyRun) this.requestRun(cid);
     return admitted.id;
   }
 

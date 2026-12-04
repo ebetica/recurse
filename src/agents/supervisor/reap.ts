@@ -189,17 +189,18 @@ export interface ReapDeps {
     cid: string,
     content: string,
     options: {
-      start?: boolean;
+      requestLegacyRun?: boolean;
       source?: string;
       origin?: string;
       messageId?: string;
+      nextTurnOnly?: boolean;
     },
   ): Promise<string | null>;
   /** SupervisorDelivery.deliverUpward. */
   deliverUpward(
     conv: ConversationRecord,
     content: string,
-    options: { source?: string; start?: boolean },
+    options: { source?: string; requestLegacyRun?: boolean },
   ): Promise<boolean>;
   paths: ReapPaths;
   log: RuntimeLogger;
@@ -839,9 +840,10 @@ export class SupervisorReap {
     if (message === null) return;
     try {
       await this.deps.deliver(cid, message, {
-        start: false,
+        requestLegacyRun: false,
         source: "platform",
         origin: "platform",
+        nextTurnOnly: true,
         messageId: `stop-processes-${stopId}`,
       });
     } catch (exc) {
@@ -1055,7 +1057,7 @@ export class SupervisorReap {
           this.deps.deliverUpward(
             root,
             deletionNotice(cid, root, deleted, sessions),
-            { source: "report", start: false },
+            { source: "report", requestLegacyRun: false },
           ),
         signal,
       );

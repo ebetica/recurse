@@ -6,6 +6,7 @@ import {
   fauxAssistantMessage,
   fauxText,
   fauxToolCall,
+  type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
 import { blobName } from "../../../../src/agents/runtime/attachments/store";
 import { CHECKOUT_ROOT } from "../../../../src/build_dir";
@@ -29,6 +30,8 @@ export function routes(fx: Fixture): Routes {
     appendNative,
     publishFiles,
     publishedId,
+    copiedPublish,
+    reviewOff,
   } = fx.agents;
   const { user, seedHistory, seedUpload } = fx.history;
   const {
@@ -225,6 +228,17 @@ export function routes(fx: Fixture): Routes {
       );
       return { demo: cid };
     },
+    "publish-live-path": async (body) => {
+      const { agent, path } = body as { agent: string; path: string };
+      script(agent).setResponses([
+        fauxAssistantMessage([fauxToolCall("publish", { paths: [path] })], {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage("The notes are attached."),
+      ]);
+      await submitDurable(agent, "Publish the notes.");
+      return {};
+    },
     "publish-source-previews": async (body) => {
       const { agent, text } = body as { agent: string; text: string };
       await publishFiles(agent, {
@@ -305,6 +319,27 @@ export function routes(fx: Fixture): Routes {
       });
       return { demo: cid };
     },
+    "seed-live-publications": async () => {
+      const cid = "files-live-publications";
+      await once({ agent: cid }, async () => {
+        await create(cid, "Live publications");
+        await publishFiles(cid, { "small.bin": "small" }, { live: true });
+        await publishFiles(cid, { "large.bin": "large" }, { live: true });
+      });
+      return { demo: cid };
+    },
+    "seed-live-pair": async () => {
+      const cid = "files-live-pair";
+      await once({ agent: cid }, async () => {
+        await create(cid, "Live pair");
+        await publishFiles(
+          cid,
+          { "plan.md": "# Plan\n", "notes.txt": "notes" },
+          { live: true },
+        );
+      });
+      return { demo: cid };
+    },
     "seed-published-bash": async () => {
       const cid = "files-published-bash";
       await once({ agent: cid }, async () => {
@@ -328,25 +363,28 @@ export function routes(fx: Fixture): Routes {
         join(cwd, "quadrants.png"),
         new Uint8Array(await request.arrayBuffer()),
       );
-      script(cid).setResponses([
-        fauxAssistantMessage(
-          [
-            fauxToolCall("publish", {
-              paths: [join(cwd, "quadrants.png")],
-            }),
-          ],
-          { stopReason: "toolUse" },
-        ),
-        fauxAssistantMessage("Quadrants published."),
-        (context) => {
-          const user = context.messages.findLast(
-            (message) => message.role === "user",
-          );
-          const parts = Array.isArray(user?.content) ? user.content : [];
-          return fauxAssistantMessage(
-            `Acknowledged. Images: ${parts.filter((part) => part.type === "image").length}`,
-          );
-        },
+      const call = copiedPublish([join(cwd, "quadrants.png")]);
+      await reviewOff(cid);
+      const faux = script(cid);
+      const reply: FauxResponseFactory = (context) => {
+        faux.appendResponses([reply]);
+        const user = context.messages.findLast(
+          (message) => message.role === "user",
+        );
+        const parts = Array.isArray(user?.content) ? user.content : [];
+        const text = JSON.stringify(user?.content ?? "");
+        if (
+          text.includes("[recurse-origin: platform]") ||
+          text.includes("Publish the quadrant image.")
+        )
+          return fauxAssistantMessage("Quadrants published.");
+        return fauxAssistantMessage(
+          `Acknowledged. Images: ${parts.filter((part) => part.type === "image").length}`,
+        );
+      };
+      faux.setResponses([
+        fauxAssistantMessage([call], { stopReason: "toolUse" }),
+        reply,
       ]);
       await submitDurable(cid, "Publish the quadrant image.");
       return { demo: cid };
@@ -582,6 +620,12 @@ export function routes(fx: Fixture): Routes {
             650,
           ),
         );
+        await reviewOff(agent);
+        const diffCall = copiedPublish(
+          ["review.diff", "review.patch", "review.txt"].map((name) =>
+            join(cwd, name),
+          ),
+        );
         script(agent).setResponses([
           fauxAssistantMessage(
             [
@@ -591,16 +635,7 @@ export function routes(fx: Fixture): Routes {
             ],
             { stopReason: "toolUse" },
           ),
-          fauxAssistantMessage(
-            [
-              fauxToolCall("publish", {
-                paths: ["review.diff", "review.patch", "review.txt"].map(
-                  (name) => join(cwd, name),
-                ),
-              }),
-            ],
-            { stopReason: "toolUse" },
-          ),
+          fauxAssistantMessage([diffCall], { stopReason: "toolUse" }),
           fauxAssistantMessage("The Python diff is attached."),
         ]);
         await submitDurable(agent, "Publish the Python diff.");

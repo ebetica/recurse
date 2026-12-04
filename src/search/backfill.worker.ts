@@ -1,9 +1,10 @@
-// Startup catches up missing/stale projections without warming transcript data.
-// Immutable archive files are done-markers; IPC loss closes this process.
+// Startup catch-up child: syncs one store per parent request without warming
+// transcript data. Archive transcripts are done-markers; IPC loss exits.
 import { statSync } from "node:fs";
-import { searchFile, sync } from "./sync.worker";
-import type { BackfillReply, BackfillWork } from "./backfill_process";
-import type { SyncStats } from "./index";
+import { sync } from "./sync.worker";
+import { searchFile } from "./transcript";
+import type { BackfillReply, BackfillWork } from "./backfill";
+import type { SyncStats } from "./types";
 
 if (!process.send)
   throw new Error("Message search startup requires parent IPC");

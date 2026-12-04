@@ -1,6 +1,14 @@
 // Readable, bounded transcript bodies with SQLite cursor headers.
-export const BODY_BYTES = 256 * 1024;
-export const HEADER_BYTES = 1024;
+import { dirname, join } from "node:path";
+
+export const SEARCH_FILE = "transcript.txt";
+
+/** The transcript beside a store's session.sqlite. */
+export function searchFile(path: string): string {
+  return join(dirname(path), SEARCH_FILE);
+}
+const BODY_BYTES = 256 * 1024;
+const HEADER_BYTES = 1024;
 export type TranscriptRole =
   | "user"
   | "assistant"
@@ -64,6 +72,47 @@ export function parseHeader(line: string): TranscriptHeader | undefined {
   };
 }
 
+/** Find the segment header at or before byte `offset`, reading back 4 KiB and
+ * then one full segment. `read` fills `into` from file position `at` like
+ * readSync; a short read fails unless `partial`. Returns the header, its line
+ * start and its segment end. */
+export function headerBefore(
+  read: (into: Uint8Array, at: number) => number,
+  offset: number,
+  partial = false,
+): { header: TranscriptHeader; start: number; end: number } | undefined {
+  for (const length of [4096, BODY_BYTES + HEADER_BYTES]) {
+    const start = Math.max(0, offset - length);
+    const storage = new Uint8Array(offset - start);
+    let count = 0;
+    while (count < storage.length) {
+      const got = read(storage.subarray(count), start + count);
+      if (!got) {
+        if (partial) break;
+        return;
+      }
+      count += got;
+    }
+    const bytes = Buffer.from(storage.buffer, 0, count);
+    const index = bytes.lastIndexOf("\n--- #");
+    const at = index >= 0 ? index + 1 : start === 0 ? 0 : -1;
+    if (at < 0) continue;
+    const end = bytes.indexOf(10, at);
+    if (end < 0) return;
+    const header = parseHeader(bytes.subarray(at, end).toString("utf8"));
+    return (
+      header && {
+        header,
+        start: start + at,
+        end: start + end + 1 + header.bytes,
+      }
+    );
+  }
+  return undefined;
+}
+
+/** Body lines starting `--- #` gain a space so text cannot forge a header;
+ * CR/CRLF become newlines and NUL becomes `\0`. Clipping never splits UTF-8. */
 function body(value: string): string {
   const normalized = value
     .replace(/\r\n?/g, "\n")
@@ -94,6 +143,10 @@ function argumentsText(args: Record<string, unknown> | undefined): string {
   );
 }
 
+/** User/assistant text, agent messages with their sender, tool-call arguments
+ * (bash commands and code unescaped) and tool-result text become segments.
+ * Thinking, images and binary content leave an omitted marker; entries without
+ * readable text become a checkpoint segment. */
 function segments(row: TranscriptRow): Segment[] {
   const parts: Segment[] = [];
   const entry: { kind: string; model?: Message[] } = row.record
@@ -165,6 +218,10 @@ function segments(row: TranscriptRow): Segment[] {
       ];
 }
 
+/** Each segment starts with commit sequence, time, role, name, entry id,
+ * Durable conversation id, segment number/count and body bytes:
+ * `--- #42 2026-11-02T19:27:00.000Z tool bash [entry=81 conversation=1 part=1/1 bytes=10]`.
+ * The last complete entry's final segment header is the append cursor. */
 export function formatEntry(row: TranscriptRow): string {
   const parts = segments(row);
   return parts

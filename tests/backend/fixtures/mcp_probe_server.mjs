@@ -4,6 +4,7 @@
 //   --marker=<id>  names this server's processes in /proc cmdlines
 //   --stubborn     ignores SIGTERM and stdin EOF, so only SIGKILL ends it
 //   --spawn-child  starts a stubborn grandchild in the same process group
+//   --calls=<file> appends each called tool's name to <file>
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -92,7 +93,9 @@ function serve() {
   const send = (id, result) =>
     process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
   const text = (value) => ({ content: [{ type: "text", text: value }] });
+  const calls = argv.find((arg) => arg.startsWith("--calls="))?.slice(8);
   const call = async ({ name, arguments: input }) => {
+    if (calls) appendFileSync(calls, `${name}\n`);
     if (name === "echo" && argv.includes("--exit-on-echo")) {
       process.stderr.write("secret-looking-stderr-should-never-escape\n");
       process.exit(17);

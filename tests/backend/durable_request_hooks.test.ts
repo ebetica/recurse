@@ -25,9 +25,8 @@ import {
 import { rtkExtension } from "../../src/extensions/extra/rtk/rtk.ts";
 
 test("RTK advisory rewriting follows safety and runs only the pinned binary; denial never reaches rewriting, an agent PATH rtk never runs, and missing/disabled RTK passes through", async () => {
-  const command = "git status --short";
   const root = await mkdtemp(join(tmpdir(), "durable-rtk-"));
-  const observed = `'${join(root, "rtk")}' git status --short`;
+  const pinned = `'${join(root, "rtk")}'`;
   const marker = join(root, "agent-rtk-ran");
   await mkdir(join(root, "agent"));
   await writeFile(
@@ -37,17 +36,53 @@ test("RTK advisory rewriting follows safety and runs only the pinned binary; den
   );
   await writeFile(
     join(root, "rtk"),
-    `#!/bin/sh\n[ "$1" = rewrite ] && [ "$2" = '${command}' ] || exit 1\nprintf "\${RTK_OUT:-rtk git status --short}"\nexit 3\n`,
+    `#!/bin/sh\n[ "$1" = rewrite ] || exit 1\nprintf '%s' "$RTK_OUT"\nexit 3\n`,
     { mode: 0o700 },
   );
   try {
-    for (const mode of [
-      "rewrite",
-      "multiline",
-      "denied",
-      "missing",
-      "disabled",
-      "unmanaged",
+    const status = "git status --short";
+    const statusOut = "rtk git status --short";
+    const continued = "git status && rm -rf ./old\\\n~";
+    const quoted = "git status; echo 'a;rtk b'";
+    for (const [mode, command, rtkOut, expected] of [
+      ["rewrite", status, statusOut, `${pinned} git status --short`],
+      ["multiline", status, `${statusOut}\nrtk ls`, status],
+      [
+        "continuation",
+        continued,
+        "rtk git status && rm -rf ./old ~",
+        continued,
+      ],
+      ["quoted", quoted, "rtk git status; echo 'a;rtk b'", quoted],
+      [
+        "head",
+        "head -5 f",
+        "rtk read f --max-lines 5",
+        `${pinned} read f --max-lines 5`,
+      ],
+      [
+        "continued-rm",
+        "rm -rf \\\ngit status",
+        "rm -rf \\\nrtk git status",
+        "rm -rf \\\ngit status",
+      ],
+      ["argument", "echo git status", "echo rtk git status", "echo git status"],
+      [
+        "ansi-c",
+        "echo $'\\'; ls \\'; touch pwned #'",
+        "echo $'\\'; rtk ls \\'; touch pwned #'",
+        "echo $'\\'; ls \\'; touch pwned #'",
+      ],
+      [
+        "expansion",
+        "echo ${x:-a; ls }; touch pwned",
+        "echo ${x:-a; rtk ls }; touch pwned",
+        "echo ${x:-a; ls }; touch pwned",
+      ],
+      ["denied", status, statusOut, status],
+      ["missing", status, statusOut, status],
+      ["disabled", status, statusOut, status],
+      ["unmanaged", status, statusOut, status],
     ]) {
       const denied = mode === "denied";
       const faux = fauxProvider();
@@ -96,12 +131,7 @@ test("RTK advisory rewriting follows safety and runs only the pinned binary; den
           mode === "unmanaged"
             ? undefined
             : join(root, mode === "missing" ? "missing" : "", "rtk"),
-          {
-            PATH: "/usr/bin:/bin",
-            ...(mode === "multiline" && {
-              RTK_OUT: "rtk git status --short\\nrtk ls",
-            }),
-          },
+          { PATH: "/usr/bin:/bin", RTK_OUT: rtkOut! },
         ),
       );
       faux.setResponses([
@@ -123,9 +153,7 @@ test("RTK advisory rewriting follows safety and runs only the pinned binary; den
         await conversation.waitForIdle(context);
         expect(reviewed).toEqual([command]);
         expect(rewrites).toBe(denied || mode === "unmanaged" ? 0 : 1);
-        expect(executed).toEqual(
-          denied ? [] : [mode === "rewrite" ? observed : command],
-        );
+        expect(executed).toEqual(denied ? [] : [expected]);
         expect(existsSync(marker)).toBe(false);
       } finally {
         await harness.close(context);

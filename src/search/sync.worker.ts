@@ -13,12 +13,11 @@ import {
   type Stats,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type { SearchTarget, SyncStats } from "./index";
+import type { SearchTarget, SyncStats } from "./types";
 import {
-  BODY_BYTES,
-  HEADER_BYTES,
   formatEntry,
-  parseHeader,
+  headerBefore,
+  searchFile,
   type TranscriptRow,
 } from "./transcript";
 
@@ -27,10 +26,8 @@ import {
   databaseIdentity,
   identity,
   readProjectionState,
-  searchFile,
   type ProjectionState,
 } from "./projection_state.worker";
-export { SEARCH_FILE, searchFile } from "./projection_state.worker";
 
 const PAGE = 256;
 const DIFFERENT = Symbol("projection differs");
@@ -60,7 +57,8 @@ function persist(
 }
 
 /**
- * Preserve current search state across a source close that only checkpoints.
+ * Preserve current search state across a source close that only checkpoints,
+ * without rescanning history; a fresh process still verifies a changed database.
  */
 export function closeWithSearchState(path: string, close: () => void): void {
   const state = states.get(path);
@@ -112,42 +110,21 @@ function cursor(
   if (!size) return { entry: -1, seq: -1 };
   const fd = openSync(file, "r");
   try {
-    for (const length of [4096, BODY_BYTES + HEADER_BYTES]) {
-      const start = Math.max(0, size - length);
-      const storage = new Uint8Array(size - start);
-      const bytes = Buffer.from(storage.buffer);
-      let read = 0;
-      while (read < bytes.length) {
-        const count = readSync(
-          fd,
-          storage,
-          read,
-          bytes.length - read,
-          start + read,
-        );
-        if (!count) return;
-        read += count;
-      }
-      const index = bytes.lastIndexOf("\n--- #");
-      const at = index >= 0 ? index + 1 : start === 0 ? 0 : -1;
-      if (at < 0) continue;
-      const end = bytes.indexOf(10, at);
-      if (end < 0) return;
-      const header = parseHeader(bytes.subarray(at, end).toString("utf8"));
-      if (
-        header &&
-        header.part === header.parts &&
-        start + end + 1 + header.bytes === size
-      )
-        return { entry: header.entry, seq: header.seq };
-      return;
-    }
+    const found = headerBefore(
+      (into, at) => readSync(fd, into, 0, into.length, at),
+      size,
+    );
+    return found &&
+      found.header.part === found.header.parts &&
+      found.end === size
+      ? { entry: found.header.entry, seq: found.header.seq }
+      : undefined;
   } finally {
     closeSync(fd);
   }
-  return undefined;
 }
 
+/** Pi has no kind column: exact root-kind prefixes skip decoding metadata rows. */
 const excluded = ["recurse.pi-entry", "pi.system", "checkpoint"]
   .map((kind) => {
     const prefix = `{"kind":"${kind}",`;
@@ -178,6 +155,10 @@ function matches(fd: number, expected: Uint8Array): boolean {
   return true;
 }
 
+/** Matching identities skip SQLite; changed files verify byte-for-byte in
+ * 256-row pages inside one read snapshot. Missing or different files rebuild
+ * privately and replace atomically; torn tails repair from SQLite, and a
+ * changed database must still hold the cursor entry or the file rebuilds. */
 export function sync(
   target: SearchTarget,
   force = false,
@@ -345,7 +326,6 @@ export function sync(
       inode: source.ino,
       tail: { entry, seq },
     });
-    rmSync(join(dirname(target.path), "message-search.tsv"), { force: true });
   } catch (error) {
     if (error !== DIFFERENT) throw error;
     retry = true;

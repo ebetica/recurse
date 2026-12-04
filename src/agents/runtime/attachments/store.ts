@@ -18,6 +18,7 @@ import {
   AttachmentError,
   CALL_ID_REGEX,
   displayName,
+  livePublication,
   FILE_ID_REGEX,
   ID_REGEX,
   INLINE_RASTER_TYPES,
@@ -161,14 +162,15 @@ function manifestFieldsValid(
     (v.version === VERSION || v.version === true) &&
     v.id === id &&
     v.owner === owner &&
-    v.blob === blobName(id) &&
     safeName === v.name &&
-    ((typeof v.size === "number" && Number.isInteger(v.size)) ||
-      typeof v.size === "boolean") &&
-    Number(v.size) > 0 &&
-    Number(v.size) <= MAX_FILE_BYTES &&
-    typeof v.sha256 === "string" &&
-    hex64.test(v.sha256) &&
+    (livePublication(v) ||
+      (v.blob === blobName(id) &&
+        ((typeof v.size === "number" && Number.isInteger(v.size)) ||
+          typeof v.size === "boolean") &&
+        Number(v.size) > 0 &&
+        Number(v.size) <= MAX_FILE_BYTES &&
+        typeof v.sha256 === "string" &&
+        hex64.test(v.sha256))) &&
     typeof v.media_type === "string" &&
     MEDIA_TYPE_REGEX.test(v.media_type) &&
     (v.inline_media_type == null ||

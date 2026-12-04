@@ -77,6 +77,35 @@ describe("durableModels", () => {
     });
   });
 
+  test("a sign-in read waits on a stalled auth.json without blocking the server thread", async () => {
+    const dir = mkdtempSync(join(root, "agent-"));
+    const authPath = join(dir, "auth.json");
+    await Bun.spawn(["mkfifo", authPath]).exited;
+    const writer = Bun.spawn(
+      [
+        "sh",
+        "-c",
+        'if timeout 10 head -n 1 >/dev/null; then printf %s "$AUTH"; else printf "{}"; fi > "$1"',
+        "sh",
+        authPath,
+      ],
+      {
+        stdin: "pipe",
+        env: {
+          AUTH: JSON.stringify({
+            anthropic: { type: "api_key", key: "sk-ant-fifo" },
+          }),
+        },
+      },
+    );
+    const models = durableModels(dir, undefined, undefined, { HOME: dir });
+    const auth = models.getAuth("anthropic");
+    writer.stdin.write("go\n");
+    await writer.stdin.end();
+    await writer.exited;
+    expect((await auth)?.auth.apiKey).toBe("sk-ant-fifo");
+  });
+
   test("an Anthropic subscription resolves as OAuth, not an env key", async () => {
     const dir = mkdtempSync(join(root, "agent-"));
     writeFileSync(

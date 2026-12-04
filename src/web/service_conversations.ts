@@ -82,7 +82,7 @@ export interface ServiceConversationRoutesDeps extends LiveSteerDeps {
     deliver(
       cid: string,
       content: string,
-      options: { start?: boolean; origin?: string | null },
+      options: { requestLegacyRun?: boolean; origin?: string | null },
     ): Promise<string | null>;
     requestRun(cid: string): void;
   };
@@ -269,7 +269,7 @@ export function registerServiceConversationRoutes(
       throw new HttpError(413, "message is too large");
     const steer = messageIsLiveSteer(cid);
     const messageId = await deps.delivery.deliver(cid, content, {
-      start: false,
+      requestLegacyRun: false,
       origin: "service",
     });
     if (messageId === null) throw new HttpError(404, "conversation not found");

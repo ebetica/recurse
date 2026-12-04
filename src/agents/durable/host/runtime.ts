@@ -79,7 +79,7 @@ export { CodemodeSandbox } from "@earendil-works/pi-codemode";
 export { ReplyTimesDoc, replyTimesExtension } from "../reply_times.ts";
 export { refusalsExtension } from "../refusals.ts";
 export { ReviveDoc, settleRevive } from "../revive_doc.ts";
-export { followConversation } from "../follow.ts";
+export { followConversation, listedShell } from "../follow.ts";
 export {
   SideDoc,
   copyFork,

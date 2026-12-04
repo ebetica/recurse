@@ -47,7 +47,7 @@ context**, not one provider HTTP request; later requests repeat that context.
 - **SingleDelivery:** at most one placement per logical message, including a
   response lost after commit, reload/resend and server restart.
 - **MessageAccounted:** every accepted, unwithdrawn message is queued or placed;
-  Stop, stream interruption and restart cannot silently discard queued input.
+  Stop and restart cannot silently discard queued input.
 - **AdmissionOrder:** placements follow server admission order among these
   operator inputs (not across follow-ups, notes, clients or conversations).
 - **RetryKeepsRun:** neither a composer retry nor a replayed explicit API

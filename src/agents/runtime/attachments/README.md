@@ -1,7 +1,7 @@
 # Agent files
 
 An agent's **files** are the operator's uploads and the files the agent publishes
-with the native `publish` tool. Both live in one private collection at
+with the native `publish` tool (recorded by path, not copied). Both live in one private collection at
 `<data dir>/agent_files/<agent temp key leaf>/uploads`, separate from disposable
 scratch, with the same quotas, listing, download and deletion. They last as
 long as the agent: they survive restarts and disappear when the agent is deleted.
@@ -22,11 +22,13 @@ out owners, reads transcripts, or recreates a deleted agent's directory.
 supervisor decide who may write and pass explicit quotas on each call. Deleting
 an agent fences new writes first, so a late write cannot bring its directory back.
 
-Each file gets an opaque storage ID, with its display name kept separately. A
-publication copies and hashes the open source in bounded chunks; a file is
-published atomically, and only after its bytes and metadata validate. New
-publications retain their absolute `source_path` in metadata and Files rows so
-Markdown image references resolve beside the original document. Listings come in
+Each file gets an opaque storage ID, with its display name kept separately.
+An upload is copied and hashed in bounded chunks and stored atomically, only
+after its bytes and metadata validate. A publication copies nothing: its record
+keeps the source's absolute path, and replies and Files rows open that path in
+the Explorer, so they show the file's current contents and break when it moves
+or is deleted. Publications made before this keep their copied bytes, their
+`source_path` and their Files detail view. Listings come in
 bounded pages, and deleting a file needs no proof that no message refers to it.
 A publication lookup is complete only when its collection and every manifest
 can be read. Valid results stay visible while incomplete lookups retry.

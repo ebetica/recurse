@@ -3,7 +3,6 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Harness } from "@earendil-works/pi-durable";
 import { FffWorker } from "../../../../src/extensions/extra/fff/fff_worker.ts";
-import { readDownload } from "../../../../src/agents/runtime/attachments/preview.ts";
 import { tmpdir } from "node:os";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -292,7 +291,9 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
     expect(
       followup.find((result) => result.toolCallId === "publish")!.content[0]
         .text,
-    ).toContain("Published fixture.txt (15 bytes).");
+    ).toBe(
+      `Published fixture.txt from ${join(work, "target", "fixture.txt")}.`,
+    );
     expect(tools).toHaveLength(1 + calls.length + laterCalls.length);
     const shared = followup.find(
       (result) => result.toolCallId === "share-link",
@@ -542,8 +543,7 @@ test("clear salts tool details; a failed fresh open drains its search connection
     expect(second.files).toHaveLength(1);
     expect(second.files[0].id).not.toBe(first.files[0].id);
     expect(await host.toolDetails("c1", first.artifact_id)).toBeNull();
-    const [, bytes] = await readDownload(collection, "c1", second.files[0].id);
-    expect(new TextDecoder().decode(bytes)).toBe("SECOND");
+    expect(second.files[0].path).toBe(join(work, "result.txt"));
   } finally {
     search.mockRestore();
     await host.close();

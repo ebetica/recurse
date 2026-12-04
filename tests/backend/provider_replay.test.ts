@@ -151,7 +151,7 @@ for (const name of ["openai-codex-sse", "openai-codex-auto", "anthropic-sse"]) {
           (replay.requests[1]!.input as Record<string, unknown>[]).map(
             (item) => item.role ?? item.type,
           ),
-        ).toEqual(["developer", "user", "assistant", "user"]);
+        ).toEqual(["developer", "developer", "user", "assistant", "user"]);
         expect((replay.requests[2]!.input as unknown[]).length).toBe(1);
       }
       if (anthropic) {

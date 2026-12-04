@@ -1155,6 +1155,11 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
   font-size: 0.6875rem; line-height: 1.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .effort-reasoning { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 .effort-reasoning input[type="range"] { flex: 1; min-width: 0; margin: 0; accent-color: var(--accent); }
+/* Wide touch layouts grow slider targets into the row padding; stacked rows
+   would put them over the model button, so those give sliders the full height. */
+@media (pointer: coarse) and (width <= 920px) { .effort-reasoning input[type="range"] { height: 44px; } }
+@media (pointer: coarse) and (width > 920px) {
+  .effort-reasoning input[type="range"] { height: 44px; margin-block: calc(-1 * var(--space-4) - var(--space-1)); } }
 .effort-reasoning-label { flex: none; color: var(--muted); font-size: 0.78125rem; }
 .effort-reasoning-value { flex: none; width: 3.5em; color: var(--text); font-size: 0.84375rem; }
 @media (max-width: 920px) { .settings-section .group > .row.effort {

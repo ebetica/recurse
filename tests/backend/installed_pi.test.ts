@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHECKOUT_ROOT, PI_PACKAGE_ROOT } from "../../src/build_dir";
+import { PI_VERSION } from "../../src/build_stamp.cli.ts";
 import { Config } from "../../src/config";
 import { PI_MODEL_ROUTES } from "../../src/models";
 import { captureFixture } from "./fixture_subprocess";
@@ -146,7 +147,7 @@ async function listFromPackageCopy(
 }
 
 test("Pi's model list still lists when its reasoning levels cannot be read", async () => {
-  const levels = (source: string) => ({ version: "1.5.1", source });
+  const levels = (source: string) => ({ version: PI_VERSION, source });
   for (const [piAi, reason] of [
     [null, "pi_ai_unresolved"],
     [{ version: "0.98.0", source: "export const x = 1;" }, "pi_ai_unresolved"],

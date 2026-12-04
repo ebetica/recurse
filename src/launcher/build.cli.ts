@@ -16,7 +16,7 @@ import * as buildStamp from "../build_stamp.cli";
 import type { SourceState } from "../build_stamp.cli";
 import { entrypointEnv, subprocessEnv } from "./environment";
 export { entrypointEnv, subprocessEnv } from "./environment";
-import { managedDependencyRoot } from "../local_dependencies";
+import { installRipgrep, managedDependencyRoot } from "../local_dependencies";
 import { detail, logError, run, say, type RunResult } from "./system";
 import { flockExclusive } from "../utils/flock";
 
@@ -268,6 +268,9 @@ async function buildLocked(
     say("[supervisor] cannot identify the checkout generation");
     return false;
   }
+  // Every generation installs the ripgrep its scripts/ripgrep.sh pins, so a
+  // moved pin is in place before the new server runs a message search.
+  await installRipgrep(codeDir);
   if (!options.managedReady) {
     say("[supervisor] checking RTK…");
     let result: RunResult;

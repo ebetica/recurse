@@ -35,6 +35,8 @@ export interface ExplorerPreview {
   version: string;
   /** `missing`: the file does not exist but its folder does. */
   kind: "text" | "binary" | "missing";
+  /** The file's folder is gone too, so the file can't be created here. */
+  folderMissing?: boolean;
   text?: string;
   next: number | null;
 }

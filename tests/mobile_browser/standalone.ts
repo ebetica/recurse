@@ -8,7 +8,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { retire } from "../../src/utils/trash";
-import { freePort } from "./harness";
+
+async function devtoolsEndpoint(stderr: ReadableStream<Uint8Array>) {
+  const reader = stderr.getReader();
+  const decoder = new TextDecoder();
+  let output = "";
+  for (;;) {
+    const part = await reader.read();
+    if (part.done) throw new Error("Standalone Chromium exited before startup");
+    process.stderr.write(part.value);
+    output += decoder.decode(part.value, { stream: true });
+    const endpoint = output.match(/DevTools listening on (ws:\S+)/)?.[1];
+    if (endpoint) {
+      void (async () => {
+        for (;;) {
+          const rest = await reader.read();
+          if (rest.done) return;
+          process.stderr.write(rest.value);
+        }
+      })();
+      return endpoint;
+    }
+  }
+}
 
 export async function standalonePhone(base: string) {
   const scratch = await mkdtemp(join(tmpdir(), "recurse-standalone-"));
@@ -53,19 +75,18 @@ export async function standalonePhone(base: string) {
     } finally {
       reader.releaseLock();
     }
-    const port = await freePort();
     const chrome = Bun.spawn(
       [
         chromium.executablePath(),
         "--no-sandbox",
         "--disable-dev-shm-usage",
-        `--remote-debugging-port=${port}`,
+        "--remote-debugging-port=0",
         `--user-data-dir=${join(scratch, "profile")}`,
         `--app=${base}`,
       ],
       {
         stdout: "ignore",
-        stderr: "inherit",
+        stderr: "pipe",
         env: {
           PATH: process.env.PATH,
           DISPLAY: `:${output.split("\n")[0]}`,
@@ -77,17 +98,7 @@ export async function standalonePhone(base: string) {
       },
     );
     processes.push(chrome);
-    const endpoint = `http://127.0.0.1:${port}`;
-    await browserExpect
-      .poll(async () => {
-        if (chrome.exitCode !== null)
-          throw new Error("Standalone Chromium exited before startup");
-        return fetch(`${endpoint}/json/version`).then(
-          (response) => response.ok,
-          () => false,
-        );
-      })
-      .toBe(true);
+    const endpoint = await devtoolsEndpoint(chrome.stderr);
     browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
     const context = browser.contexts()[0]!;
     await browserExpect.poll(() => context.pages().length).toBeGreaterThan(0);

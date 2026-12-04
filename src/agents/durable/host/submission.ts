@@ -1,7 +1,6 @@
 // Normal admission and post-clear replay share the same submission format.
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { SubmissionDraft } from "@earendil-works/pi-durable";
-import { splitPiUserText } from "../../view/session_entries";
 
 export interface Held {
   requestId: string;
@@ -28,13 +27,9 @@ export function draft(held: Held): SubmissionDraft {
         type: "input",
         content,
         requestId: held.requestId,
-        // Invariant: Only explicit operator input cuts model output; all other
-        // origins retain boundary steering. Pi treats interrupt as steer while
-        // tools run.
-        whenBusy:
-          splitPiUserText(held.content)[0] === "operator"
-            ? "interrupt"
-            : "steer",
+        // Invariant: input waits for the next boundary; only Stop then Send
+        // (send interrupt) cuts a reply at once.
+        whenBusy: "steer",
       };
 }
 

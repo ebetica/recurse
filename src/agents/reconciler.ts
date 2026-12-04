@@ -524,7 +524,7 @@ export class Reconciler<N extends ReconcileNode = ReconcileNode> {
     // Invariant: next_turn_only parks the note for the next opening batch; the
     // stable row id makes a second startup run file nothing.
     await this.deps.supervisor.deliver(target, notice.content, {
-      start: false,
+      requestLegacyRun: false,
       source: "platform",
       origin: "platform",
       nextTurnOnly: true,
@@ -615,7 +615,7 @@ export class Reconciler<N extends ReconcileNode = ReconcileNode> {
       if (ackKey in delivered) continue;
       // Invariant: Redelivery across a crash appends a harmless duplicate row.
       const mid = await supervisor.deliver(cid, notice.message, {
-        start: false,
+        requestLegacyRun: false,
         source: "platform",
         origin: "platform",
         nextTurnOnly: true,

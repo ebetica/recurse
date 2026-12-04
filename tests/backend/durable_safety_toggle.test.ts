@@ -206,12 +206,25 @@ test("the operator safety route controls the next Durable bash review", async ()
       const { conversation } = await host.open(cid);
       const commit = conversation.commit;
       conversation.commit = ((...args: Parameters<typeof commit>) => {
-        conversation.commit = commit;
         const [change, ...rest] = args;
         return commit.call(
           conversation,
           async (tx) => {
-            await change(tx);
+            let safety = false;
+            const doc = tx.doc.bind(tx);
+            const watched = new Proxy(tx, {
+              get: (target, key) =>
+                key === "doc"
+                  ? (...docArgs: Parameters<typeof doc>) => {
+                      safety ||=
+                        docArgs[0].definition.kind === "recurse.safety";
+                      return doc(...docArgs);
+                    }
+                  : Reflect.get(target, key),
+            });
+            const result = await change(watched);
+            if (!safety || result !== true) return result;
+            conversation.commit = commit;
             throw new Error("safety commit rolled back");
           },
           ...rest,
@@ -229,7 +242,7 @@ test("the operator safety route controls the next Durable bash review", async ()
     };
     const service = () =>
       delivery.deliver(cid, "service input", {
-        start: false,
+        requestLegacyRun: false,
         origin: "service",
       });
     const { faux } = fixture;
@@ -591,17 +604,17 @@ test("service input is refused in its admission commit once an OFF is requested,
   try {
     await create.create({ cid: "held", model });
     const { harness, conversation } = await durable.open("held");
-    const submit = conversation.submit;
+    const admit = conversation.admit;
     const admitting =
-      Promise.withResolvers<Awaited<ReturnType<typeof submit>>>();
-    conversation.submit = (async (...args: Parameters<typeof submit>) => {
-      conversation.submit = submit;
-      const id = await submit.apply(conversation, args);
+      Promise.withResolvers<Awaited<ReturnType<typeof admit>>>();
+    conversation.admit = (async (...args: Parameters<typeof admit>) => {
+      conversation.admit = admit;
+      const id = await admit.apply(conversation, args);
       admitting.resolve(id);
       await gate.promise;
       return id;
-    }) as typeof submit;
-    const service = { start: false, origin: "service" } as const;
+    }) as typeof admit;
+    const service = { requestLegacyRun: false, origin: "service" } as const;
     const late = delivery.deliver("held", "checked at admission", service);
     started.push(late);
     const provisional = await reach(admitting.promise, late);

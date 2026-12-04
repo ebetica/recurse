@@ -32,6 +32,10 @@ and install Chromium as in the `browser` stage. Then run
 `bun tests/mobile_browser/index.ts [--workers N] [GROUP ...]`; with no group names
 it runs all groups. The [runner](mobile_browser/index.ts) lists the names.
 
+The [reviewer cache check](live/reviewer_cache.ts) uses a private instance so a
+provider-specific run can select its reviewer without changing the operator's
+Settings.
+
 ## Rules for changes
 
 Follow the [validation workflow](../docs/agents/develop.md#validation) and the standing

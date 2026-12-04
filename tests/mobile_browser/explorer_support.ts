@@ -1,7 +1,8 @@
 import { expect } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
+import { expect as browserExpect } from "playwright/test";
 import { waitForPaneTransition } from "./pane_layout";
 import { complexHtml } from "./fixtures/html_preview";
 import { checkedTap } from "./page_checks";
@@ -15,6 +16,24 @@ export async function openExplorer(page: Page, width: number): Promise<void> {
     } else await page.locator('.rail-btn[data-pane="explorer"]').click();
   }
   await waitForPaneTransition(page, selector);
+}
+
+export async function explorerRow(
+  pane: Locator,
+  path: string,
+): Promise<Locator> {
+  const row = pane.locator(`.explorer-row[data-path="${path}"]`);
+  const rows = pane.locator(".explorer-row");
+  await rows.first().waitFor();
+  while (!(await row.count())) {
+    const shown = await rows.count();
+    await pane
+      .getByRole("button", { name: "Show more", exact: true })
+      .first()
+      .click();
+    await browserExpect(rows).not.toHaveCount(shown);
+  }
+  return row;
 }
 
 export async function seedExplorerWorkspace(

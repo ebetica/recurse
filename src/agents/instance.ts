@@ -559,12 +559,20 @@ export async function buildInstance(options: InstanceOptions) {
     trashDir: paths.TRASH_DIR,
   };
   const platformNote = {
-    start: false,
+    requestLegacyRun: false,
     source: "platform",
     origin: "platform",
   } as const;
-  const deliverPlatformNote = (owner: string, text: string) =>
-    delivery.deliver(owner, text, platformNote);
+  /** Notes wait for the next turn unless startTurn asks to wake the agent. */
+  const deliverPlatformNote = (
+    owner: string,
+    text: string,
+    options?: { startTurn?: boolean },
+  ) =>
+    delivery.deliver(owner, text, {
+      ...platformNote,
+      nextTurnOnly: options?.startTurn !== true,
+    });
   const artifactRemoval = {
     artifacts,
     deliverPlatformNote,
@@ -580,11 +588,7 @@ export async function buildInstance(options: InstanceOptions) {
           {
             ...artifactRemoval,
             deliverPlatformNote: async (owner, text) => {
-              if (owner !== actor)
-                await delivery.deliver(owner, text, {
-                  ...platformNote,
-                  nextTurnOnly: true,
-                });
+              if (owner !== actor) await deliverPlatformNote(owner, text);
             },
           },
           id,
@@ -829,7 +833,7 @@ export async function buildInstance(options: InstanceOptions) {
       const main = conv?.side_of ?? conv?.parent;
       if (typeof main !== "string" || !main) return null;
       return delivery.deliver(main, message, {
-        start: false,
+        requestLegacyRun: false,
         source: "spawn",
         sender: from,
         ...(typeof conv?.side_of === "string" && {

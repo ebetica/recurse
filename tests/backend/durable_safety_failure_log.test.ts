@@ -49,7 +49,7 @@ test("no-verdict reviews log once without changing allow or denial outcomes", as
   const providerMessage = "Mammoth context window exceeded";
   const urlPrefix = " https://";
   const filler = `${providerMessage}\n${"Enough words ".repeat(20)}`;
-  const detail = `${filler.slice(0, 196 - urlPrefix.length)}${urlPrefix}ZQcutoffValue:cutoffPass@provider.test/path`;
+  const detail = `${filler.slice(0, 196 - urlPrefix.length)}${urlPrefix}Z~cutoffValue:cutoffPass@provider.test/path`;
   const gate = join(work, "review-gate");
   const successfulReview = "**OK**";
   const summaries = {
@@ -78,7 +78,7 @@ test("no-verdict reviews log once without changing allow or denial outcomes", as
       failure: {
         summary: summaries.failure,
         status: 503,
-        privateText: [providerMessage, "ZQ"],
+        privateText: [providerMessage, "Z~"],
         masked: ["https://"],
       },
     },
@@ -277,9 +277,9 @@ test("no-verdict reviews log once without changing allow or denial outcomes", as
           expect(shown.message).toContain(masked);
         for (const credential of failure.privateText.slice(1))
           expect(shown.message).not.toContain(credential);
-        if (failure.privateText.includes("ZQ")) {
+        if (failure.privateText.includes("Z~")) {
           expect(shown.message).toHaveLength(200);
-          expect(detail.slice(0, 199)).toEndWith("ZQc");
+          expect(detail.slice(0, 199)).toEndWith("Z~c");
           expect(detail.indexOf("@provider.test")).toBeGreaterThan(200);
         }
       }
@@ -386,7 +386,7 @@ test("no-verdict reviews log once without changing allow or denial outcomes", as
     expect(lines[0]).toContain(
       "error=Mammoth_context_window_exceeded_Enough_words",
     );
-    expect(lines[0]).not.toContain("ZQ");
+    expect(lines[0]).not.toContain("Z~");
     expect(lines[1]).toContain(
       "error=upstream_usage_limit_reached_Authorization:_Retry_when_the_limit_resets._REDACTED",
     );

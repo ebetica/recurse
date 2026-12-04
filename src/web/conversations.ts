@@ -67,7 +67,7 @@ export interface ConversationsRoutesDeps {
       cid: string,
       content: string,
       options: {
-        start?: boolean;
+        requestLegacyRun?: boolean;
         source?: string;
         sender?: string | null;
         senderTitle?: string | null;

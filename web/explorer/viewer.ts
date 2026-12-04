@@ -31,6 +31,13 @@ import {
   type CommentPane,
 } from "../artifacts/index.js";
 import { commentMount } from "../comments/selection-draft/index.js";
+import { installBoxComments } from "../comments/box/index.js";
+import {
+  mountViewers,
+  previewTemplate,
+  releaseViewers,
+} from "../files/index.js";
+import type { SessionFile } from "../files/model.js";
 import { BACK_ICON, FILE_DOWNLOAD_ICON } from "../icons.js";
 import { askToConfirm } from "../confirm-dialog.js";
 import type { PaneCacheDef, PaneNavigation } from "../types.js";
@@ -71,6 +78,7 @@ export interface Viewer {
   listedPaths: () => string[];
 }
 const viewers = new WeakMap<HTMLElement, Viewer>();
+const boxComments = new WeakSet<HTMLElement>();
 const MAX_PREVIEW = 256 * 1024;
 const previewFormat = (path: string) =>
   isHtmlFile(path)
@@ -260,8 +268,8 @@ async function readFileChunk(view: Viewer, path: string, signal: AbortSignal) {
     (preview.next <= Number(query.offset ?? 0) || preview.next >= preview.size)
   )
     throw new Error("Couldn’t load the complete file for preview.");
-  view.preview = preview;
-  view.previewText += preview.text ?? "";
+  view.preview = pdfAsFile(preview);
+  view.previewText += view.preview.text ?? "";
 }
 
 async function completeFormattedPreview(
@@ -410,12 +418,60 @@ export function backToFiles(view: Viewer): void {
   view.repaint();
 }
 
+/** PDFs written only in ASCII still preview as PDFs, not as text. */
+const pdfAsFile = (preview: ExplorerPreview): ExplorerPreview =>
+  preview.kind === "text" && /\.pdf$/i.test(preview.path)
+    ? { ...preview, kind: "binary", text: undefined, next: null }
+    : preview;
+
+/** A binary file the Files renderers can show, chosen by extension as Files does. */
+function binaryFile(view: Viewer): SessionFile | null {
+  const item = view.preview;
+  if (item?.kind !== "binary") return null;
+  const name = item.path.split("/").at(-1)!;
+  const kind = /\.(?:png|jpe?g|gif|webp|svg)$/i.test(name)
+    ? "image"
+    : /\.pdf$/i.test(name)
+      ? "pdf"
+      : /\.(?:docx|xlsx|xls|ods|pptx)$/i.test(name)
+        ? "document"
+        : /\.(?:mp3|m4a|wav|ogg|oga|opus|flac)$/i.test(name)
+          ? "audio"
+          : /\.(?:mp4|m4v|webm|ogv|mov)$/i.test(name)
+            ? "video"
+            : null;
+  if (!kind) return null;
+  const path = absolutePath(item.root, item.path);
+  return {
+    key: `${path}\n${item.version}`,
+    storage: "path",
+    name,
+    size: item.size,
+    media_type: "application/octet-stream",
+    preview: kind,
+    references: 1,
+    sources: [],
+    download_url: endpoint(view.cid, "/raw", { path }),
+    ...(kind === "audio" || kind === "video"
+      ? { media_url: endpoint(view.cid, "/raw", { path, media: "1" }) }
+      : {}),
+    ...(kind === "image"
+      ? {
+          image_url: backendFor(view.cid).url(
+            `/api/conversations/${encodeURIComponent(view.cid)}/path-image?${new URLSearchParams({ path })}`,
+          ),
+        }
+      : {}),
+  };
+}
+
 function preview(view: Viewer): TemplateResult {
+  const binary = binaryFile(view);
   const item = view.preview;
   const format = previewFormat(view.file!);
   const switching = view.formattedLoading === "switch";
   const showingHtml = view.formattedPreview && format === "HTML";
-  const destination = visiblePath(item?.canonicalPath ?? filePath(view));
+  const destination = visiblePath(item?.canonicalPath || filePath(view));
   const slash = destination.lastIndexOf("/") + 1;
   const aliased =
     !!item?.canonicalPath && item.canonicalPath !== filePath(view);
@@ -538,11 +594,14 @@ function preview(view: Viewer): TemplateResult {
       ? html`<p class="explorer-status" role="status">Loading preview…</p>`
       : nothing}
     ${view.editing ? editor(view) : nothing}
-    ${item && !item.canonicalPath
+    ${item && !item.canonicalPath && !item.folderMissing
       ? html`<p class="explorer-status" role="alert">
           Update this backend before editing files; it doesn’t identify the save
           destination.
         </p>`
+      : nothing}
+    ${item?.folderMissing && !view.editing
+      ? html`<p class="explorer-status">No file at this path.</p>`
       : nothing}
     ${item?.kind === "missing" && item.canonicalPath && !view.editing
       ? html`<p class="explorer-status">This file doesn’t exist yet.</p>
@@ -564,11 +623,20 @@ function preview(view: Viewer): TemplateResult {
           </button>
         </p>`
       : nothing}
-    ${item?.kind === "binary"
-      ? html`<p class="explorer-status">
-          This file cannot be shown as text. Download it to open it.
-        </p>`
-      : nothing}
+    ${binary
+      ? html`<article
+            class="files-detail explorer-binary"
+            aria-label=${binary.name}
+          >
+            ${previewTemplate(view.cid, binary, true)}
+          </article>
+          <div class="report-comments"></div>
+          <div class="report-bar"></div>`
+      : item?.kind === "binary"
+        ? html`<p class="explorer-status">
+            This file cannot be shown as text. Download it to open it.
+          </p>`
+        : nothing}
     ${item?.kind === "text" && !view.editing && !view.formattedLoading
       ? html`<pre
           class="explorer-source report-doc explorer-source-only"
@@ -622,7 +690,9 @@ function preview(view: Viewer): TemplateResult {
 function syncComments(view: Viewer): void {
   const item = view.preview;
   const code = view.element.querySelector(".explorer-source code");
-  const path = code && item ? absolutePath(item.root, item.path) : null;
+  const binary = view.element.querySelector(".explorer-binary");
+  const path =
+    (code || binary) && item ? absolutePath(item.root, item.path) : null;
   const id = path ? `explorer:${path}` : null;
   view.element._rs ??= createCommentState(view.cid);
   Object.assign(view.element._rs, {
@@ -640,18 +710,22 @@ function syncComments(view: Viewer): void {
         : null,
   });
   const pane = view.element as CommentPane;
-  if (!code || !id) {
+  if (!id) {
     if (commentMount.current === pane) commentMount.current = null;
     return;
   }
+  if (code) showSource(view, code);
+  claimComments(pane, commentRendering);
+  reanchor(pane, id);
+  renderComments(pane);
+}
+
+function showSource(view: Viewer, code: Element): void {
   const shown = code.textContent ?? "";
   if (!view.previewText.startsWith(shown)) code.textContent = view.previewText;
   else if (shown.length < view.previewText.length)
     code.append(view.previewText.slice(shown.length));
-  if (!view.formattedPreview) highlightSource(code, item!.path);
-  claimComments(pane, commentRendering);
-  reanchor(pane, id);
-  renderComments(pane);
+  if (!view.formattedPreview) highlightSource(code, view.preview!.path);
 }
 
 function syncHtmlPreview(view: Viewer): void {
@@ -724,6 +798,9 @@ export function renderExplorer(
     view.element,
   );
   syncComments(view);
+  if (view.element.querySelector(".explorer-binary"))
+    mountViewers(view.element);
+  else releaseViewers(view.element);
   syncHtmlPreview(view);
   syncMarkdownPreview(view);
 }
@@ -774,6 +851,7 @@ function stopViewer(view: Viewer): void {
   view.previewRequest?.abort();
   view.markdownRender?.abort();
   view.previewLoading = false;
+  releaseViewers(view.element);
 }
 
 export const viewerCache: Pick<
@@ -818,6 +896,10 @@ export function viewerFor(
   }
   const prior = viewers.get(element);
   if (prior && prior.cid === cid && !prior.disposed) return prior;
+  if (!boxComments.has(element)) {
+    boxComments.add(element);
+    installBoxComments(element);
+  }
   if (prior) {
     stopViewer(prior);
     prior.disposed = true;
@@ -873,8 +955,8 @@ export function seedTab(
   view.filePaths = paths;
   if (view.tabSeed !== preview) {
     view.tabSeed = preview;
-    view.preview = preview;
-    view.previewText = preview.text ?? "";
+    view.preview = pdfAsFile(preview);
+    view.previewText = view.preview.text ?? "";
     view.previewError = "";
     view.formattedPreview = false;
     view.htmlFrameFailed = false;

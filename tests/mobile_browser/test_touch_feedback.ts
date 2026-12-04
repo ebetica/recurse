@@ -8,7 +8,21 @@ import {
   screenshot,
   type BrowserTest,
 } from "./harness";
-import { waitForLayout } from "./app_page";
+import {
+  gotoRoot,
+  openSettingsPanel,
+  showAgentList,
+  waitForLayout,
+} from "./app_page";
+import {
+  mockConversation,
+  summary,
+  turn,
+  TURN_TOTAL_USAGE as usage,
+} from "./conversation_mock";
+import { checkedHitPoint, expectHitCorners } from "./page_checks";
+import { showCategory } from "./settings_support";
+import { routeArtifacts } from "./artifact_support";
 
 async function visibleFieldSizes(
   page: Page,
@@ -74,7 +88,144 @@ async function tapPaint(page: Page, cid: string) {
   expect(await paint(attach)).toEqual(resting);
 }
 
+function footerThread() {
+  const t = turn("touch", "Earlier question", "Footer answer.", {
+    cursor: 100,
+  });
+  t.summary = summary({ tools: 1, usage });
+  t.segments = [
+    {
+      user: [
+        {
+          kind: "user",
+          offset: 110,
+          role: "user",
+          content: "Earlier question",
+          ts: 1,
+        },
+      ],
+      tools: [
+        {
+          call_id: "touch:c0",
+          name: "read",
+          input: '{"path":"context.txt"}',
+          result: "Earlier context.",
+        },
+      ],
+      assistant: {
+        id: "touch:a0",
+        kind: "assistant",
+        offset: 120,
+        role: "assistant",
+        final: false,
+        content: "Earlier context.",
+      },
+      summary: summary(),
+    },
+    {
+      user: [],
+      tools: [],
+      assistant: {
+        id: "touch:a1",
+        kind: "assistant",
+        offset: 130,
+        role: "assistant",
+        final: true,
+        content: "Footer answer.",
+        usage,
+      },
+      summary: summary({ tools: 1 }),
+    },
+  ];
+  return {
+    id: "main",
+    title: "Touch targets",
+    status: "idle",
+    msg_count: 2,
+    window_cursor: 0,
+    turns: [t],
+  };
+}
+
+async function expectFooterPairTargets(page: Page) {
+  const tokens = page.locator(".turn-foot .turn-tokens");
+  const expand = page.locator(".turn-foot .turn-expand");
+  const box = (await tokens.boundingBox())!;
+  const expandLeft = (await expand.boundingBox())!.x;
+  const half = (expandLeft - box.x - box.width) / 2;
+  const width = box.width;
+  for (const y of [box.height / 2 - 21, box.height / 2 + 21]) {
+    for (const x of [width + half - 43, width + half - 1])
+      await checkedHitPoint(tokens, { x, y });
+    for (const x of [1 - half, 43 - half])
+      await checkedHitPoint(expand, { x, y });
+  }
+}
+
 export const tests: BrowserTest[] = [
+  async function test_touch_controls_have_44px_targets(browser, base) {
+    for (const [width, height] of [
+      [390, 844],
+      [1024, 768],
+    ]) {
+      const phone = width < 700;
+      const { context, page } = await openPage(browser, {
+        viewport: { width, height },
+        hasTouch: true,
+        isMobile: phone,
+      });
+      try {
+        await mockConversation(page, base, "main", footerThread);
+        await routeArtifacts(page, base);
+        await gotoRoot(page, base);
+        await page.locator(".turn-foot .turn-expand").waitFor();
+        await waitForLayout(page);
+        await screenshot(page, `touch-targets/${width}-thread`);
+        for (const id of ["#attach", "#send", "#model-trigger"])
+          await expectHitCorners(page.locator(id), 44, {
+            centerOnHitArea: true,
+          });
+        await expectHitCorners(page.locator("#input"), 36, {
+          centerOnHitArea: true,
+        });
+        await expectHitCorners(page.locator(".prompt-banner-row"));
+        await expectFooterPairTargets(page);
+        await expectHitCorners(page.locator(".activity-group-toggle"), 26, {
+          centerOnHitArea: true,
+        });
+        if (!phone) {
+          await expectHitCorners(page.locator(".dv-default-tab-action"));
+          await expectHitCorners(page.locator(".dv-tab"), 44, {
+            centerOnHitArea: true,
+          });
+          await expectHitCorners(page.locator("#shortcut-pane > summary"));
+        }
+        await page.goto(`${base}#artifact=browser-artifact`);
+        await page.locator("#artifact-picker").waitFor();
+        await waitForLayout(page);
+        await expectHitCorners(page.locator("#artifact-picker"));
+        await screenshot(page, `touch-targets/${width}-artifact`);
+        await gotoRoot(page, base);
+        await page.locator(".turn-foot .turn-expand").waitFor();
+        await showAgentList(page);
+        await expectHitCorners(page.locator(".tree-section-toggle").first());
+        await openSettingsPanel(page);
+        await showCategory(page, "models");
+        await expectHitCorners(
+          page.getByRole("slider", { name: "Reasoning for level 1" }),
+        );
+        await expectHitCorners(
+          page
+            .locator("label.item.check", {
+              has: page.locator("input.switch"),
+            })
+            .first(),
+        );
+      } finally {
+        await context.close();
+      }
+    }
+  },
   // Regression: #3693 touch fields must not zoom and Attach must show feedback only while pressed.
   async function test_touch_fields_and_tap_feedback(browser, base) {
     const { cid } = await postFixture(base, "seed-changes-base");

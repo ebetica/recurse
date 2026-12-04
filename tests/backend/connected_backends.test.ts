@@ -184,12 +184,7 @@ test("home connects to password and open backends without exposing credentials",
           instance.conversations.metadataSnapshot(id)
             ? "Backend requester"
             : undefined,
-        deliverPlatformNote: (id, text) =>
-          instance.delivery.deliver(id, text, {
-            start: false,
-            source: "platform",
-            origin: "platform",
-          }),
+        deliverPlatformNote: instance.deliverPlatformNote,
       });
       status(router);
       registerBackendProxy(router, store);
@@ -253,15 +248,20 @@ test("home connects to password and open backends without exposing credentials",
     const opened = await instance.durable.open(cid);
     await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
     let turn = 0;
+    let firstRequest = "";
     const settings = async (args: Record<string, string>) => {
       let out = "";
+      await opened.conversation.waitForIdle(BACKGROUND_CONTEXT);
       faux.setResponses([
-        fauxAssistantMessage(
-          fauxToolCall("codemode", {
-            code: `text(await tools.recurse_settings(${JSON.stringify(args)}));`,
-          }),
-          { stopReason: "toolUse" },
-        ),
+        (request) => {
+          firstRequest = JSON.stringify(request.messages);
+          return fauxAssistantMessage(
+            fauxToolCall("codemode", {
+              code: `text(await tools.recurse_settings(${JSON.stringify(args)}));`,
+            }),
+            { stopReason: "toolUse" },
+          );
+        },
         (request) => {
           out = JSON.stringify(
             request.messages.findLast(
@@ -376,6 +376,7 @@ test("home connects to password and open backends without exposing credentials",
         label: "requested",
         url: remoteUrl,
       });
+      const before = faux.state.callCount;
       expect(
         (
           await call("/api/backends/requested/sign-in", "POST", {
@@ -384,9 +385,21 @@ test("home connects to password and open backends without exposing credentials",
           })
         ).status,
       ).toBe(422);
+      await opened.conversation.waitForIdle(BACKGROUND_CONTEXT);
+      expect(faux.state.callCount).toBe(before);
       expect(await settings({ action: "list_remotes" })).toContain(
         "wrong password",
       );
+      expect(firstRequest).toContain(
+        "Signing in to backend requested failed: wrong password",
+      );
+      let woken = "";
+      faux.setResponses([
+        (request) => {
+          woken = JSON.stringify(request.messages.at(-1));
+          return fauxAssistantMessage("Noted.");
+        },
+      ]);
       expect(
         (
           await call("/api/backends/requested/sign-in", "POST", {
@@ -395,11 +408,8 @@ test("home connects to password and open backends without exposing credentials",
           })
         ).status,
       ).toBe(200);
-      await until(async () =>
-        JSON.stringify(
-          await instance.durable.transcript(cid, { limit: 50 }),
-        ).includes("Backend requested is now connected"),
-      );
+      await opened.conversation.waitForIdle(BACKGROUND_CONTEXT);
+      expect(woken).toContain("Backend requested is now connected");
       const transcript = JSON.stringify(
         await instance.durable.transcript(cid, { limit: 50 }),
       );

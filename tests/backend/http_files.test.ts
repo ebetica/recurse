@@ -19,7 +19,14 @@ import {
   ARTIFACT_ACTIVE_CSP,
   ARTIFACT_APP_PAGE_CSP,
 } from "../../src/artifacts";
-import { registerFile } from "../../src/agents/runtime/attachments/publish";
+import {
+  importFile,
+  registerFile,
+} from "../../src/agents/runtime/attachments/publish";
+import {
+  SOURCE_PUBLICATION,
+  inlineRasterMediaType,
+} from "../../src/agents/runtime/attachments/base";
 import { listPage } from "../../src/session_files";
 import {
   THUMBNAIL_QUEUE,
@@ -82,6 +89,33 @@ const get = async (path: string, method = "GET") =>
     await exchange(app.running.port, requestBytes({ method, path })),
     method,
   );
+
+async function copiedPublication(
+  collection: string,
+  owner: string,
+  call: string,
+  source: string,
+) {
+  const digest = createHash("sha256");
+  for await (const chunk of Bun.file(source).stream()) digest.update(chunk);
+  const reader = Bun.file(source).stream().getReader();
+  return importFile(collection, owner, {
+    fileId: createHash("md5").update(call).digest("hex"),
+    name: source.split("/").at(-1)!,
+    size: Bun.file(source).size,
+    sha256: digest.digest("hex"),
+    created: Date.now() / 1000,
+    source: SOURCE_PUBLICATION,
+    published: true,
+    runId: "b".repeat(32),
+    toolCallId: call,
+    intentSha256: createHash("sha256").update(call).digest("hex"),
+    inlineMediaType: inlineRasterMediaType(
+      new Uint8Array(await Bun.file(source).slice(0, 16).arrayBuffer()),
+    ),
+    readChunk: async () => (await reader.read()).value ?? new Uint8Array(),
+  });
+}
 
 describe("http_files corpus", () => {
   // Regression: #1989 HTML artifact file was not previewed inline
@@ -257,7 +291,7 @@ describe("owner scoping", () => {
       document,
       dir,
     );
-    expect(saved.source_path).toBe(document);
+    expect(saved.path).toBe(document);
     const page = await listPage(
       collectionSnapshot(app.records.get("owner-a")!, app.temp.paths)!,
       { paths: app.temp.paths },
@@ -265,9 +299,10 @@ describe("owner scoping", () => {
       null,
       50,
     );
-    expect(page.files.find((file) => file.id === saved.id)?.source_path).toBe(
-      document,
-    );
+    expect(page.files.find((file) => file.id === saved.id)).toMatchObject({
+      storage: "path",
+      path: document,
+    });
   }, 30_000);
   // Feature: #2937 crop retries and cancellation remain owner-scoped and ordered.
   test("crop uploads replay, conflict, cancel and expire under the owner lock", async () => {
@@ -637,13 +672,11 @@ describe("owner scoping", () => {
     const publish = async (name: string, data: Uint8Array | string) => {
       const source = join(dir, name);
       await writeFile(source, data);
-      const { id } = await registerFile(
+      const { id } = await copiedPublication(
         collection,
         "owner-b",
-        "b".repeat(32),
         `call-${name}`,
         source,
-        "/",
       );
       return `http://127.0.0.1:${app.running.port}/api/conversations/owner-b/attachments/${id}`;
     };
@@ -758,13 +791,11 @@ describe("owner scoping", () => {
     const expected = createHash("sha256");
     for await (const chunk of Bun.file(source).stream()) expected.update(chunk);
     const collection = app.temp.uploadsDir("20260925-owner-b");
-    const { id } = await registerFile(
+    const { id } = await copiedPublication(
       collection,
       "owner-b",
-      "b".repeat(32),
       "call-big",
       source,
-      "/",
     );
     const blob = join(collection, `${id}.blob`);
     const openBlobs = () =>

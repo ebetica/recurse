@@ -38,7 +38,7 @@ import { Cancelled } from "../../src/utils/tasks";
 import { TreeLifecycleBusy } from "../../src/agents/lifecycle/mutation_guard";
 import { TakenOverReapBlocked } from "../../src/agents/runtime/pi_protocol";
 import { seedPiModelList } from "./pi_model_list_fixture";
-import { AuthStorage } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
+import { FileSignIns } from "../../src/agents/durable/pi_files.ts";
 import { buildConversationsApp } from "./http_conversations_app";
 import { conversationEvents } from "../../src/web/conversation_events";
 
@@ -1201,7 +1201,7 @@ test("warmOpen builds the shared Models and Settings' catalog, so the first open
   const buildsBeforeWarm = models.catalogBuildCount;
   const spies = [
     // test-check-allow: T3 Call-through counts real credential store construction.
-    spyOn(AuthStorage, "createLazy"),
+    spyOn(FileSignIns, "create"),
   ];
   try {
     await instance.durable.warmOpen();

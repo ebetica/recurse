@@ -12,11 +12,18 @@ interface FileSource {
 
 export interface SessionFile {
   key: string;
-  storage: "upload" | "published";
+  /** `path`: a file on disk, shown by path rather than from the file store. */
+  storage: "upload" | "published" | "path";
   id?: string;
   name: string;
   source_path?: string;
+  /** Absolute path of a publication shown live from disk. */
+  path?: string;
   image_url?: string;
+  /** Bytes outside the file store, such as an Explorer file. */
+  download_url?: string;
+  /** Audio or video bytes served inline, such as an Explorer file. */
+  media_url?: string;
   size: number;
   media_type: string;
   preview?: "image" | "text" | "audio" | "video" | "pdf" | "document" | "none";

@@ -355,10 +355,13 @@ test("consecutive Durable reviews preserve the actual Codex cache identity and w
     expect(JSON.stringify(reviews[2]!.input.at(-1))).not.toContain(
       "first first",
     );
-    const roles = (review: Review) =>
-      review.input.flatMap((item: any) => (item.role ? [item.role] : []));
+    const roles = (review: Review) => {
+      expect((review.input[0] as { role?: string }).role).toBe("developer");
+      return review.input
+        .slice(1)
+        .flatMap((item: any) => (item.role ? [item.role] : []));
+    };
     expect(roles(reviews[2]!)).toEqual([
-      "developer",
       "user",
       "user",
       "user",
@@ -390,9 +393,8 @@ test("consecutive Durable reviews preserve the actual Codex cache identity and w
       modelId: model.id,
     });
     const policyItem = {
-      type: "message",
       role: "developer",
-      content: [{ type: "input_text", text: capture.context.systemPrompt }],
+      content: capture.context.systemPrompt,
     };
     for (const review of reviews) {
       expect(review).not.toHaveProperty("instructions");
@@ -457,7 +459,7 @@ test("consecutive Durable reviews preserve the actual Codex cache identity and w
     expect(reviews[3]!.input[0]).toEqual(policyItem);
     expect(JSON.stringify(reviews[3]!.input)).toContain("create one more file");
     expect(JSON.stringify(reviews[3]!.input)).toContain("touch three");
-    expect(roles(reviews[3]!)).toEqual(["developer", ...Array(5).fill("user")]);
+    expect(roles(reviews[3]!)).toEqual(Array(5).fill("user"));
     const live = await host.open("c1");
     await config.levels.setEffortLevel(
       1,
@@ -521,7 +523,7 @@ test("consecutive Durable reviews preserve the actual Codex cache identity and w
     ]);
     expect(JSON.stringify(first!.input.at(-1))).toContain("touch chars-one");
     expect(JSON.stringify(second!.input.at(-1))).toContain("touch chars-two");
-    expect(first!.input.slice(0, -1)).toHaveLength(4);
+    expect(first!.input.slice(0, -1)).toHaveLength(5);
     expect(second!.input.slice(0, first!.input.length - 1)).toEqual(
       first!.input.slice(0, -1),
     );

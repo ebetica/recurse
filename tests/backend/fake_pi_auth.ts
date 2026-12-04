@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PI_VERSION } from "../../src/build_stamp.cli.ts";
 
 const STORAGE = `
 import { readFileSync, writeFileSync, mkdirSync, rmdirSync } from "node:fs";
@@ -27,7 +28,7 @@ function write(path, value) { mkdirSync(dirname(path), { recursive: true }); wri
 const PI = `
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-export const VERSION = "1.5.1";
+export const VERSION = "${PI_VERSION}";
 const backendUrl = new URL("./dist/core/auth-storage.js", import.meta.url).href;
 const { FileAuthStorageBackend } = await import(backendUrl);
 function read(path) { try { return readFileSync(path, "utf8"); }
@@ -81,7 +82,7 @@ export function fakePiPackage(root: string): string {
     join(packageRoot, "package.json"),
     JSON.stringify({
       name: "@earendil-works/pi-coding-agent",
-      version: "1.5.1",
+      version: PI_VERSION,
       type: "module",
       exports: { ".": { import: "./index.mjs" } },
     }),

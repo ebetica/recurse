@@ -5,6 +5,7 @@ import type { BrowserContext, Locator, Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
   editExplorerHtml,
+  explorerRow,
   openExplorer,
   seedExplorerWorkspace,
 } from "./explorer_support";
@@ -543,8 +544,7 @@ export const tests: BrowserTest[] = [
             await switchTo(other.agent);
             await returned();
             expect(await neighbour.count()).toBe(1);
-            const src = tree.locator('.explorer-row[data-path="src"]');
-            await src.waitFor();
+            const src = await explorerRow(tree, "src");
             expect(await src.getAttribute("aria-expanded")).toBe("false");
             await src.click();
             await tree
@@ -567,8 +567,7 @@ export const tests: BrowserTest[] = [
               .waitFor();
             const selectApplication = async () => {
               await openExplorer(page, width);
-              const folder = tree.locator('.explorer-row[data-path="src"]');
-              await folder.waitFor();
+              const folder = await explorerRow(tree, "src");
               if ((await folder.getAttribute("aria-expanded")) === "false")
                 await folder.click();
               await tree
@@ -739,8 +738,7 @@ export const tests: BrowserTest[] = [
             .waitFor();
           await openExplorer(page, width);
           pane = tree;
-          if (width === 412)
-            await pane.locator(".explorer-row", { hasText: "src" }).click();
+          if (width === 412) await (await explorerRow(pane, "src")).click();
           await pane
             .locator(".explorer-row", { hasText: "application.ts" })
             .waitFor();

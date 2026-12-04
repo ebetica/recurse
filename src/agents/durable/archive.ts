@@ -6,6 +6,7 @@ import { mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { retirePath } from "../../utils/trash-sweep";
 import { modelStep } from "../../utils";
+import { SEARCH_FILE } from "../../search";
 import type { WorkerSqliteDatabase } from "./sqlite_worker.ts";
 
 export type ArchiveReason = "reap" | "clear" | "import";
@@ -35,7 +36,7 @@ const STORE_FILES = [
   "session.sqlite",
   "session.sqlite-wal",
   "session.sqlite-shm",
-  "transcript.txt",
+  SEARCH_FILE,
   "message-search.tsv",
   "message-search-state.json",
 ];

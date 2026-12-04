@@ -233,6 +233,7 @@ try {
         cwd: root,
         conversation: (await harness.conversation(api.conversationId, BG))!,
         stopRun: () => {},
+        stopScripts: () => {},
       }),
     }),
   );

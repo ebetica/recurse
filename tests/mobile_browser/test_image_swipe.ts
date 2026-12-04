@@ -882,6 +882,14 @@ export const tests: BrowserTest[] = [
     ).toBeTrue();
     const listBox = (await list.boundingBox())!;
     const listTouch = { x: listBox.x + 2, y: listBox.y + listBox.height / 2 };
+    const scrollEnded = list.evaluate(
+      (element) =>
+        new Promise<void>((resolve) =>
+          element.addEventListener("scrollend", () => resolve(), {
+            once: true,
+          }),
+        ),
+    );
     await touch.send("Input.dispatchTouchEvent", {
       type: "touchStart",
       touchPoints: [listTouch],
@@ -898,21 +906,7 @@ export const tests: BrowserTest[] = [
     await page.waitForFunction(
       "document.querySelector('.image-popout .report-comments').scrollTop > 0",
     );
-    await list.evaluate(
-      (element) =>
-        new Promise<void>((resolve) => {
-          let last = element.scrollTop;
-          const settle = () => {
-            const next = element.scrollTop;
-            if (next === last) resolve();
-            else {
-              last = next;
-              requestAnimationFrame(settle);
-            }
-          };
-          requestAnimationFrame(() => requestAnimationFrame(settle));
-        }),
-    );
+    await scrollEnded;
     expect(await geometry()).toEqual(fittedGeometry);
     expect(await viewer.evaluate((element: any) => element.scrollTop)).toBe(0);
     const targets = await viewer

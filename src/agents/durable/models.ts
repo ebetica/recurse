@@ -23,7 +23,6 @@ import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 
-import { AuthStorage } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
 import {
   CODEX_PROVIDER,
   GEMINI_CREDENTIAL,
@@ -43,12 +42,14 @@ import {
   type ChatStream,
   type TurnErrorText,
 } from "./provider_responses";
-import { FileModelsStore } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/models-store.js";
+import { FileCatalogStore, FileSignIns } from "./pi_files.ts";
 import {
   withPersonalizedCatalog,
   withRemoteCatalog,
 } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/remote-catalog-provider.js";
 import { join } from "node:path";
+import { withOneSystemMessagePerBatch } from "./anthropic_system.ts";
+import { withReplayableInterruptions } from "./interrupted_replay.ts";
 import { ModelConfig } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/model-config.js";
 import { composeModelProvider } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.js";
 import {
@@ -85,6 +86,51 @@ function withPlatformKeyOnly(provider: Provider): Provider {
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
+}
+
+/** ChatGPT's token endpoint may echo the refresh token in its error body, so a
+ * failed refresh reports only the HTTP status. Abort and timeout errors pass
+ * through; any other error after an abort becomes the abort reason. Pi's login
+ * is deliberately not wrapped: Recurse signs in via src/auth/codex.ts. */
+function withStatusOnlyCodexRefresh(provider: Provider): Provider {
+  const oauth = provider.auth.oauth;
+  if (!oauth) return provider;
+  const auth = {
+    ...provider.auth,
+    oauth: {
+      ...oauth,
+      login: oauth.login.bind(oauth),
+      toAuth: oauth.toAuth.bind(oauth),
+      refresh: async (credential: OAuthCredential, signal: AbortSignal) => {
+        try {
+          return await oauth.refresh(credential, signal);
+        } catch (error) {
+          const name = (error as Error)?.name;
+          if (name === "AbortError" || name === "TimeoutError") throw error;
+          if (signal.aborted)
+            throw signal.reason ?? new DOMException("Aborted", "AbortError");
+          const status = /\((\d{3})\)/.exec(String(error))?.[1];
+          throw new Error(
+            `OpenAI Codex token refresh failed${status ? ` (${status})` : ""}`,
+          );
+        }
+      },
+    },
+  };
+  return new Proxy(provider, {
+    get(target, key) {
+      if (key === "auth") return auth;
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+/** Recurse's OAuth refresh behaviour for each provider. */
+function withRecurseOAuthRefresh(provider: Provider): Provider {
+  if (provider.id === "openai-codex")
+    return withStatusOnlyCodexRefresh(provider);
+  return withRecurseAnthropicRefresh(provider);
 }
 
 /** Recurse token refresh and independently inspectable Anthropic requests. */
@@ -459,13 +505,13 @@ export function durableModels(
   const authPath = join(piAgentDir, "auth.json");
   const stored = readOnly
     ? new ReadOnlySignIns(readOnly)
-    : AuthStorage.createLazy(authPath);
+    : FileSignIns.create(authPath);
   const options = {
     credentials: readOnly
       ? stored
       : withCodexCliAccess(stored, authPath, ambient),
     authContext: STORED_CREDENTIALS_ONLY,
-    modelsStore: new FileModelsStore(join(piAgentDir, "models-store.json")),
+    modelsStore: new FileCatalogStore(join(piAgentDir, "models-store.json")),
   };
   const storedCodex = createModels({
     credentials: stored,
@@ -525,13 +571,11 @@ export function durableModels(
               generatedAt,
             )
           : withRemoteCatalog(provider, undefined, generatedAt);
-    const base = withRecurseAnthropicRefresh(catalog);
+    const base = withRecurseOAuthRefresh(catalog);
     builtins.set(provider.id, base);
     trusted.setProvider(
       withProviderErrors(
-        withRecurseAnthropicRefresh(
-          provider.id === "google" ? builtin : provider,
-        ),
+        withRecurseOAuthRefresh(provider.id === "google" ? builtin : provider),
       ),
     );
     baseCatalog.setProvider(base);
@@ -645,7 +689,7 @@ export function durableModels(
     };
     for (const id of entries.keys()) {
       try {
-        const composed = withRecurseAnthropicRefresh(
+        const composed = withRecurseOAuthRefresh(
           composeModelProvider(id, builtins.get(id), config, undefined),
         );
         const additions = () => {
@@ -767,24 +811,31 @@ export function durableModels(
       if (!builtins.has(provider.id)) fileProviders.set(provider.id, installed);
     }
   };
-  return new Proxy(models, {
-    get(target, key) {
-      if (key === TRUSTED_CATALOG) return trusted;
-      if (key === ADD_FILE_MODELS) return addFileModels;
-      if (key === STORED_CODEX_AUTH) return storedCodex;
-      if (key === "refresh")
-        return async (...args: Parameters<MutableModels["refresh"]>) => {
-          const result = await baseCatalog.refresh(...args);
-          loading ??= refreshConfig().finally(() => {
-            loading = undefined;
-          });
-          await loading;
-          return result;
-        };
-      const value = Reflect.get(target, key, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
+  const trustedRequests = withOneSystemMessagePerBatch(
+    withReplayableInterruptions(trusted),
+  );
+  return withOneSystemMessagePerBatch(
+    withReplayableInterruptions(
+      new Proxy(models, {
+        get(target, key) {
+          if (key === TRUSTED_CATALOG) return trustedRequests;
+          if (key === ADD_FILE_MODELS) return addFileModels;
+          if (key === STORED_CODEX_AUTH) return storedCodex;
+          if (key === "refresh")
+            return async (...args: Parameters<MutableModels["refresh"]>) => {
+              const result = await baseCatalog.refresh(...args);
+              loading ??= refreshConfig().finally(() => {
+                loading = undefined;
+              });
+              await loading;
+              return result;
+            };
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      }),
+    ),
+  );
 }
 
 /** MCP provider tokens exclude the chat-only Gemini Settings credential. */

@@ -3,6 +3,7 @@
 // and Markdown never enter this boundary.
 
 import { backendFor } from "./backends/backend.js";
+import { endpoint } from "./working-folder-url.js";
 
 export function attachmentSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "";
@@ -35,6 +36,7 @@ type AttachmentSummary = {
   size?: number;
   inline_media_type?: string | null;
   unavailable?: "copied" | "missing";
+  path?: string;
 };
 
 type AgentAttachmentView =
@@ -58,6 +60,13 @@ type AgentAttachmentView =
       downloadLabel: string;
     }
   | {
+      kind: "path";
+      name: string;
+      path: string;
+      href: string;
+      previewHref: string | null;
+    }
+  | {
       kind: "unavailable";
       name: string;
       size: string;
@@ -75,6 +84,18 @@ export function agentAttachmentView(
 ): AgentAttachmentView {
   const name = item.name || "File";
   const size = item.size && item.size > 0 ? attachmentSize(item.size) : "";
+  if (item.path)
+    return {
+      kind: "path",
+      name,
+      path: item.path,
+      href: endpoint(conversationId, "/raw", { path: item.path }),
+      previewHref: item.inline_media_type
+        ? backendFor(conversationId).url(
+            `/api/conversations/${encodeURIComponent(conversationId)}/path-image?${new URLSearchParams({ path: item.path, thumbnail: "1" })}`,
+          )
+        : null,
+    };
   if (!item.id || item.unavailable) {
     return {
       kind: "unavailable",
@@ -110,7 +131,10 @@ export function agentAttachmentView(
 
 export function agentAttachmentLayout(items: AttachmentSummary[]): string {
   const images = items.filter(
-    (item) => !!item.id && !item.unavailable && !!item.inline_media_type,
+    (item) =>
+      (!!item.id || !!item.path) &&
+      !item.unavailable &&
+      !!item.inline_media_type,
   ).length;
   if (images === 1) return "images-one";
   if (images === 2) return "images-two";

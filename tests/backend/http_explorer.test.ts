@@ -264,7 +264,25 @@ test("operator Explorer reads only the current folder with bounded pages and pre
       path: "saved.env",
       kind: "missing",
     });
-    expect((await get("/file?path=absent/new.env")).status).toBe(404);
+    expect(
+      await json<ExplorerPreview>("/file?path=absent/new.env"),
+    ).toMatchObject({
+      root: work,
+      path: "absent/new.env",
+      canonicalPath: "",
+      kind: "missing",
+      folderMissing: true,
+    });
+    expect(
+      await json<ExplorerPreview>(
+        `/file?path=${encodeURIComponent(join(work, "gone", "out.png"))}`,
+      ),
+    ).toMatchObject({
+      root: work,
+      path: "gone/out.png",
+      kind: "missing",
+      folderMissing: true,
+    });
     const created = await put("path=saved.env", "API_KEY=one\n");
     expect(created.status).toBe(200);
     expect(await readFile(join(work, "saved.env"), "utf8")).toBe(
@@ -393,6 +411,7 @@ test("operator Explorer reads only the current folder with bounded pages and pre
       "",
       "/file?path=notes.md",
       "/raw?path=notes.md",
+      "/raw?path=clip.mp4&media=1",
       "/search?q=notes",
     ]) {
       for (const headers of [
@@ -477,6 +496,20 @@ test("operator Explorer reads only the current folder with bounded pages and pre
     expect(download.headers.get("content-security-policy")).toContain(
       "sandbox",
     );
+    await writeFile(join(work, "clip.mp4"), "0123456789");
+    const clip = await get("/raw?path=clip.mp4&media=1", "c1", {
+      range: "bytes=2-5",
+    });
+    expect(clip.status).toBe(206);
+    expect(await clip.text()).toBe("2345");
+    expect(clip.headers.get("content-type")).toBe("video/mp4");
+    expect(clip.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(clip.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; sandbox",
+    );
+    for (const name of ["notes.md", "page.svg", "page.html", "blob.bin"])
+      expect((await get(`/raw?path=${name}&media=1`)).status, name).toBe(415);
+    expect((await get("/raw?path=clip.mp4&media=yes")).status).toBe(415);
     const found = await json<{ results: string[] }>("/search?q=appts");
     expect(found.results).toEqual(nativeResults.get("appts")!);
     expect(found.results).toContain("src/application.ts");

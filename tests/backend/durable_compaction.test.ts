@@ -852,14 +852,13 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
         ((await host.prompt("c1")).system_messages as SystemMessage[])[0]!,
       );
     const developerItem = (text: string) => ({
-      type: "message",
       role: "developer",
-      content: [{ type: "input_text", text }],
+      content: text,
     });
     const body = () => requests().at(-1)!;
     const expectCachedInstructions = async () => {
       expect(body()).not.toHaveProperty("instructions");
-      expect((body().input as Rec[])[0]).toEqual(
+      expect((body().input as Rec[])[1]).toEqual(
         developerItem(await instructions()),
       );
     };
@@ -879,7 +878,7 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     expect(body()).not.toHaveProperty("instructions");
     const compactionInput = body().input as Rec[];
     const turn = requests()[2]!.input as Rec[];
-    expect(turn[1]!.type).toBe("additional_tools");
+    expect(turn[0]!.type).toBe("additional_tools");
     expect(compactionInput.at(-1)).toEqual({ type: "compaction_trigger" });
     expect(compactionInput.slice(0, -1)).toEqual(
       turn.slice(0, compactionInput.length - 1),
@@ -904,9 +903,9 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     );
     await until(() => !host.isRunning("c1"));
     expect(body()).not.toHaveProperty("instructions");
-    expect((body().input as Rec[]).slice(0, 2)).toEqual([
-      first,
+    expect((body().input as Rec[]).slice(1, 3)).toEqual([
       developerItem(await instructions()),
+      first,
     ]);
     expect(JSON.stringify(inputWithoutTools(3))).not.toContain("<summary>");
     const request = (await host.prompt("c1")).request as {
@@ -954,15 +953,11 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     host = start();
     await host.send("c1", "again", "k3");
     await answered(host, "reply 3");
-    expect(inputWithoutTools(4)[0]).toEqual(first);
-    const expectLegacyInstructions = async () => {
-      expect(body().instructions).toEqual(await instructions());
-      expect((body().input as Rec[])[0]!.type).toBe("additional_tools");
-    };
+    expect(inputWithoutTools(4)[1]).toEqual(first);
     model = "openai-codex/gpt-6.1-sol";
     await host.send("c1", "on another Codex model", "k3b");
     await answered(host, "other model");
-    await expectLegacyInstructions();
+    await expectCachedInstructions();
     model = "openai-codex/gpt-6.2-sol";
     apiKey = key("other-account");
     await host.send("c1", "from another account", "k3c");
@@ -996,12 +991,12 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     ).toBe(false);
     await host.send("c1", "after", "k6");
     await answered(host, "reply 6");
-    expect(inputWithoutTools(9)[0]).toEqual(second);
+    expect(inputWithoutTools(9)[1]).toEqual(second);
     await host.send("c1", "rejected", "k7");
     await until(() => logs.includes("durable_codex_checkpoint_rejected"));
     await until(idle(host));
     expect(summaries).toHaveLength(1);
-    expect(inputWithoutTools(10)[0]).toEqual(second);
+    expect(inputWithoutTools(10)[1]).toEqual(second);
     await host.send("c1", "retry", "k8");
     await answered(host, "reply 8");
     expect(summaries).toHaveLength(2);
@@ -1080,7 +1075,7 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     model = "openai-codex/gpt-5.6-luna";
     await host.send("c1", "reply in a fresh conversation", "luna");
     await answered(host, "Luna reply");
-    await expectLegacyInstructions();
+    await expectCachedInstructions();
     await host.clear("c1");
     model = "openai-codex/gpt-7";
     await host.send("c1", "reply in a fresh conversation", "gpt-7");

@@ -765,7 +765,7 @@ export function createDurableCompaction(
       hook(CompactionTask, {
         beforeCompact: async (compaction, api, context) => {
           const memo = await api.memo<string>(SUMMARY_MEMO, context);
-          if (memo !== undefined) return { summary: memo };
+          if (memo !== undefined) return { kind: "summary", summary: memo };
           try {
             const idle = (
               await api.snapshot(IdleCompactionDoc, api.taskId, context)
@@ -821,6 +821,7 @@ export function createDurableCompaction(
               await checkpoint?.save(tx, conversation.id, summary.text);
             }, context);
             return {
+              kind: "summary",
               summary: await api.memo(SUMMARY_MEMO, summary.text, context),
             };
           } catch (error) {

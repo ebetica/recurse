@@ -5,18 +5,17 @@
 import { isOperator } from "./request_auth";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
-import { dirname, join } from "node:path";
 import {
   SearchBusyError,
+  SearchUnavailableError,
   SearchInputError,
-  type MessageSearch,
-} from "../search/index";
-import { TimeoutError, withTimeout } from "../utils/tasks";
-import {
   SearchScopeError,
+  searchFile,
   selectSearchTargets,
+  type MessageSearch,
   type SearchSelection,
-} from "../search/targets";
+} from "../search";
+import { TimeoutError, withTimeout } from "../utils/tasks";
 import { HttpError, jsonResponse, type Exchange, type Router } from "./router";
 
 interface SearchDeps extends SearchSelection {
@@ -50,6 +49,8 @@ async function boundary(
       throw new HttpError(422, error.message);
     if (error instanceof SearchBusyError)
       throw new HttpError(429, error.message);
+    if (error instanceof SearchUnavailableError)
+      throw new HttpError(503, error.message);
     if (error instanceof TimeoutError)
       throw new HttpError(
         504,
@@ -180,13 +181,14 @@ export function registerMessageSearch(router: Router, deps: SearchDeps): void {
           { target, tree: false, all: false, deleted: false },
           signal,
         );
-        const path = join(dirname(targets[0]!.path), "transcript.txt");
+        const path = searchFile(targets[0]!.path);
         return {
           path,
           offset: Number(offset),
           text: await readLines(path, Number(offset), Number(limit), signal),
         };
       },
+      // Plain-text range reads keep a deadline; searches have none.
       15000,
     );
   });
@@ -253,6 +255,7 @@ export function registerMessageSearch(router: Router, deps: SearchDeps): void {
         const first = caller ? deps.currentTurn(caller) : undefined;
         return deps.search.search(targets, {
           query: text,
+          // Local callers exclude their own active run.
           ...(caller && first !== undefined
             ? { exclude: { cid: caller, fromEntry: first } }
             : {}),

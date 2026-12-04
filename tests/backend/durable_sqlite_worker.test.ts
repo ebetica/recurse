@@ -483,3 +483,45 @@ test("kill -9 inside a commit loses no settled turn and the storage reopens", as
     await harness.close(context);
   }
 }, 120_000);
+
+test("read-only opens read a current store without writing and refuse an older schema", async () => {
+  const path = freshPath();
+  await (await openWorkerSqliteStorage(worker, path)).close(context);
+  const readOnly = (native: boolean) =>
+    openWorkerSqliteStorage(
+      worker,
+      path,
+      undefined,
+      undefined,
+      true,
+      native,
+    ).then(
+      async (storage) => {
+        await storage.close(context);
+        return "opened";
+      },
+      (error: { code?: string }) => error.code,
+    );
+  const bytes = () =>
+    [path, `${path}-wal`].map((file) =>
+      statSync(file, { throwIfNoEntry: false })
+        ? readFileSync(file)
+        : Buffer.alloc(0),
+    );
+  const current = bytes();
+  expect([await readOnly(false), await readOnly(true)]).toEqual([
+    "opened",
+    "opened",
+  ]);
+  const db = new Database(path);
+  db.run("UPDATE durable_schema SET version = version - 1");
+  db.close();
+  const older = bytes();
+  expect(older).not.toEqual(current);
+  expect([await readOnly(false), await readOnly(true)]).toEqual([
+    "PI_SQLITE_MIGRATION_REQUIRED",
+    "PI_SQLITE_MIGRATION_REQUIRED",
+  ]);
+  expect(bytes()).toEqual(older);
+  await (await openWorkerSqliteStorage(worker, path)).close(context);
+});

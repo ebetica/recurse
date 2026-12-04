@@ -101,6 +101,23 @@ export const PUBLICATION_LIMITS: OwnerLimits = Object.freeze({
   publishesPerMinute: 120,
 });
 
+/**
+ * A publication shown live from its absolute path: no copied bytes, so no
+ * blob, size or checksum. Older publications keep their copied blob.
+ */
+export function livePublication(value: Record<string, unknown>): boolean {
+  return (
+    typeof value.path === "string" &&
+    value.path.startsWith("/") &&
+    value.path.length <= 4096 &&
+    !/[\p{Cc}\p{Cf}]/u.test(value.path) &&
+    value.source === SOURCE_PUBLICATION &&
+    value.blob === undefined &&
+    value.size === undefined &&
+    value.sha256 === undefined
+  );
+}
+
 /** Blob leaf name from a manifest. */
 export function manifestBlob(manifest: Manifest): string {
   const blob = manifest.blob;

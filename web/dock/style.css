@@ -341,6 +341,37 @@ body #panes.docked.on {
     visibility: hidden;
   }
 }
+@media (pointer: coarse) {
+  /* Tabs also take the gap above them, and Close fills the strip height from
+     the tab's right edge, growing over its own tab rather than the next one. */
+  #dock .dv-default-tab-content::after {
+    content: "";
+    position: absolute;
+    inset: calc(-1 * var(--dock-tab-gap)) 0 0;
+  }
+  #dock .dv-default-tab-action {
+    --close-visible: 18px;
+    --close-target: 44px;
+    --close-grow: calc((var(--close-visible) - var(--close-target)) / 2);
+    --close-right: var(--space-2);
+    width: var(--close-target);
+    height: var(--close-target);
+    margin: calc(var(--close-grow) - var(--dock-tab-gap) / 2)
+      calc(-1 * var(--close-right))
+      calc(var(--close-grow) + var(--dock-tab-gap) / 2)
+      calc(2 * var(--close-grow) - var(--space-2) + var(--close-right));
+  }
+  #dock .dv-default-tab-action::before,
+  #dock .dv-default-tab-action::after {
+    left: calc(100% - var(--close-right) - var(--close-visible) / 2);
+    top: calc(50% + var(--dock-tab-gap) / 2);
+  }
+  #dock .dock-compact .dv-inactive-tab .dv-default-tab-action::before,
+  #dock .dock-compact .dv-inactive-tab .dv-default-tab-action::after {
+    left: 50%;
+    top: 50%;
+  }
+}
 #dock .dock-focused .dv-active-tab::before {
   content: "";
   position: absolute;

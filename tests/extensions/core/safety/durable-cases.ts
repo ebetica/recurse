@@ -333,6 +333,7 @@ async function openDurable(
         overrides: [],
         cwd: workspace,
         conversation,
+        stopScripts: () => {},
         stopRun: () => {
           void (async () => {
             const live = await harness.snapshot(LiveDoc, conversation.id, BG);

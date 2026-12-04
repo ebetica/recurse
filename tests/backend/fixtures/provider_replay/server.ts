@@ -95,6 +95,9 @@ function checkRequest(
 ) {
   const actual = requestShape(body);
   for (const [key, value] of Object.entries(expected)) {
+    // Invariant: Pi 1.6.1 sends the Codex system prompt as an input item, not
+    // top-level instructions (earlier recordings); both are prompt text.
+    if (key === "instructions") continue;
     if (
       key === "tools" &&
       Array.isArray(value) &&

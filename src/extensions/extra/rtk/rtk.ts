@@ -1,7 +1,7 @@
-// Rewrite approved bash only via ensure-rtk's checked absolute RTK path and the
-// server (not agent) env; command-position `rtk` becomes that path. Any other
-// `rtk` word, no pinned path, disabled RTK or a failed rewrite keeps the
-// reviewed command, as does an `rtk git commit` (RTK drops commit-hook output).
+// Runs approved bash through ensure-rtk's pinned RTK (server env). The run equals
+// the reviewed bytes plus only the pinned path where `rtk rewrite` put `rtk` at a
+// real command start (atCommandStart), or `cat F` / `head -N F` / `tail -n N F`
+// → `rtk read`; anything else (reviewed `rtk`, `rtk git commit`) runs unchanged.
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -46,6 +46,96 @@ export function createRtk(options: RtkOptions) {
 }
 
 const quote = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`;
+const lineLimit =
+  /(head|tail) (?:-n ?|-)([0-9]+) ([A-Za-z0-9_./~+,:@%=-]+)(?=$|[ \t]*(?:[;&|)\n]|2>))/y;
+
+/** Whether bash would start a new command right after `prefix`: outside quotes,
+ * comments, substitutions, `${…}`, `$'…'`, `((` and heredocs, after an
+ * unescaped separator or newline. */
+function atCommandStart(prefix: string): boolean {
+  let quote = "",
+    comment = false,
+    start = true;
+  for (let k = 0; k < prefix.length; k++) {
+    const c = prefix[k]!;
+    if (comment) {
+      comment = c !== "\n";
+      start = !comment;
+    } else if (quote === "'") {
+      if (c === "'") quote = "";
+    } else if (c === "\\") {
+      k++;
+      start = false;
+    } else if (c === "`" || /^(\$[('"{]|\(\()/.test(prefix.slice(k, k + 2))) {
+      return false;
+    } else if (quote) {
+      if (c === '"') quote = "";
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      start = false;
+    } else if (prefix.startsWith("<<", k)) {
+      return false;
+    } else if (
+      c === "#" &&
+      (k === 0 || " \t\n;&|()".includes(prefix[k - 1]!))
+    ) {
+      comment = true;
+    } else if (c === "\n") {
+      start = true;
+    } else if (";&|(".includes(c)) {
+      start = !"<>".includes(prefix[k - 1] ?? "");
+    } else if (c !== " " && c !== "\t") {
+      start = false;
+    }
+  }
+  return !quote && !comment && start;
+}
+
+/** `command` with the pinned RTK path applied exactly where `rewritten` only
+ * adds RTK as the module header allows, else undefined. */
+function pinRewrite(
+  command: string,
+  rewritten: string,
+  rtk: string,
+): string | undefined {
+  if (/\brtk\b/.test(command)) return undefined;
+  let out = "",
+    i = 0,
+    j = 0;
+  while (j < rewritten.length) {
+    const start =
+      rewritten.startsWith("rtk ", j) && atCommandStart(command.slice(0, i));
+    if (start && rewritten.startsWith("rtk read ", j)) {
+      if (command.startsWith("cat ", i)) {
+        out += `${quote(rtk)} read `;
+        i += 4;
+        j += 9;
+        continue;
+      }
+      lineLimit.lastIndex = i;
+      const m = lineLimit.exec(command);
+      const want =
+        m &&
+        `rtk read ${m[3]} --${m[1] === "head" ? "max" : "tail"}-lines ${m[2]}`;
+      if (!m || !want || !rewritten.startsWith(want, j)) return undefined;
+      out += quote(rtk) + want.slice(3);
+      i = lineLimit.lastIndex;
+      j += want.length;
+      continue;
+    }
+    if (start && rewritten.startsWith("rtk ", j)) {
+      out += `${quote(rtk)} `;
+      j += 4;
+      continue;
+    }
+    if (command[i] !== rewritten[j]) return undefined;
+    out += command[i];
+    i++;
+    j++;
+  }
+  if (command.slice(i).trim()) return undefined;
+  return out + command.slice(i);
+}
 
 export function rtkExtension(
   scope: () => Promise<Scope>,
@@ -63,8 +153,7 @@ export function rtkExtension(
           if (
             call.name !== "bash" ||
             typeof command !== "string" ||
-            !command.trim() ||
-            command.startsWith("rtk ")
+            !command.trim()
           )
             return;
           let rewritten: string | undefined;
@@ -94,13 +183,8 @@ export function rtkExtension(
             /\brtk\s+git\b.*\bcommit\b/s.test(rewritten)
           )
             return undefined;
-          const pinnedCommand = rewritten.replace(
-            /(^|[;&|(]\s*)rtk(?=\s)/g,
-            (_, before: string) => before + quote(rtk),
-          );
-          // Fail closed: any other `rtk` word would resolve through PATH.
-          if (/\brtk\b/.test(pinnedCommand.replaceAll(quote(rtk), "")))
-            return undefined;
+          const pinnedCommand = pinRewrite(command, rewritten, rtk);
+          if (!pinnedCommand) return undefined;
           return { arguments: { ...call.arguments, command: pinnedCommand } };
         },
       }),

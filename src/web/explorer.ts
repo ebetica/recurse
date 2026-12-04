@@ -4,6 +4,7 @@
 // stay out of the conversation; Markdown/prompt-resource saves show a warning.
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { inlineMediaType } from "../agents/runtime/attachments";
 import { contentDisposition } from "../agents/runtime/attachments/published";
 import type { FileNameSearch } from "../extensions/extra/fff/fff_worker";
 import {
@@ -222,6 +223,16 @@ export function registerExplorerRoutes(
     "/api/conversations/{cid}/tree/raw",
     async (ex) => {
       const folder = await scope(ex, true);
+      // Invariant: `media=1` serves only allowlisted audio and video inline,
+      // under the sandbox CSP and nosniff; every other file stays a download.
+      const media = ex.query.media
+        ? inlineMediaType(basename(folder.path))
+        : null;
+      if (
+        ex.query.media &&
+        (ex.query.media !== "1" || !/^(?:audio|video)\//.test(media ?? ""))
+      )
+        throw new HttpError(415, "only audio and video files can play here");
       const opened = await io.call("download", folder, ex.request.signal);
       let closing: Promise<void> | undefined;
       const handle = {
@@ -253,12 +264,12 @@ export function registerExplorerRoutes(
           ...SAFE_HEADERS,
           "accept-ranges": "bytes",
           "content-length": String(opened.size),
-          "content-type": "application/octet-stream",
+          "content-type": media ?? "application/octet-stream",
           "content-disposition": contentDisposition(basename(opened.name)),
         },
       );
     },
-    { query: pathQuery, longRunning: true },
+    { query: { ...pathQuery, media: { type: "str" } }, longRunning: true },
   );
   return io;
 }

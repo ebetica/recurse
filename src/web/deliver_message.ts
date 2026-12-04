@@ -104,7 +104,7 @@ export function createMessageSender(
             content,
             sender !== null
               ? {
-                  start: false,
+                  requestLegacyRun: false,
                   ...interrupt,
                   source: "spawn",
                   sender,
@@ -112,7 +112,7 @@ export function createMessageSender(
                   clientMessageId: clientMessageId as string | null,
                 }
               : {
-                  start: false,
+                  requestLegacyRun: false,
                   ...interrupt,
                   origin: "operator",
                   attachmentIds,

@@ -115,7 +115,9 @@ export function hooksExtension(
               .flatMap((part) => (part.type === "text" ? [part.text] : []))
               .join("\n"),
           });
-          return text === undefined ? undefined : { continue: text };
+          return text === undefined
+            ? undefined
+            : { kind: "continue", continue: text };
         },
       }),
       rt.hook(rt.ToolTask, {

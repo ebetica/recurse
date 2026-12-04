@@ -638,7 +638,9 @@ export class Hooks {
     scope: HookScope,
     event: Record<string, unknown>,
     signal?: AbortSignal,
-  ): Promise<{ decline: true } | { summary: string } | undefined> {
+  ): Promise<
+    { kind: "decline" } | { kind: "summary"; summary: string } | undefined
+  > {
     for (const file of await this.handling(cid, "session_before_compact")) {
       const result = await this.run(
         file,
@@ -650,11 +652,12 @@ export class Hooks {
       ).catch(() => undefined); // run() logged hook_failed
       if (!object(result)) continue;
       if (result.cancel === true && event.reason !== "overflow")
-        return { decline: true };
+        return { kind: "decline" };
       const summary = object(result.compaction)
         ? result.compaction.summary
         : undefined;
-      if (typeof summary === "string" && summary) return { summary };
+      if (typeof summary === "string" && summary)
+        return { kind: "summary", summary };
     }
     return undefined;
   }

@@ -1,6 +1,7 @@
 // Host-shared search child with per-bundle native connections. Native crashes
 // reject outstanding work; the next request rebuilds connections lazily. Close
-// fences admissions, drains finders, and stops the owned process group.
+// fences admissions, drains finders, and stops the owned process group. Core
+// dumps are off: a dumping child stays alive (IPC open) until its core is written.
 import { fileURLToPath } from "node:url";
 import { abortable, Cancelled } from "../../../utils/tasks.ts";
 import { slowSpan } from "../../../observability/slow-span";
@@ -105,6 +106,9 @@ export class FffWorker {
     const child: Child = slowSpan("file_search_spawn", undefined, () =>
       Bun.spawn(
         [
+          "/bin/sh",
+          "-c",
+          'ulimit -c 0 && exec "$0" "$@"',
           process.execPath,
           fileURLToPath(new URL("./fff_thread.worker.ts", import.meta.url)),
         ],

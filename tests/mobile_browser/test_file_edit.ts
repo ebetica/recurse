@@ -4,6 +4,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rm,
   stat,
   symlink,
   unlink,
@@ -19,6 +20,7 @@ import { waitForPaneTransition } from "./pane_layout";
 import { drainedServerLog, postFixture, type BrowserTest } from "./harness";
 import { waitForLayout } from "./app_page";
 import { dispatchArtifactSelection } from "./artifact_support";
+import { GREEN_WEBM, navigationPng, rectanglePdf } from "./server/media";
 
 async function completed(base: string, agent: string) {
   await browserExpect
@@ -801,6 +803,181 @@ export async function loadConfiguration(path: string): Promise<string> {
       }
     }
     console.log(`File editor screenshots: ${shots}`);
+  },
+  async function test_a_live_publication_shows_current_contents_until_removed(
+    browser,
+    base,
+    data,
+  ) {
+    const workdir = await mkdtemp(join(data, "data", "live-publication-"));
+    const notes = join(workdir, "notes.txt");
+    await writeFile(notes, "First draft of the notes.\n");
+    const fixture = await postFixture(base, "seed-file-edit", {
+      agent: "live-publication",
+      workdir,
+    });
+    await postFixture(base, "publish-live-path", {
+      agent: fixture.agent,
+      path: notes,
+    });
+    const steps = [
+      [1280, "First draft of the notes."],
+      [390, "Second draft of the notes."],
+      [1280, "No file at this path."],
+    ] as const;
+    for (const [width, text] of steps) {
+      if (text.startsWith("Second"))
+        await writeFile(notes, "Second draft of the notes.\n");
+      if (text.startsWith("No file")) await rm(workdir, { recursive: true });
+      const page = await browser.newPage({ viewport: { width, height: 844 } });
+      try {
+        await page.goto(`${base}#agent=${fixture.agent}`, {
+          waitUntil: "domcontentloaded",
+        });
+        const chip = page
+          .locator("#messages")
+          .getByRole("link", { name: "Open notes.txt", exact: true });
+        expect(await chip.getAttribute("data-file-path")).toBe(notes);
+        await chip.click();
+        await page
+          .locator('.pane-col.file-tab .explorer[aria-label$="notes.txt"]')
+          .last()
+          .getByText(text)
+          .waitFor();
+      } finally {
+        await page.close();
+      }
+    }
+  },
+
+  async function test_reply_file_paths_preview_images_and_pdfs(
+    browser,
+    base,
+    data,
+  ) {
+    const temporary = await mkdtemp(join(data, "data", "browser-binary-"));
+    const shots = join(
+      process.env.RECURSE_AGENT_TMPDIR || tmpdir(),
+      "shots",
+      "explorer-binary",
+    );
+    await mkdir(shots, { recursive: true });
+    for (const width of [1280, 390]) {
+      const workdir = join(temporary, `project-${width}`);
+      await mkdir(workdir, { recursive: true });
+      const image = join(workdir, "plot.png");
+      const pdf = join(workdir, "report.pdf");
+      await writeFile(image, navigationPng([40, 120, 200], 3));
+      await writeFile(pdf, rectanglePdf(2));
+      const clip = join(workdir, "clip.webm");
+      await writeFile(clip, GREEN_WEBM);
+      const gone = join(temporary, `removed-${width}`, "result.png");
+      const fixture = await postFixture(base, "seed-file-edit", {
+        agent: `binary-preview-${width}`,
+        workdir,
+      });
+      const context = await browser.newContext({
+        viewport: { width, height: 844 },
+      });
+      const page = await context.newPage();
+      try {
+        await page.goto(`${base}#agent=${fixture.agent}`, {
+          waitUntil: "domcontentloaded",
+        });
+        await page
+          .locator("#input:enabled")
+          .fill(`Reply only See ${image}, ${pdf}, ${clip} and ${gone}`);
+        await page.locator("#send").click();
+        const reply = page
+          .locator(".msg.assistant .content", { hasText: "report.pdf" })
+          .first();
+        await reply.locator(`a[data-file-path="${pdf}"]`).waitFor();
+        await completed(base, fixture.agent);
+        await reply.locator(`a[data-file-path="${image}"]`).click();
+        const view = page.locator(".pane-col.file-tab .explorer").last();
+        const shown = view.locator(".explorer-binary img.files-image");
+        await browserExpect
+          .poll(() =>
+            shown.evaluate((node: HTMLImageElement) => node.naturalWidth),
+          )
+          .toBe(800);
+        expect(
+          await view.getByText("This file cannot be shown as text.").count(),
+        ).toBe(0);
+        await page.screenshot({ path: join(shots, `${width}-image.png`) });
+        const frame = (await view
+          .locator(".explorer-binary .report-box-frame")
+          .boundingBox())!;
+        await page.keyboard.down("Control");
+        await page.mouse.move(
+          frame.x + frame.width * 0.2,
+          frame.y + frame.height * 0.2,
+        );
+        await page.mouse.down();
+        await page.mouse.move(
+          frame.x + frame.width * 0.6,
+          frame.y + frame.height * 0.6,
+          { steps: 8 },
+        );
+        await page.mouse.up();
+        await page.keyboard.up("Control");
+        const note = page.locator(".report-comment-popover textarea");
+        await note.fill("Explain this area");
+        await note.press("Control+Enter");
+        await page.screenshot({
+          path: join(shots, `${width}-image-comment.png`),
+        });
+        const delivered = page.waitForRequest((request) =>
+          request.url().endsWith(`/api/conversations/${fixture.agent}/deliver`),
+        );
+        await view
+          .getByRole("button", { name: "Submit comments", exact: true })
+          .click();
+        const content = (await delivered).postDataJSON().content;
+        expect(content).toStartWith(
+          `Comments on file "plot.png" (path: ${image}):`,
+        );
+        expect(content).toContain("Explain this area");
+        await completed(base, fixture.agent);
+        const pdfLink = reply.locator(`a[data-file-path="${pdf}"]`);
+        if (!(await pdfLink.isVisible())) await page.goBack();
+        await pdfLink.click();
+        const pages = page.locator(
+          '.pane-col.file-tab .explorer[aria-label$="report.pdf"] .explorer-binary canvas.files-pdf-page',
+        );
+        await browserExpect(pages).toHaveCount(2);
+        await page.screenshot({ path: join(shots, `${width}-pdf.png`) });
+        if (width === 390) await page.goBack();
+        else await page.getByRole("tab", { name: "Chat", exact: true }).click();
+        await reply.locator(`a[data-file-path="${clip}"]`).click();
+        const video = page.locator(
+          '.pane-col.file-tab .explorer[aria-label$="clip.webm"] .explorer-binary video.files-media',
+        );
+        await browserExpect
+          .poll(() =>
+            video.evaluate((node: HTMLVideoElement) => node.videoWidth),
+          )
+          .toBe(16);
+        await page.screenshot({ path: join(shots, `${width}-video.png`) });
+        if (width === 390) await page.goBack();
+        else await page.getByRole("tab", { name: "Chat", exact: true }).click();
+        await reply.locator(`a[data-file-path="${gone}"]`).click();
+        const missing = page.locator(
+          '.pane-col.file-tab .explorer[aria-label$="result.png"]',
+        );
+        await missing.getByText("No file at this path.").waitFor();
+        expect(
+          await missing.locator(".explorer-filename").getAttribute("title"),
+        ).toBe(gone);
+        expect(
+          await missing.getByRole("button", { name: "Create file" }).count(),
+        ).toBe(0);
+        await page.screenshot({ path: join(shots, `${width}-gone.png`) });
+      } finally {
+        await context.close();
+      }
+    }
+    console.log(`Binary preview screenshots: ${shots}`);
   },
   // Regression: #3384 canonical destinations and prompt warnings precede edits; changed symlinks cannot redirect saves.
   async function test_file_editor_canonical_aliases_and_changed_links(

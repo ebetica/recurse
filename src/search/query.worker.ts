@@ -11,17 +11,16 @@ import {
   statSync,
 } from "node:fs";
 import { statfs } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { projectionCurrent } from "./projection_state.worker";
 import { INFO } from "../observability/runtime_logging";
 import {
-  BODY_BYTES,
-  HEADER_BYTES,
+  headerBefore,
   parseHeader,
   type TranscriptHeader,
   type TranscriptRole,
 } from "./transcript";
-import { SearchInputError } from "./index";
+import { SearchInputError, SearchUnavailableError } from "./errors";
 import type {
   Log,
   QueryResult,
@@ -29,7 +28,11 @@ import type {
   SearchHit,
   SearchOptions,
   SearchTarget,
-} from "./index";
+} from "./types";
+
+/** The ripgrep scripts/ripgrep.sh pins and verifies; never one from PATH. */
+const RIPGREP = resolve(import.meta.dir, "../../.recurse/ripgrep/bin/rg");
+const RIPGREP_MISSING = `Message search needs the pinned ripgrep at ${RIPGREP}. Run scripts/ripgrep.sh in the Recurse checkout (it downloads from github.com), or restart Recurse.`;
 
 const networkFilesystems = new Set(
   Object.values({
@@ -46,6 +49,8 @@ const networkFilesystems = new Set(
   }),
 );
 
+/** Network filesystems get 8 ripgrep threads; others keep its default. Change
+ * this only with cache-controlled cold-scan comparisons. */
 async function threadArguments(path: string): Promise<string[]> {
   for (;;) {
     try {
@@ -240,6 +245,7 @@ export async function runRipgrep(
   return result;
 }
 
+/** One hit per SQLite entry and role, at its first matching line. */
 async function runPass(
   files: SearchFile[],
   options: SearchOptions,
@@ -255,6 +261,7 @@ async function runPass(
   const hits: SearchHit[] = [];
   const seen = new Set<string>();
   const terms = [options.query, ...(options.alternatives ?? [])];
+  // Case-insensitive literals with Unicode simple case folding.
   const matcher = new RegExp(
     terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"),
     "iu",
@@ -282,6 +289,7 @@ async function runPass(
     ranges.set(path, { header, start, end });
     return header;
   };
+  // Matches inside one multiline segment reuse its cached header range.
   const headerFor = (path: string, offset: number, line: string) => {
     const cached = ranges.get(path);
     if (cached && offset >= cached.start && offset < cached.end)
@@ -310,35 +318,14 @@ async function runPass(
       );
       descriptors.set(path, fd);
     }
-    for (const length of [4096, BODY_BYTES + HEADER_BYTES]) {
-      const start = Math.max(0, offset - length);
-      const storage = new Uint8Array(offset - start);
-      const buffer = Buffer.from(storage.buffer);
-      let count = 0;
-      while (count < buffer.length) {
-        const read = readSync(
-          fd,
-          storage,
-          count,
-          buffer.length - count,
-          start + count,
-        );
-        if (!read) break;
-        count += read;
-      }
-      const bytes = buffer.subarray(0, count);
-      const index = bytes.lastIndexOf("\n--- #");
-      const at = index >= 0 ? index + 1 : start === 0 ? 0 : -1;
-      if (at < 0) continue;
-      const end = bytes.indexOf(10, at);
-      if (end < 0) return;
-      const header = parseHeader(bytes.subarray(at, end).toString("utf8"));
-      const boundary = start + end + 1 + (header?.bytes ?? 0);
-      return header && offset < boundary
-        ? remember(path, header, start + at, boundary)
-        : undefined;
-    }
-    return undefined;
+    const found = headerBefore(
+      (into, at) => readSync(fd, into, 0, into.length, at),
+      offset,
+      true,
+    );
+    return found && offset < found.end
+      ? remember(path, found.header, found.start, found.end)
+      : undefined;
   };
   let truncation: QueryResult["truncation"];
   let bytesScanned: number | undefined;
@@ -347,9 +334,14 @@ async function runPass(
     byPath.set(file.path, [...(byPath.get(file.path) ?? []), file.target]);
   const threads = await threadArguments(files[0]!.path);
   signal.throwIfAborted();
+  try {
+    statSync(RIPGREP);
+  } catch {
+    throw new SearchUnavailableError(RIPGREP_MISSING);
+  }
   const process = Bun.spawn(
     [
-      "rg",
+      RIPGREP,
       "--no-config",
       "--no-ignore",
       "--fixed-strings",
@@ -541,7 +533,7 @@ async function runPass(
       (!truncation && code !== 0 && code !== 1 && !(code === 2 && missing.size))
     )
       throw new Error(
-        "ripgrep search failed; check that rg is installed and agent files are readable",
+        "ripgrep search failed; check that agent files are readable",
       );
     return {
       hits,

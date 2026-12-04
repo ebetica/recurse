@@ -3,6 +3,7 @@
 // await worker exit. WAL/NORMAL survives process crashes, not power loss.
 // Open costs separate queue, dispatch/startup, execution and reply delivery.
 import {
+  CURRENT_SQLITE_SCHEMA_VERSION,
   SqliteStorage,
   type SqliteDatabase,
   type SqliteExecutor,
@@ -434,6 +435,46 @@ export class WorkerSqliteDatabase extends Executor implements SqliteDatabase {
   }
 }
 
+/** A read-only connection cannot run Pi's open-time migration, whose
+ * CREATE/INSERT OR IGNORE fail under query_only. Its transaction instead
+ * requires the current schema (view.ts falls back on the error) and skips the
+ * writes, no-ops at that schema; Pi's open closes the database on failure. */
+function withoutMigrationWrites(
+  database: WorkerSqliteDatabase,
+): SqliteDatabase {
+  let migrated = false;
+  return new Proxy(database, {
+    get(target, key) {
+      if (key === "transaction" && !migrated) {
+        migrated = true;
+        return async <T>(
+          callback: (transaction: SqliteExecutor) => Promise<T>,
+        ) => {
+          const row = await target.get<{ version: number }>(
+            "SELECT version FROM durable_schema WHERE singleton = 1",
+          );
+          if (row?.version !== CURRENT_SQLITE_SCHEMA_VERSION)
+            throw Object.assign(
+              new Error(
+                "Durable SQLite storage requires migration before read-only open",
+              ),
+              { code: "PI_SQLITE_MIGRATION_REQUIRED" },
+            );
+          return callback({
+            exec: async () => {},
+            run: async () => {},
+            runCounted: async () => 0,
+            get: (sql, ...params) => target.get(sql, ...params),
+            all: (sql, ...params) => target.all(sql, ...params),
+          });
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 /** Open file-backed Durable storage at `path` whose SQL runs on `worker`. */
 export async function openWorkerSqliteStorage(
   worker: SqliteWorker,
@@ -462,7 +503,10 @@ export async function openWorkerSqliteStorage(
     nativeReadOnly,
   );
   try {
-    const open = () => SqliteStorage.open(database, { readOnly });
+    const open = () =>
+      SqliteStorage.open(
+        readOnly ? withoutMigrationWrites(database) : database,
+      );
     const storage = await (diagnosticCid
       ? awaitedSpan("pi_storage_open", diagnosticCid, open)
       : open());

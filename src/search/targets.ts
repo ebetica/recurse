@@ -2,7 +2,7 @@
 // Selection never opens a Harness or enumerates archive directories.
 import { join } from "node:path";
 import type { AgentArchive, ArchivedAgent } from "../agents/durable/archive";
-import type { SearchTarget } from "./index";
+import type { SearchTarget } from "./types";
 
 interface SearchAgent {
   id: string;
@@ -25,7 +25,7 @@ export class SearchScopeError extends Error {
   }
 }
 
-const archiveTarget = (
+export const archiveTarget = (
   archive: AgentArchive,
   row: ArchivedAgent,
 ): SearchTarget => ({
@@ -34,6 +34,9 @@ const archiveTarget = (
   archived: true,
   path: join(archive.root, row.archive_id, "session.sqlite"),
 });
+
+const retainedReason = (row: ArchivedAgent) =>
+  row.reason === "reap" || row.reason === "clear";
 
 const newest = (a: ArchivedAgent, b: ArchivedAgent) =>
   b.archived - a.archived || a.archive_id.localeCompare(b.archive_id);
@@ -78,7 +81,7 @@ export async function selectSearchTargets(
     if (options.deleted)
       result.push(
         ...(await retained(deps.archive, signal))
-          .filter((row) => row.reason === "reap" || row.reason === "clear")
+          .filter(retainedReason)
           .sort(newest)
           .map((row) => archiveTarget(deps.archive, row)),
       );
@@ -102,7 +105,7 @@ export async function selectSearchTargets(
         .filter((row) => !row.side_of)
         .map((row) => ({ id: row.id, parent: row.parent })),
       ...archives
-        .filter((row) => row.reason === "reap" || row.reason === "clear")
+        .filter(retainedReason)
         .map((row) => ({ id: row.cid, parent: row.parent })),
     ]) {
       if (typeof row.parent !== "string") continue;
@@ -124,7 +127,7 @@ export async function selectSearchTargets(
   const retainedRows = archived ? [archived] : [];
   for (const row of archives)
     if (
-      (row.reason === "reap" || row.reason === "clear") &&
+      retainedReason(row) &&
       ids.has(row.cid) &&
       row.archive_id !== archived?.archive_id
     )

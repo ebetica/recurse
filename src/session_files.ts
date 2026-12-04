@@ -588,13 +588,14 @@ function validManifest(
     value.version !== base.VERSION ||
     value.id !== attachmentId ||
     value.owner !== owner ||
-    value.blob !== `${attachmentId}.blob` ||
     safeDisplay !== value.name ||
-    !Number.isInteger(sizeNumber) ||
-    sizeNumber <= 0 ||
-    sizeNumber > base.MAX_FILE_BYTES ||
-    typeof value.sha256 !== "string" ||
-    !/^[0-9a-f]{64}$/u.test(value.sha256) ||
+    (!base.livePublication(value) &&
+      (value.blob !== `${attachmentId}.blob` ||
+        !Number.isInteger(sizeNumber) ||
+        sizeNumber <= 0 ||
+        sizeNumber > base.MAX_FILE_BYTES ||
+        typeof value.sha256 !== "string" ||
+        !/^[0-9a-f]{64}$/u.test(value.sha256))) ||
     typeof value.media_type !== "string" ||
     !MEDIA_RE.test(value.media_type) ||
     !validInline ||
@@ -726,6 +727,7 @@ async function describe(
 ): Promise<Manifest | null> {
   const manifest = await readManifest(opened, attachmentId);
   if (manifest === null || manifest.published !== true) return null;
+  if (typeof manifest.path === "string") return manifest;
   const blob = await openBlob(opened, manifest, maxBytes);
   if (blob === null) return null;
   await blob.close().catch(() => undefined);
@@ -919,14 +921,25 @@ export async function listPage(
         for (const item of page.rows.slice(0, boundedLimit)) {
           const itemId = item.id;
           if (typeof itemId !== "string") continue;
-          const storage =
-            item.source === base.SOURCE_UPLOAD ? "upload" : "published";
           const info = await describe(opened, itemId);
           if (info === null) continue;
+          const storage =
+            typeof info.path === "string"
+              ? "path"
+              : item.source === base.SOURCE_UPLOAD
+                ? "upload"
+                : "published";
           const record =
             storage === "upload"
               ? uploadRecord(itemId, info)
-              : publishedRecord(itemId, item, info);
+              : storage === "path"
+                ? {
+                    id: itemId,
+                    name: safeName(info.name),
+                    path: info.path as string,
+                    created_at: Number(info.created_at),
+                  }
+                : publishedRecord(itemId, item, info);
           if (!("id" in record)) continue;
           files.push({
             key: `${storage}:${itemId}`,

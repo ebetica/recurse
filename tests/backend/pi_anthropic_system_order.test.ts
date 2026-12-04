@@ -1,35 +1,74 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   fauxAssistantMessage,
-  fauxProvider,
   fauxToolCall,
   type Message,
   type SystemMessage,
 } from "@earendil-works/pi-ai";
-import { streamSimple } from "@earendil-works/pi-ai/api/anthropic-messages";
-import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import {
+  durableModels,
+  trustedModelCatalog,
+} from "../../src/agents/durable/models.ts";
+
+const dir = mkdtempSync(join(tmpdir(), "anthropic-system-"));
+writeFileSync(join(dir, "auth.json"), "{}");
+const shared = durableModels(dir, undefined, undefined, { HOME: dir });
 
 async function wire(messages: Message[]) {
-  const model = {
-    ...fauxProvider({
-      api: "anthropic-messages",
-      provider: "anthropic",
-    }).getModel(),
-    api: "anthropic-messages" as const,
-    id: "claude-sonnet-4-5",
-    baseUrl: "http://127.0.0.1:9",
-    compat: { supportsMidConvoSystemMessages: true },
-  };
-  let payload: { messages: { role: string; content: unknown }[] };
-  const result = await streamSimple(model, normalizeContext({ messages }), {
-    apiKey: "fixture",
-    onPayload(value) {
-      payload = value as typeof payload;
-      throw new Error("captured before transport");
+  const sent: string[] = [];
+  for (const models of [shared, trustedModelCatalog(shared)]) {
+    const model = {
+      ...models.getModel("anthropic", "claude-sonnet-4-5")!,
+      baseUrl: "http://127.0.0.1:9",
+      compat: { supportsMidConvoSystemMessages: true },
+    };
+    let payload: { messages: { role: string; content: unknown }[] };
+    const result = await models
+      .streamSimple(
+        model,
+        { messages },
+        {
+          apiKey: "fixture",
+          onPayload(value) {
+            payload = value as typeof payload;
+            throw new Error("captured before transport");
+          },
+        },
+      )
+      .result();
+    expect(result.errorMessage).toBe("captured before transport");
+    sent.push(JSON.stringify(payload!.messages));
+  }
+  const bodies: string[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const body = (await request.json()) as { messages: unknown };
+      bodies.push(JSON.stringify(body.messages));
+      return new Response("unavailable", { status: 503 });
     },
-  }).result();
-  expect(result.errorMessage).toBe("captured before transport");
-  return payload!.messages;
+  });
+  try {
+    await shared
+      .streamSimple(
+        {
+          ...shared.getModel("anthropic", "claude-sonnet-4-5")!,
+          baseUrl: server.url.origin,
+          compat: { supportsMidConvoSystemMessages: true },
+        },
+        { messages },
+        { apiKey: "fixture", maxRetries: 0, onPayload: undefined },
+      )
+      .result();
+  } finally {
+    server.stop(true);
+  }
+  expect([sent[1], bodies[0]]).toEqual([sent[0], sent[0]]);
+  return JSON.parse(sent[0]!) as { role: string; content: unknown }[];
 }
 const user = (content: string): Message => ({
   role: "user",
@@ -51,7 +90,11 @@ for (const stopReason of ["interrupted", "error", "aborted"] as const) {
       fauxAssistantMessage("reply"),
       system("update one"),
       user("second"),
-      { ...fauxAssistantMessage(""), content: [], stopReason },
+      {
+        ...fauxAssistantMessage(""),
+        content: [],
+        stopReason: stopReason as "error",
+      },
       system("update two"),
       user("retry"),
     ]);

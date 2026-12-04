@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -569,7 +570,7 @@ test.each([
   }),
 );
 
-// Regression: #3058 native crashes must not kill the host or poison later searches.
+// Regression: #3058 native crashes must not kill the host; #3858 core dumps must not delay recovery.
 test(
   "SIGBUS rejects pending search; the host survives and the same connection restarts",
   () =>
@@ -587,6 +588,10 @@ test(
           kind: "file-search",
           cid: null,
         });
+        if (process.platform === "linux")
+          expect(readFileSync(`/proc/${child.pid}/limits`, "utf8")).toMatch(
+            /^Max core file size\s+0\s+0\s/m,
+          );
         const grep = bundle.definitions.find((tool) => tool.name === "grep")!;
         process.kill(child.pid, "SIGSTOP");
         const search = () =>

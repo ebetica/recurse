@@ -780,6 +780,10 @@ class Meter {
     });
     await cdp.send("Network.enable");
     cdp.on("Target.attachedToTarget", (event: Json) => {
+      // The browser fetches a worker's script before the worker target
+      // exists, so its end can be lost; the target attaching marks it fetched.
+      for (const item of meter.exchanges)
+        if (item.url === event.targetInfo.url) item.done = true;
       const send = (id: number, method: string) =>
         cdp
           .send("Target.sendMessageToTarget", {

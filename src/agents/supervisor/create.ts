@@ -3,6 +3,7 @@
 // Refresh spawn-workdir before create; bindings retain read-only legacy state.
 // DurableHost owns Harness admission; cancellation bypasses failure cleanup.
 
+import { stat } from "node:fs/promises";
 import type { Config } from "../../config";
 import type { Tags } from "../../agent_metadata/index";
 import {
@@ -531,6 +532,18 @@ export class SupervisorCreate {
     if (o.side) {
       if (!parent) throw new ValueError("a side conversation needs a parent");
       conv.side_of = parent;
+      // Invariant: A side fork's tools start in the parent's chdir directory,
+      // so its record (and PR links) names it too, while that folder exists.
+      const cwd = parentConv?.cwd;
+      if (
+        typeof cwd === "string" &&
+        cwd &&
+        (await stat(cwd).then(
+          (s) => s.isDirectory(),
+          () => false,
+        ))
+      )
+        conv.cwd = cwd;
     }
     if (principal !== null)
       return this.createServiceLocked(

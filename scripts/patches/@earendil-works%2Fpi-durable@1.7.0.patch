@@ -1,0 +1,91 @@
+diff --git a/dist/harness/inbox.js b/dist/harness/inbox.js
+index 415ef36..ecc9a65 100644
+--- a/dist/harness/inbox.js
++++ b/dist/harness/inbox.js
+@@ -3,7 +3,9 @@ import { defineDoc } from "../documents.js";
+ import { UserEntry } from "../entries.js";
+ export const InboxDoc = defineDoc({
+     kind: "pi.inbox",
+-    version: 1,
++    // Version 2 stores were written by Recurse's earlier input-hook patch; their unused fields are ignored.
++    version: 2,
++    migrate: (value) => value,
+     scope: "conversation",
+     history: "latest",
+     fork: "initial",
+diff --git a/dist/harness/tool.d.ts b/dist/harness/tool.d.ts
+index b8199ef..17143b4 100644
+--- a/dist/harness/tool.d.ts
++++ b/dist/harness/tool.d.ts
+@@ -1,7 +1,8 @@
+ import { type JsonRepresentation, type JsonValue } from "@earendil-works/chord/json";
+ import type { ToolCall } from "@earendil-works/pi-ai";
+ import type { ConversationId, EntryId, JsonObject, Task, TaskId, TaskRecord, Tx, TypedEntry, WakeReason } from "../types.ts";
+-import type { NestedToolExecutionResult, ToolControl, ToolDiagnostic, ToolExecutionResult, ToolHooks } from "./types.ts";
++import type { Context } from "@earendil-works/chord/context";
++import type { NestedToolExecutionResult, TaskRuntime, ToolControl, ToolDiagnostic, ToolExecutionResult, ToolHooks, ToolPark, ToolRegistration } from "./types.ts";
+ /**
+  * A model-issued call, read from its assistant entry, or a nested call a running tool made through `executeTool()`,
+  * whose call the input carries because no entry holds it.
+@@ -91,6 +92,8 @@ export declare function gatedCall(record: TaskRecord<JsonValue, JsonValue, JsonV
+  * not cut off while running, parked or not started yet, whatever its status.
+  */
+ export declare function keepsChildren(record: TaskRecord<JsonValue, JsonValue, JsonValue>): boolean;
++/** Recurse patch: run `tool` for `call` inside another task with a tool call's API; see tool.js. */
++export declare function executeToolInTask(runtime: TaskRuntime<any, any, any, any>, call: ToolCall, tool: ToolRegistration<any, any, any>, args: JsonObject, context: Context): Promise<ToolExecutionResult | ToolPark>;
+ /** An error result the Harness writes itself: no content and one `error` diagnostic with `code`. */
+ export declare function harnessError(code: string, message: string): ToolExecutionResult;
+ /**
+diff --git a/dist/harness/tool.js b/dist/harness/tool.js
+index 83571ac..86f7181 100644
+--- a/dist/harness/tool.js
++++ b/dist/harness/tool.js
+@@ -971,6 +971,22 @@ function nestedResult(taskId, result, durationMs) {
+         omitUndefinedProperties: true,
+     });
+ }
++/**
++ * Recurse patch: run `tool` for `call` inside another task, such as a background task, with a tool call's API, so its
++ * nested calls are `pi.tool` tasks that run every hook. No hooks or settlement for the outer call; the calling task owns
++ * the nested calls and aborts those still live when it ends.
++ */
++export async function executeToolInTask(runtime, call, tool, args, context) {
++    const attempt = await startAttempt(runtime, { kind: "nested", progress: false }, call, tool, {}, context);
++    try {
++        attempt.env = await runtime.env(context);
++        return await tool.execute(args, attempt.api, context);
++    }
++    finally {
++        for (const waiter of await attempt.end())
++            waiter.resolve();
++    }
++}
+ /**
+  * Create nested call `key` of the call `parentCallId` in one commit: its tool task, owned by the calling task, its slot,
+  * and its `NestedCallDoc`. A key already made returns that call's task when it names the same tool and arguments.
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 0131504..84509e8 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -15,7 +15,7 @@ export { registryReader } from "./harness/registry-reader.ts";
+ export type { BlockedReason } from "./harness/scheduler.ts";
+ export type { TaskGraph, TaskGraphNode, TaskGraphState, TaskGraphWatch } from "./harness/task-graph.ts";
+ export { DURABLE_TELEMETRY_SCHEMA } from "./harness/telemetry.ts";
+-export { NestedCallDoc, type NestedCallState, ToolTask, type ToolTaskCheckpoint, type ToolTaskInput, type ToolTaskResult, } from "./harness/tool.ts";
++export { executeToolInTask, NestedCallDoc, type NestedCallState, ToolTask, type ToolTaskCheckpoint, type ToolTaskInput, type ToolTaskResult, } from "./harness/tool.ts";
+ export { ConversationTranscript, type ConversationTranscriptOptions, type EntryLoader, type TranscriptItem, type TranscriptView, } from "./harness/transcript.ts";
+ export type { AfterFailedRun, AfterToolsDecision, Agent, AgentChange, AgentState, AnyTask, CompactionHooks, CompactionPolicy, CompactionReason, CompactionResult, CompactionSettings, ContextView, Conversation, ConversationAbortOptions, ConversationCreateOptions, ConversationHandle, ConversationInit, ConversationRetryPolicy, ConversationStreamOptions, ConversationWatch, EnvTarget, Extension, GenerationHooks, HarnessInspection, HarnessOptions, HarnessSettings, HookApi, HookRegistration, HookResult, HooksOf, HookTask, InputEntry, InputSubmissionDraft, ModelRef, NestedToolCall, NestedToolExecutionResult, ProgressPolicy, PromptInput, PromptSection, QueueMode, Registry, RegistryReader, RegistrySnapshot, RunSummary, Settings, SettledSubmissionRecord, SettledTask, Submission, SubmissionDraft, TaskInspection, ToolControl, ToolDiagnostic, ToolExecutionApi, ToolExecutionMode, ToolExecutionResult, ToolHookCall, ToolHooks, ToolNamespace, ToolPark, ToolRegistration, UserInput, Wake, Wrap, YieldDecision, } from "./harness/types.ts";
+ export { UsageDoc, type UsageState } from "./harness/usage.ts";
+diff --git a/dist/index.js b/dist/index.js
+index 44f61db..e0ef376 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -12,7 +12,7 @@ export { ProviderDoc } from "./harness/provider.js";
+ export { createRegistry } from "./harness/registry.js";
+ export { registryReader } from "./harness/registry-reader.js";
+ export { DURABLE_TELEMETRY_SCHEMA } from "./harness/telemetry.js";
+-export { NestedCallDoc, ToolTask, } from "./harness/tool.js";
++export { executeToolInTask, NestedCallDoc, ToolTask, } from "./harness/tool.js";
+ export { ConversationTranscript, } from "./harness/transcript.js";
+ export { UsageDoc } from "./harness/usage.js";
+ export { createSession } from "./session/session.js";

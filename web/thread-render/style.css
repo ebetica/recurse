@@ -114,6 +114,13 @@
 .activity-group-toggle .turn-summary { min-width: 0; align-self: center; }
 .activity-group-toggle:focus { outline: none; }
 .activity-group-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Rows keep their one-line pitch, so touch targets take only half the gap
+   on each side; a full 44 px would cover the neighbouring row. */
+@media (pointer: coarse) {
+  .activity-group-toggle { position: relative; }
+  .activity-group-toggle::after { content: ""; position: absolute;
+    inset: calc(var(--space-3) / -2) 0; }
+}
 /* A visible reply inside an opened row stays untinted at its closed width. */
 .activity-group-body.split { padding: 0; background: none; box-shadow: none; }
 .activity-group-body, .activity-group-part { position: relative; display: flex; flex-direction: column;
@@ -169,6 +176,14 @@
 @media (hover: hover) { .turn-tokens:hover, .turn-expand:hover { color: var(--text); border-color: var(--text); } }
 .turn-expand:focus, .turn-tokens:focus { outline: none; }
 .turn-expand:focus-visible, .turn-tokens:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Touch targets grow outward from the pair, so neither covers the other. */
+@media (pointer: coarse) {
+  .turn-expand, .turn-tokens { position: relative; }
+  .turn-expand::after, .turn-tokens::after { content: ""; position: absolute;
+    top: 50%; height: 44px; width: 44px; translate: 0 -50%; }
+  .turn-tokens::after { right: calc(var(--turn-button-gap) / -2 - 1px); }
+  .turn-expand::after { left: calc(var(--turn-button-gap) / -2 - 1px); }
+}
 /* one tool row of an expanded turn: what ran, then what it did in counts. Its
    full input/output is fetched lazily and rendered by .tool-detail-body. */
 .turn-tool { align-self: stretch; max-width: 100%; font-size: 0.78125rem; }
@@ -430,6 +445,7 @@ button.turn-series-summary.hidden-chunk:focus-visible { color: var(--text); }
   gap: var(--space-2); align-self: stretch; padding: 0 var(--space-3); border: 0; border-radius: 8px 0 0 8px;
   background: transparent; color: var(--text); }
 button.agent-attachment { font: inherit; text-align: start; cursor: pointer; }
+a.agent-attachment, a.agent-attachment-preview { text-decoration: none; }
 .agent-attachment.unavailable { padding: 0 var(--space-4); color: var(--muted); }
 .agent-attachment svg, .agent-attachment-file-download svg { flex: none; width: 16px;
   height: 16px; }

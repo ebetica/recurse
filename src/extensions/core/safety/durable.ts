@@ -185,7 +185,7 @@ export async function submitReviewed(
       if ((await tx.doc(SafetyDoc, conversation.id)).off || refuse())
         return null;
       if (admits && !(await admits(tx))) return null;
-      const id = await conversation.submit(tx, draft);
+      const id = await conversation.admit(tx, draft);
       if (refuse()) throw new Refused();
       return id;
     }, context);
@@ -290,6 +290,8 @@ type DurableSafetyAgent = {
   conversation: Conversation;
   /** Stop the current run without withdrawing queued input. */
   stopRun(): void;
+  /** Stop scripts started so far, Harness-wide, outliving this run. */
+  stopScripts(): void;
 };
 
 type SafetyTrusted = {
@@ -916,6 +918,7 @@ export function createDurableSafety(host: SafetyOptions): Extension {
       if (breaker.open && !run.open) {
         run.open = true;
         run.stopPending = true;
+        agent.stopScripts();
       }
       return { block: denialMessage(outcome, breaker.count, breaker.open) };
     } finally {
@@ -1026,9 +1029,10 @@ export function createDurableSafety(host: SafetyOptions): Extension {
           const agent = await host.agent(api, context);
           // Invariant: Rebuild pending stops from storage after a restart.
           const run = await runState(agent.id, api, context);
-          if (!run?.stopPending) return;
+          if (!run?.stopPending) return undefined;
           run.stopPending = false;
           agent.stopRun();
+          return undefined;
         },
       }),
     ],

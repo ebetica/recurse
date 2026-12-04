@@ -21,6 +21,7 @@ import { checkFiles as resizeBoxes } from "./resize_box_check.ts";
 import { checkFiles as routeHandlers } from "./route_check.ts";
 import { checkFiles as shadows } from "./shadow_check.ts";
 import { checkFiles as shellCompletions } from "./shell_completion_check.ts";
+import { checkFiles as safetyOffReads } from "./safety_off_check.ts";
 import { checkFiles as silentCatches } from "./silent_catch_check.ts";
 import { sourceSizes } from "./size_check.ts";
 import { checkFiles as spacing } from "./space_check.ts";
@@ -59,6 +60,7 @@ const SCRIPTS: Array<[string, string[]]> = [
   ["model steps", ["bun", "tests/checks/model_steps.ts"]],
   ["prompt budget", ["bun", "tests/checks/prompt_budget.ts"]],
   ["reminders", ["bun", "tests/checks/reminder_check.ts"]],
+  ["Pi versions", ["bun", "tests/checks/pi_version_check.ts"]],
   [
     "comments",
     ["bun", "tests/checks/comment_check.ts", "--summary", "--strict"],
@@ -245,6 +247,7 @@ const banned = bans().concat(
       .map((file) => ({ file, text: readFileSync(file, "utf8") })),
   ),
   silentCatches(sources),
+  safetyOffReads(sources),
   lookbehinds(
     gitFiles("src", "web")
       .filter((file) => /\.[cm]?tsx?$/.test(file))

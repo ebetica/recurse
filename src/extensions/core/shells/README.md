@@ -61,6 +61,23 @@ delivered after the tool result through the conversation's input queue. New user
 input ends the wait without stopping the live shells or losing their completion
 notifications.
 
+### Background codemode scripts
+
+The codemode tool runs each script in a conversation-owned `recurse.script`
+task ([scripts.ts](scripts.ts)) through Pi's `executeToolInTask`, so every
+nested call is an ordinary `pi.tool` task that passes the safety reviewer and
+tool hooks, even after the model's call has returned. The call waits the same
+foreground window as bash. A script still running then returns its id and keeps
+running; one commit decides whether the call returns the result or the task
+posts it as a completion notice, so the result arrives exactly once. Scripts
+share the live background cap: at the cap a script stays in the foreground.
+An opening safety circuit breaker also stops the background scripts of every
+conversation sharing the Harness, since they outlive the run it stops, and
+keeps running ones from backgrounding. Waits, still-running notices, the
+shell list and "Stop processes" treat backgrounded scripts like background
+shells. A script halted by a server shutdown resumes on the next start and
+replays its completed calls from Pi's journal instead of running them again.
+
 ## Output and monitoring
 
 Tool output is middle-trimmed to at most 2000 lines and 50 KiB by default,

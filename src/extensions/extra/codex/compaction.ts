@@ -22,7 +22,6 @@ import {
   ProviderDoc,
 } from "@earendil-works/pi-durable";
 import { accountId } from "../../../auth/codex.ts";
-import { cacheInstructions, usesInputInstructions } from "./instructions.ts";
 import {
   readableCompactionMessages,
   type ProviderCompaction,
@@ -217,10 +216,6 @@ export async function requestCodexCompaction(
           context,
         )
       : marked;
-  // A cut after a checkpoint may have no leading system message. Do not
-  // insert Pi's fallback instructions into that compaction input.
-  const inline =
-    history[0]?.role === "system" && usesInputInstructions(model.id);
   let reply: Promise<string> | undefined;
   const message: AssistantMessage = await models.completeSimple(
     model,
@@ -246,11 +241,10 @@ export async function requestCodexCompaction(
       onPayload: (payload: unknown) => {
         const body = sendCheckpointItems(payload) as Rec;
         const input = Array.isArray(body.input) ? body.input : [];
-        const request = {
+        return {
           ...body,
           input: [...input, { type: "compaction_trigger" }],
         };
-        return inline ? cacheInstructions(request) : request;
       },
     } as Parameters<Models["completeSimple"]>[2],
   );

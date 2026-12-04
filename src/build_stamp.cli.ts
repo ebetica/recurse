@@ -23,7 +23,7 @@ import {
 import { delimiter, join } from "node:path";
 import { createHash, randomBytes, type Hash } from "node:crypto";
 
-export const PI_VERSION = "1.5.1";
+export const PI_VERSION = "1.7.0";
 const STAMP_NAME = ".build-stamp.json";
 /** Checkout-relative files each build publishes; sizes catch patched drift. */
 export const ARTIFACT_PATHS = [
@@ -42,6 +42,7 @@ const INPUT_PATHS = [
   "scripts/patches",
   "src/launch_cli.ts",
   "scripts/ensure-rtk.sh",
+  "scripts/ripgrep.sh",
 ] as const;
 const INPUT_EXCLUDES = [
   "web/dist",

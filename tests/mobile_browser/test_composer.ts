@@ -21,6 +21,7 @@ import {
 } from "./page_checks";
 import {
   editExplorerHtml,
+  explorerRow,
   openExplorer,
   seedExplorerWorkspace,
 } from "./explorer_support";
@@ -157,7 +158,7 @@ export const tests: BrowserTest[] = [
             .waitFor();
           await openExplorer(page, width);
           const pane = page.locator('.pane-col[data-pane="explorer"]');
-          await pane.locator('.explorer-row[data-path="src"]').click();
+          await (await explorerRow(pane, "src")).click();
           await pane
             .locator('.explorer-row[data-path="src/application.ts"]')
             .waitFor();
@@ -307,8 +308,7 @@ export const tests: BrowserTest[] = [
             .waitFor();
           if (width === 412) {
             await openExplorer(page, width);
-            const folder = pane.locator(".explorer-row", { hasText: "src" });
-            await folder.waitFor();
+            const folder = await explorerRow(pane, "src");
             if ((await folder.getAttribute("aria-expanded")) !== "true")
               await folder.click();
             await pane

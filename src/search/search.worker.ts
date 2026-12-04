@@ -1,12 +1,8 @@
 // Query Workers decode ripgrep and reap aborted children without importing
 // SQLite. Standalone projection callers load their fallback writer lazily.
 import { runRipgrep } from "./query.worker";
-import {
-  SearchInputError,
-  type SearchFile,
-  type SearchOptions,
-  type SearchTarget,
-} from "./index";
+import { toReply } from "./errors";
+import type { SearchFile, SearchOptions, SearchTarget } from "./types";
 
 export type Work =
   | { op: "sync"; target: SearchTarget }
@@ -39,11 +35,7 @@ self.onmessage = async (event: MessageEvent<Request>) => {
         : (await import("./sync.worker")).sync(request.target);
     self.postMessage({ id: request.id, value });
   } catch (error) {
-    self.postMessage({
-      id: request.id,
-      error: (error as Error).message,
-      invalidInput: error instanceof SearchInputError,
-    });
+    self.postMessage({ id: request.id, ...toReply(error) });
   } finally {
     controllers.delete(request.id);
   }

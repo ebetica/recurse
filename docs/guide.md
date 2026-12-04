@@ -37,7 +37,8 @@ it from anywhere you can run a browser.
 
 Recurse needs `git`, and `unzip` on Linux. The installer downloads the
 [Bun](https://bun.sh) release Recurse runs on, checked against a checksum in
-the Recurse repository. It does not need Node.js or Python. Agents' shells
+the Recurse repository, and the [ripgrep](https://github.com/BurntSushi/ripgrep)
+release message search runs, checked the same way. It does not need Node.js or Python. Agents' shells
 run that Bun too, ahead of any other `bun` on your path.
 
 ```bash

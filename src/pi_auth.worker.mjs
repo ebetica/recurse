@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import readline from "node:readline";
 import { GEMINI_CREDENTIAL, OPENAI_CHOICE_MARKER, validCredential, validCredentials } from "./auth/index.ts";
 
-const EXPECTED_PI_VERSION = "1.5.1";
+const EXPECTED_PI_VERSION = "1.7.0";
 const ANTHROPIC_OAUTH_MODULE = new URL(
 	"./auth/anthropic_oauth.ts", import.meta.url).href;
 const MAX_INPUT_CHARS = 64 * 1024;

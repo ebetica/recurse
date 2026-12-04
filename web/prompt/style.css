@@ -72,6 +72,10 @@
   padding: var(--space-3) var(--space-4); color: var(--muted); cursor: pointer; text-align: left;
   font: inherit; transition: border-color var(--motion-fast), color var(--motion-fast); }
 @media (hover: hover) { .prompt-banner-row:hover { border-color: var(--accent-dim); color: var(--text); } }
+@media (pointer: coarse) {
+  .prompt-banner-row { position: relative; }
+  .prompt-banner-row::after { content: ""; position: absolute; inset: -5px -1px; }
+}
 .prompt-banner-row .lead { flex: none; font-size: 0.71875rem; font-weight: 600; }
 .prompt-banner-row .sub { flex: 1; min-width: 0; font-size: 0.78125rem;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

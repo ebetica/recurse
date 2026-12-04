@@ -27,6 +27,8 @@
  * --out writes JSON. Failed p95 budgets or unexpected search errors exit 1.
  * Busy rejections are reported separately from completed queries.
  * Rebuild rates exclude the production backfill's checkpoint/yield delays.
+ * Copied files are cacheable, so cold timings here are not post-restart cold
+ * reads; keep results with their cache conditions.
  */
 import { Database } from "bun:sqlite";
 import {
@@ -42,11 +44,11 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   MessageSearch,
+  SEARCH_FILE,
   SearchBusyError,
   type SearchTarget,
   type SyncStats,
 } from "../../src/search";
-import { SEARCH_FILE } from "../../src/search/sync.worker";
 import { LoopLag } from "../../src/observability/loop_lag";
 import { logger } from "../../src/observability/runtime_logging";
 import { toolHelp } from "../../tools/_help.ts";
@@ -112,6 +114,7 @@ function phases(samples: Record<string, number | undefined>[]) {
     ]),
   );
 }
+// Tool-output transcripts hold about 3.4x the earlier searchable text.
 const budgets = {
   append: 2,
   catchup: 50,

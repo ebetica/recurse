@@ -68,7 +68,7 @@ import { registerLoginRoutes } from "./login";
 import { registerTwoFactorRoutes } from "./two_factor";
 import { registerUiTiming } from "./ui_timing";
 import { registerMessageSearch } from "./message_search";
-import { backfillMessageSearch } from "../search/backfill";
+import { backfillMessageSearch } from "../search";
 import {
   LoginThrottle,
   loopbackAuthenticated,
@@ -540,7 +540,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
     reap: (cid) => instance.reap.requestReap(cid),
     deliver: async (cid, content) => {
       const id = await delivery.deliver(cid, content, {
-        start: false,
+        requestLegacyRun: false,
         origin: "operator",
       });
       delivery.requestRun(cid);

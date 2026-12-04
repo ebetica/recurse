@@ -17,6 +17,10 @@ import {
 } from "../dev/private_server.ts";
 import type { SafetyReviewAttempt } from "../../src/extensions/core/safety/review.ts";
 
+const HELP = `Usage: bun tests/live/reviewer_cache.ts [provider/model]
+Checks safety-reviewer prompt-cache reuse on a private Recurse server. Pass a model to use it for both acting and safety review; it must be a shipped chat model supported by safety review. With no argument, use the configured level 1 model and keep automatic reviewer routing.
+Uses PI_CODING_AGENT_DIR/auth.json read-only, never refreshes OAuth. Shuts down the entire private instance at seven reviews, ten completed acting requests, over 90,000 uncached input tokens, or when the conversation goes idle after an acting request; final recorded usage determines the result. Requires cacheRead > 0 on at least four of the six follow-up reviews: identical-prefix requests can miss the provider cache, so a single miss is not a regression. Signals clean up the private server; its independent lifetime is 180 seconds. SKIPPED exits 2; FAIL exits 1; no retries.`;
+
 let stage = "sign-in check";
 
 export const REVIEWS = 7;
@@ -149,7 +153,8 @@ function reviewFailures(
 }
 
 async function run(): Promise<void> {
-  const model = process.argv[2] ?? new Config().levels.effortLevels()[1]!.model;
+  const requestedModel = process.argv[2];
+  const model = requestedModel ?? new Config().levels.effortLevels()[1]!.model;
   const provider = model.slice(0, model.indexOf("/"));
   const source = process.env.PI_CODING_AGENT_DIR;
   if (!source || !provider) {
@@ -210,6 +215,11 @@ async function run(): Promise<void> {
         levels: Object.fromEntries(EFFORT_LEVELS.map((n) => [n, level])),
       }),
     );
+    if (requestedModel)
+      await writeFile(
+        join(data, "config", "safety-review-model.json"),
+        JSON.stringify({ model: requestedModel }),
+      );
     stage = "server startup";
     const server = await startPrivateServer({
       env,
@@ -258,7 +268,7 @@ async function run(): Promise<void> {
         " reviewer-cache-fixture",
       );
     console.log(
-      `acting=${model} reviewer=${model} stableContextChars=${context.length}`,
+      `acting=${model} expectedReviewer=${model} stableContextChars=${context.length}`,
     );
     stage = "message delivery";
     await api(`conversations/${cid}/deliver`, {
@@ -347,10 +357,7 @@ async function run(): Promise<void> {
 
 if (import.meta.main) {
   try {
-    if (process.argv.includes("--help"))
-      console.log(
-        "Usage: bun tests/live/reviewer_cache.ts [provider/model]\nUses PI_CODING_AGENT_DIR/auth.json read-only, never refreshes OAuth. Shuts down the entire private instance at seven reviews, ten completed acting requests, over 90,000 uncached input tokens, or when the conversation goes idle after an acting request; final recorded usage determines the result. Requires cacheRead > 0 on at least four of the six follow-up reviews: identical-prefix requests can miss the provider cache, so a single miss is not a regression. Signals clean up the private server; its independent lifetime is 180 seconds. SKIPPED exits 2; FAIL exits 1; no retries.",
-      );
+    if (process.argv.includes("--help")) console.log(HELP);
     else await run();
   } catch (error) {
     const http =

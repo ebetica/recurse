@@ -12,7 +12,9 @@ the same viewer.
   guard. Its `Viewer` keeps the selected path, preview and save state. The inline
   viewer reads the browser’s root; a tab uses the root from its key. Markdown
   uses the [document renderer](../document-markdown.ts) so relative images use
-  the same checked path route as Files.
+  the same checked path route as Files. Images, PDFs, Office documents, audio and video reuse
+  the [Files renderers](../files/preview.ts), reading the checked image route or
+  the raw bytes, so box comments work as on published images.
 - [tab.ts](tab.ts) owns the Explorer file-tab source, saved keys, and availability
   probes. Tabs have a `Viewer` but no `Browser`.
 - [pane.ts](pane.ts) registers the pane and handles reply links. [index.ts](index.ts)

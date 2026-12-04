@@ -10,7 +10,6 @@ import {
   awaitWithContext,
 } from "@earendil-works/chord/context";
 import type { Conversation, Registry } from "@earendil-works/pi-durable";
-import type { CodemodeNamespace } from "@earendil-works/pi-durable/codemode";
 import type { DurableHost } from "./host.ts";
 import type { RequestCaptures } from "../request_capture.ts";
 import { BUILD_DIR } from "../../../build_dir.ts";
@@ -33,15 +32,68 @@ const FILE_DESCRIPTIONS: Record<string, string> = {
   edit: "Replace exact, unique, non-overlapping original-file text (not incrementally). Merge overlapping/nearby changes; omit large unchanged spans.",
 };
 
-/** Default output budget of codemode scripts: room for one full read and more. */
+/** Default whole-output budget of codemode scripts: room for one full read and more. */
 const CODEMODE_MAX_OUTPUT_TOKENS = 25_000;
+const CODEMODE_OPTIONS = "// @options:";
 
 const CODEMODE_DESCRIPTION =
   "Run raw JavaScript (no JSON/fences) as a restart-resumable async function body in QuickJS; await/return work. No Node, filesystem, network or timers.\n" +
   "await tools.name(args) returns a string or declared object. Thrown errors reject; batch independent calls with Promise.allSettled. Object-returning tools may report failure in fields—check them. Pending calls are cancelled on script end; completed calls are not replayed after restart.\n" +
-  'Optional first line: // @options: {"max_output_tokens":25000,"timeout_ms":60000}; each text()/return piece over it (default 25000) is cut in the middle.\n' +
+  'Optional first line: // @options: {"max_output_tokens":25000}; output over this limit (default 25000) is cut in the middle.\n' +
   "Output via text(value), image(dataUrlOrImageBlock), console.log(...) or return; exit() stops. Images also report a saved temporary path.\n" +
-  "store(key,value)/load(key) persist JSON across calls. Native tools use the same arguments. Discover others with ALL_TOOLS, searchTools(query,{limit?,namespace?}), describeTool(name), describeNamespace(name).";
+  "Scripts running over 10s continue in the background like bash. store(key,value)/load(key) persist JSON across calls. Native tools use the same arguments. Discover others with ALL_TOOLS, searchTools(query,{limit?,namespace?}), describeTool(name), describeNamespace(name).";
+
+/** Give a script without max_output_tokens Recurse's default output budget. */
+function withDefaultBudget(code: string): string {
+  if (code.trim() === "") return code;
+  const newline = code.indexOf("\n");
+  const first = newline === -1 ? code : code.slice(0, newline);
+  if (!first.trimStart().startsWith(CODEMODE_OPTIONS))
+    return `${CODEMODE_OPTIONS} {"max_output_tokens":${CODEMODE_MAX_OUTPUT_TOKENS}}\n${code}`;
+  let options: unknown;
+  try {
+    options = JSON.parse(first.trimStart().slice(CODEMODE_OPTIONS.length));
+  } catch {
+    return code;
+  }
+  if (!options || typeof options !== "object" || Array.isArray(options))
+    return code;
+  if ("max_output_tokens" in options) return code;
+  const merged = { ...options, max_output_tokens: CODEMODE_MAX_OUTPUT_TOKENS };
+  return `${CODEMODE_OPTIONS} ${JSON.stringify(merged)}${code.slice(first.length)}`;
+}
+
+/** The codemode tool a script task runs: Recurse's default output budget,
+ * and the agent resolved afresh. */
+function codemodeTool(
+  rt: Runtime,
+  target: Opening,
+  sandbox: InstanceType<Runtime["CodemodeSandbox"]>,
+) {
+  const inner = rt.createCodemodeTool({ sandbox, models: false });
+  return {
+    ...inner,
+    // Invariant: Pi caches the agent across beforeTool/execute. Resolve
+    // hook-installed tools afresh (codemode.js:215).
+    execute: (
+      args: { code?: unknown },
+      api: Parameters<typeof inner.execute>[1],
+      ctx: Parameters<typeof inner.execute>[2],
+    ) =>
+      inner.execute(
+        { ...args, code: withDefaultBudget(String(args.code)) },
+        {
+          ...api,
+          agent: async (readContext) =>
+            (await target.harness!.conversation(
+              api.conversationId,
+              readContext,
+            ))!.agent(readContext),
+        },
+        ctx,
+      ),
+  };
+}
 
 /** Pi context retention; idle Harnesses and captures are evicted after it. */
 export const CONTEXT_RETENTION_MS = 600_000;
@@ -217,12 +269,18 @@ export async function installTools(
   for (const extension of contextExtension.extensions)
     registry.install(extension);
   const shellState = host.shellState(cid);
+  // The codemode tool background scripts run, with the call's wrapper.
+  let script: ReturnType<typeof codemodeTool> | undefined;
   const shells = rt.createShells({
     ...shellState,
+    script: () => (script ??= codemodeTool(rt, target, sandbox)),
     scope: async () => ({
       key: cid,
       ...(await scope()),
-      config: { logDir: join(baseEnv.TMPDIR || tmpdir(), "pi-bg-shell") },
+      config: {
+        logDir: join(baseEnv.TMPDIR || tmpdir(), "pi-bg-shell"),
+        ...host.deps.shellConfig,
+      },
     }),
     report: report("durable_shell_report"),
   });
@@ -463,30 +521,43 @@ export function installHooks(
           target.followed.get(String(api?.conversationId)) ??
           target.conversation!,
         stopRun: () => void host.stop(id),
+        stopScripts: () => tools.shells.holdScripts(),
       };
     },
   });
-  const namespaces: CodemodeNamespace[] = [];
+  // One extension per MCP server: Pi groups code-mode namespaces by the
+  // extension that brings the tools.
+  let mcpExtensions: string[] = [];
   const readyMcp = async (code?: string) => {
     const tools = await mcp.tools(code);
     mcpServers.clear();
     for (const tool of tools) mcpServers.set(tool.name, tool.server);
-    registry.install(rt.defineExtension({ name: "recurse-mcp", tools }));
-    namespaces.splice(
-      0,
-      namespaces.length,
-      ...tools.flatMap((tool) =>
-        tool.namespace ? [{ ...tool.namespace, prefix: tool.name }] : [],
-      ),
-    );
+    const servers = Map.groupBy(tools, (tool) => tool.server);
+    const names = [...servers.keys()].map((server) => `recurse-mcp:${server}`);
+    for (const name of mcpExtensions)
+      if (!names.includes(name))
+        registry.uninstall(rt.defineExtension({ name }));
+    for (const [server, group] of servers)
+      registry.install(
+        rt.defineExtension({
+          name: `recurse-mcp:${server}`,
+          tools: group,
+          ...(group[0]!.namespace && {
+            namespace: {
+              ...group[0]!.namespace,
+              description:
+                group[0]!.namespace.description ?? `MCP server ${server}`,
+            },
+          }),
+        }),
+      );
+    mcpExtensions = names;
   };
   const codemode = {
     extensions: [
       rt.createCodemodeExtension({
         sandbox,
-        namespaces,
         models: false,
-        maxOutputTokens: CODEMODE_MAX_OUTPUT_TOKENS,
       }),
       rt.defineExtension({
         name: "recurse-codemode",
@@ -513,21 +584,9 @@ export function installHooks(
             (inner) => ({
               ...inner,
               description: CODEMODE_DESCRIPTION,
-              // Invariant: Pi caches the agent across beforeTool/execute.
-              // Resolve hook-installed tools afresh (codemode.js:215).
-              execute: async (args, api, ctx) =>
-                inner.execute(
-                  args,
-                  {
-                    ...api,
-                    agent: async (readContext) =>
-                      (await target.harness!.conversation(
-                        api.conversationId,
-                        readContext,
-                      ))!.agent(readContext),
-                  },
-                  ctx,
-                ),
+              // A recurse.script task runs the script (shells/scripts.ts).
+              execute: (args, api, ctx) =>
+                tools.shells.codemode(String(args.code), api, ctx),
             }),
           ),
         ],

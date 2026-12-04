@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
-import type { Request } from "playwright";
+import type { Request, Route } from "playwright";
 import { captureErrors, postFixture, type BrowserTest } from "./harness";
 import { focusComposer, waitForLayout } from "./app_page";
 import {
@@ -421,33 +421,29 @@ export const tests: BrowserTest[] = [
           reply: { safety_rev: number },
         ) => void,
       ) => {
-        const held = Promise.withResolvers<Request>();
-        let routed = false;
+        const held: Request[] = [];
+        const failures: unknown[] = [];
         const release = Promise.withResolvers<{ safety_rev: number }>();
         releases.push(() => release.resolve({ safety_rev: 0 }));
-        await page.route(
-          new RegExp(`/api/conversations/${agent}[?]`),
-          async (route) => {
-            routed = true;
-            try {
-              const stale = await route.fetch();
-              const body = { ...(await stale.json()), title };
-              held.resolve(route.request());
-              edit(body, await release.promise);
-              await route.fulfill({ response: stale, json: body });
-            } catch (error) {
-              held.reject(error);
-            }
-          },
-          { times: 1 },
-        );
+        const reads = new RegExp(`/api/conversations/${agent}[?]`);
+        const hold = async (route: Route) => {
+          held.push(route.request());
+          try {
+            const stale = await route.fetch();
+            const body = { ...(await stale.json()), title };
+            edit(body, await release.promise);
+            await route.fulfill({ response: stale, json: body });
+          } catch (error) {
+            failures.push(error);
+          }
+        };
+        await page.route(reads, hold);
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
         await browserExpect
-          .poll(() => routed, {
+          .poll(() => held.length, {
             message: `${title}: no focused read reached its route`,
           })
-          .toBe(true);
-        const request = await held.promise;
+          .toBeGreaterThan(0);
         const posted = page.waitForResponse(
           (response) =>
             response.url().endsWith(path) &&
@@ -458,14 +454,15 @@ export const tests: BrowserTest[] = [
           .getByRole("button", { name: "Turn off safety review", exact: true })
           .click();
         await browserExpect(warning).toBeVisible();
-        const finished = page.waitForEvent(
-          "requestfinished",
-          (done) => done === request,
+        const finished = held.map((request) =>
+          page.waitForEvent("requestfinished", (done) => done === request),
         );
         release.resolve(await (await posted).json());
-        await finished;
+        await Promise.all(finished);
         await browserExpect(page.getByText(title).first()).toBeVisible();
         await browserExpect(warning).toBeVisible();
+        await page.unroute(reads, hold);
+        expect(failures).toEqual([]);
       };
       await staleReadDuringOff("Stale read", () => {});
       await warning.click();

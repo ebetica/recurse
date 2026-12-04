@@ -13,7 +13,7 @@ export function createPublish(collection: string, owner: string) {
       defineTool({
         name: "publish",
         description:
-          "Publish files in the operator's reply and Files pane; images display inline. Other agents need file paths, not publication. Same filename adds a version. Limits: 100 MB/file, 120 files/minute. Text paths/links don't publish files.",
+          "Show files in the operator's reply and Files pane, live from their paths (not copied): moving or deleting a file breaks its link. Images display inline. Other agents need file paths, not publication. Limit: 120 files/minute.",
         parameters: Type.Object({
           paths: Type.Array(Type.String(), { minItems: 1 }),
           name: Type.Optional(Type.String()),
@@ -43,7 +43,7 @@ export function createPublish(collection: string, owner: string) {
                 { name: args.name, manyPerCall: true },
               );
               lines.push(
-                `Published ${item.name} (${item.size} bytes)${item.inline_media_type ? "; it displays inline" : ""}.`,
+                `Published ${item.name} from ${item.path ?? item.name}${item.inline_media_type ? "; it displays inline" : ""}.`,
               );
             } catch (error) {
               if (!(error instanceof AttachmentError)) throw error;

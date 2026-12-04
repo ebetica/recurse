@@ -209,7 +209,13 @@ test("test_changed_url_is_flagged_never_repointed", async () => {
   await withRepoUrl(origins[1]!, () => prepareWorkingArea(repoDir));
   expect(await second.cloneTargetMismatch()).toBe(true);
   expect(await git(repoDir, "remote", "get-url", "origin")).toBe(origins[0]!);
-  await prepareGitIdentity(repoDir);
+  expect(
+    await prepareGitIdentity(repoDir, {
+      ...process.env,
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@t",
+    }),
+  ).toBe(true);
   expect(await git(repoDir, "var", "GIT_COMMITTER_IDENT")).toContain("<");
   expect(await git(repoDir, "config", "credential.helper")).toContain(
     "x-access-token",

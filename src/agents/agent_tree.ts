@@ -673,7 +673,7 @@ export class AgentTree {
     else {
       try {
         delivered = await supervisor.deliver(cid, prompt, {
-          start: false,
+          requestLegacyRun: false,
           source: "spawn",
           sender: (req.remote_sender as string | null) ?? creatorId,
         });

@@ -50,7 +50,7 @@ import type { EnvironmentChange } from "../../../extensions/core/environment/man
 import type { UsageLimits } from "../../../extensions/extra/usage-limits/usage-limits.ts";
 import type { LiveRow } from "../follow.ts";
 import { timed, timingDetail, WARNING } from "../../../observability";
-import { MessageSearch, type SearchTarget } from "../../../search/index";
+import { MessageSearch, type SearchTarget } from "../../../search";
 import type { PiImportOptions, PiImportResult } from "../import_pi_session";
 import { runtime, type Runtime } from "./load.ts";
 import { openHarness, openSide, type Opened } from "./open.ts";
@@ -177,6 +177,10 @@ export interface DurableHostDeps extends PromotionRecord {
   warmingClock?: import("../../../extensions/extra/cache-warm/cache-warm").WarmingClock;
   /** How long an unused Harness stays open after its last activity. */
   harnessIdleMs?: number;
+  /** Shell registry settings over the defaults, such as the foreground window. */
+  shellConfig?: Partial<
+    import("../../../extensions/core/shells/registry").ShellConfig
+  >;
 }
 
 /** Launcher data-dir lock plus old-server exit before new-server start
@@ -858,9 +862,9 @@ export class DurableHost {
     return { id: cid, action: "compact", queued: this.isRunning(cid) };
   }
 
-  // "Stop processes": stop the conversation's shell groups in the background
-  // and log the outcome; the run, if any, keeps going. False when the
-  // conversation is being deleted.
+  // "Stop processes": stop the conversation's shell groups and scripts in
+  // the background and log the outcome; the run, if any, keeps going. False
+  // when the conversation is being deleted.
   async stopProcesses(cid: string): Promise<boolean> {
     if (this.deleting(cid)) return false;
     const { harness, conversation } = await this.open(cid);

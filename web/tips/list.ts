@@ -165,7 +165,7 @@ const TIPS: readonly Tip[] = [
     id: "background",
     area: "Agents and skills",
     title: "Long commands run in the background",
-    text: "Ask an agent to watch a build or a log and let you know when it finishes. Commands that take more than ten seconds normally keep running in the background and notify the agent when they finish. Select the terminal icon above the message box to see the commands still running.",
+    text: "Ask an agent to watch a build or a log and let you know when it finishes. Commands and scripts that take more than ten seconds normally keep running in the background and notify the agent when they finish. Select the terminal icon above the message box to see the commands still running.",
     ask: {
       where: "this",
       request: "Watch CI for your branch and tell me as soon as it finishes.",
@@ -317,6 +317,12 @@ const TIPS: readonly Tip[] = [
     area: "Conversations",
     title: "Read Markdown in Explorer",
     text: "Open a Markdown file in Explorer to see formatted text and images. Choose Source to read the original text, or Edit to change it. Double-click a figure in Explorer or Files to enlarge it. On a phone, tap the figure instead.",
+  },
+  {
+    id: "explorer-file-and-media-previews",
+    area: "Conversations",
+    title: "Preview files from replies",
+    text: "Click a file path in a reply to open it. Images, PDFs, Office documents, audio and video show a preview. On an image, Ctrl-drag (Cmd-drag on a Mac) a box to comment on that area; on a phone, hold, then drag.",
   },
   {
     id: "share",

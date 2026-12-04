@@ -44,6 +44,7 @@ export const PREBUILT_ARTIFACTS = [
   "src/extensions/extra/fff/fff_thread.worker.ts",
   "src/extensions/extra/mcp/mcp.ts",
   "src/extensions/extra/rtk/rtk.ts",
+  ".recurse/ripgrep/bin/rg",
 
   "src/auth/anthropic_oauth.ts",
   ...ARTIFACT_PATHS,

@@ -317,6 +317,7 @@ export async function run(input: {
         cwd: input.root,
         conversation,
         stopRun: () => undefined,
+        stopScripts: () => undefined,
       }),
       reviewAction: async (...args) => {
         selected.push(args[1].id);

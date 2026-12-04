@@ -67,7 +67,6 @@
     "tests/backend/http_explorer.test.ts": 2795,
     "tests/backend/browser_startup.test.ts": 2786,
     "tests/backend/auth_boundary.test.ts": 2692,
-    "tests/backend/pi_interrupt_patch.test.ts": 2574,
     "tests/backend/agent_archive.test.ts": 2542,
     "tests/backend/oauth_auth.test.ts": 2540,
     "tests/backend/branding.test.ts": 2472,

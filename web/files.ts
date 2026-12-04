@@ -16,6 +16,7 @@ import {
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { attachmentSize } from "./agent-attachments.js";
+import { endpoint } from "./working-folder-url.js";
 import { jumpToFile, jumpToMessage } from "./conversation/navigation.js";
 import { drawOn } from "./image-preview/index.js";
 import { state } from "./state.js";
@@ -513,18 +514,30 @@ function rowTemplate(
       : html`<span class="files-kind" aria-hidden="true"
           >${unsafeHTML(ATTACHMENT_FILE_ICON)}</span
         >`}
-    <button
-      class="files-open"
-      type="button"
-      title=${file.name}
-      aria-label=${`Open ${file.name}`}
-      @click=${() => selectFile(cid, { key: file.key, latest: true })}
-    >
-      <span class="files-name">${file.name}</span>
-      <span class="files-meta"
-        >${metaLine(file, [count, unavailable ?? ""])}</span
-      >
-    </button>
+    ${file.path
+      ? html`<a
+          class="files-open"
+          href=${endpoint(cid, "/raw", { path: file.path })}
+          data-file-path=${file.path}
+          data-file-owner=${cid}
+          title=${file.path}
+          aria-label=${`Open ${file.name}`}
+        >
+          <span class="files-name">${file.name}</span>
+          <span class="files-meta">${metaLine(file, [file.path])}</span>
+        </a>`
+      : html`<button
+          class="files-open"
+          type="button"
+          title=${file.name}
+          aria-label=${`Open ${file.name}`}
+          @click=${() => selectFile(cid, { key: file.key, latest: true })}
+        >
+          <span class="files-name">${file.name}</span>
+          <span class="files-meta"
+            >${metaLine(file, [count, unavailable ?? ""])}</span
+          >
+        </button>`}
   </article>`;
 }
 

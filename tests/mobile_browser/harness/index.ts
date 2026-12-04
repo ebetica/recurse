@@ -1,7 +1,6 @@
 export {
   addServerCookie,
   drainedServerLog,
-  freePort,
   LOGIN,
   postFixture,
   ROOT,

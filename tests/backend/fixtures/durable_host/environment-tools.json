@@ -65,7 +65,7 @@
   },
   {
     "name": "publish",
-    "description": "Publish files in the operator's reply and Files pane; images display inline. Other agents need file paths, not publication. Same filename adds a version. Limits: 100 MB/file, 120 files/minute. Text paths/links don't publish files.",
+    "description": "Show files in the operator's reply and Files pane, live from their paths (not copied): moving or deleting a file breaks its link. Images display inline. Other agents need file paths, not publication. Limit: 120 files/minute.",
     "parameters": {
       "type": "object",
       "required": ["paths"],

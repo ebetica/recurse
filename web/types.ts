@@ -85,6 +85,8 @@ export interface AgentAttachment {
     | "image/webp"
     | null;
   unavailable?: "copied" | "missing";
+  /** Absolute path of a file shown live from disk, not copied. */
+  path?: string;
 }
 
 export interface Message {

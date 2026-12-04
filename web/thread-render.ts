@@ -510,6 +510,35 @@ function assistantAttachments(
           <span class="agent-attachment-state">${view.state}</span>
         </div>`;
       }
+      if (view.kind === "path") {
+        return html`<div
+          class=${`agent-attachment-item ${view.previewHref ? "image" : "file"}`}
+        >
+          <a
+            class=${view.previewHref
+              ? "agent-attachment-preview"
+              : "agent-attachment"}
+            href=${view.href}
+            data-file-path=${view.path}
+            data-file-owner=${cid}
+            title=${view.path}
+            aria-label=${`Open ${view.name}`}
+          >
+            ${view.previewHref
+              ? html`<img
+                    src=${view.previewHref}
+                    alt=${view.name}
+                    loading="lazy"
+                    decoding="async"
+                  /><span class="image-filename" title=${view.name}
+                    >${view.name}</span
+                  >`
+              : html`${fileIcon}<span class="agent-attachment-name"
+                    >${view.name}</span
+                  >`}
+          </a>
+        </div>`;
+      }
       if (view.kind === "image") {
         return html`<div class="agent-attachment-item image">
           <button

@@ -296,7 +296,21 @@ async function destination(scope: ExplorerScope): Promise<string> {
 async function preview(
   scope: ExplorerScope & { offset: number; version?: string },
 ): Promise<ExplorerPreview> {
-  const file = await opened(scope);
+  const file = await opened(scope).catch((error: unknown) => {
+    if (!absent(error)) throw error;
+    return undefined;
+  });
+  if (file === undefined)
+    return {
+      root: scope.root,
+      path: scope.path,
+      canonicalPath: "",
+      size: 0,
+      version: "",
+      kind: "missing",
+      folderMissing: true,
+      next: null,
+    };
   const canonicalPath = file?.canonicalPath ?? (await destination(scope));
   if (!file)
     return {

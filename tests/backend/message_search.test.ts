@@ -570,11 +570,6 @@ test("message search follows commits and reads retained history without revival"
         done: 0,
       }),
     );
-    const legacySidecar = join(archiveSidecar, "..", "message-search.tsv");
-    await writeFile(
-      legacySidecar,
-      `1\t${reply[0]!.time}\tassistant\tneedle-reply\t${replyCommit!.seq}\t${reply[0]!.entry}\n`,
-    );
     const progress: Record<string, unknown>[] = [];
     const migration = {
       processes: app.instance.processes,
@@ -596,7 +591,6 @@ test("message search follows commits and reads retained history without revival"
     );
     const migrated = JSON.parse(await readFile(checkpoint, "utf8"));
     expect(migrated).toMatchObject({ phase: "done", version: 1 });
-    expect(await stat(legacySidecar).catch(() => null)).toBeNull();
     expect(await readFile(archiveSidecar, "utf8")).toContain("--- #");
     expect(progress.at(-1)).toMatchObject({ remaining: 0 });
     expect(progress.some((row) => Number(row.bytes) > 0)).toBe(true);

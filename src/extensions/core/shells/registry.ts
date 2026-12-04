@@ -238,6 +238,8 @@ export class ShellRegistry {
     private readonly inputs: {
       ownerId?: string;
       environment?: () => Record<string, string>;
+      /** Background scripts that share the live cap. */
+      scripts?: () => number;
     } = {},
   ) {
     this.cfg = { ...DEFAULT_CONFIG, ...cfg };
@@ -443,7 +445,7 @@ export class ShellRegistry {
   }
 
   private liveBackgroundShellCount(): number {
-    let count = 0;
+    let count = this.inputs.scripts?.() ?? 0;
     for (const _shell of this.runningDetached()) count++;
     return count;
   }
@@ -479,6 +481,11 @@ export class ShellRegistry {
   // Whether this foreground shell may become detached.
   canBackgroundify(shell: Shell): boolean {
     if (shell.completed || shell.mode !== "foreground") return true;
+    return this.hasDetachedSlot();
+  }
+
+  /** Whether one more background shell or script fits the live cap. */
+  hasDetachedSlot(): boolean {
     return this.liveBackgroundShellCount() < this.liveShellCap();
   }
 
