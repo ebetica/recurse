@@ -1,9 +1,16 @@
 // Fetch/auth and per-client health: only core failures start outages.
 // Authenticated successes recover; aborts/optional failures are neutral.
-// Home 401s reload; stale-cookie failures first verify a renewed session.
-// Caller cancellation owns streamed bodies even after headers settle health.
+// Home 401s reload (guests see the link-ended page); stale cookies first
+// verify a renewed session. Caller cancellation owns streamed bodies.
 import { ConnectionHealth, type RequestOutcome } from "./connection/health.js";
 import { interactionTrace } from "./interaction-timing.js";
+import { guest, showLinkEnded } from "./access.js";
+import {
+  apiRequest as listedRequest,
+  type ApiArgs,
+  type ApiKey,
+  type ApiResponse,
+} from "../src/shared/api/index.js";
 
 interface ApiHealthOptions {
   availability?: "core" | "optional";
@@ -135,7 +142,9 @@ async function apiRequest<T>(
       // Invariant: 401 is the server's expired-cookie response. Its 403
       // responses are authenticated request/CSRF errors, classified as neutral
       // above rather than either session expiry or a disconnected server.
-      if (typeof window !== "undefined") {
+      // A guest's only credential is its link, which the server refused.
+      if (guest) showLinkEnded();
+      else if (typeof window !== "undefined") {
         const expired = new Event("recurse:auth-expired", { cancelable: true });
         if (window.dispatchEvent(expired)) window.location.reload();
       } else if (typeof location !== "undefined") {
@@ -158,7 +167,11 @@ async function apiRequest<T>(
   }
 }
 
-export function createApiClient(health: ConnectionHealth, home: boolean) {
+export function createApiClient(
+  health: ConnectionHealth,
+  home: boolean,
+  listedUrl: (path: string) => string = (path) => path,
+) {
   const api = async (
     path: string,
     opts: RequestInit = {},
@@ -194,7 +207,40 @@ export function createApiClient(health: ConnectionHealth, home: boolean) {
       },
       healthOptions,
     );
-  return { api, apiJson, jpost };
+  /** A route on src/shared/api's list: typed path, body and `json()`. */
+  const call = async <K extends ApiKey>(
+    key: K,
+    ...[args, healthOptions]: CallArgs<K>
+  ): Promise<ApiResponse<K>> => {
+    const { path, init } = listedRequest(key, (args ?? {}) as ApiArgs<K>);
+    // Invariant: the body is read inside the request's deadline, as apiJson
+    // does, so a stalled reply settles health instead of hanging the caller.
+    const { data } = await apiRequest(
+      health,
+      home,
+      listedUrl(path),
+      init,
+      healthOptions ?? {},
+      async (response) =>
+        new Response(
+          [204, 205, 304].includes(response.status)
+            ? null
+            : await response.arrayBuffer(),
+          {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          },
+        ),
+    );
+    return data as ApiResponse<K>;
+  };
+  return { api, apiJson, jpost, call };
 }
 
-export const { api, apiJson, jpost } = createApiClient(connectionHealth, true);
+type CallArgs<K extends ApiKey> =
+  {} extends ApiArgs<K>
+    ? [args?: ApiArgs<K>, healthOptions?: ApiHealthOptions]
+    : [args: ApiArgs<K>, healthOptions?: ApiHealthOptions];
+
+export const { api, jpost, call } = createApiClient(connectionHealth, true);

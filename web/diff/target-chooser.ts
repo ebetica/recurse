@@ -1,4 +1,5 @@
 // Owns the Changes comparison chooser, its focusable controls and base requests.
+import { parseConversationId } from "../backends/conversation-id/index.js";
 import { backendFor } from "../backends/index.js";
 import { confirmDiscard } from "../comments.js";
 import { el } from "../dom.js";
@@ -10,6 +11,7 @@ import {
   type CurrentPr,
   type DiffSummary,
 } from "./model.js";
+import { can } from "../access.js";
 
 interface BaseCandidateLists {
   branches?: string[] | null;
@@ -297,7 +299,9 @@ export function createTargetChooser(actions: TargetChooserActions) {
     if (!ed || ed.candidates || ed.loadingCandidates) return;
     ed.loadingCandidates = true;
     void backendFor(agentId)
-      .api("/api/conversations/" + agentId + "/diff/candidates")
+      .call("GET /api/conversations/{cid}/diff/candidates", {
+        params: { cid: parseConversationId(agentId).cid },
+      })
       .then(async (r) =>
         r.ok ? ((await r.json()) as BaseCandidateLists) : null,
       )
@@ -310,6 +314,7 @@ export function createTargetChooser(actions: TargetChooserActions) {
   }
 
   function openBaseEditor(agentId: string): void {
+    if (!can("message")) return;
     const ed = baseEditors.get(agentId);
     if (!ed || ed.open || ed.busy) return;
     ed.open = true;
@@ -403,11 +408,12 @@ export function createTargetChooser(actions: TargetChooserActions) {
     renderFinder(agentId);
     try {
       if (value) {
-        const preview = await backendFor(agentId).api(
-          "/api/conversations/" +
-            agentId +
-            "/diff?base=" +
-            encodeURIComponent(value),
+        const preview = await backendFor(agentId).call(
+          "GET /api/conversations/{cid}/diff",
+          {
+            params: { cid: parseConversationId(agentId).cid },
+            query: { base: value },
+          },
         );
         if (!preview.ok) {
           showBaseError(ed, await baseErrorText(preview, value));
@@ -420,12 +426,11 @@ export function createTargetChooser(actions: TargetChooserActions) {
             `No branch, tag or commit named "${value}".`,
           );
       }
-      const r = await backendFor(agentId).api(
-        "/api/conversations/" + agentId + "/diff/base",
+      const r = await backendFor(agentId).call(
+        "PATCH /api/conversations/{cid}/diff/base",
         {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(value ? { base: value } : { base: null }),
+          params: { cid: parseConversationId(agentId).cid },
+          body: { base: value || null },
         },
       );
       if (!r.ok) {
@@ -483,7 +488,8 @@ export function createTargetChooser(actions: TargetChooserActions) {
     finder.setAttribute("role", "listbox");
     finder.style.display = "none";
     form.append(row, finder, error);
-    root.append(labelBtn, form);
+    // Guests can't change the base (web/access.ts): they see it as text.
+    root.append(can("message") ? labelBtn : labelText, form);
     const ed: BaseEditor = {
       root,
       labelBtn,

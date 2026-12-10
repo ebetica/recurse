@@ -4,6 +4,13 @@
 // Bun normalizes dot path segments.
 
 import { STATUS_CODES } from "node:http";
+import {
+  apiRoute,
+  type ApiKey,
+  type ApiReply,
+  type Download,
+  type EventStream,
+} from "../../shared/api/index";
 
 export interface Exchange {
   /** Inner layers may replace this with a decoded or counted request. */
@@ -11,10 +18,10 @@ export interface Exchange {
   readonly url: ParsedUrl;
   /** Percent-decoded path, as ASGI `scope["path"]`. */
   readonly path: string;
+  /** The socket's own address, before forwarding headers; null on Unix. */
+  readonly peer: { readonly host: string; readonly port: number } | null;
   /** Peer after uvicorn's proxy-header rule. */
   readonly client: { readonly host: string; readonly port: number } | null;
-  /** Stamped only by the private Tailscale Unix listener, never a header. */
-  readonly tailscaleSocket?: boolean;
   readonly scheme: string;
   /** Matched route template, for logs; null before or without a match. */
   route: string | null;
@@ -31,6 +38,28 @@ export interface Exchange {
 type ParsedUrl = InstanceType<typeof URL>;
 
 export type Handler = (ex: Exchange) => Promise<Response>;
+
+export type ApiExchange<K extends ApiKey> = Exchange & { readonly key?: K };
+declare const listedReply: unique symbol;
+export type ApiResult<K extends ApiKey> = Response & {
+  readonly [listedReply]: K;
+};
+
+type DownloadKey = {
+  [K in ApiKey]: ApiReply<K> extends Download ? K : never;
+}[ApiKey];
+type RawKey = {
+  [K in ApiKey]: ApiReply<K> extends Download | EventStream ? K : never;
+}[ApiKey];
+
+/** A listed reply sent another way: another status, or with an ETag. */
+export function sendReply<K extends ApiKey>(
+  _ex: ApiExchange<K>,
+  data: ApiReply<K>,
+  send: (data: ApiReply<K>) => Response,
+): ApiResult<K> {
+  return send(data) as ApiResult<K>;
+}
 
 const PHRASES: Record<number, string> = {
   413: "Request Entity Too Large",
@@ -89,6 +118,8 @@ interface RouteOptions {
 }
 
 interface Route extends RouteOptions {
+  /** Registered with `api()` against src/shared/api's route list. */
+  readonly listed?: boolean;
   readonly methods: readonly string[];
   readonly path: string;
   readonly handler: Handler;
@@ -238,10 +269,12 @@ export class Router {
     path: string,
     handler: Handler,
     options: RouteOptions = {},
+    listed = false,
   ): void {
     const upper = methods.map((method) => method.toUpperCase());
     this.table.push({
       ...options,
+      ...(listed && { listed }),
       methods: upper,
       path,
       handler,
@@ -259,6 +292,45 @@ export class Router {
   }
   delete(path: string, handler: Handler, options?: RouteOptions): void {
     this.add(["DELETE"], path, handler, options);
+  }
+
+  /** A route on the browser's list; the handler returns the listed reply. */
+  api<K extends ApiKey>(
+    key: K,
+    handler: (ex: ApiExchange<K>) => Promise<ApiReply<K> | ApiResult<K>>,
+    options?: RouteOptions,
+  ): void {
+    const { method, path } = apiRoute(key);
+    this.add(
+      [method],
+      path,
+      async (ex) => {
+        const reply = await handler(ex);
+        return reply instanceof Response ? reply : jsonResponse(reply);
+      },
+      options,
+      true,
+    );
+  }
+
+  /** A listed download, answered for GET and HEAD by the same handler. */
+  download<K extends DownloadKey>(
+    key: K,
+    handler: (ex: ApiExchange<K>) => Promise<Response>,
+    options?: RouteOptions,
+  ): void {
+    this.raw(key, handler, options);
+    this.add(["HEAD"], apiRoute(key).path, (ex) => handler(ex), options);
+  }
+
+  /** A listed file or event stream: the handler's response is sent as it is. */
+  raw<K extends RawKey>(
+    key: K,
+    handler: (ex: ApiExchange<K>) => Promise<Response>,
+    options?: RouteOptions,
+  ): void {
+    const { method, path } = apiRoute(key);
+    this.add([method], path, (ex) => handler(ex), options, true);
   }
 
   routes(): readonly Route[] {

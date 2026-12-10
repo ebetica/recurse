@@ -5,6 +5,7 @@ import type {
   CommentPane,
 } from "../../artifacts/artifact-state.js";
 import type { PreparedCrop } from "../../artifacts/comment-crops.js";
+import { can } from "../../access.js";
 
 export interface SelectionSource {
   doc: Document;
@@ -38,7 +39,8 @@ export interface SelectionDraft {
 }
 export let selectionDraft: SelectionDraft | null = null;
 export function setSelectionDraft(draft: SelectionDraft | null): void {
-  selectionDraft = draft;
+  // Guests can't send comments (web/access.ts), so they never draft one.
+  selectionDraft = can("message") ? draft : null;
 }
 
 /** A DOM move can collapse the draft's live range even when its text survives. */

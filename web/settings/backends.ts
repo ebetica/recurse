@@ -1,8 +1,11 @@
 // Remote rows open detail sheets; sign-in and status never expose keys.
-import { api } from "../api.js";
+import { call } from "../api.js";
+import type { ConnectedRemote } from "../../src/shared/api/index.js";
 import { lastSeen } from "../backends/tree.js";
 import { settingsSyncControl } from "./settings-sync.js";
 import { buildConnectedHomes } from "./backend-keys.js";
+import { buildApiKeys } from "./api-keys.js";
+import { buildShareLinks } from "./share-links.js";
 import { arrangeRows, holdsFocus, settingsDetail } from "./layout.js";
 
 function signInCode() {
@@ -25,17 +28,7 @@ function signInCode() {
   };
 }
 
-interface Backend {
-  label: string;
-  url: string;
-  state: string;
-  reason: string | null;
-  last_contact: number | null;
-  compatibility: "compatible" | "older" | "incompatible" | "unknown";
-  remote_api: number | null;
-  remote_revision: number | null;
-  remote_release: string | null;
-}
+type Backend = ConnectedRemote;
 export function buildConnectedBackends(body: HTMLElement): void {
   body.dataset.themeProtected = "remote-sign-in";
   body.className = "remotes-settings";
@@ -101,14 +94,23 @@ export function buildConnectedBackends(body: HTMLElement): void {
   const addDetail = settingsDetail(add, "Add a remote");
   const incoming = document.createElement("div");
   incoming.className = "remote-incoming";
-  body.append(list, message, add, incoming);
+  const apiKeys = document.createElement("div");
+  const shareLinks = document.createElement("div");
+  body.append(list, message, add, incoming, apiKeys, shareLinks);
   buildConnectedHomes(incoming);
-  const result = async (response: Response, needCode?: () => void) => {
+  buildApiKeys(apiKeys);
+  buildShareLinks(shareLinks);
+  const result = async <T>(
+    response: Response & { json(): Promise<T> },
+    needCode?: () => void,
+  ): Promise<T> => {
     const data = await response.json();
     if (!response.ok) {
       if (response.status === 428) needCode?.();
       const detail =
-        typeof data.detail === "string" ? data.detail : "Request failed";
+        typeof (data as { detail?: unknown }).detail === "string"
+          ? (data as { detail: string }).detail
+          : "Request failed";
       throw new Error(detail.charAt(0).toUpperCase() + detail.slice(1));
     }
     return data;
@@ -183,7 +185,7 @@ export function buildConnectedBackends(body: HTMLElement): void {
     const current = ++revision;
     window.dispatchEvent(new Event("recurse:refresh-remotes"));
     try {
-      const rows = (await result(await api("/api/backends"))) as Backend[];
+      const rows = await result(await call("GET /api/backends"));
       if (current === revision) reconcile(rows);
       return true;
     } catch (error) {
@@ -242,8 +244,8 @@ export function buildConnectedBackends(body: HTMLElement): void {
       button.disabled = true;
       try {
         const data = await result(
-          await api(`/api/backends/${encodeURIComponent(backend.label)}`, {
-            method: "DELETE",
+          await call("DELETE /api/backends/{label}", {
+            params: { label: backend.label },
           }),
         );
         detail.close();
@@ -299,14 +301,10 @@ export function buildConnectedBackends(body: HTMLElement): void {
         code.input.value = "";
         try {
           await result(
-            await api(
-              `/api/backends/${encodeURIComponent(backend.label)}/sign-in`,
-              {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify(payload),
-              },
-            ),
+            await call("POST /api/backends/{label}/sign-in", {
+              params: { label: backend.label },
+              body: payload,
+            }),
             code.show,
           );
           if (!(await refresh())) {
@@ -377,11 +375,7 @@ export function buildConnectedBackends(body: HTMLElement): void {
     code.input.value = "";
     try {
       await result(
-        await api("/api/backends", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload),
-        }),
+        await call("POST /api/backends", { body: payload }),
         code.show,
       );
       form.reset();
@@ -413,7 +407,7 @@ export function buildConnectedBackends(body: HTMLElement): void {
     const current = revision;
     const read = ++latestPoll;
     try {
-      const rows = (await result(await api("/api/backends"))) as Backend[];
+      const rows = await result(await call("GET /api/backends"));
       if (read === latestPoll && current === revision && active())
         reconcile(rows);
     } catch {

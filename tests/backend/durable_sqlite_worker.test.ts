@@ -450,7 +450,7 @@ test("kill -9 inside a commit loses no settled turn and the storage reopens", as
       await database.all<{ request_id: string }>(
         "SELECT request_id FROM submissions WHERE status = 'done'",
       )
-    ).map((row) => JSON.parse(row.request_id)),
+    ).map((row) => row.request_id),
   );
   const answered = new Set<string>();
   let asked = "";

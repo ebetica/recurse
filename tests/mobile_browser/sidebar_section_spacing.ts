@@ -40,7 +40,7 @@ export async function assertSectionSpacing(
     expect(
       (
         await home.request.post(base + "api/backends", {
-          data: { label: "zemingbot", url: remote.base, password: LOGIN },
+          data: { label: "remote", url: remote.base, password: LOGIN },
         })
       ).ok(),
     ).toBeTrue();
@@ -74,7 +74,7 @@ export async function assertSectionSpacing(
         );
         await showAgentList(page);
         await page
-          .locator(`.agent[data-id="zemingbot/${remoteIds.fresh}"]`)
+          .locator(`.agent[data-id="remote/${remoteIds.fresh}"]`)
           .waitFor();
         const headers = page.locator("#agent-list .tree-section-header");
         await browserExpect(headers).toHaveCount(8);
@@ -84,7 +84,7 @@ export async function assertSectionSpacing(
             await toggle.click();
         }
         await page
-          .locator(`.agent[data-id="zemingbot/${remoteIds.archived}"]`)
+          .locator(`.agent[data-id="remote/${remoteIds.archived}"]`)
           .waitFor();
         await page.evaluate(async () => {
           await (globalThis as any).document.fonts.ready;
@@ -170,7 +170,7 @@ export async function assertSectionSpacing(
     for (const { section, gap } of visualGaps)
       expect(gap, section).toBeLessThanOrEqual(8);
   } finally {
-    await home.request.delete(base + "api/backends/zemingbot");
+    await home.request.delete(base + "api/backends/remote");
     await home.request.post(base + "api/sidebar/tags", {
       data: { ids: [ids.stale], clear: ["pinned"] },
     });

@@ -9,7 +9,7 @@ import {
 } from "./backends/conversation-id/index.js";
 import { embeddedFrameHidden, state } from "./state.js";
 import { $, el, phoneComposerFocused } from "./dom.js";
-import { api } from "./api.js";
+import { call } from "./api.js";
 import {
   conversationContextLabel,
   conversationContextSelector,
@@ -27,13 +27,14 @@ import {
   EFFORT_MAX_LEVEL,
   LEGACY_EFFORT_MAX_LEVEL,
   isEffortLevel,
-} from "../src/effort_levels.js";
+} from "../src/shared/effort_levels.js";
 import {
   rowThreads,
   rowThreadContextKey,
   rowThreadClearPending,
 } from "./row-thread-state/index.js";
 import type { Conversation, PendingModel } from "./types.js";
+import { can } from "./access.js";
 
 interface LadderEntry {
   model: string;
@@ -43,7 +44,7 @@ interface LadderEntry {
 interface LadderModel {
   id: string;
   label: string;
-  context_window?: number;
+  context_window?: number | null;
 }
 
 interface LadderReachability {
@@ -119,9 +120,9 @@ async function fetchContextFallback(
   key: string,
 ): Promise<void> {
   try {
-    const response = await backendFor(target.id).api(
-      `/api/conversations/${encodeURIComponent(target.id)}/context-usage`,
-      {},
+    const response = await backendFor(target.id).call(
+      "GET /api/conversations/{cid}/context-usage",
+      { params: { cid: parseConversationId(target.id).cid } },
       { availability: "optional", timeoutMs: 10_000 },
     );
     if (!response.ok) return;
@@ -199,9 +200,9 @@ function knownModel(id: string): LadderModel | null {
   const model = ladder?.models.find((m) => m.id === id) ?? listed?.get(id);
   if (!model && id && ladder && !listRequested) {
     listRequested = true;
-    void api("/api/settings/model-list")
+    void call("GET /api/settings/model-list")
       .then((r) => (r.ok ? r.json() : null))
-      .then((body: { models: LadderModel[] } | null) => body?.models ?? [])
+      .then((body) => body?.models ?? [])
       .catch(() => [])
       .then((models) => {
         listed = new Map(models.map((m) => [m.id, m]));
@@ -486,13 +487,14 @@ function render(): void {
 // background on failure; the control falls back to the default level meanwhile.
 async function fetchLadder(): Promise<void> {
   clearTimeout(retryTimer);
+  if (!can("operate")) return;
   const label = ladderLabel;
   try {
-    const response = await backendFor(conversationId(label, "ladder")).api(
-      "/api/settings/effort-levels",
+    const response = await backendFor(conversationId(label, "ladder")).call(
+      "GET /api/settings/effort-levels",
     );
     if (!response.ok) throw new Error("ladder unavailable");
-    const loaded = (await response.json()) as Ladder;
+    const loaded: Ladder = await response.json();
     if (label !== ladderLabel) return;
     ladder = loaded;
     loadFailed = false;
@@ -714,11 +716,9 @@ range.addEventListener("change", async () => {
   saving.set(target.id, optimistic);
   render();
   try {
-    const r = await backendFor(target.id).jpost(
-      "/api/conversations/" + target.id + "/model",
-      {
-        level,
-      },
+    const r = await backendFor(target.id).call(
+      "POST /api/conversations/{cid}/model",
+      { params: { cid: parseConversationId(target.id).cid }, body: { level } },
     );
     if (!r.ok) throw new Error(await r.text().catch(() => "switch failed"));
     const data = (await r.json()) as {
@@ -768,3 +768,9 @@ setInterval(() => {
   void fetchLadder();
 }, LADDER_REFRESH_MS);
 fetchLadder();
+if (!can("operate"))
+  queueMicrotask(() => {
+    // Guests can't choose models, effort or safety review. The safety switch
+    // module reads its controls inside this row while loading.
+    row.remove();
+  });

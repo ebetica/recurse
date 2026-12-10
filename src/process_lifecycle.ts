@@ -48,7 +48,7 @@ export interface ProcessBlocker {
   reason: string;
 }
 
-export interface OwnedProcess {
+interface OwnedProcess {
   readonly pid: number;
   readonly exitCode: number | null;
   readonly signalCode: string | null;
@@ -132,7 +132,14 @@ function recordFromBgShell(
   const pid = shell.pid;
   const pgid = shell.pgid;
   const identity = shell.identity;
-  if (shell.status !== "running" || !isInt(pid) || pid <= 1 || pgid !== pid)
+  // A remote shell's pid names a process on its environment, never a local one.
+  if (
+    shell.status !== "running" ||
+    shell.machine !== undefined ||
+    !isInt(pid) ||
+    pid <= 1 ||
+    pgid !== pid
+  )
     return null;
   let started = shell.startedAt;
   if (typeof started === "boolean") started = Number(started);

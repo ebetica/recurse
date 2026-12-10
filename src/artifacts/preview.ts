@@ -4,7 +4,7 @@
 // bytes or the sandbox/CSP; the owning viewer validates message sources.
 import { themedHtml } from "./theme";
 import { prependToHead } from "./page/index";
-import { ARTIFACT_KEY_RELAY } from "./key_relay";
+import { ARTIFACT_KEY_RELAY } from "../shared/artifacts";
 import { APP_STATE_SCRIPT } from "./app_state_script";
 
 export function artifactPreview(html: string, css: string): string {

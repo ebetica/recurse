@@ -1,10 +1,11 @@
 // Bounded, lossy input-to-paint telemetry, never on the fetch path.
 // Labels use only known shell ids or element types, never DOM text/values.
+import { can } from "./access.js";
 import {
   TIMING_TARGETS,
   TIMING_EVENTS,
   type UiStall,
-} from "../src/web/timing_labels.js";
+} from "../src/shared/timing_labels.js";
 type Timing = {
   label: string;
   ms: number;
@@ -27,6 +28,7 @@ export function recordUiTiming(
   enqueueUiTiming({ label, ms: Math.round(ms), conversation_id, trace_id });
 }
 export function enqueueUiTiming(item: Timing | UiStall): void {
+  if (!can("operate")) return;
   queue.push(item);
   if (queue.length > 100) queue.shift();
   if (scheduled) return;

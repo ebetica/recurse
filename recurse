@@ -7,6 +7,12 @@
 #   ./recurse --version        # print the release and commit, then exit
 #   ./recurse update           # update this checkout on its install channel
 #   ./recurse update --check   # print the installed and available versions
+#   ./recurse serve            # run this computer as an environment for servers
+#                              # (a folder named serve opens as ./recurse ./serve)
+#   ./recurse environment add|list|remove   # manage environments from a script
+#   ./recurse api-key add|list|revoke       # manage agent-tree API keys
+#   ./recurse share-link create|list|revoke # manage share links for guests
+#   ./recurse export / import  # move this instance's data (see src/transfer)
 #
 # A thin wrapper over `bun src/local.ts`: it runs the checkout's pinned Bun
 # (scripts/bun.sh), records the RTK status, ensures the built frontend exists
@@ -15,6 +21,8 @@
 # through unchanged.
 set -euo pipefail
 
+# export/import resolve relative paths against the caller's folder.
+export RECURSE_CALLER_CWD="$PWD"
 cd "$(dirname "$0")"
 
 if [ -n "${RECURSE_CODE_HOME+x}" ]; then
@@ -63,4 +71,20 @@ fi
 # src/local.ts may need to finish a mismatched generation's frontend build. This
 # flag records that ./scripts/ensure-rtk.sh completed successfully in this launcher.
 export RECURSE_MANAGED_BUILD_READY=1
+if [ "${1:-}" = serve ]; then
+  shift
+  exec "$BUN" src/environments/serve/cli.ts "$@"
+fi
+if [ "${1:-}" = environment ]; then
+  shift
+  exec "$BUN" src/environments/manage_cli.ts "$@"
+fi
+if [ "${1:-}" = api-key ]; then
+  shift
+  exec "$BUN" src/auth/api_keys_cli.ts "$@"
+fi
+if [ "${1:-}" = share-link ]; then
+  shift
+  exec "$BUN" src/auth/share_links_cli.ts "$@"
+fi
 exec "$BUN" src/local.ts "$@"

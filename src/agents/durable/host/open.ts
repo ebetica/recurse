@@ -98,6 +98,8 @@ export interface Opening extends Pick<
   /** A requested clear; once rotated, its held input awaits submission. */
   clear: ClearState | undefined;
   activity?: DurableActivity;
+  /** Stopped first by every close, so no report pass commits after it. */
+  reporter?: Reporter | null;
   storage?: SqliteStorage;
   harness?: Harness;
   conversation?: Conversation;
@@ -269,9 +271,9 @@ async function openSteps(
   await awaitedSpan("pi_track_projection", cid, () => tracking.track());
   timing.phase("track");
   timing.begin("recover");
-  // Invariant: Groups a killed server left behind stop before their tasks
-  // resume. A group not proven gone fails the open (and keeps its record), so
-  // no work resumes beside it; the next open retries.
+  // Invariant: A killed server's daemon took its groups with it; their setsid
+  // descendants die by launch id before any task resumes. One not proven gone
+  // fails the open (and keeps the records), so the next open retries.
   const pending = await rt.recoverInterruptedCommands(
     harness,
     tools.shellState,
@@ -396,6 +398,9 @@ function closer(
 ): Opened["close"] {
   const { cid, row, attached } = target;
   return async (options = {}) => {
+    // Invariant: The reporter stops before the Harness closes; a pass it
+    // overtakes ends quietly and resumes on the next open (report.ts).
+    target.reporter?.close();
     host.idle.forget(cid);
     await target.activity?.close();
     tools.warmer.close();
@@ -433,7 +438,7 @@ async function openStorage(
   hooks: ReturnType<typeof installHooks>,
   timing: OpenTiming,
 ): Promise<Harness> {
-  const { cid, row, cwd, env: baseEnv } = target;
+  const { cid, row } = target;
   timing.begin("storage");
   const storage = await host.messageSearch.withStores([target.path], () =>
     rt.openWorkerSqliteStorage(
@@ -444,6 +449,12 @@ async function openStorage(
       false,
       false,
       cid,
+      (error) =>
+        host.deps.log(
+          "durable_store_reindexed",
+          { cid, error: String(error), repair: "REINDEX, then open again" },
+          WARNING,
+        ),
     ),
   );
   target.storage = storage;
@@ -460,7 +471,9 @@ async function openStorage(
     storage,
     {
       models: rt.withRequestedEffort(
-        rt.captureRequests(target.requestModels, tools.captures),
+        rt.withCurrentToolNamesReplayed(
+          rt.captureRequests(target.requestModels, tools.captures),
+        ),
       ),
       registry,
       settings: {
@@ -479,22 +492,7 @@ async function openStorage(
         },
         contextRetentionMs: CONTEXT_RETENTION_MS,
       },
-      env: async (envTarget, ctx) => {
-        const overrides = (
-          await envTarget.read.snapshot(
-            rt.EnvironmentDoc,
-            envTarget.conversationId,
-            ctx,
-          )
-        )?.overrides;
-        return new rt.NodeExecutionEnv({
-          cwd: envTarget.cwd ?? cwd,
-          shellEnv: {
-            ...rt.scopedEnvironment(baseEnv, overrides),
-            RECURSE_WORKDIR: envTarget.cwd ?? cwd,
-          },
-        });
-      },
+      env: tools.env,
       onReport: (report) => {
         const { error } = report;
         const task = "task" in report ? report.task : undefined;
@@ -583,7 +581,7 @@ function handle(
   const conversation = target.conversation!;
   const storage = target.storage!;
   const deliver = host.deps.report;
-  const reporter =
+  const reporter = (target.reporter =
     deliver === undefined
       ? null
       : new rt.Reporter({
@@ -598,7 +596,7 @@ function handle(
             void host.maybeRotate(cid, true);
           },
           holds: host.reportHolds,
-        });
+        }));
   target.followed.set(String(conversation.id), conversation);
   target.owners.set(String(conversation.id), cid);
   const activity = (target.activity = new DurableActivity(
@@ -746,6 +744,7 @@ async function follow(
         host.messageSearch.schedule(host.searchTarget(cid), publication);
       }
     },
+    usageRecorded: (usage) => host.deps.usageRecorded?.(cid, usage),
     contextChanged: () => host.invalidatePromptCache(cid),
     syncAgent: () => syncAgent(host, cid, opened.harness, opened.conversation),
     clearPending: () => {

@@ -1005,3 +1005,45 @@ test("a working-tree edit after a Changes read shows in the next read", async ()
     await built.running.close();
   }
 });
+
+// Regression: #4070 a conversation whose saved data could not be opened only showed history as unavailable.
+test("a conversation whose store SQLite rejects as damaged names the failure over HTTP", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "http-damaged-store-"));
+  dirs.push(dir);
+  const seeded = fauxHost(dir);
+  const conv = { ...seeded.records.c1, id: "conv-a" };
+  seeded.records["conv-a"] = conv;
+  const path = seeded.host.storagePath("conv-a");
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, "x".repeat(4096));
+  const built = await app({
+    patch: (deps, world) => {
+      world.convs.set("conv-a", conv);
+      Object.assign(deps, { durable: seeded.host });
+      deps.reads.readViewWindow = (cid, options) =>
+        seeded.host.view(cid, options);
+    },
+  });
+  try {
+    const page = await send(
+      built.running.port,
+      "GET",
+      "/api/conversations/conv-a/view",
+    );
+    expect([page.status, page.body]).toEqual([
+      500,
+      {
+        json: {
+          detail: {
+            code: "SQLITE_NOTADB",
+            message:
+              "This conversation's saved data couldn't be opened (SQLITE_NOTADB).",
+          },
+        },
+      },
+    ]);
+  } finally {
+    await built.running.close();
+    await seeded.host.close();
+  }
+});

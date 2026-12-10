@@ -4,7 +4,7 @@
 // or empty selection. Unsent work defers updates in Settings until cleared.
 import { homeBackend } from "./backends/backend.js";
 import { embeddedFrameHidden } from "./state.js";
-import { apiJson, connectionHealth } from "./api.js";
+import { call, connectionHealth } from "./api.js";
 import { refreshTheme } from "./settings/themes.js";
 import {
   HealthProbe,
@@ -89,7 +89,7 @@ export function startConnectionMonitoring(
           "Windows could not load. Send or clear unsent work before reloading.";
       if (target !== loadedVersion)
         showUpdateStatus(
-          "Update ready — send or clear unsent work first.",
+          "Update ready — save, send or clear unsent work first.",
           target,
         );
       return;
@@ -109,16 +109,13 @@ export function startConnectionMonitoring(
 
   const checkGeneration = async (signal: AbortSignal): Promise<boolean> => {
     try {
-      const { response, data } = await apiJson<{
-        version?: string;
-        api?: number;
-        theme?: string;
-      }>(
-        "/api/version",
-        { cache: "no-store", signal },
+      const response = await call(
+        "GET /api/version",
+        { init: { cache: "no-store", signal } },
         { availability: "core", timeoutMs: 8_000 },
       );
       if (!response.ok) return false;
+      const data = await response.json();
       homeBackend.apiVersion = data.api ?? null;
       void refreshTheme(data.theme, signal).catch(() => {});
       const current = data.version || "";

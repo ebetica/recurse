@@ -82,10 +82,13 @@ and check that the evidence ran them. Before rerunning a failure you cannot
 explain, record the test, error, log, head SHA and time; never retry it away or
 call it a flake without that record.
 
-Prettier and `bun tests/checks/static.ts` are the mandatory quick checks. The
-static gate runs `bun run lint` (extra-extension imports and blocking Oxlint
+`bun tests/checks/static.ts` is the mandatory quick check. The
+static gate runs Prettier on the `format:check` and `format:backend:check` files,
+`bun run lint` (extra-extension imports and blocking Oxlint
 for the web, web tests, and extensions), the separate server-thread Oxlint
-rules, and tsgo for the web, backend, and browser-test projects.
+rules, and tsgo for the web, backend, and browser-test projects. Its comment
+and test-policy stages run with `--strict`, the same commands as the merge gate,
+and also check new files that are not yet staged.
 The `ts` stage checks the same projects with tsc via `bun run typecheck`,
 `bun run typecheck:backend`, and `bun run typecheck:browser-tests` to catch
 compiler differences. `tests/check.sh` runs the static gate before every stage.

@@ -1,4 +1,5 @@
 // Owns lazy patches, context expansion and persistent DOM for Changes files.
+import { parseConversationId } from "../backends/conversation-id/index.js";
 import { backendFor } from "../backends/index.js";
 import { el } from "../dom.js";
 import {
@@ -32,6 +33,8 @@ import {
   type ViewLine,
 } from "./render.js";
 import type { DiffFile as DiffFileType } from "@git-diff-view/core";
+
+export type DiffFileQuery = { base?: string; snapshot?: string; pr?: string };
 
 // Key suffix for views and patches of uncommitted changes, diffed against HEAD.
 export const LOCAL = "\nlocal";
@@ -104,14 +107,11 @@ function loadPatch(
     contentsTruncated: false,
   };
   m.set(path, st);
-  const url =
-    "/api/conversations/" +
-    source.owner +
-    "/diff/files?path=" +
-    encodeURIComponent(path) +
-    source.query;
   void backendFor(source.owner)
-    .api(url)
+    .call("GET /api/conversations/{cid}/diff/files", {
+      params: { cid: parseConversationId(source.owner).cid },
+      query: { path, ...source.query },
+    })
     .then(async (r) => {
       if (!r.ok) {
         st.status = "error";
@@ -175,20 +175,17 @@ function loadContents(
   }
   if (st.contentsStatus !== "unknown") return;
   st.contentsStatus = "loading";
-  const url =
-    "/api/conversations/" +
-    source.owner +
-    "/diff/files?path=" +
-    encodeURIComponent(path) +
-    "&contents=1" +
-    source.query;
   const done = () => {
+    fileViews.get(agentId)?.get(path)?.body.setAttribute("aria-busy", "false");
     if (st.contentsStatus === "unavailable") {
       fileViews.get(agentId)?.get(path)?.showContentsUnavailable();
     } else repaintView(agentId, path, source.onChange);
   };
   void backendFor(source.owner)
-    .api(url)
+    .call("GET /api/conversations/{cid}/diff/files", {
+      params: { cid: parseConversationId(source.owner).cid },
+      query: { path, contents: "1", ...source.query },
+    })
     .then(async (r) => {
       const cur = patchFor(agentId, path, version);
       if (!cur) return;
@@ -305,7 +302,7 @@ interface FileView {
   refresh(
     target: DiffTarget,
     version: string | null,
-    query: string,
+    query: DiffFileQuery,
     force?: boolean,
   ): void;
   redraw(): void;
@@ -336,7 +333,7 @@ function repaintView(
 export function refreshFileViews(
   agentId: string,
   summary: DiffSummary,
-  query: string,
+  query: DiffFileQuery,
   force = false,
 ): void {
   const paths = new Set([
@@ -359,7 +356,7 @@ export function refreshFileViews(
 
 type PatchSource = {
   owner: string;
-  query: string;
+  query: DiffFileQuery;
   onChange: () => void;
 };
 
@@ -436,6 +433,7 @@ export function fileViewFor(
   async function draw(): Promise<void> {
     const gen = ++drawGen;
     body.textContent = "";
+    body.setAttribute("aria-busy", "false");
     const st = patchFor(agentId, file.path, currentVersion);
     if (!st || st.status === "loading") {
       body.append(el("div", "diff-loading", "Loading patch…"));
@@ -482,6 +480,9 @@ export function fileViewFor(
     if (gen !== drawGen) return;
     if (st.contentsStatus === "unknown")
       loadContents(agentId, file.path, currentVersion, source, ctx.target);
+    // Invariant: The body is busy while full contents load, because their
+    // arrival rebuilds every row (and each row's comment button).
+    body.setAttribute("aria-busy", String(st.contentsStatus === "loading"));
     const contents =
       st.contentsStatus === "ready" &&
       st.oldContent != null &&
@@ -602,7 +603,7 @@ export function fileViewFor(
     refresh(
       nextTarget: DiffTarget,
       nextVersion: string | null,
-      query: string,
+      query: DiffFileQuery,
       force = false,
     ): void {
       ctx.target = nextTarget;

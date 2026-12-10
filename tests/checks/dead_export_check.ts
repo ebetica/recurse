@@ -3,6 +3,7 @@
 // Count type imports and re-exports. Opaque namespaces may use any export.
 import { dirname, resolve } from "node:path";
 import ts from "typescript";
+import { repoFiles } from "./repo_files.ts";
 
 const JS_SOURCE = /\.[cm]?jsx?$/;
 
@@ -23,24 +24,14 @@ export async function checkDeadExports(
   parsed: ReadonlyMap<string, ts.SourceFile> = new Map(),
 ): Promise<boolean> {
   const root = process.cwd();
-  const listed = Bun.spawnSync([
-    "git",
-    "ls-files",
-    "-z",
-    "--cached",
-    "--others",
-    "--exclude-standard",
-    "--",
+  const listed = repoFiles(
     ".",
     ":(glob,exclude)web/vendor/**",
     ":(glob,exclude)web/dist/**",
     ":(glob,exclude)" + ["play", "ground"].join("") + "/**",
-  ]);
-  if (listed.exitCode !== 0) throw new Error(listed.stderr.toString());
+  );
   const candidates = new Set(
-    listed.stdout
-      .toString()
-      .split("\0")
+    listed
       .filter(
         (file) =>
           /\.[cm]?[jt]sx?$/.test(file) || /(?:^|\/)package\.json$/.test(file),

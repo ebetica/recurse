@@ -9,8 +9,9 @@ export {
   readJson,
 } from "./fs_utils";
 export { libc } from "./libc";
+export { retire, sweep as sweepTrash } from "./trash";
 export { modelStep, modelTracing } from "./model_step";
-export { bootId, procStat } from "./proc_stat";
+export { procStat } from "./proc_stat";
 export {
   abortable,
   anyAbortSignal,
@@ -18,3 +19,4 @@ export {
   checkAbort,
   withTimeout,
 } from "./tasks";
+export { maskedStream } from "./masked_stream";

@@ -1,7 +1,7 @@
-// Environment variables `before_agent_start` and `tool_result` hooks set for
-// the agent's later bash commands: checked here, kept per conversation in the
-// `recurse.hook-environment` doc with the file that set each one, and used only
-// while that file still runs for the agent.
+// Variables `before_agent_start` and `tool_result` hooks set for later bash:
+// checked here, kept in the `recurse.hook-environment` doc (`vars` local,
+// `machines` per remote environment, so each reaches only bash where its hook ran)
+// with the file that set each one, used only while that file still runs.
 
 export type HookVariable = { value: string; hook: string; label: string };
 type Vars = Record<string, HookVariable>;
@@ -13,7 +13,9 @@ export const hookEnvironmentDoc = {
   scope: "conversation",
   history: "latest",
   fork: "current",
-  initial: (): { vars: Vars } => ({ vars: {} }),
+  initial: (): { vars: Vars; machines?: Record<string, Vars> } => ({
+    vars: {},
+  }),
   checkpointWhen: () => false,
 } as const;
 

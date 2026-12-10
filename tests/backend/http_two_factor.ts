@@ -118,10 +118,10 @@ export async function exerciseTwoFactorSignIn(): Promise<void> {
         })
       ).status,
     ).toBe(200);
-    const machineKey = ((await minted.json()) as { key: string }).key;
-    const machineRead = () =>
+    const environmentKey = ((await minted.json()) as { key: string }).key;
+    const environmentRead = () =>
       fetch(base + "/api/tree", {
-        headers: { authorization: `Bearer ${machineKey}` },
+        headers: { authorization: `Bearer ${environmentKey}` },
       });
     expect(await (await call("/api/settings/two-factor")).json()).toEqual({
       enabled: false,
@@ -213,11 +213,11 @@ export async function exerciseTwoFactorSignIn(): Promise<void> {
       (await call("/api/tree", undefined, { cookie: previousCookie })).status,
     ).toBe(401);
     expect((await call("/api/tree")).status).toBe(200);
-    expect((await machineRead()).status).toBe(200);
+    expect((await environmentRead()).status).toBe(200);
     expect(
       (
         await call("/api/settings/two-factor", undefined, {
-          authorization: `Bearer ${machineKey}`,
+          authorization: `Bearer ${environmentKey}`,
         })
       ).status,
     ).toBe(403);

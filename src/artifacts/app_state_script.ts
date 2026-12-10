@@ -5,7 +5,7 @@ import {
   APP_STATE_INVALID,
   APP_STATE_MAX_BYTES,
   APP_STATE_TOO_LARGE,
-} from "../artifact_app_state_protocol";
+} from "../shared/artifacts";
 
 export const APP_STATE_SCRIPT = `<script id="recurse-app-state">(()=>{
   const prefix=${JSON.stringify(APP_STATE_FRAGMENT)};

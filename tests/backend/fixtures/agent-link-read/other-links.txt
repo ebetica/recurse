@@ -1,0 +1,4 @@
+export const sharedTrees = readTreeLink(location.hash);
+if (readArtifactLink(location.hash)) openArtifactLink(location.hash);
+const params = new URLSearchParams(location.hash.slice(1));
+const artifact = params.get("artifact");

@@ -3,6 +3,7 @@
 // Assistant inspection shows provider usage without duplicating visible
 // replies; tools remain inline.
 import { backendFor } from "./backends/backend.js";
+import { parseConversationId } from "./backends/conversation-id/index.js";
 import { html, render, nothing, type TemplateResult } from "lit";
 import { responseDetails, responseSelectorName } from "./model-response.js";
 import { $ } from "./dom.js";
@@ -296,7 +297,10 @@ export async function openTurnPromptModal(
 ): Promise<void> {
   const mine = beginModal(cid, "Message details");
   const view = await backendFor(cid)
-    .api(`/api/conversations/${cid}/turn-prompt?offset=${offset}`)
+    .call("GET /api/conversations/{cid}/turn-prompt", {
+      params: { cid: parseConversationId(cid).cid },
+      query: { offset },
+    })
     .then((r) => (r.ok ? (r.json() as Promise<TurnPromptView>) : null))
     .catch(() => null);
   if (current(mine)) paint(view);

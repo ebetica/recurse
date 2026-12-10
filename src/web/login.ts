@@ -14,18 +14,22 @@ import {
   logEvent,
   type RuntimeLogger,
 } from "../observability/runtime_logging";
-import { jsonDictBody } from "./request";
+import { requireBackendOperator } from "./backends";
+import { apiBody } from "./request";
+export { secureCookie } from "./request_auth";
 import {
-  clientIp,
   htmlResponse,
   LOGIN_PASSWORD_MAX_CHARS,
   requireCurrentSession,
+  secureCookie,
   sessionCookie,
+  throttleKey,
   type LoginThrottle,
 } from "./request_auth";
 import {
   HttpError,
   jsonResponse,
+  sendReply,
   unquote,
   type Exchange,
   type Router,
@@ -136,21 +140,6 @@ function requireStr(value: unknown): string {
   return value;
 }
 
-export function secureCookie(ex: Exchange): boolean {
-  return (
-    ex.tailscaleSocket === true ||
-    ex.scheme !== "http" ||
-    !ex.request.headers.get("origin")?.startsWith("http://") ||
-    [...ex.request.headers.keys()].some(
-      (name) =>
-        name === "forwarded" ||
-        name.startsWith("x-forwarded-") ||
-        name === "front-end-https" ||
-        name === "x-url-scheme",
-    )
-  );
-}
-
 export function sessionCookieHeader(token: string, secure = true): string {
   return `${COOKIE_NAME}=${token}; HttpOnly; Max-Age=${COOKIE_DAYS * 86400}; Path=/; SameSite=lax${secure ? "; Secure" : ""}`;
 }
@@ -171,10 +160,20 @@ export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
   const sleep = deps.sleep ?? ((seconds: number) => Bun.sleep(seconds * 1000));
   const { operator, throttle } = deps;
 
+  router.api("GET /api/settings/sign-in", async (ex) => {
+    requireBackendOperator(ex);
+    const login = ex.state.operator_login;
+    return sendReply(
+      ex,
+      { proxy_login: typeof login === "string" ? login : null },
+      (data) => jsonResponse(data, 200, { "cache-control": "no-store" }),
+    );
+  });
+
   router.post("/login", async (ex) => {
     const { password, code } = await formFields(ex);
     if (!(await operator.enabled())) return redirectHome();
-    const ip = clientIp(ex.request.headers, ex.client);
+    const ip = throttleKey(ex);
     const locked = async () => {
       const wait = throttle.retryAfter(ip);
       if (wait <= 0) return null;
@@ -225,15 +224,15 @@ export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
     return response;
   });
 
-  router.post("/api/password", async (ex) => {
-    const body = await jsonDictBody(ex);
+  router.api("POST /api/password", async (ex) => {
+    const body = await apiBody(ex);
     const change = async () => {
       await requireCurrentSession(ex, operator);
       if (!(await operator.enabled()))
         throw new HttpError(503, "authentication not configured");
       const current = truthy(body.current) ? body.current : "";
       const next = truthy(body.new) ? body.new : "";
-      const ip = clientIp(ex.request.headers, ex.client);
+      const ip = throttleKey(ex);
       const wait = throttle.retryAfter(ip);
       if (wait > 0)
         throw new HttpError(
@@ -264,7 +263,7 @@ export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
         // Invariant: Log failures never fail a completed HTTP change.
       }
       // Invariant: The signing key just rotated: re-issue the caller's cookie.
-      const response = jsonResponse({ ok: true });
+      const response = sendReply(ex, { ok: true }, jsonResponse);
       response.headers.append(
         "set-cookie",
         sessionCookieHeader(await operator.makeToken(), secureCookie(ex)),

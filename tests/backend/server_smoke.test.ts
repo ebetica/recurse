@@ -333,11 +333,19 @@ test("bun src/server.ts: check, login, create, send, view, SSE, stop, SIGTERM", 
       pgid,
       "pi_auth.worker",
     );
-    expect(searchGroups).toHaveLength(1);
-    searchPgid = searchGroups[0]!;
-    expect(await readFile(`/proc/${searchPgid}/cmdline`, "utf8")).toContain(
-      join(dir, "src/extensions/extra/fff/fff_thread.worker.ts"),
+    const workerPath = join(
+      dir,
+      "src/extensions/extra/fff/fff_thread.worker.ts",
     );
+    const searchWorkers: number[] = [];
+    for (const group of searchGroups) {
+      const cmd = await readFile(`/proc/${group}/cmdline`, "utf8").catch(
+        () => "",
+      );
+      if (cmd.includes(workerPath)) searchWorkers.push(group);
+    }
+    expect(searchWorkers).toHaveLength(1);
+    searchPgid = searchWorkers[0]!;
 
     const roots = [env.CHAT_DATA_DIR!, env.RECURSE_HOME!, env.HOME!];
     let before = await digest(roots);

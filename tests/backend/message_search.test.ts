@@ -1,4 +1,5 @@
 import type { Subprocess } from "bun";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import { expect, test } from "bun:test";
 import { constants } from "node:fs";
 import {
@@ -141,8 +142,10 @@ test("message search follows commits and reads retained history without revival"
       join(env.CHAT_DATA_DIR!, "server.json"),
       JSON.stringify({ token, port: Number(new URL(running.url).port) }),
     );
+    const parentToken = await ensureAgentToken(env.CHAT_DATA_DIR!, parent);
+    const childToken = await ensureAgentToken(env.CHAT_DATA_DIR!, child);
     const headers = {
-      "x-loopback-token": String(token),
+      "x-loopback-token": parentToken,
       "x-recurse-bundled-tool": "subagent",
       "x-recurse-agent": parent,
       "content-type": "application/json",
@@ -211,7 +214,11 @@ test("message search follows commits and reads retained history without revival"
       expect(visible.hits).toHaveLength(1);
       expect(visible.hits[0]!.agent).toBe(child);
     }
-    const ownHeaders = { ...headers, "x-recurse-agent": child };
+    const ownHeaders = {
+      ...headers,
+      "x-loopback-token": childToken,
+      "x-recurse-agent": child,
+    };
     const current = await fetch(
       `${running.url}/api/subagent-tool/search?${new URLSearchParams({ q: "needle-user", target: child, role: "agent" })}`,
       { headers: ownHeaders },
@@ -432,7 +439,7 @@ test("message search follows commits and reads retained history without revival"
       `${running.url}/api/subagent-tool/search?q=needle`,
       {
         headers: {
-          "x-loopback-token": String(token),
+          "x-loopback-token": parentToken,
           "x-recurse-agent": parent,
         },
       },
@@ -760,7 +767,7 @@ test("message search returns indexed results while backfill is waiting", async (
       join(env.CHAT_DATA_DIR!, "server.json"),
     ).json();
     const headers = {
-      "x-loopback-token": String(token),
+      "x-loopback-token": await ensureAgentToken(env.CHAT_DATA_DIR!, cid),
       "x-recurse-bundled-tool": "subagent",
       "x-recurse-agent": cid,
       "content-type": "application/json",

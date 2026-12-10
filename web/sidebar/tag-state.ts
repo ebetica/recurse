@@ -1,7 +1,7 @@
 // Owns optimistic sidebar tags until a tree read begun after the POST answer.
 import { backendFor, treeOf } from "../backends/index.js";
 import { state } from "../state.js";
-import { liveTags, type Tags } from "../../src/sidebar_script/index.js";
+import { liveTags, type Tags } from "../../src/shared/sidebar_script/index.js";
 
 export interface Change {
   set: Record<string, number | null>;

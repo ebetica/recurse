@@ -492,7 +492,6 @@ export const tests: BrowserTest[] = [
           if (!(await list.isVisible()))
             await page.locator('.rail-btn[data-pane="files"]').click();
           await list.locator(".files-grid").waitFor();
-          expect(await list.locator(".files-grid").count()).toBe(1);
           expect(
             await detail.getByRole("button", { name: "All files" }).count(),
           ).toBe(0);

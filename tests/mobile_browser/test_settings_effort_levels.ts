@@ -1,3 +1,5 @@
+import type { ApiReply } from "../../src/shared/api/index";
+import { fulfillApi } from "./api_reply";
 import { expect } from "bun:test";
 import {
   getBuiltinClassifierModels,
@@ -58,14 +60,16 @@ type LadderEntry = { model: string; reasoning: string };
 async function routeLadder(
   page: Page,
   base: string,
-  options: { levels: LadderEntry[]; list: object[]; defaultLevel?: number },
+  options: {
+    levels: LadderEntry[];
+    list: ApiReply<"GET /api/settings/model-list">["models"];
+    defaultLevel?: number;
+  },
 ) {
   const levels = Object.fromEntries(
     options.levels.map((entry, i) => [String(i + 1), entry]),
   );
-  const listed = new Set(
-    options.list.map((model) => (model as { id: string }).id),
-  );
+  const listed = new Set(options.list.map((model) => model.id));
   const ladder = {
     default_level: options.defaultLevel ?? 3,
     levels,
@@ -108,12 +112,13 @@ async function routeLadder(
       events.push("GET");
       await holds.GET;
     }
-    return route.fulfill({ json: ladder });
+    return fulfillApi(route, "GET /api/settings/effort-levels", ladder);
   });
   await page.route(`${base}api/settings/model-list`, (route) => {
     events.push("LIST");
-    return route.fulfill({
-      json: { models: options.list, reasoning: ALL_LEVELS },
+    return fulfillApi(route, "GET /api/settings/model-list", {
+      models: options.list,
+      reasoning: ALL_LEVELS,
     });
   });
   return {
@@ -539,15 +544,20 @@ export const tests: BrowserTest[] = [
       error:
         "openrouter: Unable to connect. Is the computer able to access the url?",
     };
-    let status: object = unread;
+    let status: ApiReply<"GET /api/settings/model-list-update"> = unread;
     let posts = 0;
     await page.route(`${base}api/settings/model-list-update`, (route) => {
       if (route.request().method() === "POST") {
         posts++;
         status = updating;
-        return route.fulfill({ status: 202, json: updating });
+        return fulfillApi(
+          route,
+          "POST /api/settings/model-list-update",
+          updating,
+          202,
+        );
       }
-      return route.fulfill({ json: status });
+      return fulfillApi(route, "GET /api/settings/model-list-update", status);
     });
     const ladderUrl = `${base}api/settings/effort-levels`;
     const composerRead = Promise.withResolvers<void>();

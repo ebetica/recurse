@@ -1,8 +1,8 @@
 // Authenticated bundled-tool search and bounded plain-text transcript reads.
 // Targets come from live records or the archive index, never caller file paths.
 // `all` searches live agents; `deleted` adds retained reaped agents; explicit
-// archive ids also read cleared history.
-import { isOperator } from "./request_auth";
+// archive ids also read cleared history. Narrowed callers see only their reach.
+import { callerAgent, isOperator } from "./request_auth";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import {
@@ -23,6 +23,8 @@ interface SearchDeps extends SearchSelection {
   loopbackAuthenticated(ex: Exchange): boolean;
   search: MessageSearch;
   currentTurn(cid: string): number | undefined;
+  /** The agents the caller may read; null reads every agent. */
+  readable(ex: Exchange): ((cid: string) => boolean) | null;
 }
 
 function authorize(ex: Exchange, deps: SearchDeps): void {
@@ -178,7 +180,13 @@ export function registerMessageSearch(router: Router, deps: SearchDeps): void {
       async (signal) => {
         const targets = await selectSearchTargets(
           deps,
-          { target, tree: false, all: false, deleted: false },
+          {
+            target,
+            tree: false,
+            all: false,
+            deleted: false,
+            readable: deps.readable(ex),
+          },
           signal,
         );
         const path = searchFile(targets[0]!.path);
@@ -238,20 +246,16 @@ export function registerMessageSearch(router: Router, deps: SearchDeps): void {
       const deleted = query.get("deleted") === "true";
       const target =
         query.get("target") ??
-        (deps.loopbackAuthenticated(ex)
-          ? (ex.request.headers.get("x-recurse-agent") ?? "")
-          : "");
+        (deps.loopbackAuthenticated(ex) ? (callerAgent(ex) ?? "") : "");
       if ((all && (tree || query.has("target"))) || (!all && !target))
         throw new HttpError(422, "choose an agent or --all, not both");
       return boundary(ex, async (signal) => {
         const targets = await selectSearchTargets(
           deps,
-          { target, tree, all, deleted },
+          { target, tree, all, deleted, readable: deps.readable(ex) },
           signal,
         );
-        const caller = deps.loopbackAuthenticated(ex)
-          ? ex.request.headers.get("x-recurse-agent")
-          : null;
+        const caller = deps.loopbackAuthenticated(ex) ? callerAgent(ex) : null;
         const first = caller ? deps.currentTurn(caller) : undefined;
         return deps.search.search(targets, {
           query: text,

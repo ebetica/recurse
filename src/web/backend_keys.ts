@@ -5,16 +5,16 @@ import type { HomeCallbacks } from "../backends/home_callbacks";
 import type { LoginDeps } from "./login";
 import { jsonDictBody } from "./request";
 import { validBackendKeyName } from "../auth/backend_keys";
-import { keyedLabel } from "../backends/label";
+import { keyedLabel } from "../shared/backend_label";
 import {
   authMethod,
-  clientIp,
+  throttleKey,
   isOperator,
   LOGIN_PASSWORD_MAX_CHARS,
 } from "./request_auth";
 import { HttpError, jsonResponse, type Router, type Exchange } from "./router";
 
-/** Refuse anything but an operator session (cookie, Tailscale or local). */
+/** Refuse anything but an operator session (cookie, sign-in proxy or local). */
 export function requireOperator(ex: Exchange): void {
   if (!isOperator(ex)) throw new HttpError(403, "operator session required");
 }
@@ -39,7 +39,7 @@ export function registerBackendKeyRoutes(
         422,
         "this backend has no password; connect without a key",
       );
-    const ip = clientIp(ex.request.headers, ex.client);
+    const ip = throttleKey(ex);
     const checkThrottle = () => {
       const wait = throttle.retryAfter(ip);
       if (wait > 0)
@@ -78,18 +78,16 @@ export function registerBackendKeyRoutes(
       return jsonResponse(await backendKeys.mint(body.name));
     });
   });
-  router.get("/api/backend-keys", async (ex) => {
+  router.api("GET /api/backend-keys", async (ex) => {
     requireOperator(ex);
     const urls = new Map(
       ((await homeCallbacks?.homes()) ?? []).map((h) => [h.id, h.url]),
     );
-    return jsonResponse(
-      (await backendKeys.list()).map((key) => ({
-        ...key,
-        url: urls.get(key.id) ?? null,
-        label: keyedLabel(key.name, key.id),
-      })),
-    );
+    return (await backendKeys.list()).map((key) => ({
+      ...key,
+      url: urls.get(key.id) ?? null,
+      label: keyedLabel(key.name, key.id),
+    }));
   });
   router.delete("/api/backend-keys/self", async (ex) => {
     if (
@@ -113,9 +111,9 @@ export function registerBackendKeyRoutes(
     );
     return jsonResponse({ ok: true });
   });
-  router.delete("/api/backend-keys/{id}", async (ex) => {
+  router.api("DELETE /api/backend-keys/{id}", async (ex) => {
     requireOperator(ex);
     await backendKeys.revoke(ex.params.id);
-    return jsonResponse({ ok: true });
+    return { ok: true };
   });
 }

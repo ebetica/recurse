@@ -2,10 +2,12 @@
 // Reap revalidates topology/subtree; retries use per-slot backoff.
 // Explicit abort points bypass failure catches; interrupted receipts survive.
 // Empty queues await activity; startup/pending receipts and notices retry.
+import type { Moved } from "../shared/api/index";
+import { storedPermissions, type CreateStep } from "../permissions";
 import { lstat, opendir, stat, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { ModelCatalog } from "../models";
-import { EFFORT_LEVEL_RANGE, isEffortLevel } from "../effort_levels";
+import { EFFORT_LEVEL_RANGE, isEffortLevel } from "../shared/effort_levels";
 import {
   ERROR,
   WARNING,
@@ -14,12 +16,14 @@ import {
   type RuntimeLogger,
 } from "../observability/runtime_logging";
 import { cleanTitle } from "../title_text";
+import { inertReason, inScope } from "../auth";
 import { Cancelled, checkAbort } from "../utils/tasks";
 import { modelStep } from "../utils";
 import type { ActionRequest, ParkedActions } from "./compaction";
 import {
   AgentClosed,
   CID_RE,
+  freshTakenOverOrder,
   MailboxFull,
   validLevel,
   type AgentStore,
@@ -30,6 +34,7 @@ import { TreeLifecycleBusy, type TreeLifecycle } from "./lifecycle";
 import { RetrySchedule } from "./lifecycle/retry";
 import { invalidateContextUsage } from "./runtime";
 import type { AgentNode, NodeStore } from "./runtime/agent_node";
+import type { ConfigActions } from "./runtime/config_actions";
 import type { AgentNodes } from "./runtime/agent_nodes";
 import type { DurableHost } from "./durable/host";
 import type { Prompts } from "./runtime/prompts";
@@ -38,11 +43,15 @@ import type { DeliverOptions } from "./supervisor/delivery";
 
 const SPAWN_NOTICE_DELAY = 6.0;
 const SPAWN_OUTCOME_MAX_ROWS = 256;
+export type MoveResult = Moved | { ok: false; error: string | null };
+
 export const SPAWN_OUTCOME_MAX_BYTES = 8 * 1024;
 const SPAWN_ACCEPTED_TTL = 60.0;
 const SPAWN_OUTCOME_TICK_INTERVAL = 3.0;
 const PARKED_ACTION_VISIBLE_AFTER = 5;
 
+const OUTSIDE_KEY_SCOPE = "parent is outside this API key's agents";
+const KEY_REVOKED = "the API key was revoked";
 const SPAWN_REJECTION_MESSAGES: Readonly<Record<string, string>> = {
   worktree_not_shareable:
     "The parent's projected worktree is no longer active or shareable. " +
@@ -50,8 +59,13 @@ const SPAWN_REJECTION_MESSAGES: Readonly<Record<string, string>> = {
     "worktree again), then retry create.",
   parent_missing:
     "The parent conversation no longer exists; create from a live agent.",
+  key_revoked: "The API key behind this create was revoked.",
+  outside_key_scope: "The parent is no longer inside this API key's agents.",
   parent_deleting:
     "The parent is being deleted; choose a live parent and retry.",
+  takeover_needs_parent:
+    "Only a subagent can be taken over; this create has no parent. Create " +
+    "it under a parent agent, or drop --taken-over.",
   unsupported_model:
     "The requested model is not available. Choose a listed model and retry.",
   unsupported_effort: `The requested effort level is not ${EFFORT_LEVEL_RANGE}. Retry with --effort ${EFFORT_LEVEL_RANGE} or omit it to inherit.`,
@@ -62,6 +76,13 @@ const SPAWN_REJECTION_MESSAGES: Readonly<Record<string, string>> = {
 
 type Json = Record<string, unknown>;
 type SpawnItem = { cid: unknown; req: unknown; store_id?: string };
+type SpawnKeyIntent = {
+  id: string;
+  name: string;
+  scope: { agents: string; root_created: number };
+};
+const spawnKey = (req: Json): SpawnKeyIntent | null =>
+  isDict(req.api_key) ? (req.api_key as SpawnKeyIntent) : null;
 type DoomedScan = [
   epoch: number,
   doomed: string[],
@@ -93,6 +114,8 @@ export interface SpawnOutcomes {
 }
 
 export interface AgentTreeDeps {
+  /** Whether an API key still exists; absent refuses every key create. */
+  apiKeyExists?(id: string): Promise<boolean>;
   conversations: Pick<
     ConversationStore,
     "load" | "save" | "allConvs" | "descendants" | "effectiveWorkdir"
@@ -106,6 +129,10 @@ export interface AgentTreeDeps {
     "submit" | "retire" | "close" | "retireFiles" | "forget"
   >;
   lifecycle: Pick<TreeLifecycle, "guardAsync" | "withLease">;
+  configActions: Pick<
+    ConfigActions,
+    "withConfigurationMetadataGuard" | "requestMute"
+  >;
   parked: Pick<
     ParkedActions,
     | "actionRequest"
@@ -234,8 +261,13 @@ function safeSpawnRejection(error: unknown): [string, string] {
     code = "rejected";
   else if (isValueError(error) && text === "parent conversation not found")
     code = "parent_missing";
+  else if (isValueError(error) && text === KEY_REVOKED) code = "key_revoked";
+  else if (isValueError(error) && text === OUTSIDE_KEY_SCOPE)
+    code = "outside_key_scope";
   else if (isValueError(error) && text === "parent deletion is pending")
     code = "parent_deleting";
+  else if (isValueError(error) && text === "only a subagent can be taken over")
+    code = "takeover_needs_parent";
   else if (isValueError(error) && text.toLowerCase().includes("effort"))
     code = "unsupported_effort";
   else if (isValueError(error) && text.toLowerCase().includes("model"))
@@ -354,14 +386,14 @@ export class AgentTree {
     cid: string,
     newParent: string | null,
     _options: { by?: string | null } = {},
-  ): Promise<Json> {
+  ): Promise<MoveResult> {
     // Invariant: Validate, save and advance the topology under the tree
     // lifecycle, like create and reap, so concurrent moves cannot both pass
     // the cycle check and a reap fence never trusts a scan from before it.
     return this.deps.lifecycle.guardAsync(
       "reparent",
       cid,
-      async (token): Promise<Json> => {
+      async (token): Promise<MoveResult> => {
         const { conversations } = this.deps;
         const { tree, caller: p } = token.trace ?? {};
         const conv = conversations.load(cid, { withPending: false });
@@ -373,12 +405,32 @@ export class AgentTree {
           params: { p, a: cid, to: newParent },
         });
         if (conv === null || err) return { ok: false, error: err };
-        const oldParent = conv.parent ?? null;
+        const oldParent = (conv.parent ?? null) as string | null;
         if (oldParent === newParent)
           return { ok: true, from: oldParent, to: newParent, moved: false };
-        conv.parent = newParent;
-        conv.updated = this.deps.now();
-        await conversations.save(conv);
+        if (newParent === null && conv.taken_over === true) {
+          // Invariant: Take over needs a parent, so a move to top level
+          // releases it silently; no parent remains to tell. Same title,
+          // mute and node guards as setTakenOver.
+          await this.deps.configActions.withConfigurationMetadataGuard(
+            cid,
+            async (titleToken, _muteToken, nodeToken) => {
+              const fresh = conversations.load(cid, { withPending: false });
+              if (fresh === null) return;
+              fresh.parent = null;
+              fresh.taken_over = false;
+              fresh.muted = false;
+              fresh.taken_over_order = freshTakenOverOrder();
+              fresh.updated = this.deps.now();
+              this.deps.configActions.requestMute(fresh, false, nodeToken);
+              await conversations.save(fresh, titleToken);
+            },
+          );
+        } else {
+          conv.parent = newParent;
+          conv.updated = this.deps.now();
+          await conversations.save(conv);
+        }
         this.bumpTreeTopology();
         modelStep("AgentTree", "SaveMove", tree, { params: [p] });
         return { ok: true, from: oldParent, to: newParent, moved: true };
@@ -401,6 +453,23 @@ export class AgentTree {
     const item: SpawnItem = { cid, req };
     this.pendingSpawns.push(item);
     return item;
+  }
+
+  /** Parked spawns not yet finished, with their parents. */
+  queuedSpawns(): { cid: string; parent: string | null }[] {
+    return this.pendingSpawns.flatMap(({ cid, req }) =>
+      typeof cid === "string"
+        ? [
+            {
+              cid,
+              parent:
+                isDict(req) && typeof req.parent === "string"
+                  ? req.parent
+                  : null,
+            },
+          ]
+        : [],
+    );
   }
 
   /** Drop every parked control intent (test reset). */
@@ -514,7 +583,29 @@ export class AgentTree {
   ): Promise<CreateOptions> {
     const title = cleanTitle(req.title);
     if (title === null) throw new ValueError("spawn title required");
-    const extra: { workdir?: string; level?: number } = {};
+    // Invariant: an API key's create re-checks, under the create lease, that
+    // the parent is still inside the key's live subtree.
+    const key = spawnKey(req);
+    if (key !== null) {
+      const { scope } = key;
+      const load = (id: string) =>
+        this.deps.conversations.load(id, { withPending: false });
+      if (
+        parent === null ||
+        !isDict(scope) ||
+        typeof scope.agents !== "string" ||
+        inertReason(scope, load) !== null ||
+        !inScope(scope, parent, load)
+      )
+        throw new ValueError(OUTSIDE_KEY_SCOPE);
+      if (!(await this.deps.apiKeyExists?.(String(key.id))))
+        throw new ValueError(KEY_REVOKED);
+    }
+    const extra: { workdir?: string; level?: number; environment?: string } =
+      {};
+    // Intents parked before the rename name it `machine`.
+    const environment = req.environment ?? req.machine;
+    if (typeof environment === "string") extra.environment = environment;
     let model = (req.model ?? null) as string | null;
     if (req.sibling === true) {
       const creator = req.creator ?? null;
@@ -547,6 +638,11 @@ export class AgentTree {
           }
         }
         extra.workdir = this.deps.conversations.effectiveWorkdir(creatorConv);
+        if (
+          extra.environment === undefined &&
+          typeof creatorConv.machine === "string"
+        )
+          extra.environment = creatorConv.machine;
       }
     }
     const explicit = await this.explicitSpawnWorkdir(req);
@@ -569,6 +665,10 @@ export class AgentTree {
         : {}),
       takenOver: req.taken_over === true,
       muted: truthy(req.muted),
+      ...(req.permission_grant !== undefined && {
+        permissions: storedPermissions(req.permission_grant),
+        permissionStep: req.permission_step as CreateStep | undefined,
+      }),
       spawnRequestId: cid,
       ...extra,
     };
@@ -672,10 +772,17 @@ export class AgentTree {
     if (replay.length) delivered = replay[0]!.id ?? null;
     else {
       try {
+        const key = spawnKey(req);
         delivered = await supervisor.deliver(cid, prompt, {
           requestLegacyRun: false,
           source: "spawn",
-          sender: (req.remote_sender as string | null) ?? creatorId,
+          ...(key
+            ? {
+                origin: "service",
+                sender: `key.${key.name}`,
+                senderTitle: null,
+              }
+            : { sender: (req.remote_sender as string | null) ?? creatorId }),
         });
       } catch (error) {
         if (error instanceof Cancelled) throw error;

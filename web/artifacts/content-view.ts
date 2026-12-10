@@ -11,7 +11,7 @@ import {
 import {
   ARTIFACT_APP_ALLOW,
   ARTIFACT_APP_SANDBOX,
-} from "../../src/artifacts/index.js";
+} from "../../src/shared/artifacts/index.js";
 import { nextArtifactFrameDescriptionId } from "../document-media/index.js";
 import {
   imagePlaceholder,

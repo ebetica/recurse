@@ -29,8 +29,11 @@ type Durable = {
   LiveDoc: typeof LiveDoc;
   HookEnvironmentDoc: ConversationDocToken<{
     vars: Record<string, HookVariable>;
+    machines?: Record<string, Record<string, HookVariable>>;
   }>;
 };
+
+const LOCAL_ENVIRONMENT = "local";
 
 const object = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -54,15 +57,36 @@ export function hooksExtension(
   cid: string,
   scope: HookScope,
   conversation: (id: Conversation["id"]) => Promise<Conversation>,
+  current: () => string,
 ) {
-  // Committed in the Durable task that ran the hooks, so a replay re-applies it.
+  // A tool call's hooks run on the environment the call was pinned to; a copy's
+  // on its source environment (its target when only that is named). Hooks see
+  // these arguments as named since the rename (environment, not environment).
+  const environmentOf = (args: Record<string, unknown>) =>
+    [args.environment, args.fromEnvironment, args.toEnvironment].find(
+      (label): label is string => typeof label === "string",
+    ) ?? current();
+  const at = (label: string) => () => scope(label);
+  // Committed in the Durable task that ran the hooks, so a replay re-applies
+  // it; kept for the environment the hooks ran on.
   const commitEnvironment = async (
     tx: Parameters<Parameters<Conversation["commit"]>[0]>[0],
     id: Conversation["id"],
     changes: HookEnvironmentChange[],
+    label: string,
   ) => {
     const doc = await tx.doc(rt.HookEnvironmentDoc, id);
-    doc.vars = await hooks.changedEnvironment(cid, doc.vars, changes);
+    if (label === LOCAL_ENVIRONMENT)
+      doc.vars = await hooks.changedEnvironment(cid, doc.vars, changes);
+    else
+      doc.machines = {
+        ...doc.machines,
+        [label]: await hooks.changedEnvironment(
+          cid,
+          doc.machines?.[label] ?? {},
+          changes,
+        ),
+      };
   };
   const pending = new Map<string, { notes: string[]; input?: JsonObject }>();
   // The run a request belongs to: the input that started it, which every
@@ -85,18 +109,19 @@ export function hooksExtension(
       rt.hook(rt.GenerationTask, {
         beforeRequest: async ({ messages }, api, context) => {
           const { input, ...key } = await request(api, context);
+          const label = current();
           const {
             messages: changed,
             added,
             env = [],
-          } = await hooks.beforeRequest(cid, scope, { ...key, messages });
+          } = await hooks.beforeRequest(cid, at(label), { ...key, messages });
           // Recorded for the thread only; the model never sees this entry.
           if (added || env.length)
             await (
               await conversation(api.conversationId)
             ).commit(async (tx) => {
               if (env.length)
-                await commitEnvironment(tx, api.conversationId, env);
+                await commitEnvironment(tx, api.conversationId, env, label);
               await tx.appendEntry(api.conversationId, {
                 kind: HOOK_CONTEXT_ENTRY,
                 data: {
@@ -109,22 +134,27 @@ export function hooksExtension(
           return changed && { messages: changed as Message[] };
         },
         onYield: async (answer, api, context) => {
-          const text = await hooks.beforeSettle(cid, scope, {
+          const text = await hooks.beforeSettle(cid, at(current()), {
             ...(await request(api, context)),
             answer: (Array.isArray(answer.content) ? answer.content : [])
               .flatMap((part) => (part.type === "text" ? [part.text] : []))
               .join("\n"),
           });
+          // The `origin` field marks the part for the thread, which shows it
+          // as a platform notice; providers send only its text.
           return text === undefined
             ? undefined
-            : { kind: "continue", continue: text };
+            : {
+                kind: "continue",
+                continue: [{ type: "text", text, origin: "hook" } as const],
+              };
         },
       }),
       rt.hook(rt.ToolTask, {
         beforeTool: async (call, api, context) => {
           const { input, block, notes } = await hooks.toolCall(
             cid,
-            scope,
+            at(environmentOf(call.arguments)),
             call,
             () => request(api, context),
             context.abortSignal,
@@ -142,9 +172,10 @@ export function hooksExtension(
           const { notes: before = [], input } =
             pending.get(String(api.taskId)) ?? {};
           pending.delete(String(api.taskId));
+          const label = environmentOf(call.arguments);
           const after = await hooks.toolResult(
             cid,
-            scope,
+            at(label),
             call,
             {
               content: result.output ?? [],
@@ -158,7 +189,8 @@ export function hooksExtension(
             await (
               await conversation(api.conversationId)
             ).commit(
-              (tx) => commitEnvironment(tx, api.conversationId, after.env),
+              (tx) =>
+                commitEnvironment(tx, api.conversationId, after.env, label),
               context,
             );
           const env = after.env.length

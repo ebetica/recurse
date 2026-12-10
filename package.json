@@ -1,6 +1,6 @@
 {
   "name": "recurse",
-  "version": "0.7.3",
+  "version": "0.8.0",
   "description": "A coding harness for agents that work on their own, and a web app for working with many of them at once.",
   "license": "MIT",
   "repository": {
@@ -28,15 +28,16 @@
     "test:browser": "bun tests/mobile_browser/index.ts"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.7.0",
-    "@earendil-works/pi-agent-core": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-codemode": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
-    "@earendil-works/pi-durable": "1.7.0",
-    "@earendil-works/pi-mcp": "1.7.0",
-    "@earendil-works/pi-telemetry": "1.7.0",
-    "@earendil-works/pi-tui": "1.7.0",
+    "@earendil-works/chord": "1.9.0",
+    "@earendil-works/pi-agent-core": "1.9.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-codemode": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-durable": "1.9.0",
+    "@earendil-works/pi-env": "1.9.0",
+    "@earendil-works/pi-mcp": "1.9.0",
+    "@earendil-works/pi-telemetry": "1.9.0",
+    "@earendil-works/pi-tui": "1.9.0",
     "@excalidraw/excalidraw": "0.18.1",
     "@ff-labs/pi-fff": "0.11.0",
     "@git-diff-view/core": "0.1.7",
@@ -75,19 +76,20 @@
     "typescript": "5.7.3"
   },
   "overrides": {
-    "@earendil-works/chord": "1.7.0",
-    "@earendil-works/pi-agent-core": "1.7.0",
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-codemode": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
-    "@earendil-works/pi-durable": "1.7.0",
-    "@earendil-works/pi-mcp": "1.7.0",
-    "@earendil-works/pi-telemetry": "1.7.0",
-    "@earendil-works/pi-tui": "1.7.0"
+    "@earendil-works/chord": "1.9.0",
+    "@earendil-works/pi-agent-core": "1.9.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-codemode": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-durable": "1.9.0",
+    "@earendil-works/pi-env": "1.9.0",
+    "@earendil-works/pi-mcp": "1.9.0",
+    "@earendil-works/pi-telemetry": "1.9.0",
+    "@earendil-works/pi-tui": "1.9.0"
   },
   "patchedDependencies": {
     "@git-diff-view/lowlight@0.1.7": "scripts/patches/@git-diff-view%2Flowlight@0.1.7.patch",
     "@ff-labs/pi-fff@0.11.0": "scripts/patches/@ff-labs%2Fpi-fff@0.11.0.patch",
-    "@earendil-works/pi-durable@1.7.0": "scripts/patches/@earendil-works%2Fpi-durable@1.7.0.patch"
+    "@earendil-works/pi-durable@1.9.0": "scripts/patches/@earendil-works%2Fpi-durable@1.9.0.patch"
   }
 }

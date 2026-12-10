@@ -30,7 +30,12 @@ import {
 import { escapeReminderMarkers } from "../../reminder_text";
 import { escapeOriginMarkers } from "../runtime/prompt_stamp";
 import { slowSpan } from "../../observability/slow-span";
-import { type Conv, type DigestInputs, Prompts } from "../runtime/prompts";
+import {
+  type Conv,
+  type DigestInputs,
+  type EnvironmentContext,
+  Prompts,
+} from "../runtime/prompts";
 import { systemBeforeUserHook } from "./system_order";
 import type { PromptResources } from "./prompt_resources";
 
@@ -55,6 +60,7 @@ export async function snapshotRecursePrompt(
   cwd: string,
   memory: string,
   resources: PromptResources,
+  environment?: EnvironmentContext,
 ): Promise<PromptSnapshot> {
   const tools = await prompts.recurseToolsSection();
   return slowSpan("prompt_render", String(conv.id), () => ({
@@ -63,7 +69,7 @@ export async function snapshotRecursePrompt(
     recurse_agent: escapeReminderMarkers(prompts.buildContextBlock(conv)),
     recurse_memory: escapeReminderMarkers(memory),
     recurse_runtime: escapeReminderMarkers(
-      escapeOriginMarkers(prompts.runtimeContextBlock(conv, cwd)),
+      escapeOriginMarkers(prompts.runtimeContextBlock(conv, cwd, environment)),
     ),
     recurse_tree: escapeReminderMarkers(
       prompts.treeDigestSnapshot(conv, digest, false),

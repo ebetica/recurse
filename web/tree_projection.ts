@@ -41,13 +41,12 @@ interface ForestProjectionOptions {
   collapsed?: ReadonlySet<string>;
   /** Agents explicitly opened by the operator, even after selection moves. */
   expanded?: ReadonlySet<string>;
-  /** The first visual depth whose descendants fold by default. */
-  autoCollapseDepth?: number;
+  /** Levels opened automatically; 0 opens only the selection's ancestors. */
+  openLevels?: number;
   maxDepth?: number;
   maxRows?: number;
 }
 
-const DEFAULT_AUTO_COLLAPSE_DEPTH = 0;
 const DEFAULT_MAX_DEPTH = 256;
 const DEFAULT_MAX_ROWS = 10_000;
 
@@ -68,18 +67,17 @@ export function projectAgentForest(
   }
 
   const manuallyCollapsed = options.collapsed || new Set<string>();
-  const autoCollapseDepth = Math.max(
-    0,
-    options.autoCollapseDepth ?? DEFAULT_AUTO_COLLAPSE_DEPTH,
-  );
+  const openLevels = Math.max(0, options.openLevels ?? 0);
+  const autoCollapseDepth = Math.max(0, openLevels - 1);
   const maxDepth = Math.max(0, options.maxDepth ?? DEFAULT_MAX_DEPTH);
   const maxRows = Math.max(1, options.maxRows ?? DEFAULT_MAX_ROWS);
   const out: ProjectedTreeEntry[] = [];
   const emitted = new Set<string>();
   const hiddenRoots = new Set<string>();
 
-  // Invariant: Automatic folding spares the selection and its ancestors,
-  // and ancestors of taken-over agents. Manual folds and caps still win.
+  // Invariant: Automatic folding always spares the selection's ancestors; from
+  // one open level, also the selection and ancestors of taken-over agents.
+  // Manual folds and caps still win.
   const autoExpanded = new Set<string>();
   const keepLineageOpen = (id: string) => {
     while (id && !autoExpanded.has(id)) {
@@ -87,9 +85,11 @@ export function projectAgentForest(
       id = byId.get(id)?.parent || "";
     }
   };
-  keepLineageOpen(selectedId);
-  for (const node of nodes)
-    if (node.taken_over === true) keepLineageOpen(node.parent || "");
+  if (openLevels > 0) {
+    keepLineageOpen(selectedId);
+    for (const node of nodes)
+      if (node.taken_over === true) keepLineageOpen(node.parent || "");
+  } else keepLineageOpen(byId.get(selectedId)?.parent || "");
 
   const visit = (node: TreeNode, depth: number): void => {
     if (out.length >= maxRows || emitted.has(node.id)) return;

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Config } from "../../src/config.ts";
-import { EFFORT_LEVELS } from "../../src/effort_levels.ts";
+import { EFFORT_LEVELS } from "../../src/shared/effort_levels.ts";
 import {
   ReadOnlySignIns,
   SIGN_INS_NEED_REFRESH,

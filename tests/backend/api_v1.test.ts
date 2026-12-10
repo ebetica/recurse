@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -12,11 +13,11 @@ import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
 import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
 import { buildApp, WebLogSink } from "../../src/web/app";
-import { apiSchema, type AgentStatus } from "../../src/web/api_v1/schema";
+import { apiSchema, type AgentStatus } from "../../src/shared/api_v1_schema";
 import { held } from "./fixtures/durable_host/host";
 import { seedPiModelList } from "./pi_model_list_fixture";
 import { appWorld } from "./web_app_support";
-import snapshot from "./fixtures/api_v1/revisions/9.json";
+import snapshot from "./fixtures/api_v1/revisions/17.json";
 
 // Regression: #3024 idle polling waits through early timer wakeups.
 test("v1 discovery and agent reads", async () => {
@@ -111,6 +112,7 @@ test("v1 discovery and agent reads", async () => {
       );
     expect(await idle()).toEqual({ idle: true, busy: [] });
     let clock: string | undefined;
+    await ensureAgentToken(env.CHAT_DATA_DIR!, parent);
     const cli = (...args: string[]) =>
       Bun.spawn({
         cmd: [
@@ -294,7 +296,7 @@ performance.now = () => start + (now() - start) / 2;
     });
     expect(contextView.status).toBe("ready");
     expect(typeof session).toBe("string");
-    expect(contextView.session).toBe(session);
+    expect(contextView.session).toBe(session!);
     expect(
       JSON.parse((await result(cli("status", child, "--json"))).stdout).context,
     ).toEqual(usageStatus.context);

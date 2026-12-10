@@ -12,7 +12,8 @@ Tests mirror this layout in `tests/extensions/`, and `tests/check.sh ts` runs th
 | [core/safety/](core/safety/README.md)                     | Reviews every side-effecting tool call with a reviewer model before it runs                                        |
 | [core/shells/](core/shells/README.md)                     | The `bash` and `wait` tools: detached shells, background commands and monitors                                     |
 | [core/context/](core/context/context.ts)                  | Context limits, compaction ([durable-compaction.ts](core/context/durable-compaction.ts)) and bounded search output |
-| [core/environment/](core/environment/managed_tools.ts)    | Persistent cwd/env, operator file publication and Artifacts (`env`, `chdir`, `publish`, `artifact`)                |
+| [core/environments/](core/environments/index.ts)          | With more than one environment: an environment argument on tools, chdir between environments and copy              |
+| [core/environment/](core/environment/managed_tools.ts)    | Persistent cwd/env, operator file publication and Artifacts (env, chdir, publish, artifact)                        |
 | [extra/fff/](extra/fff/fff.ts)                            | Fast file search (`grep`, `find`) in one shared child process                                                      |
 | [extra/mcp/](extra/mcp/mcp.ts)                            | MCP servers configured in Settings; agents call them from code-mode scripts                                        |
 | [extra/rtk/](extra/rtk/rtk.ts)                            | Rewrites an approved shell command through RTK to shorten its output                                               |
@@ -69,8 +70,10 @@ Callers can override refresh and idle intervals through
 [FffFlags](extra/fff/fff_tools.ts); defaults remain unchanged. All memory mapping
 stays disabled, and grep skips files of 256 KiB or more. A native crash rejects
 pending searches with “File search crashed; retry”; the next request starts a
-new child and rebuilds indexes lazily. Host shutdown drains searches and stops
-the registered process group. The child exits when its parent IPC disconnects.
+new child and rebuilds indexes lazily. The child runs as a pi-env process on
+the environment's daemon and speaks JSON lines on stdin and
+stdout; host shutdown drains searches, closes its stdin and then stops it. The
+daemon kills its process group if the server goes away.
 
 The [native-tool adapter](extra/fff/pi_tool_adapter.ts) shortens search help;
 pi-fff's parameter validators and search execution stay unchanged. Explorer
@@ -87,8 +90,7 @@ without an existing conversation connection opens and closes a normal bundle.
 Each server in Settings > Agents > MCP servers accepts `"loadToolsOnDemand": true`. The default
 is `false`, listing tool names in the codemode section once that server connects.
 With `true`, the server's tool descriptions and schemas stay out of inline
-codemode sections even after connection. Agents discover them with `searchTools`
-and `describeTool`, and call them from scripts as before. Both modes keep
+codemode sections even after connection. Scripts look them up and call them as before. Both modes keep
 `callers: ["tools"]`: MCP tools are never offered directly to the model. Saving
 this option applies on the next turn, like other server settings.
 

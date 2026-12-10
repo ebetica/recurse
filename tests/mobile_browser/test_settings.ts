@@ -5,12 +5,19 @@ import {
   startServer,
   stopServer,
   LOGIN,
+  openPage,
+  screenshot,
   type BrowserTest,
 } from "./harness";
 import { gotoRoot, openSettingsPanel } from "./app_page";
 import { visibleAndUncovered, expectHitCorners } from "./page_checks";
 import { routeArtifacts } from "./artifact_support";
-import { fontSize, openDetail, showCategory } from "./settings_support";
+import {
+  closeDetails,
+  fontSize,
+  openDetail,
+  showCategory,
+} from "./settings_support";
 import { expect as browserExpect } from "playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -40,6 +47,7 @@ export const tests: BrowserTest[] = [
       "Agents",
       "Appearance",
       "Remotes",
+      "Environments",
       "Account",
     ];
     await browserExpect(nav).toHaveText(labels);
@@ -346,7 +354,7 @@ export const tests: BrowserTest[] = [
     );
     await browserExpect(version).toBeVisible();
     await expectHitCorners(version, 2);
-    await browserExpect(page.locator("#settings-nav button")).toHaveCount(6);
+    await browserExpect(page.locator("#settings-nav button")).toHaveCount(7);
     await page.locator('#settings-nav button[data-cat="account"]').tap();
     expect(await page.locator("#settings-modal .signout").count()).toBe(0);
     expect(
@@ -491,11 +499,11 @@ export const tests: BrowserTest[] = [
       for (const [control, hint] of [
         [
           warming,
-          "Before the provider's cache expires, Recurse may resend the last request so the next reply can be faster and cheaper. Resends use tokens.",
+          "Before the provider's cache expires, Recurse may resend the last request so the next reply can be faster and cheaper. Resends use tokens. Only applies to models whose provider publishes a cache lifetime, such as Claude.",
         ],
         [
           compacting,
-          "Older messages are summarized for the model; the thread keeps them.",
+          "Older messages are summarized for the model; the thread keeps them. Models without a published cache lifetime, such as Gemini, compact after about 5 idle minutes.",
         ],
       ] as const) {
         await browserExpect(control).toHaveAccessibleDescription(hint);
@@ -928,6 +936,100 @@ export const tests: BrowserTest[] = [
     } finally {
       await context.close();
       await stopServer(server);
+    }
+  },
+  // Feature: #4044 an API key made in Settings is shown once with Copy, listed, then revoked.
+  async function test_settings_api_key_create_copy_revoke(browser, base) {
+    await fetch(`${base}api/settings/permissions/set`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        name: "key-tree",
+        set: { messages: "tree", subagents: "none" },
+      }),
+    });
+    for (const width of [1280, 412]) {
+      const phone = width === 412;
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 915 },
+        isMobile: phone,
+        hasTouch: phone,
+        permissions: ["clipboard-read", "clipboard-write"],
+      });
+      const logged: string[] = [];
+      page.on("console", (message) => logged.push(message.text()));
+      try {
+        const created = (await (
+          await context.request.post(`${base}api/conversations`, {
+            data: { parent: null, permissions: "key-tree" },
+          })
+        ).json()) as { id: string };
+        await context.request.post(
+          `${base}api/conversations/${created.id}/rename`,
+          { data: { title: `Router ${width}` } },
+        );
+        await gotoRoot(page, base);
+        await page.locator(".agent").first().waitFor();
+        await openSettingsPanel(page);
+        await showCategory(page, "remotes");
+        const section = page.locator(".api-keys");
+        await section.getByRole("button", { name: /^Create key/ }).click();
+        const sheet = page.getByRole("region", { name: "Create key" });
+        await sheet.getByLabel("Name", { exact: true }).fill(`bot-${width}`);
+        await sheet
+          .getByLabel("Agent", { exact: true })
+          .selectOption({ label: `Router ${width}` });
+        await sheet.getByLabel("Most agents in its tree").fill("5");
+        await sheet.getByRole("button", { name: "Create key" }).click();
+        await browserExpect(
+          sheet.getByText("Copy this key now. It won't be shown again."),
+        ).toBeVisible();
+        const secret = await sheet.getByLabel("New key").inputValue();
+        expect(secret).toMatch(/^recurse-api_[a-f0-9]{16}_[a-f0-9]{64}$/);
+        const copy = sheet.getByRole("button", { name: "Copy", exact: true });
+        await copy.click();
+        await browserExpect(sheet.getByText("Copied")).toBeVisible();
+        await expectHitCorners(copy, phone ? 44 : 36, { horizontalInset: 22 });
+        expect(
+          await page.evaluate(() =>
+            (globalThis as any).navigator.clipboard.readText(),
+          ),
+        ).toBe(secret);
+        await screenshot(page, `api-keys/created-${width}`);
+        await closeDetails(page);
+        const row = section
+          .locator(".api-key-row")
+          .filter({ hasText: `bot-${width}` });
+        await browserExpect(row).toContainText(
+          `Router ${width} · not used yet`,
+        );
+        expect(await page.content()).not.toContain(secret.slice(-64));
+        await section.getByRole("button", { name: /^Create key/ }).click();
+        await browserExpect(
+          sheet.getByLabel("Name", { exact: true }),
+        ).toHaveValue("");
+        await browserExpect(sheet.getByLabel("New key")).toBeHidden();
+        await closeDetails(page);
+        await screenshot(page, `api-keys/row-${width}`);
+        const revoke = row.getByRole("button", { name: `Revoke bot-${width}` });
+        await expectHitCorners(revoke, phone ? 44 : 36, {
+          horizontalInset: 22,
+        });
+        await revoke.click();
+        const confirm = page.getByRole("dialog", {
+          name: `Revoke API key bot-${width}? Programs using it stop working.`,
+        });
+        await confirm.getByRole("button", { name: "Revoke key" }).click();
+        await browserExpect(row).toHaveCount(0);
+        const left = await (
+          await context.request.get(`${base}api/settings/api-keys`)
+        ).json();
+        expect(left).toEqual([]);
+        expect(logged.join("\n")).not.toContain(secret.slice(-64));
+        expect(errors).toEqual([]);
+      } finally {
+        await context.close();
+      }
     }
   },
 ];

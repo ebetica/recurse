@@ -39,3 +39,57 @@ test("Anthropic OAuth getApiKey returns the existing access credential", () => {
     }),
   ).toBe("access-token");
 });
+
+async function refreshFailure(fetcher: typeof fetch): Promise<string> {
+  const error = await refreshAnthropicToken(
+    "refresh",
+    new AbortController().signal,
+    fetcher,
+  ).catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(Error);
+  return (error as Error).message;
+}
+
+test("Anthropic OAuth refresh failures report status and OAuth error code only", async () => {
+  const rejected = await refreshFailure(
+    async () =>
+      new Response(
+        JSON.stringify({ error: "invalid_grant", error_description: "SECRET" }),
+        { status: 400 },
+      ),
+  );
+  expect(rejected).toContain("status=400; error=invalid_grant");
+  expect(rejected).not.toContain("SECRET");
+
+  const outage = await refreshFailure(
+    async () =>
+      new Response("<html>Service Unavailable</html>", { status: 503 }),
+  );
+  expect(outage).toEndWith("details=TokenHttpError; status=503");
+
+  const invalidCode = await refreshFailure(
+    async () =>
+      new Response(JSON.stringify({ error: "Bearer sk-ant-SECRET" }), {
+        status: 401,
+      }),
+  );
+  expect(invalidCode).toEndWith("details=TokenHttpError; status=401");
+
+  const rateLimited = await refreshFailure(
+    async () =>
+      new Response(
+        JSON.stringify({
+          type: "error",
+          error: { type: "rate_limit_error", message: "SECRET" },
+        }),
+        { status: 429 },
+      ),
+  );
+  expect(rateLimited).toContain("status=429; error=rate_limit_error");
+  expect(rateLimited).not.toContain("SECRET");
+
+  const timedOut = await refreshFailure(async () => {
+    throw new DOMException("The operation timed out.", "TimeoutError");
+  });
+  expect(timedOut).toEndWith("details=TimeoutError");
+});

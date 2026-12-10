@@ -14,6 +14,6 @@ export function resolveImagePath(
     cwd = dirname(source);
   }
   return path === "~" || path.startsWith("~/")
-    ? resolve(homedir(), path.slice(2))
+    ? resolve(process.env.HOME || homedir(), path.slice(2))
     : resolve(cwd, path);
 }

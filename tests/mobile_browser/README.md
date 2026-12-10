@@ -4,7 +4,10 @@
 
 The [harness](harness/index.ts) runs each group against its own backend
 process: it starts and stops that backend, keeps the group's server log, opens
-and closes browser contexts, and saves opt-in screenshots. Page-level helpers
+and closes browser contexts, and saves opt-in screenshots. When a test fails it
+prints [page snapshots](harness/page_snapshots.ts) (URL, history state, open
+dialogs, focus, panes and tabs), so a CI-only failure shows what the page was
+doing. Page-level helpers
 live in their own modules ([page checks](page_checks.ts),
 [app navigation](app_page.ts), [fake conversations](conversation_mock.ts),
 [Artifacts](artifact_support.ts)), so `bun tests/dev/affected_tests.ts` selects

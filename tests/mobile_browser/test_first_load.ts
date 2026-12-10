@@ -243,40 +243,29 @@ export const tests: BrowserTest[] = [
           "89504e470d0a1a0a7175657565642d696d6167652d65786163742d6279746573",
           "hex",
         );
-        await page.evaluate(() => {
-          const browser = globalThis as any;
-          const realFetch = browser.fetch.bind(browser);
-          browser.fetch = (input: any, init: any) => {
-            const url = typeof input === "string" ? input : input.url;
-            if (url === "/api/attachments")
-              return new browser.Promise((resolve: any) => {
-                const file = init.body.get("file");
-                file.arrayBuffer().then((buffer: ArrayBuffer) => {
-                  browser.__uploadedAttachment = {
-                    name: file.name,
-                    type: file.type,
-                    bytes: Array.from(new browser.Uint8Array(buffer)),
-                  };
-                });
-                browser.__releaseAttachmentUpload = () =>
-                  resolve(
-                    new browser.Response(
-                      JSON.stringify({
-                        id: "queued-image.png",
-                        url: "/api/attachments/queued-image.png",
-                        filename: "queued-image.png",
-                        is_image: true,
-                      }),
-                      {
-                        status: 200,
-                        headers: { "Content-Type": "application/json" },
-                      },
-                    ),
-                  );
-              });
-            return realFetch(input, init);
-          };
+        let releaseUpload = () => {};
+        const uploadHeld = new Promise<void>((resolve) => {
+          releaseUpload = resolve;
         });
+        await page.route(
+          (url) => url.pathname === "/api/attachments",
+          async (route) => {
+            await uploadHeld;
+            await route.fulfill({
+              json: {
+                id: "queued-image.png",
+                url: "/api/attachments/queued-image.png",
+                filename: "queued-image.png",
+                is_image: true,
+              },
+            });
+          },
+        );
+        const uploadRequest = page.waitForRequest(
+          (request) =>
+            request.method() === "POST" &&
+            new URL(request.url()).pathname === "/api/attachments",
+        );
         await page.locator("#file-input").setInputFiles({
           name: "queued-image.png",
           mimeType: "image/png",
@@ -288,18 +277,15 @@ export const tests: BrowserTest[] = [
           "Send message",
         );
         expect(await page.locator("#send.stop").count()).toBe(0);
-        await page.waitForFunction("window.__uploadedAttachment");
-        expect(
-          await page.evaluate(() => (globalThis as any).__uploadedAttachment),
-        ).toEqual({
-          name: "queued-image.png",
-          type: "image/png",
-          bytes: Array.from(imageBytes),
-        });
+        const body = (await uploadRequest).postDataBuffer()!;
+        expect(body.includes(imageBytes)).toBeTrue();
+        expect(body.toString("latin1")).toContain(
+          'filename="queued-image.png"\r\nContent-Type: image/png',
+        );
         expect(
           await page.locator(".attach-chip.uploading img").getAttribute("alt"),
         ).toBe("queued-image.png");
-        await page.evaluate("window.__releaseAttachmentUpload() ");
+        releaseUpload();
         await page.waitForFunction("!document.querySelector('#send').disabled");
         expect(
           await page

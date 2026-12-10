@@ -1,6 +1,6 @@
-// Close Harnesses with verified process cleanup. A Harness closes only after
-// its shell groups are proven gone; without an open Harness, the groups its
-// stored records name are stopped instead. Shutdown closes every Harness.
+// Close Harnesses with process cleanup. A Harness closes only after its shell
+// groups are stopped; without one, its commands died with their daemon and
+// recovery kills what carries their launch ids. Shutdown closes every Harness.
 import { stat } from "node:fs/promises";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { Harness } from "@earendil-works/pi-durable";
@@ -62,9 +62,9 @@ export async function closeHarness(
   await handle.close();
 }
 
-/** Open the conversation's storage without resuming it and stop every group
- * its records name: the shell stores, interrupted bash calls, and live shell
- * tasks. Returns the pids not proven gone. */
+/** Open the conversation's storage without resuming it, drop its shell
+ * records and kill the processes that carry its launch ids (descendants that
+ * left their group). Returns the pids not proven gone. */
 async function stopRecordedShells(
   host: DurableHost,
   cid: string,
@@ -91,21 +91,7 @@ async function stopRecordedShells(
       context,
     ));
   try {
-    const pending = await rt.recoverInterruptedCommands(
-      harness,
-      state,
-      context,
-    );
-    for (const { record } of (await harness.inspect(context)).tasks) {
-      if (record.kind !== rt.SHELL_TASK) continue;
-      const input = record.input as {
-        pid: number;
-        identity: string;
-        bootId: string | null;
-      };
-      if (!(await state.stopGroup(rt.groupOf(input)))) pending.push(input.pid);
-    }
-    return pending;
+    return await rt.recoverInterruptedCommands(harness, state, context);
   } finally {
     if (!liveHarness) await harness.close(context);
   }

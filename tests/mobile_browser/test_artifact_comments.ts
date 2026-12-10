@@ -343,7 +343,6 @@ export const tests: BrowserTest[] = [
       () =>
         (globalThis as any).document.querySelectorAll(".pane-col").length === 1,
     );
-    expect(await page.locator(".pane-col").count()).toBe(1);
     expect(
       await page.locator(".pane-col.mobile-active").getAttribute("data-pane"),
     ).toBe("report");

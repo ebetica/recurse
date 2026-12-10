@@ -16,6 +16,7 @@ import {
 } from "../icons.js";
 import {
   deferPaneOpenUntilRead,
+  focusWhenReady,
   openPane,
   registerPane,
   setPaneLoading,
@@ -24,12 +25,17 @@ import { panePowerbar, renderPowerbarControls } from "../panes/powerbar.js";
 import { paneItem } from "../panes/navigation.js";
 import { copyLink, copyText } from "../tool_details.js";
 import {
-  artifactLinkUrl,
+  artifactOnlyLinkUrl,
   readAgentLink,
   readArtifactLink,
   setArtifactTarget,
 } from "../deep-link.js";
 import { artifactGeneration } from "../panes/autoopen.js";
+import {
+  artifactOnlyView,
+  openFullApp,
+  syncArtifactOnlyView,
+} from "./only-view.js";
 import { DRAFT, state } from "../state.js";
 import { registerCommentSource } from "../comments.js";
 import { installBoxComments } from "../comments/box/index.js";
@@ -331,6 +337,7 @@ function openArtifact(
     void refreshList(state.selectedId, true);
   renderShell(pane);
   showSelected(pane, sameArtifact);
+  syncArtifactOnlyView();
 }
 
 document.addEventListener("click", (event) => {
@@ -496,11 +503,15 @@ function showSelected(pane: ArtifactEl, focus: boolean): void {
       rs.selectedPage === selectedPage &&
       !rs.browsing &&
       (document.activeElement === previousFocus ||
-        document.activeElement === document.body)
-    )
-      pane
-        .querySelector<HTMLElement>(".report-doc")
-        ?.focus({ preventScroll: true });
+        document.activeElement === document.body ||
+        document.activeElement ===
+          pane.closest(".pane-col")?.querySelector(".pane-title"))
+    ) {
+      const doc = pane.querySelector<HTMLElement>(".report-doc");
+      // Invariant: showArtifact also returns early when another load or a
+      // pending restore owns the content, so wait until it is shown.
+      if (doc) focusWhenReady(pane, doc, !rs.loadingKey && !!rs.shownKey);
+    }
   });
 }
 
@@ -679,7 +690,7 @@ async function copyArtifactLink(
     ".artifact-copy-status",
   )!;
   await copyLink(
-    artifactLinkUrl(
+    artifactOnlyLinkUrl(
       location.href,
       agentId,
       selId,
@@ -931,6 +942,18 @@ function renderShell(pane: ArtifactEl): void {
                   title="Download original"
                   >${DOWNLOAD_ICON}</a
                 >`
+              : nothing}
+            ${artifactOnlyView()
+              ? html`<button
+                  type="button"
+                  class="btn sm artifact-open-app"
+                  @click=${() => {
+                    openFullApp();
+                    renderShell(pane);
+                  }}
+                >
+                  Open app
+                </button>`
               : nothing}
           </div>
           <div

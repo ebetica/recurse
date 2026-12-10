@@ -335,10 +335,7 @@ test("a stored Pi catalog update runs through the built-in provider", async () =
     assertRequests(recorded);
     expect((await readFile(path, "utf8")) === nearExpiry).toBe(true);
     expect((await readFile(settingsAuth, "utf8")) === "{}").toBe(true);
-    const failed = (await host.view("c1", {})).blocks as Record<
-      string,
-      unknown
-    >[];
+    const failed = (await host.view("c1", {})).blocks;
     expect(failed.findLast((row) => row.role === "assistant")?.error).toContain(
       "Sign in again in Codex CLI or sign in with ChatGPT in Settings.",
     );

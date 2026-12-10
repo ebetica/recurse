@@ -1,3 +1,4 @@
+import type { ViewPage } from "../../src/shared/conversation_view";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
 
@@ -79,7 +80,7 @@ function hostOn(
 const heldAnswer = (text: string) => held(fauxAssistantMessage(text));
 
 const blocks = async (host: DurableHost, cid = "c1") =>
-  (await host.view(cid, { limit: 50 })).blocks as Rec[];
+  (await host.view(cid, { limit: 50 })).blocks;
 
 const userTexts = async (host: DurableHost) =>
   (await blocks(host)).filter((b) => b.role === "user").map((b) => b.text);
@@ -144,7 +145,7 @@ test("a commit during a view read keeps one thinking step", async () => {
     stream: (...args) => pause(faux.provider.stream(...args)),
     streamSimple: (...args) => pause(faux.provider.streamSimple(...args)),
   });
-  let reading: Promise<Rec> | undefined;
+  let reading: Promise<ViewPage> | undefined;
   try {
     await host.send("c1", "Inspect and run the sample.", "sample");
     await complete.promise;
@@ -187,7 +188,7 @@ test("a commit during a view read keeps one thinking step", async () => {
       live: false,
     });
     resume.resolve();
-    const mixed = (await reading).blocks as Rec[];
+    const mixed = (await reading!).blocks;
     expect(
       mixed.filter((row) => row.role === "assistant").map((row) => row.id),
     ).toEqual([stored.id]);
@@ -216,7 +217,7 @@ test("view session identity follows Durable storage across clear", async () => {
     await host.send("c1", "first", "r1");
     await until(idle(host));
     const before = await host.view("c1");
-    expect((await host.view("c1")).session).toBe(before.session);
+    expect((await host.view("c1")).session).toBe(before.session!);
     const deps = host.deps;
     await host.close();
     const identity = statSync(host.storagePath("c1"));
@@ -256,7 +257,7 @@ test("view session identity follows Durable storage across clear", async () => {
       holders: [{ cid: "c1", page: "latest", held_ms: expect.any(Number) }],
     });
     heldPage.release();
-    expect((await pending).session).toBe(before.session);
+    expect((await pending).session).toBe(before.session!);
     await archiving.promise;
     const searching = host.messageSearch.sync(host.searchTarget("c1"));
     await searchWaiting.promise;
@@ -270,7 +271,7 @@ test("view session identity follows Durable storage across clear", async () => {
     expect(cleared.blocks).toEqual([]);
     await host.send("c1", "second", "r2");
     await until(idle(host));
-    expect((await host.view("c1")).session).toBe(cleared.session);
+    expect((await host.view("c1")).session).toBe(cleared.session!);
     expect(await assistantTexts(host)).toEqual(["after clear"]);
     const coldDeps = host.deps;
     await host.close();
@@ -296,7 +297,7 @@ test("view session identity follows Durable storage across clear", async () => {
     foreign.exec("ROLLBACK");
     foreign.close();
     foreign = undefined;
-    expect((await finishing).session).toBe(cleared.session);
+    expect((await finishing).session).toBe(cleared.session!);
     await closing;
     expect(descriptors(current)).toEqual([]);
   } finally {

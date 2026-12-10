@@ -76,7 +76,7 @@ function hostOn(responses: FauxResponseStep[]) {
 }
 
 const rows = async (host: DurableHost) =>
-  (await host.view("c1", { limit: 50 })).blocks as Rec[];
+  (await host.view("c1", { limit: 50 })).blocks;
 
 // Regression: #3711 upstream credentials reached stored failure state and browser rows.
 test("a provider error hides the sent credential without changing failure handling", async () => {

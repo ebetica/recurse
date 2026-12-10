@@ -3,6 +3,7 @@
 // and Markdown never enter this boundary.
 
 import { backendFor } from "./backends/backend.js";
+import { apiPath } from "../src/shared/api/index.js";
 import { endpoint } from "./working-folder-url.js";
 
 export function attachmentSize(bytes: number): string {
@@ -18,7 +19,9 @@ export function agentAttachmentHref(
   attachmentId: string,
 ): string {
   return backendFor(conversationId).url(
-    `/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}`,
+    apiPath("GET /api/conversations/{cid}/attachments/{attachment_id}", {
+      params: { cid: conversationId, attachment_id: attachmentId },
+    }),
   );
 }
 
@@ -37,6 +40,7 @@ type AttachmentSummary = {
   inline_media_type?: string | null;
   unavailable?: "copied" | "missing";
   path?: string;
+  machine?: string;
 };
 
 type AgentAttachmentView =
@@ -63,6 +67,7 @@ type AgentAttachmentView =
       kind: "path";
       name: string;
       path: string;
+      machine: string;
       href: string;
       previewHref: string | null;
     }
@@ -89,12 +94,24 @@ export function agentAttachmentView(
       kind: "path",
       name,
       path: item.path,
-      href: endpoint(conversationId, "/raw", { path: item.path }),
-      previewHref: item.inline_media_type
-        ? backendFor(conversationId).url(
-            `/api/conversations/${encodeURIComponent(conversationId)}/path-image?${new URLSearchParams({ path: item.path, thumbnail: "1" })}`,
-          )
-        : null,
+      machine: item.machine ?? "",
+      href: endpoint(
+        conversationId,
+        "GET /api/conversations/{cid}/tree/raw",
+        item.machine
+          ? { path: item.path, machine: item.machine }
+          : { path: item.path },
+      ),
+      // Thumbnails read this server's disk, so another environment's file has none.
+      previewHref:
+        item.inline_media_type && !item.machine
+          ? backendFor(conversationId).url(
+              apiPath("GET /api/conversations/{cid}/path-image", {
+                params: { cid: conversationId },
+                query: { path: item.path, thumbnail: "1" },
+              }),
+            )
+          : null,
     };
   if (!item.id || item.unavailable) {
     return {

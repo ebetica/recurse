@@ -1,3 +1,4 @@
+import "./fixtures/isolated_home";
 import { afterAll, describe, expect, test } from "bun:test";
 import {
   mkdirSync,
@@ -157,7 +158,7 @@ describe("skill discovery", () => {
       {
         name: "recurse-settings",
         description:
-          "Manage Recurse effort levels, remotes, themes, app name/icon and sidebar settings.",
+          "Manage Recurse effort levels, permission sets, remotes, themes, app name/icon and sidebar settings.",
       },
     ]);
   });

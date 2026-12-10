@@ -3,7 +3,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { attachHoldTip } from "../hold-tip.js";
-import { OPERATOR_TAGS } from "../../src/agent_metadata/index.js";
+import { OPERATOR_TAGS } from "../../src/shared/agent_metadata/index.js";
 import { normalizeSearchText, textRank, titleTokens } from "../fuzzy-match.js";
 import { state } from "../state.js";
 import { shownTags } from "./tag-state.js";

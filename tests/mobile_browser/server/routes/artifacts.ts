@@ -204,14 +204,14 @@ export function routes(fx: Fixture): Routes {
         owner,
         title: "Saved counter",
       });
-      if (draft) return app;
+      if (draft) return { ...app };
       await Bun.write(
         join(String(app.repo_path), "index.html"),
         Bun.file(
           new URL("../../fixtures/saved_app_state.html", import.meta.url),
         ),
       );
-      return artifacts.publish(dirs, owner, String(app.id));
+      return { ...(await artifacts.publish(dirs, owner, String(app.id))) };
     },
     "run-artifact-tool": async ({ action, id, replacement }) => {
       const actor = `artifact-tool-${hex(8)}`;
@@ -279,7 +279,7 @@ export function routes(fx: Fixture): Routes {
         join(String(item.repo_path), "revision.txt"),
         "New version",
       );
-      return artifacts.publish(dirs, rootAgentId(), id);
+      return { ...(await artifacts.publish(dirs, rootAgentId(), id)) };
     },
   };
 }

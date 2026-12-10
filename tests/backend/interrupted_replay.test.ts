@@ -16,7 +16,7 @@ import {
 const dir = mkdtempSync(join(tmpdir(), "interrupted-replay-"));
 writeFileSync(join(dir, "auth.json"), "{}");
 const shared = durableModels(dir, undefined, undefined, { HOME: dir });
-const anthropic = shared.getModel("anthropic", "claude-sonnet-4-5")!;
+const anthropic = shared.getModel("anthropic", "claude-sonnet-4-6")!;
 const responses = shared.getModels("openai").find((model) => model.reasoning)!;
 const encrypted = JSON.stringify({
   type: "reasoning",

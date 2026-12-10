@@ -3,6 +3,7 @@
 // out-of-band rediscovery bound. Closed-list completion updates availability
 // for the visible selected conversation without waiting for its next poll.
 import { backendFor, type Backend } from "../backends/backend.js";
+import { apiPath } from "../../src/shared/api/index.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
 import type { ArtifactInfo } from "./model.js";
 import { artifactListUrl, normalizeArtifactList } from "./model.js";
@@ -265,7 +266,9 @@ async function checkOpenArtifactRevision(): Promise<void> {
     const backend = backendFor(agentId);
     if (unsupportedRevisionBackends.has(backend)) return;
     const response = await backend.api(
-      `/api/artifacts/revision?agent=${encodeURIComponent(parseConversationId(agentId).cid)}`,
+      apiPath("GET /api/artifacts/revision", {
+        query: { agent: parseConversationId(agentId).cid },
+      }),
       {
         cache: "no-store",
         signal: AbortSignal.timeout(5000),

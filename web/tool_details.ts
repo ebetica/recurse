@@ -6,6 +6,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor, resolveUrl } from "./backends/backend.js";
+import { apiPath } from "../src/shared/api/index.js";
 import { CHECK_ICON, COPY_ERROR_ICON, COPY_ICON } from "./icons.js";
 import type {
   CapturedPayload,
@@ -111,7 +112,10 @@ class ToolDetailStore {
     entry.loading = !entry.artifact;
     entry.error = null;
     changed();
-    const url = `/api/conversations/${encodeURIComponent(cid)}/tool-details/${artifactId}`;
+    const url = apiPath(
+      "GET /api/conversations/{cid}/tool-details/{artifact_id}",
+      { params: { cid, artifact_id: artifactId } },
+    );
     try {
       const artifactValue = await this.loadJson(url, cid);
       if (

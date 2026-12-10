@@ -1,17 +1,46 @@
 // Bounded async workdir Git/diff queries; lifecycle stays in tools/worktree.
 // Fresh summaries; default and HEAD include separately capped untracked names.
 // Concurrent summaries share Git work; pull request state belongs to PullRequests.
+// Git and file reads go through a GitPlace: here, or another environment's (_remote).
+import type {
+  DiffCandidates,
+  DiffFile,
+  DiffState,
+  DiffUnavailable,
+  FileDiff,
+  PrValue,
+  SelectedWork,
+} from "./shared/diff_types";
 import { findGit, gitMissing } from "./git_available";
 import { constants } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
-import { branchAt, gitText, pyStrip, PY_SPACE, type GitText } from "./git";
-import type { PrValue } from "./pull_request";
+import { gitText, pyStrip, PY_SPACE, type GitText } from "./git";
 import { anyAbortSignal, pyResolve } from "./utils";
-import { selectedWork, type SelectedWork } from "./workdir_git_work";
+import { selectedWork } from "./workdir_git_work";
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/** Repository-configured diff programs and text filters never run. */
+const NO_HELPERS = ["--no-ext-diff", "--no-textconv"];
+
+export interface GitPlace {
+  git(
+    args: string[],
+    wt: string,
+    limit: number,
+    timeout: number,
+    signal?: AbortSignal,
+  ): Promise<GitText>;
+  hasGit(): Promise<boolean>;
+  isDir(path: string): Promise<boolean>;
+  isFile(path: string): Promise<boolean>;
+  /** The path with symlinks resolved, as pyResolve does. */
+  resolve(path: string): Promise<string>;
+  /** Up to `max` + 1 bytes of regular file `path`; empty when it isn't one. */
+  read(path: string, max: number): Promise<Uint8Array>;
+}
 
 interface WorkdirGitInputs {
   repoUrl: string;
@@ -65,6 +94,32 @@ async function isFile(path: string): Promise<boolean> {
     return (await stat(path)).isFile();
   } catch {
     return false;
+  }
+}
+
+/** Up to `max` + 1 bytes of regular file `path`; empty when it isn't one. */
+async function readCapped(path: string, max: number): Promise<Uint8Array> {
+  const info = await stat(path);
+  if (!info.isFile()) return new Uint8Array(0);
+  if (info.size > max) return new Uint8Array(max + 1);
+  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if (!(await handle.stat()).isFile()) return new Uint8Array(0);
+    const buf = new Uint8Array(max + 1);
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesRead } = await handle.read(
+        buf,
+        offset,
+        buf.length - offset,
+        offset,
+      );
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    return buf.subarray(0, offset);
+  } finally {
+    await handle.close();
   }
 }
 
@@ -125,39 +180,6 @@ function diffSections(result: GitText): {
 
 const decoder = new TextDecoder("utf-8");
 
-interface DiffFile {
-  path: string;
-  additions: number | null;
-  deletions: number | null;
-  status: string;
-}
-
-interface DiffState {
-  available: boolean;
-  reason: string | null;
-  /** A sentence to show instead of the generic unavailable text. */
-  detail?: string;
-  base: string | null;
-  baseSha: string | null;
-  baseSource: string | null;
-  /** The base label used when no ref is typed. */
-  defaultBase: string | null;
-  selectedWork?: SelectedWork | null;
-  headSha: string | null;
-  branch: string | null;
-  cwd: string | null;
-  cwdSource: string;
-  stat: string;
-  diff: string;
-  truncated: boolean;
-  files: DiffFile[];
-  moreFiles: number;
-  untracked: string[];
-  untrackedTruncated: boolean;
-  currentPr: PrValue | null;
-  version: string | null;
-}
-
 export function unavailableDiff(
   reason: string,
   cwd: string | null = null,
@@ -208,8 +230,25 @@ export class WorkdirGit {
     }
   >();
 
-  constructor(inputs: WorkdirGitInputs) {
+  private readonly place: GitPlace;
+
+  constructor(inputs: WorkdirGitInputs, place?: GitPlace) {
     this.inputs = inputs;
+    const env = inputs.env;
+    this.place = place ?? {
+      git: (args, wt, limit, timeout, signal) =>
+        gitText(env, args, wt, limit, timeout, signal),
+      hasGit: async () => (await findGit(env)) !== null,
+      isDir,
+      isFile,
+      resolve: pyResolve,
+      read: readCapped,
+    };
+  }
+
+  /** The same Changes-pane queries, run at `place`. */
+  at(place: GitPlace): WorkdirGit {
+    return new WorkdirGit(this.inputs, place);
   }
 
   private gitText(
@@ -219,7 +258,21 @@ export class WorkdirGit {
     timeout = DIFF_TIMEOUT,
     signal?: AbortSignal,
   ): Promise<GitText> {
-    return gitText(this.inputs.env, args, wt, limit, timeout, signal);
+    return this.place.git(args, wt, limit, timeout, signal);
+  }
+
+  /** The branch checked out at `wt`, or null (missing or detached). */
+  private async branch(wt: string, signal?: AbortSignal) {
+    if (!(await this.place.isDir(wt))) return null;
+    const r = await this.gitText(
+      ["rev-parse", "--abbrev-ref", "HEAD"],
+      wt,
+      256,
+      10.0,
+      signal,
+    );
+    const out = pyStrip(r.text ?? "");
+    return r.code === 0 && out && out !== "HEAD" ? out : null;
   }
 
   private isLocalSrc(): Promise<boolean> {
@@ -269,7 +322,8 @@ export class WorkdirGit {
   ): Promise<string | null> {
     if (signal?.aborted || typeof candidate !== "string" || !candidate)
       return null;
-    if (candidate.includes("\0") || !(await isDir(candidate))) return null;
+    if (candidate.includes("\0") || !(await this.place.isDir(candidate)))
+      return null;
     const { text, code } = await this.gitText(
       ["rev-parse", "--is-inside-work-tree"],
       candidate,
@@ -392,9 +446,7 @@ export class WorkdirGit {
       }
     }
     const branch =
-      knownBranch === undefined
-        ? await branchAt(this.inputs.env, wt, signal)
-        : knownBranch;
+      knownBranch === undefined ? await this.branch(wt, signal) : knownBranch;
     if (branch) {
       const pr = this.inputs.lastBranchPr?.(wt, branch) ?? null;
       if (pr?.state === "OPEN" && pr.baseRefName) {
@@ -533,7 +585,7 @@ export class WorkdirGit {
       AbortSignal.timeout(DIFF_REQUEST_TIMEOUT_MS),
     ]);
     const cwd = pyPathStr(wt);
-    if ((await findGit(this.inputs.env)) === null)
+    if (!(await this.place.hasGit()))
       return {
         ...unavailableDiff("git-missing", cwd, cwdSource),
         detail: gitMissing("the Changes pane"),
@@ -549,7 +601,7 @@ export class WorkdirGit {
       if (inside.code !== 0 || pyStrip(inside.text ?? "") !== "true")
         return unavailableDiff("not-a-git-repo", cwd, cwdSource);
       const [branch, head] = await Promise.all([
-        branchAt(this.inputs.env, wt, signal),
+        this.branch(wt, signal),
         this.gitText(["rev-parse", "--verify", "HEAD"], wt, 256, 5.0, signal),
       ]);
       const [base, label, source, work] = await this.resolveDiffBase(
@@ -574,6 +626,7 @@ export class WorkdirGit {
         await this.gitText(
           [
             "diff",
+            ...NO_HELPERS,
             "--numstat",
             "--stat",
             "--patch",
@@ -680,7 +733,7 @@ export class WorkdirGit {
     head?: string,
   ): Promise<[string | null, string | null, boolean, boolean]> {
     const old = await this.gitText(
-      ["show", `${base}:${rel}`],
+      ["show", ...NO_HELPERS, `${base}:${rel}`],
       wt,
       MAX_FILE_CONTENT_BYTES,
       5.0,
@@ -696,7 +749,7 @@ export class WorkdirGit {
     try {
       if (head) {
         const content = await this.gitText(
-          ["show", `${head}:${rel}`],
+          ["show", ...NO_HELPERS, `${head}:${rel}`],
           wt,
           MAX_FILE_CONTENT_BYTES,
           5.0,
@@ -706,34 +759,9 @@ export class WorkdirGit {
           content.code === 0 ? (content.text ?? "") : "",
         );
       } else {
-        const info = await stat(candidate);
-        if (info.isFile() && info.size > MAX_FILE_CONTENT_BYTES)
+        newRaw = await this.place.read(candidate, MAX_FILE_CONTENT_BYTES);
+        if (newRaw.length > MAX_FILE_CONTENT_BYTES)
           return [null, null, true, false];
-        if (info.isFile()) {
-          const handle = await open(
-            candidate,
-            constants.O_RDONLY | constants.O_NONBLOCK,
-          );
-          try {
-            if ((await handle.stat()).isFile()) {
-              const buf = new Uint8Array(MAX_FILE_CONTENT_BYTES + 1);
-              let offset = 0;
-              while (offset < buf.length) {
-                const { bytesRead } = await handle.read(
-                  buf,
-                  offset,
-                  buf.length - offset,
-                  offset,
-                );
-                if (!bytesRead) break;
-                offset += bytesRead;
-              }
-              newRaw = buf.subarray(0, offset);
-            }
-          } finally {
-            await handle.close();
-          }
-        }
       }
     } catch {
       newRaw = new Uint8Array(0);
@@ -753,7 +781,7 @@ export class WorkdirGit {
     baseOverride: string | null = null,
     includeContents = false,
     snapshot: string | null = null,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<FileDiff | DiffUnavailable> {
     if (typeof path !== "string" || !path || Array.from(path).length > 4096)
       return {
         available: false,
@@ -779,10 +807,10 @@ export class WorkdirGit {
           AbortSignal.timeout(DIFF_REQUEST_TIMEOUT_MS),
         );
     if (base === null) return { available: false, reason: "diff-failed", path };
-    const root = await pyResolve(wt);
+    const root = await this.place.resolve(wt);
     const full = work
       ? resolve(root, path)
-      : await pyResolve(isAbsolute(path) ? path : `${root}/${path}`);
+      : await this.place.resolve(isAbsolute(path) ? path : `${root}/${path}`);
     let relS: string;
     if (full === root) relS = ".";
     else if (full.startsWith(root === "/" ? "/" : `${root}/`))
@@ -798,19 +826,26 @@ export class WorkdirGit {
       const isTracked =
         tracked.code === 0 && Boolean(pyStrip(tracked.text ?? ""));
       const fullPath = relS === "." ? root : join(root, relS);
-      if (!work && !isTracked && !(await isFile(fullPath)))
+      if (!work && !isTracked && !(await this.place.isFile(fullPath)))
         return { available: false, reason: "no-such-file", path: relS };
       const args =
         work || isTracked
-          ? ["diff", base, ...(work ? [work.headSha] : []), "--", relS]
-          : ["diff", "--no-index", "--", "/dev/null", fullPath];
+          ? [
+              "diff",
+              ...NO_HELPERS,
+              base,
+              ...(work ? [work.headSha] : []),
+              "--",
+              relS,
+            ]
+          : ["diff", ...NO_HELPERS, "--no-index", "--", "/dev/null", fullPath];
       const p = await this.gitText(args, wt, MAX_FILE_PATCH_BYTES);
       if (p.text === null || (p.code !== 0 && p.code !== 1))
         return { available: false, reason: "diff-failed", path: relS };
       let patch = p.text;
       if (p.truncated)
         patch += "\n... [file patch truncated at the 200 KiB server cap]\n";
-      const out: Record<string, unknown> = {
+      const out: FileDiff = {
         available: true,
         reason: null,
         path: relS,
@@ -846,9 +881,9 @@ export class WorkdirGit {
   async diffCandidates(
     wt: string,
     signal = AbortSignal.timeout(CANDIDATE_REQUEST_TIMEOUT_MS),
-  ): Promise<Record<string, string[]>> {
+  ): Promise<DiffCandidates> {
     const timeout = CANDIDATE_REQUEST_TIMEOUT_MS / 1000;
-    if (signal.aborted || wt.includes("\0") || !(await isDir(wt)))
+    if (signal.aborted || wt.includes("\0") || !(await this.place.isDir(wt)))
       return { branches: [], commits: [], tags: [] };
     let branches: string[];
     try {

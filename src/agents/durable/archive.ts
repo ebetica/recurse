@@ -26,6 +26,8 @@ export interface ArchivedAgent {
   created: number | null;
   archived: number;
   revived_as?: string | null;
+  /** The agent's stored permission set (src/permissions). */
+  permissions?: unknown;
   // External source copied into this instance; never moved or opened writable.
   origin_path?: string;
 }

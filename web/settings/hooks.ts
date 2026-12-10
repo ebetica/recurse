@@ -1,10 +1,8 @@
 // Settings → Hooks: the operator's hook files and the "Run hooks" switch.
 // Code stays collapsed until asked for; an open editor is never overwritten.
 import { askToConfirm } from "../confirm-dialog.js";
-import { api, jpost } from "../api.js";
+import { call } from "../api.js";
 import { settingsDetail } from "./layout.js";
-
-const PATH = "/api/settings/hooks";
 
 type HookFile = {
   name: string;
@@ -61,8 +59,8 @@ export function buildHooksSection(body: HTMLElement): void {
       throw new Error(body?.detail || "Couldn't update hooks.");
     render(body);
   };
-  const change = (path: string, value: unknown) =>
-    request(jpost(`${PATH}${path}`, value)).then(
+  const change = (sent: Promise<Response>) =>
+    request(sent).then(
       () => true,
       (cause: Error) => {
         say(cause.message);
@@ -134,7 +132,11 @@ export function buildHooksSection(body: HTMLElement): void {
           confirm: "Delete",
         })
       )
-        void change("/delete", { name: file.name });
+        void change(
+          call("POST /api/settings/hooks/delete", {
+            body: { name: file.name },
+          }),
+        );
     };
     info.append(title, detail);
     root.append(info, show, open, remove, source);
@@ -149,7 +151,11 @@ export function buildHooksSection(body: HTMLElement): void {
   };
   enabled.onchange = () => {
     enabled.disabled = true;
-    void change("/enabled", { enabled: enabled.checked }).then((done) => {
+    void change(
+      call("POST /api/settings/hooks/enabled", {
+        body: { enabled: enabled.checked },
+      }),
+    ).then((done) => {
       if (!done) enabled.checked = !enabled.checked;
       enabled.disabled = false;
     });
@@ -158,9 +164,11 @@ export function buildHooksSection(body: HTMLElement): void {
   form.querySelector<HTMLButtonElement>("[data-cancel]")!.onclick = close;
   form.onsubmit = async (event) => {
     event.preventDefault();
-    if (await change("/file", { name: name.value, source: code.value }))
-      close();
+    const body = { name: name.value, source: code.value };
+    if (await change(call("POST /api/settings/hooks/file", { body }))) close();
   };
   list.textContent = "Loading…";
-  request(api(PATH)).catch((cause: Error) => say(cause.message));
+  request(call("GET /api/settings/hooks")).catch((cause: Error) =>
+    say(cause.message),
+  );
 }

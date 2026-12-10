@@ -1,4 +1,5 @@
 // Full and compact Artifact listings share one persisted metadata snapshot.
+import type { ArtifactRecord } from "../../shared/artifact_records";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { lstat, readdir, stat } from "node:fs/promises";
@@ -15,6 +16,7 @@ import {
   MAX_MARKER_BYTES,
   OWNER_RE,
   context,
+  homeUnavailable,
   isMissing,
   isObject,
   normalizedId,
@@ -41,6 +43,62 @@ import {
 } from "./refs";
 
 const LIST_MAX = 100;
+const HOME_SCAN_MAX = 1000;
+
+/** Names of folders in `dir` on the remote home matching `re`, sorted. */
+async function homeDirectories(
+  ctx: ResolvedContext,
+  dir: string,
+  re: RegExp,
+): Promise<string[]> {
+  const listed = await ctx.onHome!.list(dir, HOME_SCAN_MAX);
+  if (listed === null) throw homeUnavailable(ctx.onHome!);
+  return listed
+    .filter((entry) => entry.kind === "directory" && re.test(entry.name))
+    .map((entry) => entry.name)
+    .sort(codePointCompare);
+}
+
+/** listArtifacts on the remote home: full metadata from Git there. */
+async function homeList(
+  ctx: ResolvedContext,
+  owner: string | null,
+  status: string | null,
+  limit: number,
+  compact?: boolean,
+): Promise<{ artifacts: ListedArtifact[] }> {
+  const rows: ListedArtifact[] = [];
+  const owners =
+    owner === null
+      ? await homeDirectories(ctx, ctx.artifactsDir, OWNER_RE)
+      : [owner];
+  for (const selected of owners) {
+    const root = join(ctx.artifactsDir, selected);
+    for (const name of await homeDirectories(ctx, root, ID_RE)) {
+      if (rows.length >= limit) return { artifacts: rows };
+      let item: ArtifactRecord;
+      try {
+        const repo = await openRepository(ctx, selected, name);
+        item = await info(ctx, selected, name, repo);
+      } catch (error) {
+        if (error instanceof ArtifactNotFound) continue;
+        throw error;
+      }
+      if (status !== null && item.status !== status) continue;
+      rows.push(
+        compact
+          ? {
+              id: item.id,
+              owner: item.owner,
+              title: item.title,
+              repo_path: item.repo_path,
+            }
+          : item,
+      );
+    }
+  }
+  return { artifacts: rows };
+}
 
 async function info(
   ctx: ResolvedContext,
@@ -48,7 +106,7 @@ async function info(
   artifactId: string,
   repo: string,
   knownCreatedAt = "",
-): Promise<RecordValue> {
+): Promise<ArtifactRecord> {
   const current = await published(ctx, repo, false);
   const sha = current ?? (await head(ctx, repo));
   const status = current ? "ready" : "draft";
@@ -86,7 +144,7 @@ const INFO_CACHE_MAX = 256;
 type InfoCacheEntry = {
   identity: string;
   key: string;
-  value: Promise<RecordValue>;
+  value: Promise<ArtifactRecord>;
   holder: string;
 };
 const infoCache = new Map<string, InfoCacheEntry>();
@@ -123,7 +181,8 @@ export async function cachedInfo(
   owner: string,
   artifactId: string,
   repo: string,
-): Promise<RecordValue> {
+): Promise<ArtifactRecord> {
+  if (ctx.onHome) return info(ctx, owner, artifactId, repo);
   const gitDir = join(repo, ".git");
   const directory = await stat(gitDir);
   const identity = `${directory.dev}:${directory.ino}`;
@@ -166,7 +225,7 @@ export async function cachedInfo(
   }
   const value = (async () => {
     const snapshot = join(gitDir, "recurse-info.json");
-    let savedValue: RecordValue | null = null;
+    let savedValue: ArtifactRecord | null = null;
     try {
       const saved: unknown = JSON.parse(
         (await readFileBounded(snapshot, 64 * 1024)).toString("utf8"),
@@ -177,7 +236,11 @@ export async function cachedInfo(
         saved.value.owner === owner &&
         saved.value.id === artifactId
       ) {
-        savedValue = { ...saved.value, repo_path: repo };
+        // Spec: the snapshot holds a record info() wrote for this repo.
+        savedValue = {
+          ...(saved.value as unknown as ArtifactRecord),
+          repo_path: repo,
+        };
         if (saved.key === snapshotKey && saved.config === config)
           return savedValue;
       }
@@ -231,7 +294,7 @@ async function compactInfo(
   owner: string,
   artifactId: string,
   repo: string,
-): Promise<RecordValue> {
+): Promise<CompactArtifact> {
   const config = await contentStamp(join(repo, ".git", "config"), 64 * 1024);
   const snapshot = join(repo, ".git", "recurse-info.json");
   let saved: RecordValue = {};
@@ -294,6 +357,17 @@ export async function resolveOwner(
 ): Promise<string> {
   const ctx = context(value);
   const artifactId = normalizedId(idValue);
+  if (ctx.onHome) {
+    for (const name of await homeDirectories(ctx, ctx.artifactsDir, OWNER_RE)) {
+      try {
+        await openRepository(ctx, name, artifactId);
+        return name;
+      } catch (error) {
+        if (!(error instanceof ArtifactNotFound)) throw error;
+      }
+    }
+    throw new ArtifactNotFound("artifact not found");
+  }
   let rootInfo;
   try {
     rootInfo = await stat(ctx.artifactsDir);
@@ -324,6 +398,23 @@ export async function resolveOwner(
   throw new ArtifactNotFound("artifact not found");
 }
 
+type CompactArtifact = Pick<
+  ArtifactRecord,
+  "id" | "owner" | "title" | "repo_path"
+>;
+type ListedArtifact = ArtifactRecord | CompactArtifact;
+
+/** Full records, or only id, owner, title and path when `compact`. */
+export async function listArtifacts(
+  value: ArtifactContext,
+  ownerValue: string | null,
+  options?: { status?: string | null; limit?: number | null; compact?: false },
+): Promise<{ artifacts: ArtifactRecord[] }>;
+export async function listArtifacts(
+  value: ArtifactContext,
+  ownerValue: string | null,
+  options: { status?: string | null; limit?: number | null; compact: boolean },
+): Promise<{ artifacts: ListedArtifact[] }>;
 export async function listArtifacts(
   value: ArtifactContext,
   ownerValue: string | null,
@@ -332,7 +423,7 @@ export async function listArtifacts(
     limit?: number | null;
     compact?: boolean;
   } = {},
-): Promise<{ artifacts: RecordValue[] }> {
+): Promise<{ artifacts: ListedArtifact[] }> {
   const ctx = context(value);
   const owner = ownerValue === null ? null : normalizedOwner(ownerValue);
   const limit = pythonInt(
@@ -345,6 +436,7 @@ export async function listArtifacts(
   if (status !== null && status !== "draft" && status !== "ready") {
     throw new ArtifactInvalid("invalid artifact status filter");
   }
+  if (ctx.onHome) return homeList(ctx, owner, status, limit, options.compact);
   let owners = owner === null ? [] : [owner];
   if (owner === null) {
     try {
@@ -359,7 +451,7 @@ export async function listArtifacts(
       if (!isMissing(error)) throw error;
     }
   }
-  const rows: RecordValue[] = [];
+  const rows: ListedArtifact[] = [];
   for (const selected of owners) {
     let root: string;
     try {
@@ -377,12 +469,14 @@ export async function listArtifacts(
         const itemInfo = await lstat(join(root, name));
         if (!itemInfo.isDirectory() || itemInfo.isSymbolicLink()) continue;
         const repo = await openRepository(ctx, selected, name);
-        const item: RecordValue = await timed("artifact_metadata", () =>
-          options.compact && status === null
-            ? compactInfo(ctx, selected, name, repo)
-            : cachedInfo(ctx, selected, name, repo),
+        const item = await timed(
+          "artifact_metadata",
+          (): Promise<ListedArtifact> =>
+            options.compact && status === null
+              ? compactInfo(ctx, selected, name, repo)
+              : cachedInfo(ctx, selected, name, repo),
         );
-        if (status === null || item.status === status)
+        if (status === null || (item as ArtifactRecord).status === status)
           rows.push(
             options.compact
               ? {

@@ -4,15 +4,20 @@
 // user runs it on their own computer and pastes the token JSON it prints.
 import { copyText } from "../tool_details.js";
 import { pasteSignInForm } from "./paste-sign-in.js";
+import type { Backend } from "../backends/backend.js";
+import type { ApiReply } from "../../src/shared/api/index.js";
 
-interface Options<Status> {
+type Login = "auth" | "codex-auth";
+type Status<L extends Login> = ApiReply<`GET /api/pi/${L}`>;
+
+interface Options<L extends Login> {
   /** Provider name shown to the user: "Claude" or "ChatGPT". */
   name: string;
-  /** Route prefix: /api/pi/auth or /api/pi/codex-auth. */
-  prefix: string;
-  jpost: (path: string, body?: unknown) => Promise<Response>;
+  /** Which sign-in: Claude's /api/pi/auth or ChatGPT's /api/pi/codex-auth. */
+  login: L;
+  call: Backend["call"];
   show: (cls: string, text: string) => void;
-  applyStatus: (status: Status) => void;
+  applyStatus: (status: Status<L>) => void;
   setBusy?: (busy: boolean) => void;
   /** Example token JSON for the rate-limit fallback's field. */
   tokenExample: string;
@@ -27,11 +32,11 @@ async function detail(response: Response, fallback: string): Promise<string> {
 }
 
 /** Add the sign-in panels; `start` begins a sign-in and `hide` ends it. */
-export function subscriptionLogin<Status>(
+export function subscriptionLogin<L extends Login>(
   body: HTMLElement,
-  options: Options<Status>,
+  options: Options<L>,
 ): { start: () => Promise<void>; hide: () => void } {
-  const { name, prefix, jpost, show, applyStatus } = options;
+  const { name, login, call, show, applyStatus } = options;
   const done = `Logged in with your ${name} subscription.`;
   const oauth = document.createElement("div");
   oauth.className = "oauth";
@@ -64,7 +69,7 @@ export function subscriptionLogin<Status>(
     command.textContent = "";
     token.value = "";
   };
-  const signedIn = (status: Status) => {
+  const signedIn = (status: Status<L>) => {
     applyStatus(status);
     hide();
     show("ok", done);
@@ -91,16 +96,15 @@ export function subscriptionLogin<Status>(
     options.setBusy?.(true);
     render();
     try {
-      const response = await jpost(`${prefix}/code`, { code });
+      const response = await call(`POST /api/pi/${login as Login}/code`, {
+        body: { code },
+      });
       if (!response.ok) {
         show("err", await detail(response, "Sign-in failed."));
         return;
       }
-      const result = (await response.json()) as Status & {
-        fallback?: string;
-        command?: string;
-      };
-      if (result.fallback !== "local") return signedIn(result);
+      const result = await response.json();
+      if (!("fallback" in result)) return signedIn(result as Status<L>);
       pending = null;
       oauth.hidden = true;
       oauth.replaceChildren();
@@ -130,8 +134,10 @@ export function subscriptionLogin<Status>(
     finishLocal.disabled = true;
     options.setBusy?.(true);
     try {
-      const response = await jpost(`${prefix}/token-json`, { token: text });
-      if (response.ok) signedIn(await response.json());
+      const response = await call(`POST /api/pi/${login as Login}/token-json`, {
+        body: { token: text },
+      });
+      if (response.ok) signedIn((await response.json()) as Status<L>);
       else show("err", await detail(response, "Sign-in failed."));
     } catch {
       show("err", "Network error. Try again.");
@@ -143,12 +149,9 @@ export function subscriptionLogin<Status>(
 
   const start = async () => {
     hide();
-    const response = await jpost(`${prefix}/login-url`);
+    const response = await call(`POST /api/pi/${login as Login}/login-url`);
     if (!response.ok) throw new Error();
-    const { url, redirectUrl } = (await response.json()) as {
-      url: string;
-      redirectUrl: string;
-    };
+    const { url, redirectUrl } = await response.json();
     // Invariant: Stale backend replies must not open sign-in.
     if (!body.isConnected) return;
     pending = { url, redirectUrl, answer: "" };

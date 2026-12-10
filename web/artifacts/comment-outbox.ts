@@ -301,12 +301,18 @@ async function deleteUploads(send: Send): Promise<void> {
         throw new Error("Invalid crop URL");
       send.checkLock?.();
       const cid = parseConversationId(recipient).cid;
-      const path = crop.key
-        ? `/api/conversations/${encodeURIComponent(cid)}/attachment-crops/${crop.key}?expires=${crop.expires}`
-        : `${crop.url}?owner=${encodeURIComponent(cid)}`;
-      const response = await backendFor(recipient).api(path, {
-        method: "DELETE",
-      });
+      const backend = backendFor(recipient);
+      const response = crop.key
+        ? await backend.call(
+            "DELETE /api/conversations/{cid}/attachment-crops/{key}",
+            {
+              params: { cid, key: crop.key },
+              query: { expires: String(crop.expires) },
+            },
+          )
+        : await backend.api(`${crop.url}?owner=${encodeURIComponent(cid)}`, {
+            method: "DELETE",
+          });
       if (!response.ok && (crop.key || response.status !== 404))
         throw new Error("Crop cleanup failed");
     }),
@@ -412,14 +418,13 @@ async function attempt(send: Send, withoutImages = false): Promise<void> {
       let serverNow = 0;
       if (data.crops.some((crop) => !crop.url)) {
         const cid = parseConversationId(data.recipient).cid;
-        const response = await backendFor(data.recipient).api(
-          `/api/conversations/${encodeURIComponent(cid)}/attachment-crops`,
+        const response = await backendFor(data.recipient).call(
+          "GET /api/conversations/{cid}/attachment-crops",
+          { params: { cid } },
         );
         if (!response.ok) throw new Error("Crop recovery unavailable");
-        const capability = (await response.json()) as {
-          idempotent?: boolean;
-          now?: number;
-        };
+        const capability: { idempotent?: boolean; now?: number } =
+          await response.json();
         send.checkLock?.();
         if (
           capability.idempotent !== true ||
@@ -452,9 +457,12 @@ async function attempt(send: Send, withoutImages = false): Promise<void> {
           }
           if (crop.key && crop.expires! <= serverNow) {
             const cid = parseConversationId(data.recipient).cid;
-            const cancelled = await backendFor(data.recipient).api(
-              `/api/conversations/${encodeURIComponent(cid)}/attachment-crops/${crop.key}?expires=${crop.expires}`,
-              { method: "DELETE" },
+            const cancelled = await backendFor(data.recipient).call(
+              "DELETE /api/conversations/{cid}/attachment-crops/{key}",
+              {
+                params: { cid, key: crop.key },
+                query: { expires: String(crop.expires) },
+              },
             );
             send.checkLock?.();
             if (!cancelled.ok) throw new Error("Expired crop cleanup failed");

@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { ensureAgentToken } from "../../../../src/auth/agent_token";
 import { mkdtemp, open, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -292,7 +293,14 @@ export function routes(fx: Fixture): Routes {
         fauxAssistantMessage([call], { stopReason: "toolUse" }),
         fauxAssistantMessage("PARENT_COMPLETE"),
       ]);
-      return { agent: "durable-queued", sender: rootAgentId() };
+      return {
+        agent: "durable-queued",
+        sender: rootAgentId(),
+        senderToken: await ensureAgentToken(
+          instance.durable.deps.dataDir,
+          rootAgentId(),
+        ),
+      };
     },
     "durable-platform-note": async () => {
       await instance.durable.send(
@@ -850,7 +858,14 @@ export function routes(fx: Fixture): Routes {
     },
     "seed-durable-stop": async (body) => {
       const agent = body.agent ?? "durable-stop";
-      await create(agent, "Durable stop");
+      await create(
+        agent,
+        body.title ?? "Durable stop",
+        undefined,
+        undefined,
+        undefined,
+        body.permissions,
+      );
       const call = fauxToolCall("bash", { command: "sleep 31.25" });
       const toolUse = { stopReason: "toolUse" } as const;
       script(agent).setResponses([

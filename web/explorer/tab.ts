@@ -6,9 +6,9 @@ import { decodeFileTabKey, registerFileTabSource } from "../panes/index.js";
 import { ATTACHMENT_FILE_ICON } from "../icons.js";
 import { commentKey, comments } from "../artifacts/index.js";
 import type { PaneContext, PaneNavigation } from "../types.js";
-import type { ExplorerPreview } from "../../src/web/explorer_io.js";
+import type { ExplorerPreview } from "../../src/shared/explorer_types.js";
 import { focusBrowser, inlineFileIsOpen, MAX_ROWS } from "./browser.js";
-import { absolutePath, read } from "./io.js";
+import { absolutePath, endpoint, read } from "./io.js";
 import {
   backToFiles,
   guardViewerClose,
@@ -130,7 +130,11 @@ registerFileTabSource("explorer", (key, id) => {
           controller: new AbortController(),
         };
         prepared = attempt;
-        const url = `/api/conversations/${encodeURIComponent(ctx.agentId)}/tree/file?${new URLSearchParams({ path: absolutePath(root, path) })}`;
+        const url = endpoint(
+          ctx.agentId,
+          "GET /api/conversations/{cid}/tree/file",
+          { path: absolutePath(root, path) },
+        );
         void read<ExplorerPreview>(ctx.agentId, url, attempt.controller.signal)
           .then((preview) => {
             if (prepared !== attempt || attempt.controller.signal.aborted)

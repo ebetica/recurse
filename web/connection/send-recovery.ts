@@ -3,8 +3,8 @@
 // composer.ts; this module only bounds and validates the payload before it can
 // rebuild state.
 
-import { validBackendLabel } from "../../src/backends/label/index.js";
-import { isEffortLevel } from "../../src/effort_levels.js";
+import { validBackendLabel } from "../../src/shared/backend_label/index.js";
+import { isEffortLevel } from "../../src/shared/effort_levels.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
 
 interface StoredAttachment {
@@ -31,12 +31,16 @@ interface StoredSendJob {
   attachmentDraft?: string | null;
   muted?: boolean;
   tags?: string[];
+  permissions?: string;
+  machine?: string;
   waitForIndex: number;
 }
 
 interface StoredDraft {
   parent: string | null;
   tags?: string[];
+  permissions?: string;
+  machine?: string;
   backendLabel?: string;
   creatorIndex: number;
   model?: string | null;
@@ -107,6 +111,8 @@ function validStoredJob(value: unknown): value is StoredSendJob {
     optionalString(job.effort) &&
     optionalLevel(job.level) &&
     optionalTags(job.tags) &&
+    optionalString(job.permissions) &&
+    optionalString(job.machine) &&
     optionalAttachmentDraft(job.attachmentDraft) &&
     (job.muted === undefined || typeof job.muted === "boolean") &&
     (job.clientId === undefined ||
@@ -155,6 +161,8 @@ function validDraft(value: unknown): value is StoredDraft | null {
     optionalString(draft.effort) &&
     optionalLevel(draft.level) &&
     optionalTags(draft.tags) &&
+    optionalString(draft.permissions) &&
+    optionalString(draft.machine) &&
     optionalAttachmentDraft(draft.attachmentDraft) &&
     (draft.muted === undefined || typeof draft.muted === "boolean")
   );

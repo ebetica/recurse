@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ensureAgentToken, verifyAgentToken } from "../../src/auth/agent_token";
 import {
   mkdtemp,
   mkdir,
@@ -27,7 +28,7 @@ import { registerBackendRoutes } from "../../src/web/backends";
 import { registerBackendProxy } from "../../src/web/backend_proxy";
 import { jsonResponse } from "../../src/web/router";
 import { conditionalJson } from "../../src/web/caching";
-import { API_MAJOR, API_REVISION } from "../../src/web/api_v1/schema";
+import { API_MAJOR, API_REVISION } from "../../src/shared/api_v1_schema";
 import { buildAuthApp, PASSWORD } from "./http_auth_app";
 import { until } from "./fixtures/durable_host/host";
 
@@ -178,6 +179,10 @@ test("home connects to password and open backends without exposing credentials",
   );
   const home = await buildAuthApp(join(directory, "home"), {
     backendKeys: true,
+    agentToken: (token) =>
+      verifyAgentToken(join(directory, "agents"), token, (id) =>
+        instance.conversations.convRowExists(id),
+      ),
     extraRoutes: (router) => {
       registerBackendRoutes(router, store, {
         title: (id) =>
@@ -298,8 +303,9 @@ test("home connects to password and open backends without exposing credentials",
         return new Response("not a backend");
       },
     });
+    const cidToken = await ensureAgentToken(join(directory, "agents"), cid);
     const agentHeaders = {
-      "x-loopback-token": token,
+      "x-loopback-token": cidToken,
       "x-recurse-agent": cid,
       "x-recurse-bundled-tool": "subagent",
     };
@@ -481,7 +487,7 @@ test("home connects to password and open backends without exposing credentials",
           await fetch(homeUrl + "/api/backends", {
             method: "POST",
             headers: {
-              "x-loopback-token": token,
+              "x-loopback-token": cidToken,
               "x-recurse-agent": cid,
               "x-recurse-bundled-tool": "subagent",
               "content-type": "application/json",

@@ -59,6 +59,7 @@ registerTreeRoutes(router, {
     return rows;
   },
   transcript: (cid, query) => world.host.transcript(cid, query),
+  readable: () => null,
 } as Partial<TreeRoutesDeps> as TreeRoutesDeps);
 await auth.publishLoopbackToken(data, served.running.port);
 

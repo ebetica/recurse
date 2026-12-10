@@ -161,6 +161,13 @@ function setup() {
   });
   const deps: AgentTreeDeps = {
     conversations: world.conversations,
+    configActions: {
+      withConfigurationMetadataGuard: (cid, fn) =>
+        world.conversations.withTitleGuard(cid, (token) =>
+          fn(token, token, {}),
+        ),
+      requestMute: () => {},
+    },
     nodes: {
       existing: (cid: string) => (nodes.get(cid) ?? null) as never,
       retiring: (cid: string) => (script.retiring ?? []).includes(cid),
@@ -188,12 +195,12 @@ function setup() {
         if (!world.conversations.load(cid) || !nodes.has(cid)) return null;
         if (!(await nodes.get(cid)!.clear({ cfg: cid }))) return null;
         await tree.clearConversationMetadata(cid);
-        return { ok: true };
+        return { id: cid, action: "clear", queued: false };
       },
       compact: async (cid) => {
         if (!world.conversations.load(cid) || !nodes.has(cid)) return null;
         await nodes.get(cid)!.compact({ cfg: cid });
-        return { ok: true };
+        return { id: cid, action: "compact", queued: false };
       },
     },
     prompts: {

@@ -27,9 +27,11 @@ import {
   EXPLORER_CHUNK_BYTES,
   EXPLORER_EDIT_BYTES,
   EXPLORER_PAGE_SIZE,
-  type ExplorerListing,
-  type ExplorerPreview,
 } from "../../src/web/explorer_io";
+import type {
+  ExplorerListing,
+  ExplorerPreview,
+} from "../../src/shared/explorer_types";
 import { publishLoopbackToken, requestAuth } from "../../src/web/request_auth";
 import { Router } from "../../src/web/router";
 import { captureFixture } from "./fixture_subprocess";

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
+import { request } from "node:http";
 import { mkdtemp, readFile, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import {
   type CaseRequest,
 } from "./http_corpus";
 import { buildAuthApp, PASSWORD, type AuthApp } from "./http_auth_app";
+import { parseTrustedProxies } from "../../src/trusted_proxies";
 import fixture from "./fixtures/http_auth/cases.json";
 import { exerciseTwoFactorSignIn } from "./http_two_factor";
 
@@ -215,17 +217,14 @@ describe("http_auth corpus", () => {
 
   // Regression: #3020 HTTP login cookies must work without weakening HTTPS cookies.
   test("login, password rotation and logout omit Secure only for explicit HTTP", async () => {
-    const socket = join(dir, "s");
     const isolated = await buildAuthApp(join(dir, "cookie-schemes"), {
       sleep: async () => {},
       port: 0,
-      tailscaleSocket: socket,
-      tailscaleLogin: "operator@example.test",
     });
     const untrusted = await buildAuthApp(join(dir, "untrusted-proxy"), {
       sleep: async () => {},
       port: 0,
-      forwardedAllowIps: [],
+      trustedProxies: parseTrustedProxies("10.0.0.0/8"),
     });
     const cases: {
       app: AuthApp;
@@ -233,7 +232,6 @@ describe("http_auth corpus", () => {
       origin?: "http" | "https";
       forwardedProto?: string;
       forwarded?: Record<string, string>;
-      unix?: string;
     }[] = [
       { app: isolated, secure: false, origin: "http" },
       {
@@ -297,27 +295,22 @@ describe("http_auth corpus", () => {
         origin: "http",
         forwarded: { "x-forwarded-ssl": "on" },
       },
-      { app: isolated, secure: true, origin: "http", unix: socket },
     ];
     try {
       for (const {
         app: current,
         secure,
-        unix,
         origin,
         forwardedProto,
         forwarded,
       } of cases) {
         await current.operator.setPassword(PASSWORD);
         const base = `http://127.0.0.1:${current.running.port}`;
-        const transport: RequestInit & { unix?: string } = { unix };
         const headers: Record<string, string> = { ...forwarded };
         if (origin)
           headers.origin = `${origin}://127.0.0.1:${current.running.port}`;
         if (forwardedProto) headers["x-forwarded-proto"] = forwardedProto;
-        if (unix) headers["tailscale-user-login"] = "operator@example.test";
         const login = await fetch(base + "/login", {
-          ...transport,
           method: "POST",
           redirect: "manual",
           headers,
@@ -329,7 +322,6 @@ describe("http_auth corpus", () => {
         for (const flag of ["HttpOnly", "SameSite=lax", "Path=/"])
           expect(issued).toContain("; " + flag);
         const changed = await fetch(base + "/api/password", {
-          ...transport,
           method: "POST",
           headers: {
             ...headers,
@@ -345,7 +337,6 @@ describe("http_auth corpus", () => {
         const rotated = changed.headers.get("set-cookie")!;
         expect(rotated.includes("; Secure")).toBe(secure);
         const logout = await fetch(base + "/logout", {
-          ...transport,
           method: "POST",
           headers: { ...headers, cookie: rotated.split(";")[0]! },
         });
@@ -358,4 +349,114 @@ describe("http_auth corpus", () => {
       await Promise.all([isolated.running.close(), untrusted.running.close()]);
     }
   }, 30_000);
+
+  // Regression: #4050 trusted proxies were one fixed address, never a configurable range
+  test("forwarding headers count only from configured trusted proxy ranges", async () => {
+    const remote = await buildAuthApp(join(dir, "remote-proxies"), {
+      port: 0,
+      trustedProxies: parseTrustedProxies("10.0.0.0/8, fd00::/8"),
+    });
+    const ranged = await buildAuthApp(join(dir, "ranged-proxies"), {
+      port: 0,
+      host: "::",
+      trustedProxies: parseTrustedProxies("127.0.0.0/8, fd00::/8"),
+    });
+    const neighbour = await buildAuthApp(join(dir, "neighbour-proxy"), {
+      port: 0,
+      host: "127.0.0.2",
+      trustedProxies: parseTrustedProxies("127.0.0.2"),
+    });
+    const loopbackOnly = await buildAuthApp(join(dir, "loopback-proxies"), {
+      port: 0,
+      host: "::",
+    });
+    try {
+      const send = async (
+        app: AuthApp,
+        root: string,
+        method: string,
+        headers: Record<string, string>,
+        address = "127.0.0.1",
+      ) => {
+        const published = JSON.parse(
+          await readFile(join(dir, root, "server.json"), "utf8"),
+        );
+        const [status, body] = await new Promise<[number, string]>(
+          (resolve, reject) =>
+            request(
+              {
+                host: address,
+                localAddress: address,
+                port: app.running.port,
+                path: "/api/tree",
+                method,
+                headers: { "x-loopback-token": published.token, ...headers },
+              },
+              (response) => {
+                let text = "";
+                response.on("data", (chunk) => (text += chunk));
+                response.on("end", () => resolve([response.statusCode!, text]));
+              },
+            )
+              .on("error", reject)
+              .end(),
+        );
+        return [status, body.includes("web_only")];
+      };
+      const loopback = [403, true];
+      const refused = [401, false];
+      const xff = (value: string) => ({ "x-forwarded-for": value });
+      expect(
+        await send(remote, "remote-proxies", "GET", xff("203.0.113.9")),
+      ).toEqual(loopback);
+      expect(
+        await send(ranged, "ranged-proxies", "GET", xff("203.0.113.9")),
+      ).toEqual(refused);
+      expect(
+        await send(ranged, "ranged-proxies", "GET", xff("127.0.0.1, fd00::7")),
+      ).toEqual(loopback);
+      expect(
+        await send(
+          loopbackOnly,
+          "loopback-proxies",
+          "GET",
+          xff("127.0.0.1, fd00::7"),
+        ),
+      ).toEqual(refused);
+      expect(
+        await send(loopbackOnly, "loopback-proxies", "GET", xff("203.0.113.9")),
+      ).toEqual(refused);
+      expect(
+        await send(
+          neighbour,
+          "neighbour-proxy",
+          "GET",
+          xff("127.0.0.1"),
+          "127.0.0.2",
+        ),
+      ).toEqual(refused);
+      const proxied = {
+        origin: "https://recurse.example",
+        "x-forwarded-host": "recurse.example",
+      };
+      expect(await send(ranged, "ranged-proxies", "POST", proxied)).toEqual(
+        loopback,
+      );
+      expect(await send(remote, "remote-proxies", "POST", proxied)).toEqual([
+        403,
+        false,
+      ]);
+      expect(
+        await send(ranged, "ranged-proxies", "POST", {
+          origin: "https://recurse.example",
+        }),
+      ).toEqual([403, false]);
+    } finally {
+      await Promise.all(
+        [remote, ranged, neighbour, loopbackOnly].map((app) =>
+          app.running.close(),
+        ),
+      );
+    }
+  });
 });

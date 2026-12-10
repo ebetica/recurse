@@ -1,6 +1,7 @@
 // Owns staged line comments, their editors and the message sent to the agent.
 // Anchors include file, line and side; text stays outside the Git cache.
 // Editors embed by reference so shell repaint cannot steal focus.
+import { can } from "../access.js";
 import { el } from "../dom.js";
 import {
   diffContextMarker,
@@ -535,6 +536,7 @@ export function commentable(
   ctx: CommentCtx,
   before: Node | null,
 ): void {
+  if (!can("message")) return;
   row.classList.add("commentable");
   const add = el("button", "diff-add-comment");
   add.type = "button";

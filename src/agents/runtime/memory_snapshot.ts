@@ -386,9 +386,12 @@ async function scanOpenMemoryDir(
     }
   }
   await walk(root, [], 0);
-  // Invariant: Python orders Unicode code points, not JavaScript UTF-16 code
-  // units.
-  found.sort((a, b) => {
+  return { entries: sortEntries(found), truncated };
+}
+// Invariant: Python orders Unicode code points, not JavaScript UTF-16 code
+// units.
+function sortEntries(found: MemoryEntry[]): MemoryEntry[] {
+  return found.sort((a, b) => {
     const left = Array.from(a.path),
       right = Array.from(b.path);
     for (let index = 0; index < Math.min(left.length, right.length); index++) {
@@ -398,7 +401,122 @@ async function scanOpenMemoryDir(
     }
     return left.length - right.length;
   });
-  return { entries: found, truncated };
+}
+
+const HOME_SCAN_MS = 15_000;
+
+type HomeReader = {
+  list(
+    dir: string,
+    max: number,
+  ): Promise<{ name: string; kind: string; size: number }[] | null>;
+  read(
+    path: string,
+    max: number,
+  ): Promise<{ bytes: Uint8Array; size: number } | null>;
+  ensureDir(path: string): Promise<boolean>;
+};
+
+/** The same index as captureMemorySnapshot, read on a remote home within the
+ * same limits; null when home is unreachable or the whole scan outlives
+ * `deadline` (one budget, not one per call). Symlinks are never followed. */
+export async function captureHomeMemorySnapshot(
+  home: HomeReader,
+  cid: string,
+  dataDir: string,
+  limits: ScanLimits = DEFAULT_LIMITS,
+  treeId = cid,
+  deadline: AbortSignal = AbortSignal.timeout(HOME_SCAN_MS),
+): Promise<MemorySnapshot | null> {
+  const expired = new Promise<null>((resolve) => {
+    if (deadline.aborted) resolve(null);
+    deadline.addEventListener("abort", () => resolve(null), { once: true });
+  });
+  const ask = <T>(call: () => Promise<T | null>): Promise<T | null> =>
+    deadline.aborted ? expired : Promise.race([call(), expired]);
+  if (
+    ![cid, treeId].every((id) =>
+      /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$(?![\s\S])/.test(id),
+    )
+  )
+    throw new Error("invalid agent id");
+  const paths = {
+    local: join(dataDir, "memories", "agents", cid),
+    global: join(dataDir, "memories", "global"),
+    tree: join(dataDir, "memories", "trees", treeId),
+  };
+  for (const path of Object.values(paths))
+    if (!(await ask(() => home.ensureDir(path)))) return null;
+  const scan = async (root: string): Promise<MemoryIndex | null> => {
+    let entriesSeen = 0,
+      filesSeen = 0,
+      bytesRead = 0,
+      truncated = false,
+      unreachable = false;
+    const found: MemoryEntry[] = [];
+    const walk = async (parts: string[], depth: number): Promise<void> => {
+      const listed = await ask(() =>
+        home.list(join(root, ...parts), limits.maxEntries - entriesSeen + 1),
+      );
+      if (listed === null) {
+        unreachable = true;
+        return;
+      }
+      for (const entry of listed) {
+        if (truncated || unreachable) return;
+        if (entriesSeen >= limits.maxEntries) {
+          truncated = true;
+          return;
+        }
+        entriesSeen++;
+        const name = entry.name;
+        if (name === "." || name === ".." || !safeLine(name)) continue;
+        const relativePath = [...parts, name].join("/");
+        if (Buffer.byteLength(relativePath, "utf8") > limits.maxPathBytes)
+          continue;
+        if (entry.kind === "directory") {
+          if (depth >= limits.maxDepth) truncated = true;
+          else await walk([...parts, name], depth + 1);
+          continue;
+        }
+        if (entry.kind !== "file" || !name.endsWith(".md")) continue;
+        if (filesSeen >= limits.maxFiles) {
+          truncated = true;
+          return;
+        }
+        filesSeen++;
+        if (entry.size > limits.maxFileBytes) continue;
+        const readSize = Math.min(limits.maxFrontMatterBytes, entry.size);
+        if (readSize > limits.maxTotalBytes - bytesRead) {
+          truncated = true;
+          return;
+        }
+        const read = await ask(() =>
+          home.read(join(root, relativePath), readSize),
+        );
+        if (deadline.aborted) {
+          unreachable = true;
+          return;
+        }
+        bytesRead += readSize;
+        if (
+          read === null ||
+          read.size > limits.maxFileBytes ||
+          read.bytes.length > readSize
+        )
+          continue;
+        const parsed = frontMatter(read.bytes, limits);
+        if (parsed)
+          found.push({ path: relativePath, title: parsed[0], date: parsed[1] });
+      }
+    };
+    await walk([], 0);
+    return unreachable ? null : { entries: sortEntries(found), truncated };
+  };
+  const local = await scan(paths.local);
+  const tree = local && (await scan(paths.tree));
+  const global = tree && (await scan(paths.global));
+  return local && tree && global ? { paths, local, tree, global } : null;
 }
 export async function scanMemoryDir(
   path: string,

@@ -28,7 +28,10 @@ With warming enabled, waiting conversations continue warming as before and
 compaction still waits for the whole tree to become idle.
 Warming's unchanged delay is the earlier of 90% of the TTL and 10 seconds before
 expiry; dispatch skips after half the remaining margin has elapsed. A successful busy refresh moves
-that deadline. Short contexts and unknown TTLs do not qualify. A new turn,
+that deadline. Short contexts do not qualify. Requests with no cache TTL (the catalog has
+none, as for Gemini and Codex, or cache retention is off) have no cache to
+lose: idle compaction treats them as a 5-minute cache and fires after 270
+seconds idle; they are never warmed. A new turn,
 queued input or model-visible note, abort, model change, compaction, close,
 deletion or shutdown cancels
 pending compaction. Each captured request gets at most one idle attempt; an
@@ -48,7 +51,8 @@ its streaming path: cache-tier TTL, replay safety, refresh margin, economics,
 late-dispatch protection and fixed one-hour horizon. There is no idle warming,
 extension decision override or separate warming status UI. Pi's model registry,
 streaming and cost calculation are reused directly. Models without known TTL
-or sufficient savings are not warmed.
+or sufficient savings are not warmed. Durable does not construct Pi's
+AgentSession cache warmer, so Pi's idle-warming default does not apply.
 
 Settings > Models registers **Keep context cached while agents work**,
 enabled by default. Disabling it cancels scheduled and in-flight warming.

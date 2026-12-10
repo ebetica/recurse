@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import zlib from "node:zlib";
 
 import { concatBytes, gunzipBounded } from "../../src/http_transport";
+import { parseTrustedProxies } from "../../src/trusted_proxies";
 import {
   logger,
   type RuntimeLogRecord,
@@ -144,7 +145,9 @@ describe("pieces one loopback client cannot record", () => {
     expect(resolvePeer({ host: "::ffff:127.0.0.1", port: 1 }, headers)).toEqual(
       { client: { host: "1.2.3.4", port: 0 }, scheme: "https" },
     );
-    expect(resolvePeer(peer, headers, ["*"]).client).toEqual({
+    expect(
+      resolvePeer(peer, headers, parseTrustedProxies("10.0.0.0/8")).client,
+    ).toEqual({
       host: "1.2.3.4",
       port: 0,
     });

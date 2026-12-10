@@ -9,8 +9,8 @@ import {
   type SidebarScript,
 } from "../sidebar_script";
 import { conditionalJson } from "./caching";
-import { jsonDictBody } from "./request";
-import { HttpError, jsonResponse, type Router } from "./router";
+import { apiBody } from "./request";
+import { HttpError, sendReply, type Router } from "./router";
 
 export function registerSidebarScriptRoutes(
   router: Router,
@@ -22,12 +22,12 @@ export function registerSidebarScriptRoutes(
     history: await script.history(),
   });
 
-  router.get("/api/sidebar/script", async (ex) =>
-    conditionalJson(ex.request, await state()),
+  router.api("GET /api/sidebar/script", async (ex) =>
+    sendReply(ex, await state(), (data) => conditionalJson(ex.request, data)),
   );
 
-  router.post("/api/sidebar/script", async (ex) => {
-    const { action } = await jsonDictBody(ex);
+  router.api("POST /api/sidebar/script", async (ex) => {
+    const { action } = await apiBody(ex);
     try {
       if (action === "undo") await script.undo("operator");
       else if (action === "reset") await script.set(null, "operator");
@@ -37,6 +37,6 @@ export function registerSidebarScriptRoutes(
         throw new HttpError(409, error.message);
       throw error;
     }
-    return jsonResponse(await state());
+    return state();
   });
 }

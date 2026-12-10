@@ -3,6 +3,7 @@
 // catch up committed input before painting idle. Reads update chrome before
 // reconciling and rendering the thread.
 import { backendFor } from "../backends/backend.js";
+import { apiPath } from "../../src/shared/api/index.js";
 import { conversationId } from "../backends/conversation-id/index.js";
 import { backgroundWork, focusedPathReady } from "../background-work.js";
 import {
@@ -256,8 +257,6 @@ async function fetchConvView(
     // for inactive agents.
     const switchTiming =
       purpose === "focused" ? conversationRequestDispatched(id) : null;
-    const focusedQuery = new URLSearchParams({ focused: "1" });
-    if (purpose === "stop") focusedQuery.set("purpose", "stop");
     const switchHeaders: Record<string, string> = switchTiming
       ? {
           "x-recurse-trace": switchTiming.traceId,
@@ -269,12 +268,18 @@ async function fetchConvView(
       purpose === "prefetch"
         ? /* Invariant: Warm reads must not pin connections indefinitely. */
           await backendFor(id).api(
-            "/api/conversations/" + id,
+            apiPath("GET /api/conversations/{cid}", { params: { cid: id } }),
             { signal },
             { availability: "optional", timeoutMs: 10_000 },
           )
         : await backendFor(id).api(
-            `/api/conversations/${id}?${focusedQuery}`,
+            apiPath("GET /api/conversations/{cid}", {
+              params: { cid: id },
+              query: {
+                focused: "1",
+                ...(purpose === "stop" ? { purpose: "stop" as const } : {}),
+              },
+            }),
             { headers: switchHeaders },
             { availability: core ? "core" : "optional" },
           );

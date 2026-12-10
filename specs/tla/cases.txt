@@ -86,9 +86,19 @@ relay-idle                   RemoteRelay     PauseOnlyIdle            Bug="idle-
 relay-wake                   RemoteRelay     NoPollingWake            Bug="poll-wake"
 relay-revoked                RemoteRelay     NoAutomaticWhileRevoked  Bug="revoked-poll"
 relay-stale                  RemoteRelay     RevocationOwnership      Bug="stale-success"
+permissions                  Permissions     exhaust
+permissions-tree-parent      Permissions     NarrowOnly               Bug="tree-parent" INVARIANTS=TypeOK,NarrowOnly
+permissions-live-definition  Permissions     OnlyOperatorWidens       Bug="live-definition" INVARIANTS=TypeOK,OnlyOperatorWidens
+permissions-revive-uncapped  Permissions     NarrowOnly               Bug="revive-uncapped" INVARIANTS=TypeOK,NarrowOnly
+permissions-move-family      Permissions     MoversAllowed            Bug="move-family" INVARIANTS=TypeOK,MoversAllowed
+permissions-move-message     Permissions     MessagesAllowed          Bug="move-family" INVARIANTS=TypeOK,MessagesAllowed
+permissions-environment-unchecked Permissions    ToolsAllowed             Bug="environment-unchecked" INVARIANTS=TypeOK,ToolsAllowed
+permissions-editor-narrowed  Permissions     EditorsAllowed           Bug="editor-narrowed" INVARIANTS=TypeOK,EditorsAllowed
+permissions-delete-unchecked Permissions     DeletesAllowed           Bug="delete-unchecked" INVARIANTS=TypeOK,DeletesAllowed
 store-trace                  StoreLifecycle  trace
 conversation-trace           ConversationRun trace
 tree-trace                   AgentTree       trace
 shell-trace                  ShellHandoff    trace
 relay-trace                  RemoteRelay     trace
 viewport-trace               ViewportHolds   trace
+permissions-trace            Permissions     trace

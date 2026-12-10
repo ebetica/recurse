@@ -1,4 +1,4 @@
-// An agent's local hooks, then the global ones, each in name order, chained
+// An agent's own hooks, then the global ones, each in name order, chained
 // file to file; the first block ends a tool_call chain. No hook files: one
 // readdir per scope per model request or tool call ("Run hooks" off: none). A
 // file runs for events it registered when last loaded; only events load one.
@@ -12,7 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { Subprocess } from "bun";
+import type { Connection } from "@earendil-works/pi-env";
 import { HookRunError, runHook } from "./run";
 import {
   changedHookEnvironment,
@@ -48,8 +48,8 @@ interface HooksOptions {
   agentsDir: string;
   /** The "Run hooks" setting. */
   enabled(): boolean;
-  own(proc: Subprocess, cid: string): Promise<void>;
-  release(proc: Subprocess): Promise<boolean>;
+  /** The agent's environment, where its hooks run. */
+  environment(cid: string): Promise<Connection>;
   log(event: string, fields: Record<string, unknown>): void;
   /** A conversation's running hooks changed. */
   changed(cid: string): void;
@@ -57,15 +57,20 @@ interface HooksOptions {
   quote(text: string): string;
 }
 
-export type HookScope = () => Promise<{
+export type HookScope = (label?: string) => Promise<{
   cwd: string;
   env: Record<string, string>;
+  /** The agent's remote environment, where its hooks run instead. */
+  environment?: {
+    connection: Connection;
+    install: { bun: string; root: string };
+  };
 }>;
 type HookFile = {
   name: string;
   path: string;
   version: string;
-  scope: "local" | "global";
+  scope: "agent" | "global";
 };
 type Content = readonly unknown[];
 type ToolCallInput = {
@@ -146,7 +151,7 @@ export class Hooks {
     return [...(this.live.get(cid)?.values() ?? [])];
   }
 
-  /** An agent's local hook directory. */
+  /** An agent's own hook directory. */
   private localDir(cid: string): string {
     if (!AGENT.test(cid)) throw new HookSettingsError("No such agent.");
     return join(this.options.agentsDir, cid);
@@ -157,7 +162,7 @@ export class Hooks {
   async files(cid: string): Promise<HookFile[]> {
     if (!this.options.enabled()) return [];
     return [
-      ...(AGENT.test(cid) ? await this.scan(this.localDir(cid), "local") : []),
+      ...(AGENT.test(cid) ? await this.scan(this.localDir(cid), "agent") : []),
       ...(await this.scan(this.options.dir, "global")),
     ];
   }
@@ -371,7 +376,7 @@ export class Hooks {
     failures: Failure[],
     outcome: string,
   ): Promise<string[]> {
-    const local = failures.filter(({ file }) => file.scope === "local");
+    const local = failures.filter(({ file }) => file.scope === "agent");
     if (!local.length) return [];
     const { conversation, run } = await key();
     const told = current(this.told, `${cid}\0${conversation}`, run, () => ({
@@ -382,7 +387,7 @@ export class Hooks {
       if (told.files.has(file.path)) return [];
       told.files.add(file.path);
       return [
-        `Hook "${file.name}" (local) failed: ${message(error)}; ${outcome}.`,
+        `Hook "${file.name}" (agent) failed: ${message(error)}; ${outcome}.`,
       ];
     });
   }
@@ -673,7 +678,7 @@ export class Hooks {
 
   /** The global hook files with their code and events as last loaded; none
    * load, so a new or changed file has no events until an event runs it. */
-  async list(): Promise<HookListing[]> {
+  async list(): Promise<(HookListing & { source: string })[]> {
     return Promise.all(
       (await this.scan(this.options.dir, "global")).map(async (file) => ({
         ...this.describe(file),
@@ -685,7 +690,7 @@ export class Hooks {
   /** Every hook file for `cid`, in run order, as last loaded; none load. */
   async listFor(cid: string): Promise<HookListing[]> {
     return [
-      ...(await this.scan(this.localDir(cid), "local")),
+      ...(await this.scan(this.localDir(cid), "agent")),
       ...(await this.scan(this.options.dir, "global")),
     ].map((file) => this.describe(file));
   }
@@ -773,7 +778,9 @@ export class Hooks {
     );
     this.options.changed(cid);
     try {
-      const { cwd, env } = await scope();
+      const { cwd, env, environment: remote } = await scope();
+      const environment =
+        remote?.connection ?? (await this.options.environment(cid));
       const { events, result } = await runHook({
         file: file.path,
         event,
@@ -782,8 +789,8 @@ export class Hooks {
         env,
         agentId: cid,
         signal,
-        own: (proc) => this.options.own(proc, cid),
-        release: (proc) => this.options.release(proc),
+        environment: environment,
+        ...(remote ? { install: remote.install } : {}),
       });
       if (this.loaded.get(file.path)?.version !== file.version) {
         const unsupported = events.filter(

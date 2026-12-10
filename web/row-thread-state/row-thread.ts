@@ -18,7 +18,7 @@ import {
   streamingRowText,
 } from "../partial-tool-args.js";
 import type { ViewBlock, ViewPage } from "./view-blocks.js";
-import { textHash } from "../../src/agents/view/text_hash.js";
+import { textHash } from "../../src/shared/text_hash.js";
 import {
   summarizeListedTools,
   visibleAssistant,
@@ -330,12 +330,15 @@ const ORIGIN_TAG_LINE =
   /^\[recurse-origin: (?:operator|agent|scheduled|platform|service)\]\s*$/;
 const SENDER_LINE = /^\[recurse-from: [A-Za-z0-9][A-Za-z0-9_-]{0,127}\]\s*$/;
 const SENDER_NAME_LINE = /^\[recurse-from-name: .+\]\s*$/;
+const SIDE_QUESTION_LINE = /^\[recurse-side-question: .+\]\s*$/;
 const DELIVERY_TRAILER = /\n?\[recurse-delivery:[A-Za-z0-9_.:-]{1,128}\]\s*$/;
 
 function stripSenderLines(lines: string[]): string[] {
   let rest = lines;
   if (rest.length && SENDER_LINE.test(rest[0]!.trim())) rest = rest.slice(1);
   if (rest.length && SENDER_NAME_LINE.test(rest[0]!.trim()))
+    rest = rest.slice(1);
+  if (rest.length && SIDE_QUESTION_LINE.test(rest[0]!.trim()))
     rest = rest.slice(1);
   return rest;
 }

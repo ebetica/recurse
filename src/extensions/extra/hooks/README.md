@@ -23,11 +23,13 @@ export const timeout = 10_000; // optional, in ms; default 30 s, at most 60 s
 
 Hooks come in two scopes, and "Run hooks" in Settings turns both off:
 
-- **Local** hooks are the `.ts` files in `hooks/agents/<agent id>/` in the data directory
+- **Agent** hooks are the `.ts` files in `hooks/agents/<agent id>/` in the data directory
   and apply to that agent. Like memories, agents own them: Settings doesn't
   show them, and any agent may write one, for itself or another
   agent, with its file tools; the write is safety-reviewed like any other
-  write to the data directory. They are keyed by agent id, so clearing,
+  write to the data directory. An agent whose permission set lacks the shell tools
+  can't write or edit anything under `hooks/` ([permitted_tools.ts](../../../agents/durable/host/permitted_tools.ts)),
+  since hooks run as code. They are keyed by agent id, so clearing,
   moving or reviving an agent keeps them, side conversations use their
   agent's, and a deleted agent's files stay but never run.
 - **Global** hooks are the operator's settings in `<pi-agent>/hooks/*.ts`,
@@ -35,9 +37,9 @@ Hooks come in two scopes, and "Run hooks" in Settings turns both off:
   like the other operator settings files
   ([policy.ts](../../core/safety/policy.ts)).
 
-An agent's local hooks run first and its global hooks last, each in file-name
-order. A local hook can change a call, and global `tool_call` hooks see the
-changed call before every call that runs. A local hook can also block a call,
+An agent's own hooks run first and its global hooks last, each in file-name
+order. An agent hook can change a call, and global `tool_call` hooks see the
+changed call before every call that runs. An agent hook can also block a call,
 which ends the `tool_call` chain, so global `tool_call` hooks don't see it; the
 call never runs, and global `tool_result` hooks still see its blocked result.
 The system prompt of an agent with hooks names the files that ran for it when
@@ -69,12 +71,16 @@ Each event takes Pi's event and return value, except for the fields
 - `tool_call` runs on every tool call, including codemode's nested calls,
   before safety review, and `tool_result` on every result, including blocked
   and failed calls. When a hook changes a call, the tool's row in the thread
-  shows what ran; the model sees only the call it made.
+  shows what ran; the model sees only the call it made. Hooks see current
+  tool names, so matching an old name fails
+  ([renamed_tools.ts](../../../permissions/renamed_tools.ts)).
 - `agent_before_settle` runs when a run answers, with the answer's text.
   Its entries and continue flag chain from file to file; Pi's context
   preview is left out. When the last file leaves continue set, the text of
   each `custom_message` entry, labelled with the file that added it,
-  continues the run as a new user message. A run continues at most 8
+  continues the run as a new user message. That message is one text part
+  marked `origin: "hook"`, which providers don't send; the thread shows it
+  as a platform notice, not as the operator's message. A run continues at most 8
   times; a new run, or a server restart, starts the count over, and the
   operator log records `hook_continuation_limit` when it stops one.
 - `agent_settled` runs after every run ends, and says whether it was
@@ -117,11 +123,14 @@ them again.
 - Only bash commands get them, never hook processes, codemode or MCP
   servers, so a hook can't change what later hooks load. From lowest to
   highest: the agent's base environment, hook variables, the agent's own
-  overrides from its env tool, env.sh, then Recurse's own values. Unsetting with the env tool
+  overrides from its `env_vars` tool, env.sh, then Recurse's own values. Unsetting with `env_vars`
   removes only the agent's own overrides; to replace a hook's value the
   agent sets its own.
+- Each environment keeps its own: variables a hook set while running on a remote
+  environment reach only bash commands in that environment, never local ones or
+  another environment's.
 - When files touch the same name, the last in run order wins, so a global
-  hook wins over a local one. A variable stops applying when its file returns
+  hook wins over an agent one. A variable stops applying when its file returns
   `null` for it, is deleted or renamed, or "Run hooks" is turned off.
 - A hook may not set Recurse's own names or Bun's and
   Node's settings ([environment.ts](environment.ts) lists them), nor more than 32 names, values over 4,096 characters, or 16 KiB
@@ -152,16 +161,22 @@ Results chain from one file to the next, and the first block wins.
 - The process runs in the agent's working directory with the environment
   the agent's tools start from, but without the agent's own environment
   overrides or any `BUN_*` or `NODE_*` setting, so an agent cannot change
-  what a hook loads. It runs in its own process group. Recurse records the
-  group before the hook gets its input, so a server restart cleans it up; a
-  hook whose server goes away stops its own group; and Recurse stops the
-  group, with anything the hook left running, when the hook finishes or
-  the run it belongs to is stopped. Only that group is stopped: a process
+  what a hook loads. It runs through a pi-env process in the environment of the
+  work it sees: a tool call's hooks in the environment that call was pinned to,
+  other events' on the agent's current environment. Global hooks run there too,
+  so they fail open (below) while that environment is unreachable; hooks are
+  not a security boundary. On the local environment that is a daemon that is the server's child, with this
+  install's Bun, in its own process group. The daemon stops the group, with
+  anything the hook left running, when the hook finishes or the run it
+  belongs to is stopped, and when the server goes away. A server killed outright
+  leaves the daemon's stdin closed, and the daemon then stops the group; no
+  record is needed for a restart to clean up. Hook runs cost about
+  13 ms more than a direct spawn (the daemon round trip). Only that group is stopped: a process
   the hook starts in a new session (`setsid`) outlives it.
 - Failures fail open, as in Claude Code: when a hook throws, times out or
   returns something invalid, Recurse goes on without it and the operator log
   records `hook_failed`, with the line and column of a syntax error;
-  Settings and `tools/hooks.ts list` show the last failure. For a local hook, the model also gets a line naming it in the
+  Settings and `tools/hooks.ts list` show the last failure. For an agent hook, the model also gets a line naming it in the
   tool result, the run-start text or the continuation, once per file per
   run; the other events get none. A global hook is the operator's, so its
   failures reach only the operator, not every agent's context. A hook that

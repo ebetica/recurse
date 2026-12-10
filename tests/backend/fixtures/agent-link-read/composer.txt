@@ -1,0 +1,5 @@
+if (!state.selectedId && jobs.some((job) => job.persisted)) {
+  const requested =
+    new URLSearchParams(location.hash.slice(1)).get("agent") ||
+    localStorage.getItem(LAST_AGENT_KEY);
+}

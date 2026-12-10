@@ -1,5 +1,6 @@
 // Phone row swipes share script actions with the hold menu; scrolling stays native.
-import type { Action, Section } from "../../src/sidebar_script/index.js";
+import type { Action } from "../../src/shared/sidebar_script/index.js";
+import { can } from "../access.js";
 import { listEl } from "../dom.js";
 import { DELETE_ICON, MORE_ICON, actionIcon } from "../icons.js";
 import { DRAFT, state } from "../state.js";
@@ -7,6 +8,8 @@ import { runAction, setUnread } from "./actions.js";
 import { askDeleteAgent } from "./dialogs.js";
 import { holdOpen, moveHold, openHold, releaseHold } from "./hold.js";
 import { rowHoldItems, sectionHoldItems } from "./sections.js";
+import { isRenaming, startRename } from "./rename.js";
+import { rowActionsFor, sectionByKey } from "./visible-tree.js";
 import {
   makeSwipeTray,
   type SwipeDirection,
@@ -29,17 +32,9 @@ interface Press {
 export function initRowTouch({
   repaint,
   remove,
-  rename,
-  renaming,
-  section,
-  actions,
 }: {
   repaint: () => void;
   remove: (id: string) => void;
-  rename: (id: string) => void;
-  renaming: () => boolean;
-  section: (key: string) => Section | undefined;
-  actions: (id: string) => Action[] | undefined;
 }) {
   const enabled = matchMedia("(max-width: 700px) and (pointer: coarse)");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
@@ -58,9 +53,9 @@ export function initRowTouch({
     settled: boolean;
   } | null = null;
 
-  const renameRow = (id: string) => () => rename(id);
+  const renameRow = (id: string) => () => startRename(id);
   function holdItems(id: string) {
-    const rowActions = actions(id) ?? [];
+    const rowActions = rowActionsFor(id) ?? [];
     const items = rowHoldItems(rowActions, id, renameRow(id));
     if (enabled.matches && rowActions.some((a) => a.swipe))
       items.splice(-1, 0, {
@@ -73,8 +68,8 @@ export function initRowTouch({
 
   function itemsFor(id: string, eligible: (a: Action) => boolean): SwipeItem[] {
     const node = state.nodes[id];
-    if (!node) return [];
-    return (actions(id) ?? []).filter(eligible).map((a) => {
+    if (!node || !can("operate")) return [];
+    return (rowActionsFor(id) ?? []).filter(eligible).map((a) => {
       const unread = node.unread === true;
       const danger = a.do === "delete";
       const reading = a.do === "toggleUnread";
@@ -162,10 +157,10 @@ export function initRowTouch({
         swallowTap = true;
         return;
       }
-      if (renaming()) return;
+      if (isRenaming()) return;
       const t = e.touches[0];
       const header = target.closest<HTMLElement>(".tree-section-header");
-      const heldSection = section(header?.dataset.sectionKey ?? "");
+      const heldSection = sectionByKey(header?.dataset.sectionKey ?? "");
       clearTimeout(holdTimer);
       pressAt = [t.clientX, t.clientY];
       if (heldSection?.actions.length)

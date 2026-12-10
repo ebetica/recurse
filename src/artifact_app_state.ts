@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
+import { join } from "node:path";
 import {
   ArtifactCorrupt,
   ArtifactError,
@@ -10,17 +11,22 @@ import {
   ArtifactLimit,
   ArtifactNotFound,
   DIRECTORY_FLAGS,
+  context,
+  homeUnavailable,
+  openRepository,
+  replaceOnHome,
   deletionReceiptName,
   isMissing,
   normalizedId,
   normalizedOwner,
   type ArtifactContext,
+  type ArtifactHome,
 } from "./artifacts/store";
 import {
   APP_STATE_INVALID,
   APP_STATE_MAX_BYTES,
   APP_STATE_TOO_LARGE,
-} from "./artifact_app_state_protocol";
+} from "./shared/artifacts";
 import { lstatAt, openAt, renameAt, unlinkAt } from "./utils";
 
 const FILE = "recurse-app-state.json";
@@ -107,17 +113,57 @@ async function readStateBytes(
   }
 }
 
-export async function readAppStateFile(
+async function readAppStateFile(
   path: string,
 ): Promise<Uint8Array<ArrayBuffer>> {
   return readStateBytes(await open(path, READ_FLAGS));
 }
 
-export function readAppState(
+/** An agent's state file: on the remote home when Artifacts are there. */
+export async function readAppStateSource(
+  value: ArtifactContext,
+  path: string,
+): Promise<Uint8Array> {
+  const ctx = context(value);
+  if (!ctx.onHome)
+    return readAppStateFile(path).catch((error: unknown) => {
+      if ((error as { code?: unknown })?.code === "ENOENT")
+        throw new ArtifactNotFound(`file not found: ${path}`);
+      throw error;
+    });
+  const read = await ctx.onHome.load(path, APP_STATE_MAX_BYTES + 1);
+  if (read === "missing") throw new ArtifactNotFound(`file not found: ${path}`);
+  if (read === null) throw homeUnavailable(ctx.onHome);
+  if (read.size > APP_STATE_MAX_BYTES)
+    throw new ArtifactLimit(APP_STATE_TOO_LARGE);
+  return read.bytes;
+}
+
+/** The state file's path in the repository on the remote home; a deleted
+ * repository was renamed away, so it is not found. */
+async function homeStatePath(
+  value: ArtifactContext,
+  owner: string,
+  id: string,
+): Promise<{ home: ArtifactHome; path: string } | null> {
+  const ctx = context(value);
+  if (!ctx.onHome) return null;
+  const repo = await openRepository(ctx, owner, id);
+  return { home: ctx.onHome, path: join(repo, ".git", FILE) };
+}
+
+export async function readAppState(
   ctx: ArtifactContext,
   owner: string,
   id: string,
 ): Promise<string> {
+  const remote = await homeStatePath(ctx, owner, id);
+  if (remote) {
+    const read = await remote.home.load(remote.path, APP_STATE_MAX_BYTES + 1);
+    if (read === "missing") return "null";
+    if (read === null) throw homeUnavailable(remote.home);
+    return stateJson(read.bytes);
+  }
   return withArtifactGitDirectory(ctx, owner, id, async ({ fd }) => {
     const handle = await openAt(fd, FILE, READ_FLAGS).catch(
       (error: NodeJS.ErrnoException) => {
@@ -135,6 +181,11 @@ export async function writeAppState(
   bytes: Uint8Array,
 ): Promise<string> {
   const json = stateJson(bytes);
+  const remote = await homeStatePath(ctx, owner, id);
+  if (remote) {
+    await replaceOnHome(remote.home, remote.path, bytes);
+    return json;
+  }
   await withArtifactGitDirectory(ctx, owner, id, async (directory) => {
     const { fd } = directory;
     const temporary = `.${FILE}.${randomUUID()}.tmp`;

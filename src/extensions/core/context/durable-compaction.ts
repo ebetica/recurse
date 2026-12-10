@@ -44,6 +44,7 @@ import {
   type ToolExecutionResult,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { withCurrentToolNames } from "../../../permissions";
 const RECURSE_COMPACTION_ADDITIONS = [
   "Start `## Goal` with the unfinished task being worked on and the corrections accepted for it; a later question or status request does not replace it. List finished or answered requests only under Done.",
   "Add a section `## Important files` separate from Critical Context. List only active files needed to continue (at most 12 entries; a directory is one entry) and use exact paths.",
@@ -595,10 +596,11 @@ const ReadableCompactionDoc = defineDoc<{
 export async function readableCompactionMessages(
   models: Models,
   conversation: Conversation,
-  messages: readonly Message[],
+  stored: readonly Message[],
   agent: Pick<Agent, "model"> & Partial<Pick<Agent, "thinkingLevel">>,
   context: Context,
 ): Promise<Message[]> {
+  const messages = stored.map(withCurrentToolNames);
   const at = messages.findIndex((message) => message.role === "user");
   const head = messages[at];
   const previous = messageSummary(head);
@@ -780,7 +782,12 @@ export function createDurableCompaction(
             );
             const agent = await conversation.agent(context);
             const checkpoint = await host
-              .providerCompaction?.(compaction.messages, agent, api, context)
+              .providerCompaction?.(
+                compaction.messages.map(withCurrentToolNames),
+                agent,
+                api,
+                context,
+              )
               .catch((error: unknown) => {
                 host.report("durable_provider_compaction_fallback", error);
                 return undefined;

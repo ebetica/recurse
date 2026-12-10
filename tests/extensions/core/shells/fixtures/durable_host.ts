@@ -7,6 +7,7 @@
  *   submitted (exit-submitted).
  * survive: start a background `sleep 60` and a foreground command that also
  *   starts a setsid `sleep 60`, print their pgids once they run, then SIGKILL.
+ *   The daemon kills both groups; the setsid process survives until resume.
  *   DELAY_SETSID gates the child until the host waits for its session readiness.
  * resume: recover interrupted commands, resume, wait for the shell tasks and
  *   the conversation to settle, and print what the transcript holds.
@@ -23,12 +24,7 @@ import {
   openWorkerSqliteStorage,
   SqliteWorker,
 } from "../../../../../src/agents/durable/sqlite_worker.ts";
-import {
-  openShellHarness,
-  stopGroup,
-  text,
-  userTexts,
-} from "./durable_harness.ts";
+import { openShellHarness, text, userTexts } from "./durable_harness.ts";
 
 const [db, mode, killAt, logDir, delaySetsid] = process.argv.slice(2) as [
   string,
@@ -97,9 +93,9 @@ if (mode === "survive") {
     (message) => message.role === "toolResult",
   );
   const pgid = Number(/pgid (\d+)/.exec(text(result?.content))![1]);
-  // Killed as soon as the command runs, before the call commits anything after the
-  // spawn: the setsid process is found by its launch id, and the leader, which drops
-  // its environment, by the registry's on-disk record.
+  // Killed as soon as the command runs, before the call commits anything after
+  // the spawn: the daemon kills both groups, and resume finds the setsid
+  // process by its launch id.
   const escaped = "setsid sh -c 'echo $$ > escaped.pid; exec sleep 60'";
   const launch = delaySetsid
     ? `(while [ ! -f release ]; do sleep 0.01; done; exec ${escaped})`
@@ -149,7 +145,7 @@ if (mode === "survive") {
 
 const recoverPending = await recoverInterruptedCommands(
   harness,
-  { stopGroup, stateDir },
+  { stateDir },
   context,
 );
 harness.resume();

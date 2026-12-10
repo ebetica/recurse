@@ -54,6 +54,12 @@ and notes in the public repository's GitHub Release. `recurse --version` and
 the Settings header show the version and, in a Git checkout, the commit
 ([src/release.ts](../src/release.ts)).
 
+Before building a release, review [the tips list](../web/tips/list.ts) against
+all changes merged since the last version tag. Update tips for changed
+features, remove tips for removed features, and add tips for new user-facing
+features. Keep the list in display order (see the [Tips README](../web/tips/README.md)).
+Merge the tip updates in a separate PR before running `release.ts`.
+
 Run `bun /path/to/scripts/release.ts X.Y.Z` from anywhere. It makes a fresh
 temporary clone of recurse-dev main, bumps the version only when needed, and
 drafts notes from first-parent subjects since the last version tag. Supply

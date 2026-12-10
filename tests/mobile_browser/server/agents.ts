@@ -200,9 +200,16 @@ export function createAgents(instance: Instance, { rootAgentId }: Storage) {
     parent: string | null = rootAgentId(),
     model = "fauxordinary/faux-1",
     workdir?: string,
+    permissions?: { name: string; set: Record<string, unknown> },
   ) {
     agents.set(cid, { model });
-    await instance.create.create({ cid, title, parent, workdir });
+    await instance.create.create({
+      cid,
+      title,
+      parent,
+      workdir,
+      ...(permissions ? { permissions } : {}),
+    });
   }
   async function submitDurable(
     cid: string,

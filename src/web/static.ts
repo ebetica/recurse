@@ -3,6 +3,7 @@
 // Hashed chunks are immutable; other disk assets support conditional/ranges.
 // Async refresh serves last-good snapshots; entries get off-loop Brotli copies.
 
+import { guestOf } from "./request";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
@@ -28,8 +29,15 @@ import {
   conditionalJson,
   ifNoneMatchMatches,
 } from "./caching";
-import { HttpError, jsonResponse, type Handler, type Router } from "./router";
-import { API_MAJOR, API_REVISION } from "./api_v1/schema";
+import {
+  HttpError,
+  jsonResponse,
+  sendReply,
+  type Handler,
+  type Router,
+} from "./router";
+import { API_MAJOR, API_REVISION } from "../shared/api_v1_schema";
+import { accessOf } from "./share_links";
 
 /** Content types for the static frontend assets served at /static. */
 const STATIC_TYPES: Readonly<Record<string, string>> = {
@@ -665,6 +673,9 @@ export function registerStaticRoutes(
       __VERSION__: version,
       __THEME__: theme.css,
     };
+    // Invariant: the app knows at first paint whether it is the operator or a
+    // guest; `<` is escaped so the JSON cannot end the script element.
+    const access = JSON.stringify(accessOf(ex)).replace(/</g, "\\u003c");
     const page = shell
       .replace("<html ", embed ? "<html data-embed " : "<html ")
       .replace(
@@ -692,7 +703,11 @@ export function registerStaticRoutes(
       );
     const response = conditionalBytes(
       ex.request,
-      page,
+      page.replace(
+        "</head>",
+        () =>
+          `<script type="application/json" id="access">${access}</script></head>`,
+      ),
       "text/html",
       PRIVATE_REVALIDATE,
     );
@@ -726,9 +741,9 @@ export function registerStaticRoutes(
     });
   });
 
-  router.get("/api/version", async (ex) => {
+  router.api("GET /api/version", async (ex) => {
     const [, , version] = await deps.frontend.snapshot();
-    return conditionalJson(ex.request, {
+    const reply = {
       version,
       api: API_MAJOR,
       api_revision: API_REVISION,
@@ -738,10 +753,11 @@ export function registerStaticRoutes(
       release: deps.release,
       theme: (await readTheme(deps.themesFile)).version,
       ...(deps.sleepCheckUrl ? { check_url: deps.sleepCheckUrl } : {}),
-    });
+    };
+    return sendReply(ex, reply, (data) => conditionalJson(ex.request, data));
   });
 
-  router.get("/api/status", async () => {
+  router.get("/api/status", async (ex) => {
     let snapshot: unknown = null;
     try {
       snapshot = deps.readinessSnapshot();
@@ -763,7 +779,12 @@ export function registerStaticRoutes(
         active === null ||
         (Number.isInteger(active) && (active as number) >= 0)
       )
-        return jsonResponse({ ready, active_agents: active }, 200, noStore);
+        // Invariant: the count spans every tree, so guests don't get it.
+        return jsonResponse(
+          { ready, active_agents: guestOf(ex) ? null : active },
+          200,
+          noStore,
+        );
     }
     return jsonResponse({ ready: false, active_agents: null }, 200, noStore);
   });

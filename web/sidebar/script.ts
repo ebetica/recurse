@@ -3,7 +3,9 @@
 // paint. A failing script falls back to the built-in one under a banner; an
 // agent's change shows a notice until it is acted on.
 import { html, nothing, render } from "lit";
-import { apiJson, jpost } from "../api.js";
+import { can } from "../access.js";
+import { call } from "../api.js";
+import type { SidebarScriptState } from "../../src/shared/api/index.js";
 import { embedded, state as app } from "../state.js";
 import { SIDEBAR_CHANGE } from "./events.js";
 import {
@@ -17,18 +19,9 @@ import {
   type ScriptAction,
   type ScriptSection,
   type Section,
-} from "../../src/sidebar_script/index.js";
+} from "../../src/shared/sidebar_script/index.js";
 
-interface ScriptVersion {
-  at: number;
-  by: string;
-  script: string | null;
-}
-export interface ScriptState {
-  script: string | null;
-  default: string;
-  history: ScriptVersion[];
-}
+export type ScriptState = SidebarScriptState;
 type Failure = { error: string; line: number | null };
 type Input = { script: string; rows: SidebarRow[]; now: number };
 
@@ -50,12 +43,10 @@ let latestRows: SidebarRow[] = [];
 /** Read creation settings after the active script has been checked. */
 export async function newAgentSettings(): Promise<NewAgent | undefined> {
   if (!current) {
-    const { response, data } = await apiJson<ScriptState>(
-      "/api/sidebar/script",
-    );
+    const response = await call("GET /api/sidebar/script");
     if (!response.ok)
       throw new Error("Couldn't load New agent settings. Try again.");
-    setScriptState(data);
+    setScriptState(await response.json());
   }
   if (current?.script) {
     schedule({
@@ -123,14 +114,12 @@ export function setScriptState(next: ScriptState): void {
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 /** Fetch the script soon; at most one fetch per REFRESH_MS. */
 function refreshScript(): void {
-  if (refreshTimer) return;
+  if (refreshTimer || !can("operate")) return;
   refreshTimer = setTimeout(
     async () => {
       try {
-        const { response, data } = await apiJson<ScriptState>(
-          "/api/sidebar/script",
-        );
-        if (response.ok) setScriptState(data);
+        const response = await call("GET /api/sidebar/script");
+        if (response.ok) setScriptState(await response.json());
       } catch {}
       refreshTimer = undefined;
     },
@@ -140,10 +129,13 @@ function refreshScript(): void {
 
 /** Undo or reset the script; the answer is the new state or an error. */
 export async function changeScript(action: "undo" | "reset"): Promise<void> {
-  const response = await jpost("/api/sidebar/script", { action });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.detail || "Couldn't change it");
-  setScriptState(body as ScriptState);
+  const response = await call("POST /api/sidebar/script", { body: { action } });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || !body)
+    throw new Error(
+      (body as { detail?: string } | null)?.detail || "Couldn't change it",
+    );
+  setScriptState(body);
 }
 
 let lastKey = "";

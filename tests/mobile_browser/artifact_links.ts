@@ -14,7 +14,7 @@ import { checkedTap, expectHitCorners, answerDialog } from "./page_checks";
 import { dispatchArtifactSelection } from "./artifact_support";
 import { PNG_1X1 } from "./server/media";
 
-// Regression: #3363 #3397 #3674 Sibling Markdown stays in the Artifact pane and supports browser history.
+// Regression: #3363 #3397 #3674 #4008 Sibling Markdown stays in the Artifact pane, supports browser history, and keeps focus while the list refreshes.
 export const artifactLinks: BrowserTest = async (browser, base, data) => {
   const store = {
     artifactsDir: join(data, "data", "artifact_repos"),
@@ -23,7 +23,7 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
   const owner = rootAgentId();
   const artifact = await artifacts.create(store, {
     owner,
-    title: "Linked documents",
+    title: "  Linked docs: Q&A, v2.0 🚀!  ",
   });
   const repo = String(artifact.repo_path);
   const index =
@@ -62,6 +62,16 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
       permissions: ["clipboard-read", "clipboard-write"],
     });
     const page = await context.newPage();
+    let holdList = false;
+    let releaseList = async () => {};
+    let listHeld = () => {};
+    await page.route(/\/api\/artifacts\?/, async (route) => {
+      if (!holdList) return route.continue();
+      holdList = false;
+      const response = await route.fetch();
+      releaseList = () => route.fulfill({ response });
+      listHeld();
+    });
     const errors = captureErrors(page);
     await page.goto(`${base}#agent=${owner}&artifact=${artifact.id}`);
     const overview = page.getByRole("heading", {
@@ -100,7 +110,16 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
         y: inset.verticalInset,
       });
     };
+    const listWasHeld = new Promise<void>((resolve) => (listHeld = resolve));
+    holdList = true;
+    await page.evaluate(
+      ([event, agentId]) =>
+        window.dispatchEvent(new CustomEvent(event, { detail: { agentId } })),
+      ["recurse:artifacts-refresh", owner],
+    );
+    await listWasHeld;
     await tap(architecture);
+    await releaseList();
     await browserExpect(
       pane.getByRole("heading", { name: "System architecture", exact: true }),
     ).toBeVisible();
@@ -137,7 +156,9 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
     const saved = await downloadEvent;
     expect(downloadUrl.searchParams.get("path")).toBe("sub/architecture.md");
     expect(downloadUrl.searchParams.get("version")).toBe(version);
-    expect(saved.suggestedFilename()).toBe("architecture.md");
+    expect(saved.suggestedFilename()).toBe(
+      "recurse-linked-docs-q-a-v2-0-architecture.md",
+    );
     expect(await Bun.file(await saved.path()).text()).toBe(historicalMarkdown);
     await page.goBack();
     await overview.waitFor();
@@ -216,12 +237,9 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
           .getByRole("link", { name: "Architecture", exact: true })
           .click(options);
         const raw = await popup;
-        await browserExpect(
-          raw.getByRole("heading", {
-            name: "System architecture",
-            exact: true,
-          }),
-        ).toBeVisible();
+        await raw
+          .getByRole("heading", { name: "System architecture", exact: true })
+          .waitFor();
         const params = new URLSearchParams(new URL(raw.url()).hash.slice(1));
         expect(params.get("page")).toBe("sub/architecture.md");
         expect(params.get("version")).toBe(version);
@@ -413,4 +431,31 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
     }
     await context.close();
   }
+  const app = await artifacts.create(store, {
+    owner,
+    title: "Sales 📈 dashboard (beta)",
+  });
+  await writeFile(
+    join(String(app.repo_path), "index.html"),
+    "<!doctype html><h1>Sales app</h1>",
+  );
+  await artifacts.publish(store, owner, String(app.id));
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+  });
+  for (const [id, saved] of [
+    [app.id, "recurse-sales-dashboard-beta.html"],
+    [artifact.id, "recurse-linked-docs-q-a-v2-0.md"],
+  ] as const) {
+    await page.goto(`${base}#agent=${owner}&artifact=${id}`);
+    await browserExpect(page.getByLabel("Select artifact")).toHaveValue(
+      String(id),
+    );
+    const download = page.getByRole("link", { name: /^Download original/ });
+    await download.waitFor();
+    const downloadEvent = page.waitForEvent("download");
+    await download.click();
+    expect((await downloadEvent).suggestedFilename()).toBe(saved);
+  }
+  await page.close();
 };

@@ -1,4 +1,6 @@
 /** Linux CPU counters include live descendants and reaped child CPU.
+ * Children are listed per forking thread (a multi-threaded daemon such as
+ * pi-env forks from worker threads), so every task's list is read.
  * Normalize child thread IDs to process leaders before summing. */
 import { readFile, readdir } from "node:fs/promises";
 
@@ -14,10 +16,14 @@ async function processTree(root: number | "self") {
   const pids = new Set<number>([root === "self" ? process.pid : root]);
   for (const pid of pids) {
     try {
-      const children = await readFile(
-        `/proc/${pid}/task/${pid}/children`,
-        "utf8",
-      );
+      let children = "";
+      for (const tid of await readdir(`/proc/${pid}/task`)) {
+        try {
+          children += ` ${await readFile(`/proc/${pid}/task/${tid}/children`, "utf8")}`;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
       for (const child of children.trim().split(/\s+/).filter(Boolean)) {
         try {
           const status = await readFile(`/proc/${child}/status`, "utf8");

@@ -10,8 +10,11 @@ import {
   ArtifactGitMissing,
   ArtifactError,
   ArtifactLimit,
+  FULL_SHA_RE,
   errorCode,
+  homeUnavailable,
   pinRepositoryGitDir,
+  type ArtifactHome,
   type ResolvedContext,
 } from "./layout";
 
@@ -57,7 +60,7 @@ function gitEnv(ctx: ResolvedContext): Record<string, string> {
   };
 }
 
-// Invariant: never the server PATH, which holds agent-writable directories.
+// Invariant: never the server PATH (agent-writable); a remote home uses its own.
 const SYSTEM_GIT_DIRS = [
   "/usr/bin",
   "/bin",
@@ -293,15 +296,118 @@ async function checkRepositoryConfig(path: string): Promise<void> {
   }
 }
 
+type GitOptions = {
+  check?: boolean;
+  limit?: number;
+  env?: Readonly<Record<string, string>>;
+  /** On a remote home only: run the repository's post-commit hook. */
+  hooks?: boolean;
+};
+
 async function runGit(
   ctx: ResolvedContext,
   repo: string,
   args: readonly string[],
-  options: {
-    check?: boolean;
-    limit?: number;
-    env?: Readonly<Record<string, string>>;
-  } = {},
+  options: GitOptions = {},
+): Promise<GitResult> {
+  const result = ctx.onHome
+    ? await runOnHome(ctx, ctx.onHome, repo, args, options)
+    : await runLocal(ctx, repo, args, options);
+  if ((options.check ?? true) && result.returncode !== 0) {
+    throw new ArtifactCorrupt("artifact Git operation failed");
+  }
+  return result;
+}
+
+const HOME_GIT_MS = 15_000;
+const HOME_HOOK_MS = 120_000;
+const HOME_CACHE_BYTES = 32 * 1024 * 1024;
+const homeCache = new Map<string, Uint8Array>();
+let homeCacheBytes = 0;
+
+/** Trees of a commit and blobs, named by full object id, never change. */
+function immutable(args: readonly string[]): boolean {
+  const [a, b, c, d, e] = args;
+  return (
+    (args.length === 3 &&
+      a === "cat-file" &&
+      b === "blob" &&
+      FULL_SHA_RE.test(c!)) ||
+    (args.length === 5 &&
+      a === "ls-tree" &&
+      b === "-r" &&
+      c === "-z" &&
+      d === "--full-tree" &&
+      FULL_SHA_RE.test(e!))
+  );
+}
+
+/** Git on the remote home, with fixed argv and no shell; immutable objects
+ * are cached here by home environment, repository and object id. */
+async function runOnHome(
+  ctx: ResolvedContext,
+  home: ArtifactHome,
+  repo: string,
+  args: readonly string[],
+  options: GitOptions,
+): Promise<GitResult> {
+  const key = immutable(args)
+    ? `${home.label}\0${repo}\0${args.join("\0")}`
+    : null;
+  const cached = key === null ? undefined : homeCache.get(key);
+  if (key !== null && cached !== undefined) {
+    homeCache.delete(key);
+    homeCache.set(key, cached);
+    return { returncode: 0, stdout: cached, stderr: new Uint8Array() };
+  }
+  const env: Record<string, string> = {
+    ...gitEnv(ctx),
+    GIT_CEILING_DIRECTORIES: dirname(repo),
+    ...options.env,
+  };
+  delete env.PATH;
+  const overrides = options.hooks
+    ? COMMAND_OVERRIDES.filter(
+        (setting) => !setting.startsWith("core.hooksPath"),
+      )
+    : COMMAND_OVERRIDES;
+  const ran = await home.run(
+    [
+      "git",
+      "-C",
+      repo,
+      ...overrides.flatMap((setting) => ["-c", setting]),
+      "--no-pager",
+      ...args,
+    ],
+    env,
+    options.limit ?? GIT_OUTPUT_MAX,
+    options.hooks ? HOME_HOOK_MS : Math.min(ctx.gitTimeoutMs, HOME_GIT_MS),
+  );
+  if (ran === null) throw homeUnavailable(home);
+  if (ran === "over")
+    throw new ArtifactLimit("artifact Git output exceeds the limit");
+  if (
+    key !== null &&
+    ran.code === 0 &&
+    ran.stdout.length <= HOME_CACHE_BYTES / 4
+  ) {
+    homeCache.set(key, ran.stdout);
+    homeCacheBytes += ran.stdout.length;
+    for (const [old, bytes] of homeCache) {
+      if (homeCacheBytes <= HOME_CACHE_BYTES) break;
+      homeCache.delete(old);
+      homeCacheBytes -= bytes.length;
+    }
+  }
+  return { returncode: ran.code, stdout: ran.stdout, stderr: ran.stderr };
+}
+
+async function runLocal(
+  ctx: ResolvedContext,
+  repo: string,
+  args: readonly string[],
+  options: GitOptions,
 ): Promise<GitResult> {
   let gitDir: Awaited<ReturnType<typeof pinRepositoryGitDir>>;
   try {
@@ -345,9 +451,6 @@ async function runGit(
     throw new ArtifactCorrupt("artifact Git operation failed");
   } finally {
     await gitDir.close();
-  }
-  if ((options.check ?? true) && result.returncode !== 0) {
-    throw new ArtifactCorrupt("artifact Git operation failed");
   }
   return result;
 }

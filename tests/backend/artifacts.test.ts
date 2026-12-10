@@ -179,6 +179,20 @@ test("Git ref CAS, owner lookup, no-follow source reads, and tombstones work on 
     await expect(artifacts.get(context, "agent-A", id)).rejects.toBeInstanceOf(
       artifacts.ArtifactNotFound,
     );
+    const receipt = join(
+      context.artifactsDir,
+      "agent-A",
+      `.deleted-${id}.json`,
+    );
+    const written = await readFile(receipt, "utf8");
+    await writeFile(
+      receipt,
+      JSON.stringify({ ...JSON.parse(written), version: [next.version] }),
+    );
+    await expect(
+      artifacts.deleteArtifact(context, "agent-A", id, String(next.version)),
+    ).rejects.toBeInstanceOf(artifacts.ArtifactCorrupt);
+    await writeFile(receipt, written);
     expect(
       await artifacts.finalizeDelete(
         context,
@@ -495,7 +509,7 @@ test("a repository whose .git is a symlink or redirects elsewhere is rejected", 
   }
 }, 60_000);
 
-// Regression: #3774 server Git ran fsmonitor from an agent-written .git/config and agent hooks (fails at afc653d77: bun test tests/backend/artifacts.test.ts, expect(existsSync(configMarker)).toBe(false) Received: true)
+// Regression: #3774 server Git ran fsmonitor from an agent-written .git/config and agent hooks
 test("server-side Git never runs commands from repository config or hooks", async () => {
   const temp = await mkdtemp(join(tmpdir(), "recurse-artifacts-gitconfig-"));
   const context = makeContext(join(temp, "instance"));
@@ -641,6 +655,24 @@ test("a post-commit publish never lands inside a deletion, and a stale receipt s
     expect(
       (await artifacts.recoverableDeletions(context)).map((row) => row.id),
     ).toEqual([id]);
+
+    const blank = await artifacts.create(context, {
+      owner: "agent-A",
+      title: "Blank",
+    });
+    const blankId = String(blank.id);
+    const blankGit = `git -C ${shellQuote(join(context.artifactsDir, "agent-A", blankId))}`;
+    await writeFile(
+      join(context.artifactsDir, "agent-A", blankId, "index.md"),
+      "# Blank\n",
+    );
+    await Bun.$`sh -c ${`${blankGit} add --all && ${blankGit} -c user.name=a -c user.email=a@b -c core.hooksPath=/dev/null commit -qm first && ${blankGit} update-ref refs/recurse/published HEAD`}`;
+    await expect(
+      artifacts.deleteArtifact(context, "agent-A", blankId, ""),
+    ).rejects.toBeInstanceOf(artifacts.ArtifactConflict);
+    expect((await artifacts.get(context, "agent-A", blankId)).title).toBe(
+      "Blank",
+    );
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

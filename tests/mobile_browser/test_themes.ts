@@ -275,6 +275,14 @@ export const tests: BrowserTest[] = [
                 ).customCss,
             )
             .toBe(hostile);
+          const themeVersion = (
+            await (await page.request.get(`${base}api/version`)).json()
+          ).theme;
+          await page.waitForResponse(
+            async (response) =>
+              response.url().endsWith("/api/version") &&
+              (await response.json()).theme === themeVersion,
+          );
           await browserExpect
             .poll(() =>
               themeCornersHit(
@@ -1331,6 +1339,45 @@ export const tests: BrowserTest[] = [
       }
     } finally {
       await page.close();
+    }
+  },
+  // Regression: #4076 A theme saved elsewhere reached open pages only on the next version probe.
+  async function test_saved_theme_reaches_open_page_without_version_probe(
+    browser,
+    base,
+  ) {
+    const page = await browser.newPage();
+    const url = `${base}api/settings/theme`;
+    const before = await (await page.request.get(url)).json();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    try {
+      const stream = page.waitForResponse((response) =>
+        response.url().startsWith(`${base}api/tree/events`),
+      );
+      await gotoRoot(page, base);
+      await stream;
+      await page.route(`${base}api/version*`, async (route) => {
+        await held;
+        await route.abort();
+      });
+      const saved = await (
+        await page.request.post(url, {
+          data: { theme: before.theme === "Nord" ? "Dracula" : "Nord" },
+        })
+      ).json();
+      await page.waitForFunction(
+        (version) =>
+          (globalThis as any).document.querySelector("#theme").dataset
+            .version === version,
+        saved.version,
+      );
+    } finally {
+      release();
+      await page.request.post(url, {
+        data: { theme: before.theme, appearance: before.appearance },
+      });
+      await closeWithRoutes(page);
     }
   },
 ];

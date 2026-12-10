@@ -244,7 +244,7 @@ test("real host tools and safety retain trusted scope even with a poisoned store
       { name: "artifact", args: { action: "create", title: "Unrequested" } },
       { name: "publish", args: { paths: ["report.txt"] } },
       {
-        name: "env",
+        name: "env_vars",
         args: { action: "set", name: "DENIED_NATIVE", value: "secret" },
       },
       {

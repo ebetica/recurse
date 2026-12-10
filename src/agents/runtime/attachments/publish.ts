@@ -4,9 +4,9 @@
 // Files are pinned through collection descriptors and source file handles.
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { basename, extname, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import { lstatAt, openAt, renameAt, unlinkAt } from "../../../utils/dir_fd";
 import {
   AttachmentError,
@@ -30,6 +30,7 @@ import {
   type OwnerLimits,
 } from "./base";
 import { openIn, publicMetadata, verifiedRead } from "./preview";
+import { homeBlob, renameHomeBlob, writeHomeBlob } from "./home_blobs";
 import {
   CropConflict,
   MAX_CROP_OPERATIONS,
@@ -44,7 +45,9 @@ import {
   blobName,
   cleanupDebris,
   manifestName,
+  openCollection,
   readManifest,
+  STAGED_UPLOAD_SUFFIX,
   withLockedCollection,
   writeAll,
   writeManifestJson,
@@ -95,14 +98,28 @@ function mintUploadId(filename: string, ids: () => string): [string, string] {
 }
 /** A failure removes its temporary blob, not a renamed final blob. */
 async function writeTmpBlob(
+  collection: string,
   fd: FileHandle,
   id: string,
   readChunk: () => Uint8Array | Promise<Uint8Array>,
   maxBytes: number,
   ids: () => string,
-  tooLargeMessage = `file is too large (max ${Math.floor(maxBytes / (1024 * 1024))} MB)`,
+  tooLargeMessage = `file is too large (max ${sizeLimitText(maxBytes)})`,
+  suffix = "tmp",
 ): Promise<{ tmp: string; size: number; sha256: string; prefix: Uint8Array }> {
-  const tmp = `.${blobName(id)}.${ids()}.tmp`;
+  const tmp = `.${blobName(id)}.${ids()}.${suffix}`;
+  const remote = homeBlob(collection, tmp);
+  if (remote)
+    return {
+      tmp,
+      ...(await writeHomeBlob(
+        remote.home,
+        remote.path,
+        readChunk,
+        maxBytes,
+        tooLargeMessage,
+      )),
+    };
   const output = await openAt(
     fd.fd,
     tmp,
@@ -152,27 +169,148 @@ function activeCrops(
       manifest.crop_expires > now,
   ).length;
 }
-/** Immediately visible authenticated browser upload. */
-export async function addUpload(
+
+export type UploadSource = Uint8Array | ReadableStream<Uint8Array>;
+
+/** The size cap in an error message, in whole GB or MB. */
+function sizeLimitText(bytes: number): string {
+  const gib = 1024 * 1024 * 1024;
+  return bytes >= gib && bytes % gib === 0
+    ? `${bytes / gib} GB`
+    : `${Math.floor(bytes / (1024 * 1024))} MB`;
+}
+
+function uploadChunks(data: UploadSource): {
+  read: () => Promise<Uint8Array>;
+  stop: () => Promise<void>;
+} {
+  if (data instanceof Uint8Array) {
+    let offset = 0;
+    return {
+      read: async () => {
+        const chunk = data.subarray(offset, offset + 64 * 1024);
+        offset += chunk.length;
+        return chunk;
+      },
+      stop: async () => {},
+    };
+  }
+  const reader = data.getReader();
+  return {
+    read: async () => {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return new Uint8Array();
+        if (value.length) return value;
+      }
+    },
+    stop: () => reader.cancel().catch(() => {}),
+  };
+}
+
+export interface StagedUpload {
+  readonly collection: string;
+  readonly tmp: string;
+  readonly id: string;
+  readonly ext: string;
+  readonly display: string;
+  readonly size: number;
+  readonly sha256: string;
+  readonly prefix: Uint8Array;
+}
+
+/** Stream, hash and cap upload bytes into a hidden file in the collection;
+ * takes no lock, so callers hold no owner lease while bytes arrive. */
+export async function stageUpload(
   collection: string,
   owner: string,
-  data: Uint8Array,
+  data: UploadSource,
   filename: string,
   options: PublishOptions = {},
-): Promise<Manifest> {
-  const { limits = UPLOAD_LIMITS, now, ids = defaultId } = options;
-  if (!(data instanceof Uint8Array) || !data.length)
-    throw new AttachmentError("attachment upload is empty");
-  if (data.length > limits.maxFileBytes)
-    throw new AttachmentError(
-      `file is too large (max ${Math.floor(limits.maxFileBytes / (1024 * 1024))} MB)`,
+): Promise<StagedUpload> {
+  const { limits = UPLOAD_LIMITS, ids = defaultId } = options;
+  const source = uploadChunks(data);
+  try {
+    if (data instanceof Uint8Array && !data.length)
+      throw new AttachmentError("attachment upload is empty");
+    const tooLarge = `file is too large (max ${sizeLimitText(limits.maxFileBytes)})`;
+    if (data instanceof Uint8Array && data.length > limits.maxFileBytes)
+      throw new AttachmentError(tooLarge);
+    const display = displayName(basename(filename || ""));
+    const [randomId, ext] = mintUploadId(filename, ids);
+    const id = options.crop ? cropId(owner, options.crop) : randomId;
+    const fd = await openCollection(collection);
+    try {
+      const staged = await writeTmpBlob(
+        collection,
+        fd,
+        id,
+        source.read,
+        limits.maxFileBytes,
+        ids,
+        tooLarge,
+        STAGED_UPLOAD_SUFFIX,
+      );
+      if (!staged.size) {
+        await removeBlob(collection, fd, staged.tmp);
+        throw new AttachmentError("attachment upload is empty");
+      }
+      return { ...staged, collection, id, ext, display };
+    } finally {
+      await fd.close();
+    }
+  } catch (error) {
+    await source.stop();
+    throw error;
+  }
+}
+
+/** Remove a staged file that was not committed; a no-op after commit. */
+export async function discardUpload(staged: StagedUpload): Promise<void> {
+  const remote = homeBlob(staged.collection, staged.tmp);
+  if (remote) await remote.home.remove(remote.path).catch(() => false);
+  else await unlink(join(staged.collection, staged.tmp)).catch(() => {});
+}
+
+/** Delete blob or temporary `name` here or on home; errors are ignored. */
+async function removeBlob(
+  collection: string,
+  fd: FileHandle,
+  name: string,
+): Promise<void> {
+  try {
+    const remote = homeBlob(collection, name);
+    if (remote) await remote.home.remove(remote.path);
+    else await unlinkAt(fd.fd, name);
+  } catch {}
+}
+
+/** Rename staged `tmp` to blob `name`, here or on home. */
+async function placeBlob(
+  collection: string,
+  fd: FileHandle,
+  tmp: string,
+  name: string,
+): Promise<void> {
+  const from = homeBlob(collection, tmp);
+  if (from)
+    await renameHomeBlob(
+      from.home,
+      from.path,
+      homeBlob(collection, name)!.path,
     );
-  const display = displayName(basename(filename || ""));
-  const [randomId, ext] = mintUploadId(filename, ids);
-  const crop = options.crop;
-  const id = crop ? cropId(owner, crop) : randomId;
-  let offset = 0;
-  return await withLockedCollection(collection, async (fd) => {
+  else await renameAt(fd.fd, tmp, fd.fd, name);
+}
+
+/** Make a staged upload visible under the collection lock. */
+export async function commitUpload(
+  staged: StagedUpload,
+  owner: string,
+  options: PublishOptions = {},
+): Promise<Manifest> {
+  const { limits = UPLOAD_LIMITS, now, ids = defaultId, crop } = options;
+  const { id, ext, display, tmp } = staged;
+  return await withLockedCollection(staged.collection, async (fd) => {
     const manifests = await cleanupDebris(fd, owner);
     if (crop) {
       cropOperation(crop.key, String(crop.expires));
@@ -184,16 +322,28 @@ export async function addUpload(
           existing.source !== SOURCE_UPLOAD ||
           existing.crop_expires !== crop.expires ||
           existing.name !== display ||
-          existing.size !== data.length ||
-          existing.sha256 !== createHash("sha256").update(data).digest("hex")
+          existing.size !== staged.size ||
+          existing.sha256 !== staged.sha256
         )
           throw new CropConflict(
             "crop operation conflicts with existing upload",
           );
         try {
-          const opened = await openIn(fd, owner, id, limits.maxFileBytes);
+          // On home the manifest's hash (compared above) stands in for a
+          // re-hash over the tunnel while the lock is held; presence and
+          // size are still checked.
+          const local = homeBlob(staged.collection, blobName(id)) === null;
+          const opened = await openIn(
+            fd,
+            owner,
+            id,
+            limits.maxFileBytes,
+            staged.collection,
+            local,
+          );
           try {
-            await verifiedRead(opened.blob, opened.manifest, null);
+            if (local)
+              await verifiedRead(opened.blob, opened.manifest, null, true);
           } finally {
             await opened.blob.close();
           }
@@ -215,46 +365,43 @@ export async function addUpload(
       if (markers.size + activeCrops(manifests, markers) >= MAX_CROP_OPERATIONS)
         throw new AttachmentError("crop operation limit reached");
     }
-    const staged = await writeTmpBlob(
-      fd,
-      id,
-      () => {
-        const chunk = data.subarray(offset, offset + 64 * 1024);
-        offset += chunk.length;
-        return chunk;
-      },
-      data.length,
-      ids,
-    );
-    let tmp = staged.tmp;
-    try {
-      if (staged.size !== data.length)
-        throw new AttachmentError("attachment bytes failed verification");
-      await renameAt(fd.fd, tmp, fd.fd, blobName(id));
-      tmp = "";
-      const manifest = {
-        ...baseManifest(
-          id,
-          owner,
-          display,
-          staged.size,
-          staged.sha256,
-          staged.prefix,
-          SOURCE_UPLOAD,
-          now,
-        ),
-        ...(crop ? { crop_expires: crop.expires } : {}),
-        intent_sha256: "",
-        run_id: null,
-        tool_call_id: null,
-        published: true,
-      };
-      await writeManifestJson(fd, manifestName(id), manifest, ids);
-      return { ...publicMetadata(manifest), ext };
-    } finally {
-      if (tmp) await unlinkAt(fd.fd, tmp).catch(() => {});
-    }
+    await placeBlob(staged.collection, fd, tmp, blobName(id));
+    const manifest = {
+      ...baseManifest(
+        id,
+        owner,
+        display,
+        staged.size,
+        staged.sha256,
+        staged.prefix,
+        SOURCE_UPLOAD,
+        now,
+      ),
+      ...(crop ? { crop_expires: crop.expires } : {}),
+      intent_sha256: "",
+      run_id: null,
+      tool_call_id: null,
+      published: true,
+    };
+    await writeManifestJson(fd, manifestName(id), manifest, ids);
+    return { ...publicMetadata(manifest), ext };
   });
+}
+
+/** Stage then commit one browser upload. */
+export async function addUpload(
+  collection: string,
+  owner: string,
+  data: UploadSource,
+  filename: string,
+  options: PublishOptions = {},
+): Promise<Manifest> {
+  const staged = await stageUpload(collection, owner, data, filename, options);
+  try {
+    return await commitUpload(staged, owner, options);
+  } finally {
+    await discardUpload(staged);
+  }
 }
 /** Record cancellation before removing an admitted crop under the same lock. */
 export async function cancelCrop(
@@ -283,8 +430,12 @@ export async function cancelCrop(
     );
     if (
       existing &&
-      (await removeCommittedLocked(fd, id, manifestBlob(existing))) ===
-        "record-failed"
+      (await removeCommittedLocked(
+        collection,
+        fd,
+        id,
+        manifestBlob(existing),
+      )) === "record-failed"
     )
       throw new AttachmentError("crop cancellation unavailable");
     if (existing) await fd.sync();
@@ -307,7 +458,12 @@ export async function removeFile(
           throw new AttachmentError("invalid crop operation expiry");
         await recordCropCancellation(fd, id, manifest.crop_expires);
       }
-      const result = await removeCommittedLocked(fd, id, blobName(id));
+      const result = await removeCommittedLocked(
+        collection,
+        fd,
+        id,
+        blobName(id),
+      );
       if (result === "record-failed") return false;
       if (manifest.crop_expires !== undefined) await fd.sync();
       return true;
@@ -318,6 +474,7 @@ export async function removeFile(
   }
 }
 async function removeCommittedLocked(
+  collection: string,
   fd: FileHandle,
   id: string,
   blob: string,
@@ -328,6 +485,11 @@ async function removeCommittedLocked(
     console.warn("attachment record removal failed:", String(error));
     return "record-failed";
   }
+  const remote = homeBlob(collection, blob);
+  if (remote)
+    return (await remote.home.remove(remote.path).catch(() => false))
+      ? "removed"
+      : "blob-stuck";
   try {
     await unlinkAt(fd.fd, blob);
   } catch (error) {
@@ -447,6 +609,7 @@ export async function importFile(
     }
     if (present) throw new AttachmentError("attachment manifest is corrupt");
     const staged = await writeTmpBlob(
+      collection,
       fd,
       req.fileId,
       req.readChunk,
@@ -458,7 +621,7 @@ export async function importFile(
     try {
       if (staged.size !== Number(req.size) || staged.sha256 !== req.sha256)
         throw new AttachmentError("attachment bytes failed verification");
-      await renameAt(fd.fd, tmp, fd.fd, blobName(req.fileId));
+      await placeBlob(collection, fd, tmp, blobName(req.fileId));
       tmp = "";
       const manifest = {
         ...baseManifest(
@@ -482,7 +645,7 @@ export async function importFile(
         throw new AttachmentError("attachment bytes failed verification");
       return publicMetadata(stored);
     } finally {
-      if (tmp) await unlinkAt(fd.fd, tmp).catch(() => {});
+      if (tmp) await removeBlob(collection, fd, tmp);
     }
   });
 }
@@ -557,6 +720,8 @@ export async function registerFile(
   options: PublishOptions & {
     name?: string | null;
     manyPerCall?: boolean;
+    /** The file is on this other environment: its first bytes come from `prefix`. */
+    environment?: { label: string; prefix(path: string): Promise<Uint8Array> };
   } = {},
 ): Promise<Manifest> {
   if (typeof runId !== "string" || !RUN_ID_REGEX.test(runId))
@@ -566,7 +731,9 @@ export async function registerFile(
   const { limits = PUBLICATION_LIMITS, now, ids = defaultId } = options;
   const [display, sourceIntent] = stageRequest(source, options.name);
   const path = resolve(workdir, source);
-  const prefix = await sourcePrefix(path);
+  const prefix = options.environment
+    ? await options.environment.prefix(path)
+    : await sourcePrefix(path);
   return await withLockedCollection(collection, async (fd) => {
     const manifests = await cleanupDebris(fd, owner);
     const old = manifests.find(
@@ -593,6 +760,7 @@ export async function registerFile(
       run_id: runId,
       tool_call_id: toolCallId,
       published: true,
+      ...(options.environment ? { machine: options.environment.label } : {}),
     };
     if (!livePublication(manifest))
       throw new AttachmentError(`cannot publish ${source}: unsupported path`);

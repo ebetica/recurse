@@ -18,3 +18,4 @@ export {
   reanchor,
   syncSelectionDraft,
 } from "./selection-comments.js";
+export { openArtifactLink } from "./pane.js";

@@ -1028,10 +1028,6 @@ async function main(): Promise<void> {
         signal: stopping.signal,
       }),
     );
-    await until(
-      async () => (await api("/api/status")).ready === true,
-      "server ready",
-    );
     log(`server ${server.base} ready; seeding`);
     const world = await seed(paths);
     const known = [

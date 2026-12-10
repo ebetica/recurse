@@ -197,6 +197,7 @@ class Harness {
       }) as any,
     };
     return {
+      tokenUsage: () => null,
       claims: {
         metadataSnapshot: (cid) => {
           const conv = this.convs.get(cid);
@@ -327,7 +328,7 @@ async function replay(row: Case): Promise<void> {
           since: (op.since as number | undefined) ?? null,
           instance,
         });
-        if (page.status === "ready") lastPage = page;
+        if (page.status === "ready") lastPage = { ...page };
         out = op.summary
           ? { status: page.status, blocks: (page.blocks as unknown[]).length }
           : {

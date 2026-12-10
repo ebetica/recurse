@@ -23,6 +23,7 @@ import {
   FULL_SHA_RE,
   deletionReceiptName,
   pathExists,
+  openRepository,
   withOwnerLock,
   normalizedTitle,
   safeRel,
@@ -88,8 +89,8 @@ export async function published(
   required = true,
 ): Promise<string | null> {
   try {
-    const gitInfo = await stat(join(repo, ".git"));
-    if (!gitInfo.isDirectory()) throw new Error("not a Git directory");
+    if (!ctx.onHome && !(await stat(join(repo, ".git"))).isDirectory())
+      throw new Error("not a Git directory");
   } catch {
     if (required)
       throw new ArtifactCorrupt("artifact repository has no Git metadata");
@@ -255,7 +256,12 @@ export function expectVersion(
   expected: string | null | undefined,
 ): void {
   if (expected === null || expected === undefined) return;
-  if (typeof expected !== "string" || !FULL_SHA_RE.test(expected)) {
+  // "" expects an Artifact that was never published.
+  if (expected === "" && actual === null) return;
+  if (
+    expected !== "" &&
+    (typeof expected !== "string" || !FULL_SHA_RE.test(expected))
+  ) {
     throw new ArtifactInvalid("expected version must be a full immutable SHA");
   }
   if (actual !== expected) {
@@ -294,6 +300,12 @@ export async function publishRef(
   expected?: string | null,
 ): Promise<void> {
   const root = dirname(repo);
+  // A deleted repository on the remote home was renamed into its trash, so
+  // Git there finds no repository and the ref never moves.
+  if (ctx.onHome) {
+    await openRepository(ctx, basename(root), basename(repo));
+    return moveRef(ctx, repo, sha, expected);
+  }
   await withOwnerLock(root, async () => {
     if (await pathExists(join(root, deletionReceiptName(basename(repo)))))
       throw new ArtifactNotFound("artifact not found");
@@ -344,9 +356,14 @@ export async function commitDate(
   repo: string,
   sha: string,
 ): Promise<string> {
-  const result = await git(ctx, repo, ["show", "-s", "--format=%cI", sha], {
-    check: false,
-  });
+  const result = await git(
+    ctx,
+    repo,
+    ["show", "-s", "--no-ext-diff", "--no-textconv", "--format=%cI", sha],
+    {
+      check: false,
+    },
+  );
   return result.returncode === 0
     ? isoStrictDate(decode(result.stdout).trim())
     : "";

@@ -3,7 +3,7 @@
 import { join } from "node:path";
 import type { Config } from "../../config";
 import { THINKING_LEVELS, type Thinking } from "../../models";
-import { isEffortLevel } from "../../effort_levels";
+import { isEffortLevel } from "../../shared/effort_levels";
 import { atomicJson, readJson } from "../../utils";
 import type { ConversationRecord } from "./conversation_store";
 

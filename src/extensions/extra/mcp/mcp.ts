@@ -1,10 +1,10 @@
 // Settings-only MCP bridge. Pi owns connections, discovery, reconnects and
-// OAuth token use/refresh from mcp-auth.json beside mcp.json; Recurse owns
-// transport groups, agent-env resolution and safe status reporting.
-// loadToolsOnDemand defers a server's schemas, never its codemode access.
+// OAuth tokens (mcp-auth.json beside mcp.json); Recurse owns env resolution and
+// safe status. Stdio servers and `!command` values run via pi-env `openProcess`
+// on the agent's environment. loadToolsOnDemand defers schemas, not codemode access.
 import { defineTool } from "@earendil-works/pi-durable";
 import {
-  StdioTransport,
+  PipeTransport,
   StreamableHttpTransport,
   McpError,
   McpAbortError,
@@ -12,9 +12,13 @@ import {
   createMcpToolName,
   mcpNamespace,
 } from "@earendil-works/pi-mcp";
-import type { ChildProcess } from "node:child_process";
+import type {
+  Connection,
+  openProcess,
+  RemoteProcess,
+} from "@earendil-works/pi-env";
+import { constants } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { OwnedProcess } from "../../../process_lifecycle.ts";
 import { slowSpan } from "../../../observability/slow-span";
 import {
   McpOAuthCredentialStore,
@@ -41,8 +45,8 @@ type Host = {
   configPath: string;
   checkServer?: string;
   scope(): Promise<{ cwd: string; env: Env }>;
-  own(proc: OwnedProcess): Promise<void>;
-  release(proc: OwnedProcess): Promise<boolean>;
+  /** Where stdio servers and commands run; a remote one adds its own env. */
+  environment(): Promise<{ connection: Connection; inheritEnv?: boolean }>;
   report(error: unknown): void;
   status?(server: string, state: string, reason?: string): void;
   /** A Settings provider login's token, for `"auth": { "provider" }`. */
@@ -50,7 +54,7 @@ type Host = {
 };
 type Slot = { connection?: McpServerConnection; ready: Promise<void> };
 type Session = {
-  procs: Set<OwnedProcess>;
+  procs: Set<RemoteProcess>;
   connections: Map<string, Slot>;
   abort: AbortController;
 };
@@ -72,79 +76,86 @@ export const signsIn = (
   );
 const enabled = async (path: string) =>
   (await mcpConfig(path)).filter(({ config }) => config.enabled !== false);
-const GATED = 'read -r _; exec "$@"';
+const EXEC = 'exec "$@"';
+/** A `!command` value printing more than this fails to resolve. */
+const MAX_VALUE_BYTES = 64 * 1024;
 const BASE_ENV = "HOME LOGNAME PATH SHELL TERM USER TMPDIR LANG".split(" ");
 
 const scriptNeedsServer = (code: string, server: string) =>
   code.includes(mcpNamespace(server)) ||
-  /searchTools|describeTool|describeNamespace|ALL_TOOLS|tools\s*\[/.test(code);
+  /\bapi\s*\(|searchTools|describeTool|describeNamespace|tools\s*\[/.test(code);
 const home = (value: string, env: Env) =>
   env.HOME && (value === "~" || value.startsWith("~/"))
     ? join(env.HOME, value.slice(1))
     : value;
 
-class OwnedStdio extends StdioTransport {
-  proc?: OwnedProcess;
+/** Starts a program on `host`'s environment for the session; `procs` holds it
+ * until it ends. */
+async function start(
+  host: Host,
+  procs: Set<RemoteProcess>,
+  signal: AbortSignal,
+  options: Omit<Parameters<typeof openProcess>[1], "inheritEnv">,
+) {
+  const { connection, inheritEnv = false } = await host.environment();
+  signal.throwIfAborted();
+  // Loaded on first use, keeping it off the server's import path.
+  const pi = await import("@earendil-works/pi-env");
+  const proc = await pi.openProcess(connection, { ...options, inheritEnv });
+  procs.add(proc);
+  const forget = () => void procs.delete(proc);
+  proc.exited.then(forget, forget);
+  if (signal.aborted) proc.close();
+  signal.throwIfAborted();
+  return proc;
+}
+
+/** MCP stdio to a server on the agent's environment; `exitCode` is how it ended. */
+class EnvironmentStdio extends PipeTransport {
+  exitCode?: number;
   constructor(
-    options: ConstructorParameters<typeof StdioTransport>[0],
-    private host: Host,
-    private procs: Set<OwnedProcess>,
-    private signal: AbortSignal,
-    private previous?: OwnedStdio,
+    options: { command: string; args?: string[]; cwd: string; env: Env },
+    host: Host,
+    procs: Set<RemoteProcess>,
+    signal: AbortSignal,
+    previous?: EnvironmentStdio,
   ) {
     super({
-      ...options,
-      command: "/bin/sh",
-      args: ["-c", GATED, "sh", options.command, ...(options.args ?? [])],
-      inheritEnv: false,
+      open: async (handlers) => {
+        await previous?.close();
+        const proc = await slowSpan("mcp_stdio_spawn", undefined, () =>
+          start(host, procs, signal, {
+            cwd: options.cwd,
+            argv: [
+              "/bin/sh",
+              "-c",
+              EXEC,
+              "sh",
+              options.command,
+              ...(options.args ?? []),
+            ],
+            env: options.env,
+            ...handlers,
+          }),
+        );
+        proc.exited.then(
+          (code) => void (this.exitCode = code),
+          () => {},
+        );
+        return proc;
+      },
     });
-  }
-  override async start() {
-    await this.previous?.close();
-    this.signal.throwIfAborted();
-    await slowSpan("mcp_stdio_spawn", undefined, () => super.start());
-    const child = (this as unknown as { child: ChildProcess }).child;
-    const exited = new Promise<number>((done) =>
-      child.exitCode !== null || child.signalCode !== null
-        ? done(child.exitCode ?? 1)
-        : child.once("exit", (code) => done(code ?? 1)),
-    );
-    this.proc = Object.assign(child, { exited }) as OwnedProcess;
-    this.procs.add(this.proc);
-    try {
-      await this.host.own(this.proc);
-      this.signal.throwIfAborted();
-    } catch (error) {
-      child.kill("SIGKILL");
-      throw error;
-    }
-    child.stdin!.write("\n");
-  }
-  override async close() {
-    try {
-      await super.close();
-    } finally {
-      await this.releaseProcess();
-    }
-  }
-  private async releaseProcess() {
-    if (this.proc) {
-      if (!(await this.host.release(this.proc)))
-        throw new Error("MCP server process groups survived");
-      this.procs.delete(this.proc);
-    }
   }
 }
 
 export class McpServers {
   private session = this.fresh();
-  private transports = new WeakMap<McpServerConnection, OwnedStdio>();
+  private transports = new WeakMap<McpServerConnection, EnvironmentStdio>();
   private rejectedTokens = new WeakMap<
     McpServerConnection,
     string | undefined
   >();
   private credentials: McpOAuthCredentialStore;
-  private readonly survivors = new Set<OwnedProcess>();
   private closing: Promise<unknown> = Promise.resolve();
   private version?: string;
   constructor(private host: Host) {
@@ -200,51 +211,46 @@ export class McpServers {
     record: Env | undefined,
     cwd: string,
     env: Env,
-    procs: Set<OwnedProcess>,
+    procs: Set<RemoteProcess>,
     signal: AbortSignal,
   ) {
     const out: Env = {};
     for (const [key, raw] of Object.entries(record ?? {})) {
       let value: string | undefined;
       if (isCommandConfigValue(raw)) {
-        const proc = slowSpan("mcp_command_spawn", undefined, () =>
-          Bun.spawn(
-            ["/bin/sh", "-c", GATED, "sh", "/bin/sh", "-c", raw.slice(1)],
-            {
-              cwd,
-              env,
-              stdin: "pipe",
-              stdout: "pipe",
-              stderr: "ignore",
-              detached: true,
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        let proc: RemoteProcess | undefined;
+        const decoder = new TextDecoder();
+        const started = await slowSpan("mcp_command_spawn", undefined, () =>
+          start(this.host, procs, signal, {
+            cwd,
+            argv: ["/bin/sh", "-c", raw.slice(1)],
+            env,
+            onStdout: (bytes) => {
+              size += bytes.length;
+              if (size > MAX_VALUE_BYTES) proc?.close();
+              else chunks.push(bytes);
             },
-          ),
+          }),
         );
-        procs.add(proc);
+        proc = started;
+        if (size > MAX_VALUE_BYTES) started.close();
+        started.closeStdin();
+        const stop = () => started.close();
+        signal.addEventListener("abort", stop, { once: true });
+        const timer = setTimeout(stop, 10_000);
         try {
-          await this.host.own(proc);
-          signal.throwIfAborted();
-        } catch (error) {
-          proc.kill("SIGKILL");
-          throw error;
-        }
-        proc.stdin.write("\n");
-        void proc.stdin.end();
-        const release = () => {
-          void this.host.release(proc).catch(this.host.report);
-        };
-        signal.addEventListener("abort", release, { once: true });
-        const timer = setTimeout(release, 10_000);
-        try {
-          const [text, code] = await Promise.all([
-            new Response(proc.stdout).text(),
-            proc.exited,
-          ]);
-          if (code === 0) value = text.trim() || undefined;
+          const code = await started.exited.catch(() => undefined);
+          const text =
+            chunks
+              .map((chunk) => decoder.decode(chunk, { stream: true }))
+              .join("") + decoder.decode();
+          if (code === 0 && size <= MAX_VALUE_BYTES)
+            value = text.trim() || undefined;
         } finally {
           clearTimeout(timer);
-          signal.removeEventListener("abort", release);
-          if (await this.host.release(proc)) procs.delete(proc);
+          signal.removeEventListener("abort", stop);
         }
       } else if (getConfigValueEnvVarNames(raw).every((name) => env[name])) {
         value = resolveConfigValueUncached(raw, env);
@@ -340,7 +346,7 @@ export class McpServers {
                     }
                   : authProvider,
             });
-          const transport = new OwnedStdio(
+          const transport = new EnvironmentStdio(
             {
               command: home(config.command, env),
               args: config.args?.map((arg) => home(arg, env)),
@@ -411,7 +417,7 @@ export class McpServers {
               reason: mcpFailure(
                 connection.error,
                 connection.timeoutMs / 1000,
-                this.transports.get(connection)?.proc,
+                this.transports.get(connection)?.exitCode,
               ),
             },
       this.host.status ?? (() => {}),
@@ -427,8 +433,7 @@ export class McpServers {
     if (version !== this.version) {
       const closing = this.close();
       session = this.session;
-      if (!(await closing))
-        throw new Error("MCP server process groups survived");
+      await closing;
       session.abort.signal.throwIfAborted();
       this.version = version;
     }
@@ -537,7 +542,7 @@ export class McpServers {
                     if (error instanceof McpError)
                       throw new Error("MCP request failed");
                     throw new Error(
-                      `MCP server ${connection.name} unavailable: ${mcpFailure(error, connection.timeoutMs / 1000, this.transports.get(connection)?.proc)}`,
+                      `MCP server ${connection.name} unavailable: ${mcpFailure(error, connection.timeoutMs / 1000, this.transports.get(connection)?.exitCode)}`,
                     );
                   }
                 },
@@ -548,7 +553,8 @@ export class McpServers {
           }),
     );
   }
-  close(): Promise<boolean> {
+  /** Close the session's servers; resolves once their programs ended. */
+  close(): Promise<void> {
     const session = this.session;
     this.session = this.fresh();
     session.abort.abort();
@@ -562,17 +568,10 @@ export class McpServers {
           slot.ready.catch(this.host.report),
         ),
       );
-      for (const proc of session.procs) this.survivors.add(proc);
-      await Promise.all(
-        [...this.survivors].map(async (proc) => {
-          if (await this.host.release(proc)) this.survivors.delete(proc);
-        }),
-      );
-      if (this.survivors.size)
-        this.host.report(new Error("MCP server process groups survived"));
-      return this.survivors.size === 0;
+      for (const proc of session.procs) proc.close();
+      await Promise.allSettled([...session.procs].map((proc) => proc.exited));
     });
-    this.closing = pass.catch(() => false);
+    this.closing = pass.catch(() => {});
     return pass;
   }
 }
@@ -581,16 +580,18 @@ export class McpServers {
 export function mcpFailure(
   error: unknown,
   timeout: number,
-  proc?: Pick<OwnedProcess, "exitCode" | "signalCode">,
+  exitCode?: number,
 ): string {
   const text = String(error instanceof Error ? error.message : error).split(
     "\n",
   )[0]!;
   if (/timed? ?out|timeout/i.test(text)) return `timed out after ${timeout} s`;
-  if (proc?.exitCode !== null && proc?.exitCode !== undefined)
-    return `exited with code ${proc.exitCode}`;
-  if (proc?.signalCode && /^SIG[A-Z0-9]+$/.test(proc.signalCode))
-    return `terminated by ${proc.signalCode}`;
+  // pi-env reports a program a signal killed as 128 + the signal.
+  const signal = Object.entries(constants.signals).find(
+    ([, number]) => exitCode === 128 + number,
+  )?.[0];
+  if (signal) return `terminated by ${signal}`;
+  if (exitCode !== undefined) return `exited with code ${exitCode}`;
   if (/ECONNREFUSED|connection refused|Unable to connect/i.test(text))
     return "connection refused";
   if (/requires sign-in/.test(text)) return "needs sign-in in Settings";

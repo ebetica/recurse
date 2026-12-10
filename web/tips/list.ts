@@ -10,7 +10,8 @@ export type TipControl =
   | "artifacts"
   | "shortcuts"
   | "settings-appearance"
-  | "settings-remotes";
+  | "settings-remotes"
+  | "settings-environments";
 
 type TipDevice = "desktop" | "phone";
 
@@ -40,6 +41,12 @@ const TIPS: readonly Tip[] = [
         "Change my sidebar script to group agents by project, with a Needs you section at the top.",
     },
     control: "settings-appearance",
+  },
+  {
+    id: "token-usage",
+    area: "Agents and skills",
+    title: "See how many tokens a tree used",
+    text: "Tap the context bar under the message box (Shift+C on a computer). Token usage shows the tokens this agent, its live subagents and its deleted subagents have used, and their total. Clear and compaction don't reset the counts.",
   },
   {
     id: "projects",
@@ -85,7 +92,7 @@ const TIPS: readonly Tip[] = [
     id: "jump",
     area: "Organize",
     title: "Jump to any agent",
-    text: "You don't need the mouse to get around. Press f and type part of a name to jump straight to an agent, use j and k to move up and down the list, and h and l to fold and unfold subagents.",
+    text: "You don't need the mouse to get around. Press f and type part of a name to jump straight to an agent, use j and k to move up and down the list, and h and l to fold and unfold subagents. Choose how many subagent levels show without opening them in Settings → Appearance → Sidebar.",
     device: "desktop",
     control: "find-agent",
   },
@@ -152,10 +159,20 @@ const TIPS: readonly Tip[] = [
     },
   },
   {
+    id: "permission-sets",
+    area: "Agents and skills",
+    title: "Limit what an agent can do",
+    text: "Ask an agent to start a subagent with a permission set, for example “review this with a read-only subagent”. A subagent never gets more than the agent that starts it. Add your own sets and choose the default for new agents in Settings → Agents → Permissions; pick one under New agent once you have added a set.",
+    ask: {
+      where: "this",
+      request: "Start a read-only subagent to review this change.",
+    },
+  },
+  {
     id: "take-over",
     area: "Agents and skills",
     title: "Talk to a subagent yourself",
-    text: "Ask an agent to start a subagent you'll talk to yourself: its replies come to you instead of its parent. To take over an existing subagent, use Take over in the right-hand rail (Take control under More actions on a phone). On desktop, m does the same for agents on this Recurse. Use the same control to hand it back.",
+    text: "Ask an agent to start a subagent you'll talk to yourself: its replies come to you instead of its parent. To take over an existing subagent, use Take over in the right-hand rail (Take control under More actions on a phone). On desktop, m does the same for agents on this Recurse. Use the same control to hand it back. Top-level agents have no parent, so they cannot be taken over.",
     ask: {
       where: "this",
       request: "Start a subagent I can talk to directly, and tell me its name.",
@@ -218,6 +235,12 @@ const TIPS: readonly Tip[] = [
     text: "You don't have to ask the agent to attach a file first. Open Explorer from the right-hand rail (More actions on a phone) and search by filename in the agent's working folder. Open a text file and select the lines you want to comment on. For Markdown or HTML, choose Source first.",
   },
   {
+    id: "large-uploads",
+    area: "Conversations",
+    title: "Attach files up to 1 GB",
+    text: "Drag files onto the message box, paste them, or use the attach button. Each file can be up to 1 GB. A bar on the file shows upload progress, and its remove button cancels the upload. The agent gets the file's path, not its contents, so it reads only what it needs.",
+  },
+  {
     id: "btw",
     area: "Conversations",
     title: "Ask in side chat with /btw",
@@ -278,7 +301,7 @@ const TIPS: readonly Tip[] = [
     id: "artifacts",
     area: "Conversations",
     title: "Artifacts: documents and small apps",
-    text: "Ask an agent to put a report, a design or a small app in an Artifact, then open it from the Artifacts pane. The version menu lets you revisit earlier versions. When a document shows highlights, select Reviewed in the bar at the bottom, beside your comment count, to clear them. You can also ask the agent to delete a published Artifact and all its versions.",
+    text: "Ask an agent to put a report, a design or a small app in an Artifact, then open it from the Artifacts pane. The version menu lets you revisit earlier versions. When a document shows highlights, select Reviewed in the bar at the bottom, beside your comment count, to clear them. You can also ask the agent to delete a published Artifact and all its versions. Copy link shares a link that shows only the Artifact; Open app leads from there to the full app.",
     ask: { where: "this", request: "Put that in an Artifact." },
     control: "artifacts",
   },
@@ -328,7 +351,7 @@ const TIPS: readonly Tip[] = [
     id: "share",
     area: "Conversations",
     title: "Share a conversation tree",
-    text: "Ask an agent for a share link to its tree, which is handy for picking up on another device. Share link in the right-hand rail (on a phone, under More actions) copies the same link. It still asks for your sign-in, so it doesn't give anyone else access.",
+    text: "Ask an agent for a share link to its tree, which is handy for picking up on another device. Share link in the right-hand rail (on a phone, under More actions) copies the same link. It still asks for your sign-in; to let someone else in, create a link under Settings → Remotes → Share links.",
     ask: { where: "this", request: "Give me a share link to your tree." },
   },
   {
@@ -341,7 +364,7 @@ const TIPS: readonly Tip[] = [
     id: "remotes",
     area: "Conversations",
     title: "Connect another Recurse",
-    text: "Running Recurse on another machine too? Ask an agent to add it as a remote, then sign in to it under Settings → Remotes. Its agents appear in your sidebar under its name, and they keep working when you close your laptop.",
+    text: "Running Recurse on another computer too? Ask an agent to add it as a remote, then sign in to it under Settings → Remotes. Its agents appear in your sidebar under its name, and they keep working when you close your laptop.",
     ask: {
       where: "new",
       request: "Add my other Recurse as a remote. Its address is ",
@@ -349,10 +372,36 @@ const TIPS: readonly Tip[] = [
     control: "settings-remotes",
   },
   {
+    id: "api-keys",
+    area: "Conversations",
+    title: "Let a program drive an agent",
+    text: "A chat bot or script can read and message one agent and its subagents through an API key. Create one under Settings → Remotes → API keys, or with ./recurse api-key add. The key is shown once; revoke it there when it's no longer needed.",
+    control: "settings-remotes",
+  },
+  {
+    id: "share-links",
+    area: "Conversations",
+    title: "Let someone read an agent's work",
+    text: "Under Settings → Remotes → Share links, create a link to one agent. Anyone who opens it can read that agent and its subagents, including Explorer and Changes, without your password. Tick Visitors can send messages to let them message those agents too. Choose when it expires, and revoke it there.",
+    control: "settings-remotes",
+  },
+  {
+    id: "environments",
+    area: "Conversations",
+    title: "Run agents on another computer",
+    text: "Run ./recurse serve on another computer, then add the address and token it prints under Settings → Environments, or ask an agent to add it. A new agent can then run its commands in that environment; its row and header show the environment's label, shortened to its first 5 characters and … when longer.",
+    ask: {
+      where: "new",
+      request:
+        "Add my other computer as an environment. Its address and token are ",
+    },
+    control: "settings-environments",
+  },
+  {
     id: "keyboard",
     area: "Keyboard and phone",
     title: "Keyboard first",
-    text: "Press i to write a message or Escape to leave the message box. G jumps to the latest message, v toggles response details, and o finds panes and items such as Artifacts. Press H to show or hide the agent list, or t twice to start a new agent. See Keyboard shortcuts at the bottom of the sidebar for the full list.",
+    text: "Press i to write a message or Escape to leave the message box. G jumps to the latest message, v toggles response details, and o finds panes and items such as Artifacts. Press H to show or hide the agent list, g a to return to the last agent you had open, or t twice to start a new agent. See Keyboard shortcuts at the bottom of the sidebar for the full list.",
     device: "desktop",
     control: "shortcuts",
   },

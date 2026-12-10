@@ -20,6 +20,7 @@ import {
   requestAuth,
 } from "../../src/web/request_auth";
 import { jsonResponse, Router, type Exchange } from "../../src/web/router";
+import type { TrustedProxies } from "../../src/trusted_proxies";
 import spec from "./fixtures/http_auth/app.json";
 
 export interface AuthApp {
@@ -56,9 +57,9 @@ export async function buildAuthApp(
     backendKeys?: boolean;
     extraRoutes?: (router: Router) => void;
     port?: number;
-    tailscaleSocket?: string;
-    tailscaleLogin?: string;
-    forwardedAllowIps?: readonly string[];
+    host?: string;
+    trustedProxies?: TrustedProxies;
+    agentToken?: (token: string) => Promise<string | null>;
   } = {},
 ): Promise<AuthApp> {
   await mkdir(dataDir, { recursive: true });
@@ -125,7 +126,8 @@ export async function buildAuthApp(
     logger: logger("http", sink),
     summaryInterval: 0,
     auth: requestAuth({
-      tailscaleLogin: options.tailscaleLogin,
+      agentToken: options.agentToken,
+      trustedProxies: options.trustedProxies,
       backendKeys,
       operator,
       service: new ServiceAuth({
@@ -142,8 +144,8 @@ export async function buildAuthApp(
     handler,
     logger: web,
     port: options.port,
-    tailscaleSocket: options.tailscaleSocket,
-    forwardedAllowIps: options.forwardedAllowIps,
+    host: options.host,
+    trustedProxies: options.trustedProxies,
   });
   return { running, router, operator, throttle, env, envCreds, records, calls };
 }

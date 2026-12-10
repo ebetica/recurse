@@ -54,7 +54,7 @@ async function expandContextImports(
       const name = match[1]!.replaceAll("\\ ", " ");
       if (!name.endsWith(".md")) continue;
       const path = name.startsWith("~/")
-        ? resolve(homedir(), name.slice(2))
+        ? resolve(process.env.HOME || homedir(), name.slice(2))
         : resolve(dirname(file.path), name);
       if (path.split(sep).some((part) => part.startsWith("."))) continue;
       try {

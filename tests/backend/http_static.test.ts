@@ -30,7 +30,7 @@ import {
   type BodySpec,
 } from "./http_corpus";
 import { Refs, runRefCases, type RefCase } from "./http_refs";
-import { API_REVISION } from "../../src/web/api_v1/schema";
+import { API_REVISION } from "../../src/shared/api_v1_schema";
 import { serveOpen } from "./http_open_app";
 import corpus from "./fixtures/http_static/cases.json";
 import seed from "./fixtures/http_static/seed.json";

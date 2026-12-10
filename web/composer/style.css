@@ -294,7 +294,13 @@ width: min(300px, calc(100vw - 16px)); }
 .attach-chip.file .name { font-size: 0.71875rem; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
 .attach-chip.uploading { opacity: .55; }
+.attach-chip .upload-progress { position: absolute; left: 4px; right: 4px; bottom: 4px; height: 4px;
+  border-radius: 999px; background: color-mix(in srgb, var(--text) 20%, transparent); overflow: hidden; }
+.attach-chip .upload-progress > div { height: 100%; background: var(--accent); }
 .attach-chip.failed { border-color: var(--danger); }
+.attach-chip .upload-waiting { position: absolute; left: 4px; bottom: 4px; border-radius: 6px;
+  padding: var(--space-1) var(--space-2); background: color-mix(in srgb, var(--shadow) 72%, transparent);
+  color: var(--on-media); font-size: 0.6875rem; line-height: 1.4; }
 .attach-chip .retry { position: absolute; left: 4px; bottom: 4px; border: 0;
   border-radius: 6px; padding: var(--space-1) var(--space-2); background: color-mix(in srgb, var(--shadow) 72%, transparent); color: var(--on-media);
   font-size: 0.6875rem; line-height: 1.4; cursor: pointer; }

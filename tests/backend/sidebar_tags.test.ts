@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import { rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
@@ -91,6 +92,7 @@ test("sidebar tags round-trip for the operator and agents, survive stale saves a
       String(((await (await post("/api/conversations", {})).json()) as Rec).id);
     const cid = await create();
     const agent = await create();
+    await ensureAgentToken(env.CHAT_DATA_DIR!, agent);
     const conversations = server.app.instance.conversations;
     const taggedCreate = await post("/api/conversations", {
       tags: ["recurse"],

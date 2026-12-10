@@ -2,6 +2,9 @@
 // One Harness per conversation; runs outlive HTTP. Keep handles, live rows and
 // per-conversation order. Settings owns auth.
 // Reap, clear and recovery verify group cleanup before retiring.
+import type { ThinkingText, TurnPrompt } from "../../../shared/inspector_types";
+import type { ViewPage } from "../../../shared/conversation_view";
+import type { QueuedAction } from "../../../shared/api/index";
 import {
   AgentArchive,
   IdleHarnesses,
@@ -24,7 +27,6 @@ import type { ImageContent, MutableModels } from "@earendil-works/pi-ai";
 import type { ProviderSpec } from "../../../models";
 import type { Config } from "../../../config";
 import { Hooks, type RunningHook } from "../../../extensions/extra/hooks";
-import { hookProcesses } from "./hook_process";
 import type { SidebarScript } from "../../../sidebar_script";
 import type { LiveState } from "@earendil-works/pi-durable";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
@@ -44,13 +46,18 @@ import type {
 } from "../prompt_resources.ts";
 import type { DurableReport, ReportOutcome } from "../report.ts";
 import type { ConnectedBackends } from "../../../backends/connected";
-import type { ShellGroup } from "../../../extensions/core/shells/index.ts";
-import type { OwnedProcess } from "../../../process_lifecycle.ts";
+import type { EnvironmentContext } from "../../runtime/prompts";
+import {
+  LOCAL_ENVIRONMENT,
+  type ConfiguredEnvironments,
+} from "../../../environments";
+import { Home } from "./home";
+import type { Connection } from "@earendil-works/pi-env";
 import type { EnvironmentChange } from "../../../extensions/core/environment/managed_tools.ts";
 import type { UsageLimits } from "../../../extensions/extra/usage-limits/usage-limits.ts";
 import type { LiveRow } from "../follow.ts";
-import { timed, timingDetail, WARNING } from "../../../observability";
-import { MessageSearch, type SearchTarget } from "../../../search";
+import { ERROR, timed, timingDetail, WARNING } from "../../../observability";
+import { MessageSearch, searchFile, type SearchTarget } from "../../../search";
 import type { PiImportOptions, PiImportResult } from "../import_pi_session";
 import { runtime, type Runtime } from "./load.ts";
 import { openHarness, openSide, type Opened } from "./open.ts";
@@ -100,6 +107,8 @@ export interface DurableHostDeps extends PromotionRecord {
   claimWorkdir?(cid: string, cwd: string, signal?: AbortSignal): Promise<void>;
   /** Record the chdir cwd (null after clear) for reads that skip the runtime. */
   cwdChanged?(cid: string, cwd: string | null): void;
+  /** Record the agent's current environment after a chdir to another environment. */
+  environmentChanged?(cid: string, environment: string): void;
   /** The existing file collection, without loading the tool environment. */
   collectionPath?(conv: Rec): string;
   /** The environment the conversation's tools run with. */
@@ -111,18 +120,12 @@ export interface DurableHostDeps extends PromotionRecord {
   admitFiles?(conv: Rec): Promise<unknown>;
   /** The conversation's model ("provider/model") and thinking level. */
   settings(conv: Rec): [string, string];
-  /** The conversation's prompt state for a request in `cwd`. */
-  promptSnapshot(conv: Rec, cwd: string): Promise<PromptSnapshot>;
-  // Verified stop of one shell's process group; true once it is proven gone.
-  stopGroup(group: ShellGroup): Promise<boolean>;
-  /** Record a detached MCP or host-shared search process group. */
-  ownProcess(
-    proc: OwnedProcess,
-    cid: string | null,
-    kind?: "mcp" | "file-search" | "hook",
-  ): Promise<void>;
-  /** Verified stop of a recorded group; true once it is proven gone. */
-  releaseProcess(proc: OwnedProcess): Promise<boolean>;
+  /** Prompt state for a request in `cwd`; `machine` only with several. */
+  promptSnapshot(
+    conv: Rec,
+    cwd: string,
+    environment?: EnvironmentContext,
+  ): Promise<PromptSnapshot>;
   /** Monotonic milliseconds for open diagnostics. */
   openClock?(): number;
   /** Wall-clock milliseconds model requests are stamped with; Date.now. */
@@ -146,6 +149,8 @@ export interface DurableHostDeps extends PromotionRecord {
   titleSettings?(): [string, string];
   /** Apply only while the original default title has not been renamed. */
   applyTitle?(cid: string, title: string): void;
+  /** Add one committed reply's provider usage to the agent's lifetime total. */
+  usageRecorded?(cid: string, usage: Rec): void;
   /** Persist the time of a newly admitted trusted operator message. */
   operatorMessageAdmitted?(cid: string, at: number): void;
   /** Deliver a return_to_main message to the sender's main conversation. */
@@ -189,9 +194,16 @@ export interface DurableHostDeps extends PromotionRecord {
 export class DurableHost {
   /** Shared connection operations, installed by the app before runs start. */
   remoteSettings?: Pick<ConnectedBackends, "request" | "listForAgents">;
+  /** The environments agents run on, installed by the app before runs start. */
+  environments?: ConfiguredEnvironments;
+  /** The environment holding the data folder; top-level agents start there. */
+  defaultEnvironment = LOCAL_ENVIRONMENT;
+  #home: Home | null = null;
   private worker: SqliteWorker | null = null;
   private images: Promise<ImageProcessor> | null = null;
   private searchWorker: FffWorker | null = null;
+  /** The local pi-env daemon hooks and search run on; it dies with us. */
+  private localEnvironment: Promise<Connection> | null = null;
   /** A search thread a failed warm-up dropped; shutdown waits for it. */
   private retiredSearch: Promise<void> = Promise.resolve();
   private promptWorker: PromptResourcesWorker | null = null;
@@ -295,15 +307,18 @@ export class DurableHost {
       dir: join(deps.piAgentDir, "hooks"),
       agentsDir: join(deps.dataDir, "hooks", "agents"),
       enabled: () => deps.config?.runHooks() ?? true,
-      ...hookProcesses(deps, (cid) => this.shellState(cid).stateDir),
+      environment: () => this.environment(),
       log: (event, fields) => deps.log(event, fields),
       changed: (cid) => this.viewChanged(cid),
       quote: escapeOriginMarkers,
     });
-    this.messageSearch = new MessageSearch(deps.log, async (target) =>
-      this.worker?.hasDatabase(target.path)
-        ? this.worker.syncSearch(target)
-        : undefined,
+    this.messageSearch = new MessageSearch(
+      deps.log,
+      async (target) =>
+        this.worker?.hasDatabase(target.path)
+          ? this.worker.syncSearch(target)
+          : undefined,
+      (target) => this.home()?.mirror(searchFile(target.path), deps.dataDir),
     );
     this.promotions = new Promotions({
       ...deps,
@@ -438,6 +453,9 @@ export class DurableHost {
             workdir: text(conv.workdir),
             created: typeof conv.created === "number" ? conv.created : null,
             archived: Date.now() / 1000,
+            ...(conv.permissions !== undefined && {
+              permissions: conv.permissions,
+            }),
           });
         }
         return finish();
@@ -644,7 +662,11 @@ export class DurableHost {
       this.watchFailure(cid, opened);
       opened.catch((error) => {
         this.opened.delete(cid);
-        this.deps.log("durable_open_failed", { cid, error: String(error) });
+        this.deps.log(
+          "durable_open_failed",
+          { cid, error: String(error) },
+          ERROR,
+        );
       });
     }
     this.idle.retain(cid);
@@ -733,7 +755,7 @@ export class DurableHost {
   }
 
   /** Clear once queued input has run and reports are delivered (clear.ts). */
-  clear(cid: string): Promise<Rec | null> {
+  clear(cid: string): Promise<QueuedAction | null> {
     return requestClear(this, cid);
   }
 
@@ -855,7 +877,7 @@ export class DurableHost {
   // The operator's /compact: start a manual compaction, which summarizes while
   // the conversation keeps working and places its summary at the next boundary.
   // Null when the conversation is being deleted.
-  async compact(cid: string): Promise<Rec | null> {
+  async compact(cid: string): Promise<QueuedAction | null> {
     if (this.deleting(cid)) return null;
     const opened = await this.open(cid);
     await opened.compact();
@@ -901,12 +923,55 @@ export class DurableHost {
     return retire(this, cid, timeoutMs);
   }
 
-  /** Where a conversation's shell records live, and how its groups stop. */
+  /** The remote default environment's files; null when home is this computer. */
+  home(): Home | null {
+    if (this.defaultEnvironment === LOCAL_ENVIRONMENT || !this.environments)
+      return null;
+    if (this.#home?.label !== this.defaultEnvironment)
+      this.#home = new Home(
+        this.defaultEnvironment,
+        this.environments.client(this.defaultEnvironment),
+      );
+    return this.#home;
+  }
+
+  /** The conversation's current environment, as recorded, even once removed:
+   * calls there are refused rather than run locally. */
+  currentEnvironment(cid: string): string {
+    const environment = this.deps.load(cid, ["machine"])?.machine;
+    return typeof environment === "string" ? environment : LOCAL_ENVIRONMENT;
+  }
+
+  /** Where a conversation's shell records live. */
   shellState(cid: string) {
     return {
       stateDir: join(this.storagePath(cid), "..", "shells"),
-      stopGroup: (group: ShellGroup) => this.deps.stopGroup(group),
+      stopRemote: (label: string, pgid: number) =>
+        this.stopRemoteGroup(label, pgid),
     };
+  }
+
+  /** Ask environment `label` to stop a group an earlier server left there; it
+   * acts only on this server's own running commands. True once answered or
+   * when the environment was removed (which stopped its commands); false while
+   * it is not connected. */
+  private async stopRemoteGroup(label: string, pgid: number): Promise<boolean> {
+    if (!this.environments?.has(label)) return true;
+    const client = this.environments.client(label);
+    if (client.state.state !== "connected") return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        client.stopGroup(pgid).then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), 15_000);
+        }),
+      ]);
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** The latest captured request, for the inspector (host/reads.ts). */
@@ -950,6 +1015,25 @@ export class DurableHost {
     if (off) row.safetyUnavailable = undefined;
     this.deps.safetyChanged?.(cid);
     return true;
+  }
+
+  /** The conversation's cwd on its current remote environment: the folder it
+   * moved to there, else its agent folder; null on the local environment or
+   * before that environment ever connected. */
+  async environmentCwd(cid: string): Promise<string | null> {
+    const label = this.currentEnvironment(cid);
+    if (label === LOCAL_ENVIRONMENT || !this.environments?.has(label))
+      return null;
+    const { conversation, harness } = await this.open(cid);
+    const { EnvironmentsDoc: EnvironmentsDoc } = await runtime();
+    const moved = (
+      await harness.snapshot(EnvironmentsDoc, conversation.id, context)
+    )?.cwds[label];
+    if (moved) return moved;
+    const state = this.environments.client(label).state;
+    return state.state === "connected" && state.welcome.agents
+      ? join(state.welcome.agents, cid)
+      : null;
   }
 
   /** Durable's persisted chdir cwd, also used in runtime prompts. */
@@ -1033,10 +1117,23 @@ export class DurableHost {
     }
   }
 
+  /** The agent's environment; today every agent's is the local one. */
+  environment(): Promise<Connection> {
+    if (this.closingTask) return Promise.reject(new ServerStoppingError());
+    const environment = (this.localEnvironment ??= runtime().then((rt) =>
+      rt.localEnvironment((text) =>
+        this.deps.log("durable_environment_log", { cid: null, text }),
+      ),
+    ));
+    environment.catch(() => {
+      if (this.localEnvironment === environment) this.localEnvironment = null;
+    });
+    return environment;
+  }
+
   searchService(Worker: typeof FffWorker): FffWorker {
     return (this.searchWorker ??= new Worker(process.env, {
-      own: (proc) => this.deps.ownProcess(proc, null, "file-search"),
-      release: (proc) => this.deps.releaseProcess(proc),
+      environment: () => this.environment(),
       log: (fields) => this.deps.log("file_search_crashed", fields, WARNING),
     }));
   }
@@ -1142,7 +1239,7 @@ export class DurableHost {
   }
 
   /** The /view page; a deleting conversation has no available history. */
-  async view(cid: string, options: PageOptions = {}): Promise<Rec> {
+  async view(cid: string, options: PageOptions = {}): Promise<ViewPage> {
     if (this.closing) throw new ServerStoppingError("server is stopping");
     if (this.deleting(cid)) return unavailable();
     const pending = this.opened.get(cid);
@@ -1223,7 +1320,6 @@ export class DurableHost {
         id: input.shellId,
         pid: input.pid,
         pgid: input.pid,
-        identity: input.identity,
         command: input.command,
         mode: input.mode,
         status: "running" as const,
@@ -1258,12 +1354,16 @@ export class DurableHost {
   }
 
   // Full thinking of the reply at entry `offset`, or of the live answer at -1.
-  thinking(cid: string, offset: number, liveRow?: string): Promise<Rec | null> {
+  thinking(
+    cid: string,
+    offset: number,
+    liveRow?: string,
+  ): Promise<ThinkingText | null> {
     return thinking(this, cid, offset, liveRow);
   }
 
   /** The stored model input or reply, addressed by Durable entry id. */
-  turnPrompt(cid: string, offset: number): Promise<Rec | null> {
+  turnPrompt(cid: string, offset: number): Promise<TurnPrompt | null> {
     return turnPrompt(this, cid, offset);
   }
 
@@ -1286,6 +1386,7 @@ export class DurableHost {
     await this.worker?.close();
     await this.searchWorker?.close();
     await this.retiredSearch;
+    (await this.localEnvironment?.catch(() => null))?.close();
     await this.promptWorker?.close();
     await this.captureWorker.close();
     if (failures.length)

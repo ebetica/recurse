@@ -139,7 +139,7 @@ its holders. A failed, malformed or incomplete list retires nothing. Claims newe
 than the list stay protected, and a creating CLI's process ID protects its
 checkout while that process lives.
 
-Creating an agent in, or `chdir` into, an existing managed checkout claims it
+Creating an agent in, or chdir into, an existing managed checkout claims it
 first, under a short kernel lock shared with retirement: if retirement wins, the
 admission is refused. The server makes claims through a subprocess
 ([src/agents/worktree_hold.ts](../src/agents/worktree_hold.ts)) and never imports `worktree.ts`.

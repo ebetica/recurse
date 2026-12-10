@@ -183,7 +183,7 @@ test("queued attachment content survives shutdown before the queued request star
         .query(
           "SELECT content FROM document_revisions r JOIN documents d ON r.document_id = d.id WHERE d.kind = ?",
         )
-        .all(JSON.stringify("pi.inbox")),
+        .all("pi.inbox"),
     );
     db.close();
     expect(stored).not.toContain(Buffer.from(original).toString("base64"));
@@ -267,7 +267,7 @@ test("a Durable conversation created after startup can publish from its first tu
   }
 });
 
-// Regression: #3853 a reap waited 5 s on an open stuck behind its guards, then deferred; at 7abc9ee60 `bun test tests/backend/durable_uploads.test.ts -t "reaches the upload guard"` failed with "this test timed out after 5000ms" (reap logged durable_conversation_quiesce_failed and deferred).
+// Regression: #3853 a reap waited 5 s on an open stuck behind its guards, then deferred
 test("an open that reaches the upload guard while a reap holds it fails at once, so the reap finishes", async () => {
   const world = await switchoverWorld();
   const { instance } = world;

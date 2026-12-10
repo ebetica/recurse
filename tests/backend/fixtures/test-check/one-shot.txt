@@ -1,0 +1,19 @@
+const commit = conversation.commit;
+conversation.commit = ((...args: Parameters<typeof commit>) => {
+  conversation.commit = commit;
+  const [change, ...rest] = args;
+  return commit.call(conversation, change, ...rest);
+}) as typeof commit;
+views.page = async (...args) => {
+  const ready = true;
+  views.page = page;
+  return page(...args);
+};
+conversation.commit = ((...args: Parameters<typeof commit>) => {
+  if (!fromSafetyWrite()) return commit.apply(conversation, args);
+  conversation.commit = commit;
+  return commit.apply(conversation, args);
+}) as typeof commit;
+harness.close = async () => {
+  throw new Error("injected close failure");
+};

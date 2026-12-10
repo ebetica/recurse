@@ -6,6 +6,7 @@ import { html, nothing, render } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor } from "./backends/backend.js";
+import { parseConversationId } from "./backends/conversation-id/index.js";
 import { agentLinkUrl } from "./deep-link.js";
 import {
   BACK_ICON,
@@ -203,13 +204,13 @@ async function act(work: () => Promise<string>): Promise<void> {
 
 function create(parent: string): Promise<void> {
   return act(async () => {
-    const r = await backendFor(parent).jpost(
-      `/api/conversations/${encodeURIComponent(parent)}/side`,
-      {},
+    const r = await backendFor(parent).call(
+      "POST /api/conversations/{cid}/side",
+      { params: { cid: parseConversationId(parent).cid }, body: {} },
       { availability: "core", timeoutMs: 0 },
     );
     if (!r.ok) return "Could not start a side conversation.";
-    showSide(parent, ((await r.json()) as { id: string }).id);
+    showSide(parent, (await r.json()).id);
     return "";
   });
 }
@@ -223,9 +224,9 @@ function remove(parent: string, id: string): Promise<void> {
   return act(async () => {
     let removed = false;
     try {
-      const r = await backendFor(id).api(
-        `/api/conversations/${encodeURIComponent(id)}`,
-        { method: "DELETE" },
+      const r = await backendFor(id).call(
+        "DELETE /api/conversations/{cid}",
+        { params: { cid: parseConversationId(id).cid } },
         { timeoutMs: 30_000 },
       );
       removed = r.ok;
@@ -243,9 +244,9 @@ function remove(parent: string, id: string): Promise<void> {
 
 function promote(id: string): Promise<void> {
   return act(async () => {
-    const r = await backendFor(id).jpost(
-      `/api/conversations/${encodeURIComponent(id)}/promote`,
-      {},
+    const r = await backendFor(id).call(
+      "POST /api/conversations/{cid}/promote",
+      { params: { cid: parseConversationId(id).cid }, body: {} },
     );
     if (r.ok) {
       promoting.add(id);
@@ -261,12 +262,12 @@ function promote(id: string): Promise<void> {
 
 function rename(id: string, title: string): Promise<void> {
   return act(async () => {
-    const r = await backendFor(id).jpost(
-      `/api/conversations/${encodeURIComponent(id)}/rename`,
-      { title },
+    const r = await backendFor(id).call(
+      "POST /api/conversations/{cid}/rename",
+      { params: { cid: parseConversationId(id).cid }, body: { title } },
     );
     if (!r.ok) return "Could not rename this side conversation.";
-    titles.set(id, ((await r.json()) as { title: string }).title);
+    titles.set(id, (await r.json()).title);
     return "";
   });
 }

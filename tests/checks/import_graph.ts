@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Ratchet file/module SCCs and entry debt; omit type/lazy edges by default.
-// Nearest folder owns each file; nested folders are separate modules. Root
-// src/web files stand alone. Folder index.ts files use only named re-exports.
+// Nearest folder owns each file; nested folders are separate modules. Files
+// directly in src/, web/ and src/shared/ stand alone; index.ts re-exports only.
 // Passing checks shrink the tracked baselines and ask you to commit them.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -258,7 +258,7 @@ Default: fail on regressions; after a passing check, shrink improved baselines a
   }
   const cycles = components(graph);
   const moduleOf = (file: string) =>
-    ["src", "web"].includes(dirname(file)) ? file : dirname(file);
+    ["src", "web", "src/shared"].includes(dirname(file)) ? file : dirname(file);
   const modules = new Map<string, Set<string>>();
   const bypasses: string[] = [];
   const entries: Record<string, number> = {};

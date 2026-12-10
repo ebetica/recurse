@@ -765,6 +765,19 @@ export const tests: BrowserTest[] = [
       await page.locator("#conv-title").waitFor();
       await page.locator("#pane-fab").click();
       expect(await page.locator("#takeover-btn").isVisible()).toBe(false);
+      await headerShot(page, `${width}-top-level-menu`);
+      takenOver = true;
+      await page.reload();
+      await page.locator("#conv-title").waitFor();
+      await page.locator("#pane-fab").click();
+      await browserExpect(page.locator("#takeover-btn")).toHaveText(
+        "Hand back control",
+      );
+      await headerShot(page, `${width}-top-level-taken-over-menu`);
+      await page.locator("#takeover-btn").tap();
+      await browserExpect.poll(() => pins).toEqual([true, false, false]);
+      await page.locator("#pane-fab").tap();
+      await browserExpect(page.locator("#takeover-btn")).toBeHidden();
       await context.close();
     }
   },

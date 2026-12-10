@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ConversationView } from "../../src/agents/view/conversation";
+import { stampMessage } from "../../src/agents/runtime/prompt_stamp";
 import { ViewEntry, window } from "../../src/agents/view/reader";
 import {
   foldRowThread,
@@ -23,6 +24,15 @@ const row = (over: Partial<ViewBlock> & { id: string }): ViewBlock => ({
   result: null,
   result_truncated: false,
   live: false,
+  order: 0,
+  offset: 0,
+  error: null,
+  error_detail: null,
+  stop_reason: null,
+  running: false,
+  input: null,
+  sender: null,
+  sender_name: null,
   ...over,
 });
 
@@ -62,6 +72,17 @@ describe("rowsToTurns", () => {
       undefined,
     ]);
   });
+});
+
+test("a side question shows without its stamp", () => {
+  const text = stampMessage(
+    { content: "what is x?", origin: "operator" },
+    "side",
+    true,
+  );
+  expect(text).toContain("[recurse-side-question: ");
+  const [turn] = rowsToTurns([row({ id: "1", text })]);
+  expect(turn?.segments[0]?.user[0]?.content).toBe("what is x?");
 });
 
 describe("text deltas", () => {

@@ -15,11 +15,31 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import fs from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
+/** Instance temp children the startup sweep keeps; all fixed names come here. */
+export const INSTANCE_TEMP_KEEP = {
+  trash: ".trash",
+  dependencies: "dependencies",
+} as const;
+
+/** Installs share the runtime instance scope; agent temp sweeps skip them. */
+export const LOCAL_DEPENDENCIES_NAME = INSTANCE_TEMP_KEEP.dependencies;
+
 const hash = (value: string): string =>
   createHash("sha256").update(value).digest("hex");
+/** The one per-instance temp folder name: real data dir path, hashed. */
+export function instanceTempName(dataDir: string): string {
+  let real = resolve(dataDir);
+  try {
+    // oxlint-disable-next-line no-restricted-properties -- known: one realpath per path lookup, like Config
+    real = fs.realpathSync(real);
+  } catch {}
+  return `recurse-${hash(real).slice(0, 12)}`;
+}
+
 const inputs = [
   "dependencies",
   "devDependencies",
@@ -35,8 +55,8 @@ const inputs = [
 export function dependencyPaths(dataDir: string, checkout: string) {
   const root = join(
     "/tmp/recurse",
-    `recurse-${hash(resolve(dataDir)).slice(0, 12)}`,
-    "dependencies",
+    instanceTempName(dataDir),
+    LOCAL_DEPENDENCIES_NAME,
   );
   const key = hash(resolve(checkout));
   return {
@@ -106,7 +126,7 @@ async function dependencyInputs(checkout: string) {
 
 /** Reuse a local warm Bun cache, never a volume-backed cache. */
 async function localCache(): Promise<string> {
-  const usual = join(homedir(), ".bun", "install", "cache");
+  const usual = join(process.env.HOME || homedir(), ".bun", "install", "cache");
   const localDevice = (await stat("/tmp")).dev;
   try {
     if ((await stat(usual)).dev === localDevice) return usual;

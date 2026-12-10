@@ -5,6 +5,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor } from "../backends/backend.js";
+import { parseConversationId } from "../backends/conversation-id/index.js";
 import { DISCLOSURE_ICON } from "../icons.js";
 import { renderedLogGeneration } from "../row-thread-state.js";
 import { state } from "../state.js";
@@ -213,11 +214,16 @@ class ThinkingStore {
       return;
     current.source = offset;
     current.loading = true;
-    const query = new URLSearchParams({ offset: String(offset) });
-    if (offset < 0 && entry.thinking_key)
-      query.set("live_row", entry.thinking_key);
     void backendFor(cid)
-      .api(`/api/conversations/${encodeURIComponent(cid)}/thinking?${query}`)
+      .call("GET /api/conversations/{cid}/thinking", {
+        params: { cid: parseConversationId(cid).cid },
+        query: {
+          offset,
+          ...(offset < 0 && entry.thinking_key
+            ? { live_row: entry.thinking_key }
+            : {}),
+        },
+      })
       .then(async (response) => {
         if (response.status >= 500 || response.status === 429) return null;
         if (!response.ok) return { text: null, live: false };
@@ -237,7 +243,12 @@ class ThinkingStore {
         latest.loading = false;
         if (latest.text === undefined) this.remember("text", key);
         latest.retrying = !result;
-        latest.text = result ? result.text : (latest.text ?? null);
+        // A live read that lands after the reply ended finds no live
+        // answer; keep the streamed prose until the logged row replaces it.
+        latest.text =
+          result && (result.text !== null || offset >= 0)
+            ? result.text
+            : (latest.text ?? null);
         latest.live = result?.live ?? false;
         if (!latest.live) this.cancelRefresh(key);
         if (state.currentConv?.id === cid) paint(state.currentConv);

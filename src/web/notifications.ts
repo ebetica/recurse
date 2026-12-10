@@ -12,7 +12,7 @@ import {
   PushSubscriptionError,
   type PushNotifications,
 } from "../push_notifications";
-import { jsonDictBody } from "./request";
+import { apiBody } from "./request";
 import { HttpError, jsonResponse, type Router } from "./router";
 
 export function registerNotificationRoutes(
@@ -91,11 +91,11 @@ export function registerNotificationRoutes(
       throw new HttpError(422, error.message);
     throw new HttpError(503, "notification settings are unavailable");
   };
-  router.get("/api/settings/notifications", async () =>
-    jsonResponse({ public_key: await push.publicKey().catch(refused) }),
-  );
-  router.post("/api/settings/notifications/devices", async (ex) => {
-    const body = await jsonDictBody(ex);
+  router.api("GET /api/settings/notifications", async () => ({
+    public_key: await push.publicKey().catch(refused),
+  }));
+  router.api("POST /api/settings/notifications/devices", async (ex) => {
+    const body = await apiBody(ex);
     let origin = "";
     try {
       origin = new URL(ex.request.headers.get("origin") ?? "").origin;
@@ -105,13 +105,13 @@ export function registerNotificationRoutes(
     } catch (error) {
       refused(error);
     }
-    return jsonResponse({ subscribed: true });
+    return { subscribed: true };
   });
-  router.post("/api/settings/notifications/devices/remove", async (ex) => {
-    const endpoint = (await jsonDictBody(ex)).endpoint;
+  router.api("POST /api/settings/notifications/devices/remove", async (ex) => {
+    const endpoint = (await apiBody(ex)).endpoint;
     if (typeof endpoint !== "string")
       throw new HttpError(422, "endpoint required");
     await push.unsubscribe(endpoint).catch(refused);
-    return jsonResponse({ subscribed: false });
+    return { subscribed: false };
   });
 }

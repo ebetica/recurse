@@ -1,3 +1,7 @@
+import type { MoveResult } from "../../src/agents/agent_tree";
+import { tmpdir } from "node:os";
+import { PermissionSets } from "../../src/permissions";
+import { ConfigFiles } from "../../src/config_files";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -173,11 +177,15 @@ class ScriptedWorld {
       ? null
       : { title, superseded: false, pending: false };
   }
-  async reparent(cid: string, parent: string | null, by: string | null) {
+  async reparent(
+    cid: string,
+    parent: string | null,
+    by: string | null,
+  ): Promise<MoveResult> {
     this.log("request_reparent", cid, parent, by);
     if (parent === cid || (parent !== null && !this.convs.has(parent)))
       return { ok: false, error: "cannot move an agent under itself" };
-    const old = this.convs.get(cid)!.parent ?? null;
+    const old = (this.convs.get(cid)!.parent ?? null) as string | null;
     return { ok: true, from: old, to: parent, moved: true };
   }
   async viewEvents(
@@ -324,6 +332,7 @@ export async function buildConversationsApp(
     },
     reads: {
       readConversationMetadata: async (cid) => world.load(cid),
+      readTokenUsage: () => null,
       readCompletedReplies: (cid, after, o) =>
         world.replies(cid, after, o.wait),
       async readViewWindow(cid, o) {
@@ -336,7 +345,14 @@ export async function buildConversationsApp(
           o.since,
           o.instance,
         );
-        return { instance: "i1", revision: 3, blocks: [] };
+        return {
+          status: "ready",
+          instance_id: "i1",
+          revision: 3,
+          blocks: [],
+          older: false,
+          newer: false,
+        };
       },
       readViewEvents: (cid, last) => world.viewEvents(cid, last),
       readThinkingText: async () => null,
@@ -344,16 +360,40 @@ export async function buildConversationsApp(
         world.log("compose_file_page", cid, cursor, limit, generation);
         if (cursor === "bad") return [400, null];
         if (!world.convs.has(cid)) return [404, null];
-        return [200, { items: [], limit, generation }];
+        return [
+          200,
+          {
+            files: [],
+            cursor: null,
+            generation: generation ?? 0,
+            stale: false,
+            done: true,
+            capped: false,
+            records: 0,
+            bytes: 0,
+          },
+        ];
       },
       async composeFilePreview(cid, storage, aid, offset) {
         world.log("compose_file_preview", cid, storage, aid, offset);
         if (storage === "bad") return [422, null];
         if (aid === "none") return [404, null];
-        return [200, { text: "hello", offset }];
+        return [
+          200,
+          { kind: "text", text: "hello", truncated: false, bytes: 5 },
+        ];
       },
       readTurnPrompt: async (_cid, offset) =>
-        offset === 0 ? { text: "prompt", offset } : null,
+        offset === 0
+          ? {
+              driving: "prompt",
+              message: "prompt",
+              system: "",
+              role: "user",
+              steering: false,
+              empty: false,
+            }
+          : null,
       readContextUsage: async (cid) =>
         world.convs.has(cid) ? { tokens: 10 } : null,
       readBasePrompt: async (cid) =>
@@ -423,11 +463,11 @@ export async function buildConversationsApp(
     compaction: {
       async requestCompact(cid) {
         world.log("request_compact", cid);
-        return { id: cid, queued: "compact" };
+        return { id: cid, action: "compact", queued: false };
       },
       async requestClear(cid) {
         world.log("request_clear", cid);
-        return { id: cid, queued: "clear" };
+        return { id: cid, action: "clear", queued: false };
       },
     },
     nodes: {
@@ -453,6 +493,14 @@ export async function buildConversationsApp(
       },
     },
     config: {
+      permissions: new PermissionSets(
+        new ConfigFiles(
+          0,
+          () => 0,
+          () => {},
+        ),
+        join(tmpdir(), "recurse-no-config"),
+      ),
       isFileProviderModel: () => false,
       resolveEffortLevel(level) {
         const found = levels[String(level)];

@@ -1,6 +1,7 @@
 // Picker sheets preview palettes immediately; custom CSS previews need Save.
 // Pending saves survive reopening; closing discards unsaved CSS edits.
-import { apiJson, jpost } from "../api.js";
+import { call } from "../api.js";
+import type { ApiBody, ThemeSettings } from "../../src/shared/api/index.js";
 import { CHECK_ICON } from "../icons.js";
 import { applyTheme, setThemePreview } from "./themes.js";
 import { settingsDetail } from "./layout.js";
@@ -16,31 +17,6 @@ let cancelCssPreview: (() => void) | undefined;
 /** Discard the editor's unsaved CSS before closing or rebuilding Settings. */
 export function cancelThemeCssPreview(): void {
   cancelCssPreview?.();
-}
-
-interface ThemeSettings {
-  theme: string;
-  appearance: string;
-  css: string;
-  version: string;
-  customCss?: string;
-  custom: {
-    name: string;
-    background: string;
-    foreground: string;
-    palette: string[];
-    css?: string;
-  }[];
-  problems: string[];
-  themes: {
-    name: string;
-    css: string;
-    customCss?: string;
-    appearance: string;
-    family: string;
-    label: string;
-    swatches: string[];
-  }[];
 }
 
 export function buildThemeSection(body: HTMLElement): void {
@@ -274,7 +250,11 @@ export function buildThemeSection(body: HTMLElement): void {
       { theme: next.theme, appearance: next.appearance },
     );
   };
-  const persist = (next: ThemeSettings, values: object, cssEdit = false) => {
+  const persist = (
+    next: ThemeSettings,
+    values: ApiBody<"POST /api/settings/theme">,
+    cssEdit = false,
+  ) => {
     const ownRevision = ++revision;
     cssSaving = cssEdit;
     preview = next;
@@ -286,11 +266,15 @@ export function buildThemeSection(body: HTMLElement): void {
       if (ownRevision !== revision) return;
       let definitive = false;
       try {
-        const response = await jpost("/api/settings/theme", values);
+        const response = await call("POST /api/settings/theme", {
+          body: values,
+        });
         definitive = response.status >= 400 && response.status < 500;
         const data = await response.json();
         if (!response.ok)
-          throw new Error(data.detail || "Couldn't save theme.");
+          throw new Error(
+            (data as { detail?: string }).detail || "Couldn't save theme.",
+          );
         saved = data;
         if (ownRevision !== revision) return;
         preview = undefined;
@@ -316,13 +300,14 @@ export function buildThemeSection(body: HTMLElement): void {
   };
   const loadRevision = revision;
   const loadSaved = saved;
-  void apiJson<ThemeSettings>(
-    "/api/settings/theme",
-    { cache: "no-store" },
+  void call(
+    "GET /api/settings/theme",
+    { init: { cache: "no-store" } },
     { timeoutMs: 8_000 },
   )
-    .then(({ response, data }) => {
+    .then(async (response) => {
       if (!response.ok) throw new Error("Couldn't load themes.");
+      const data = await response.json();
       if (!preview && loadRevision === revision && loadSaved === saved)
         saved = data;
       paint(preview ?? saved ?? data);

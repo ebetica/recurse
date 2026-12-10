@@ -39,6 +39,10 @@ const same = (a: Stats, b: Stats): boolean =>
 const hex64 = /^[0-9a-f]{64}$/;
 export const manifestName = (id: string): string => `${id}.json`;
 export const blobName = (id: string): string => `${id}.blob`;
+/** Suffix of an upload being streamed in without the collection lock. */
+export const STAGED_UPLOAD_SUFFIX = "part";
+/** Untouched this long, a staged upload is debris (idle sockets close sooner). */
+const STAGED_UPLOAD_STALE_MS = 60 * 60 * 1000;
 
 /** Write the complete buffer, refusing a short write. */
 export async function writeAll(
@@ -245,10 +249,15 @@ export async function cleanupDebris(
     let remove = name.startsWith(".") && name.endsWith(".tmp");
     if (name.endsWith(".blob") && FILE_ID_REGEX.test(name.slice(0, -5)))
       remove ||= !manifests.has(name.slice(0, -5));
-    if (remove) {
+    const staged =
+      name.startsWith(".") && name.endsWith(`.${STAGED_UPLOAD_SUFFIX}`);
+    if (remove || staged) {
       try {
         const info = await lstatAt(ownerFd.fd, name);
-        if (info.isFile() || info.isSymbolicLink())
+        if (
+          (info.isFile() || info.isSymbolicLink()) &&
+          (remove || Date.now() - info.mtimeMs > STAGED_UPLOAD_STALE_MS)
+        )
           await unlinkAt(ownerFd.fd, name);
       } catch {}
     }

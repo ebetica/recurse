@@ -2,6 +2,7 @@
 // entry above it. Seed that root for direct links, but never trap Back there.
 // Settings and full-screen panes keep their own steps above the conversation.
 import { $ } from "./dom.js";
+import { can } from "./access.js";
 import { BACK_ICON, MENU_ICON, NEW_ICON } from "./icons.js";
 import { embedded } from "./state.js";
 import type { FileTabDescriptor } from "./panes/file-tabs.js";
@@ -105,8 +106,10 @@ function sync(): void {
   if (leavingList) menu.focus({ preventScroll: true });
   settings.classList.toggle("icon-btn", active);
   settings.classList.toggle("lg", active);
-  if (active) listActions.append(settings);
-  else $("#agent-list-foot")!.prepend(settings);
+  if (can("operate")) {
+    if (active) listActions.append(settings);
+    else $("#agent-list-foot")!.prepend(settings);
+  }
   dispatchEvent(new Event("recurse:phone-view"));
 }
 function seed(): void {
@@ -161,9 +164,12 @@ export function syncPhoneSelection(
   return true;
 }
 
-$("#new-list")!.innerHTML = NEW_ICON;
-$("#new-list")!.hidden = sharedTrees !== null;
-$("#new-list")!.onclick = () => $("#new-top")!.click();
+if (!can("operate")) $("#new-list")!.remove();
+else {
+  $("#new-list")!.innerHTML = NEW_ICON;
+  $("#new-list")!.hidden = sharedTrees !== null;
+  $("#new-list")!.onclick = () => $("#new-top")!.click();
+}
 function paneDepth(): number {
   const pane = history.state?.phonePane;
   return pane &&

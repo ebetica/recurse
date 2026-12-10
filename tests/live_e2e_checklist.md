@@ -32,7 +32,7 @@ Run `bun tests/live_e2e.ts --verify-live`. Inspect the retained `session.jsonl`,
 - Auto-background Bash: a >10-second foreground-mode command backgrounds, prints ordered transitions, and native wait receives completion.
 - Explicit background Bash: background=true starts a shell and native wait receives its completed output.
 - Monitored Bash: monitor=true prints READY and a PGID; the model kills that exact process group before DONE, then native wait shows termination.
-- Directory and environment: native chdir enters and restores the synthetic workdir; native `env` set/list/unset and Bash checks observe present then absent.
+- Directory and environment: native chdir enters and restores the synthetic workdir; native `env_vars` set/list/unset and Bash checks observe present then absent.
 - Artifact: native write creates V1; native `artifact` creates one Artifact, lists all, and renames it. Native read verifies V1 at the returned path; Git log records its SHA. Native write and Git commit publish V2 through the hook; Git restore from the first SHA and another commit publish V1 again. Inspect hook results and read the final V1 bytes.
 - Child: CLI creates a sibling in a managed worktree, sends/reads-transcripts/tails/waits/reaps; that child locates the test Artifact by id through native `artifact` list, uses Git show for its first version, reads V1, computes its SHA-256, and its digest reaches the creator as an agent message.
 - Managed worktree and Pi compact: model enters a second named worktree with the CLI and calls native compact.

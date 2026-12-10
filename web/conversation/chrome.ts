@@ -33,6 +33,7 @@ import { updateScrollBtn } from "../thread-scroll/index.js";
 import { closeAgentSurface, closeShellSurface } from "./shell-surface.js";
 import { refreshSidebarTree, renderAgentList } from "../sidebar/index.js";
 import { state } from "../state.js";
+import { can } from "../access.js";
 import { resetVEye, takeToolDetailConversation } from "./thread.js";
 import { paintComposerRunState, selectedCanStop } from "./stop-view.js";
 import { userBubble } from "../thread-render/index.js";
@@ -41,6 +42,16 @@ import { type Conversation } from "../types.js";
 import { kidsBadge } from "../util.js";
 import { html, render } from "lit";
 import { showDraftTags } from "./draft-tags.js";
+import { showDraftPermissions } from "./draft-permissions.js";
+import { showDraftEnvironment } from "./draft-environment.js";
+import { shortEnvironmentLabel } from "../../src/shared/environment_label/index.js";
+import { environmentChip, onEnvironmentsChange } from "../environments.js";
+import { parseConversationId } from "../backends/conversation-id/index.js";
+import {
+  knownPermissionSets,
+  onPermissionSetsChange,
+  permissionSets,
+} from "../permission-sets.js";
 
 const DRAFT = "__draft__";
 const row = $("#safety-row")!;
@@ -251,9 +262,10 @@ btn.onclick = async () => {
   renderAgentList();
   let data: SafetyReply | null = null;
   try {
-    const r = await backendFor(id).jpost(`/api/conversations/${id}/safety`, {
-      off: desired,
-    });
+    const r = await backendFor(id).call(
+      "POST /api/conversations/{cid}/safety",
+      { params: { cid: parseConversationId(id).cid }, body: { off: desired } },
+    );
     data = (await r.json().catch(() => null)) as SafetyReply | null;
   } catch {
     data = null;
@@ -268,12 +280,13 @@ btn.onclick = async () => {
 
 // Taking over prevents agent deletion and quiets upward reports.
 const takeoverBtn = $<HTMLButtonElement>("#takeover-btn")!;
+if (!can("operate")) takeoverBtn.remove();
 // Serializes absolute-state POSTs to prevent reversed completion.
 let takeoverBusy = false;
 
 export type TakeoverToggleResult =
   | { ok: true; takenOver: boolean }
-  | { ok: false; reason: "missing" | "busy" | "failed" };
+  | { ok: false; reason: "missing" | "busy" | "failed" | "top-level" };
 
 function optimisticTakenOver(id: string): boolean {
   const conv = state.currentConv?.id === id ? state.currentConv : null;
@@ -288,7 +301,9 @@ function optimisticTakenOver(id: string): boolean {
 
 function paintTakeoverControl(conv?: Conversation | null): void {
   const id = conv?.id || state.selectedId;
-  const eligible = !!conv?.parent && id !== DRAFT;
+  // A top-level agent keeps Hand back control only while still taken over.
+  const eligible =
+    id !== DRAFT && (!!conv?.parent || (!!conv && isTakenOver(conv)));
   const taken = eligible && optimisticTakenOver(id);
   takeoverBtn.classList.toggle("on", eligible);
   takeoverBtn.classList.toggle("active", taken);
@@ -310,6 +325,7 @@ export async function requestTakeoverToggle(
 
   const conv = state.currentConv?.id === id ? state.currentConv : null;
   const desired = !optimisticTakenOver(id);
+  if (desired && !node.parent) return { ok: false, reason: "top-level" };
   const beforeConvMuted = conv?.muted;
   const beforeConvTakenOver = conv?.taken_over;
   const beforeNodeMuted = node.muted;
@@ -326,11 +342,12 @@ export async function requestTakeoverToggle(
   renderAgentList();
   try {
     const backend = backendFor(id);
-    const r = await backend.jpost(`/api/conversations/${id}/take-over`, {
-      taken_over: desired,
+    const r = await backend.call("POST /api/conversations/{cid}/take-over", {
+      params: { cid: parseConversationId(id).cid },
+      body: { taken_over: desired },
     });
     if (!r.ok) throw new Error("take over failed");
-    const applied = (await r.json()) as { taken_over?: boolean };
+    const applied = await r.json();
     const took = applied.taken_over === true;
     if (state.nodes[id]) {
       state.nodes[id].muted = took;
@@ -347,7 +364,7 @@ export async function requestTakeoverToggle(
     if (state.pendingTakeovers[id] === desired)
       delete state.pendingTakeovers[id];
     if (conv && state.currentConv?.id === id) {
-      conv.muted = beforeConvMuted;
+      conv.muted = beforeConvMuted!;
       conv.taken_over = beforeConvTakenOver;
     }
     if (state.nodes[id]) {
@@ -475,6 +492,8 @@ function clearConversationChrome(id: string): void {
 
   $("#conv-status")!.classList.remove("running");
   $("#chip-kids")!.classList.remove("on");
+  $("#chip-permissions")!.classList.remove("on");
+  paintEnvironmentChip(id);
   $("#chip-queued")!.classList.remove("on");
   $("#chip-state")!.classList.remove("on");
   state.selectedRunning = selectedCanStop();
@@ -510,6 +529,46 @@ export function renderColdOutbox(id: string): void {
   applyFreshness();
 }
 
+// The agent's permission set, when it isn't the one new agents get by default.
+function paintPermissionsChip(id: string): void {
+  const chip = $("#chip-permissions")!;
+  const stored = state.nodes[id]?.permissions;
+  const name = stored?.name ?? "permissive";
+  const sets = knownPermissionSets();
+  if (!sets) void permissionSets();
+  const shown = !!sets && name !== sets.default;
+  chip.classList.toggle("on", shown);
+  if (!shown) return;
+  const lines = Array.isArray(stored?.narrowed) ? stored.narrowed : [];
+  const narrowed = stored?.narrowed === true || lines.length > 0;
+  chip.textContent = narrowed ? `${name} (narrowed)` : name;
+  const detail = [
+    `Permissions: ${name}`,
+    ...(lines.length ? ["Not applied:", ...lines] : []),
+  ].join("\n");
+  chip.title = detail;
+  chip.setAttribute("aria-label", detail);
+}
+onPermissionSetsChange(() => {
+  const conv = state.currentConv;
+  if (conv && conv.id === state.selectedId) paintPermissionsChip(conv.id);
+});
+
+// The agent's environment label, when it runs commands on another environment.
+function paintEnvironmentChip(id: string): void {
+  const chip = $("#chip-environment")!;
+  const label = parseConversationId(id).label
+    ? null
+    : environmentChip(state.nodes[id]?.machine);
+  chip.classList.toggle("on", !!label);
+  chip.textContent = label ? shortEnvironmentLabel(label) : "";
+  chip.title = label ? `Environment: ${label}` : "";
+}
+onEnvironmentsChange(() => {
+  if (state.selectedId && state.selectedId !== DRAFT)
+    paintEnvironmentChip(state.selectedId);
+});
+
 // Completes tree-derived chrome when the conversation read wins.
 let chromeAwaitingNode: string | null = null;
 
@@ -531,6 +590,8 @@ export function updateChrome(conv: Conversation): void {
   const kidCount = node?.children || 0;
   kids.innerHTML = kidCount > 0 ? kidsBadge(kidCount) : "";
   kids.classList.toggle("on", kidCount > 0);
+  paintPermissionsChip(conv.id);
+  paintEnvironmentChip(conv.id);
   $("#conv-status")!.classList.toggle("running", conv.status === "running");
   const q = (conv.pending || []).length;
   const queued = $("#chip-queued")!;
@@ -570,6 +631,8 @@ export function completeChromeFromTree(): void {
   // Invariant: The switch repaints from each tree read, so a failed toggle's
   // unknown state ends even when its refresh joined an earlier poll.
   showConversationSafety(state.currentConv);
+  if (state.selectedId && state.selectedId !== DRAFT)
+    paintEnvironmentChip(state.selectedId);
   const id = chromeAwaitingNode;
   if (!id || !state.nodes[id]) return;
   const conv = state.currentConv;
@@ -596,6 +659,8 @@ export function renderEmptyAgentList(): void {
 
   $("#conv-status")!.classList.remove("running");
   $("#chip-kids")!.classList.remove("on");
+  $("#chip-permissions")!.classList.remove("on");
+  $("#chip-environment")!.classList.remove("on");
   $("#chip-queued")!.classList.remove("on");
   $("#chip-state")!.classList.remove("on");
   state.selectedRunning = false;
@@ -630,6 +695,8 @@ export function renderDraft(): void {
   hideSafety();
   $("#conv-status")!.classList.remove("running");
   $("#chip-kids")!.classList.remove("on");
+  $("#chip-permissions")!.classList.remove("on");
+  $("#chip-environment")!.classList.remove("on");
   $("#chip-queued")!.classList.remove("on");
   $("#chip-state")!.classList.remove("on");
   paintTakeoverControl(null);
@@ -659,6 +726,8 @@ export function renderDraft(): void {
       : html`<div class="draft-hello">
           <h2>New agent</h2>
           <div id="draft-tag-host"></div>
+          <div id="draft-permissions-host"></div>
+          <div id="draft-environment-host"></div>
         </div>`,
     msgsEl,
   );
@@ -667,7 +736,11 @@ export function renderDraft(): void {
   // cannot retarget it.
   if (!pending.length) {
     showDraftModel(draft?.level);
-    if (draft) void showDraftTags(draft);
+    if (draft) {
+      void showDraftTags(draft);
+      void showDraftPermissions(draft);
+      void showDraftEnvironment(draft);
+    }
   }
   updateScrollBtn();
   state.currentConv = null;

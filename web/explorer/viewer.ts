@@ -5,6 +5,7 @@ import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor } from "../backends/index.js";
+import { apiPath } from "../../src/shared/api/index.js";
 import { openFileTab, openPane } from "../panes.js";
 import { copyText } from "../tool_details.js";
 import { highlightSource } from "../source-preview.js";
@@ -41,8 +42,9 @@ import type { SessionFile } from "../files/model.js";
 import { BACK_ICON, FILE_DOWNLOAD_ICON } from "../icons.js";
 import { askToConfirm } from "../confirm-dialog.js";
 import type { PaneCacheDef, PaneNavigation } from "../types.js";
-import type { ExplorerPreview } from "../../src/web/explorer_io.js";
+import type { ExplorerPreview } from "../../src/shared/explorer_types.js";
 import { absolutePath, endpoint, read } from "./io.js";
+import { can } from "../access.js";
 
 interface ExplorerElement extends HTMLElement {
   _rs?: CommentPane["_rs"];
@@ -132,8 +134,9 @@ function closeEditor(
   return true;
 }
 
-export function hasUnsaved(cid: string, path: string): boolean {
-  return unsaved.has(`${cid}\n${path}`);
+/** Whether a file, or with no arguments any file, has unsaved edits. */
+export function hasUnsaved(...file: [] | [cid: string, path: string]): boolean {
+  return file.length ? unsaved.has(file.join("\n")) : unsaved.size > 0;
 }
 
 export function guardViewerClose(
@@ -165,7 +168,7 @@ export async function openFile(view: Viewer, path: string): Promise<void> {
   try {
     const preview = await read<ExplorerPreview>(
       view.cid,
-      endpoint(view.cid, "/file", { path }),
+      endpoint(view.cid, "GET /api/conversations/{cid}/tree/file", { path }),
       controller.signal,
     );
     if (controller.signal.aborted || view.disposed) return;
@@ -248,8 +251,17 @@ async function loadPreview(
   }
 }
 
+/** `query` plus the environment the open file came from, when it was named. */
+function pinned(
+  view: Viewer,
+  query: Record<string, string>,
+): Record<string, string> {
+  const environment = view.preview?.machine ?? view.tabSeed?.machine;
+  return environment ? { ...query, machine: environment } : query;
+}
+
 async function readFileChunk(view: Viewer, path: string, signal: AbortSignal) {
-  const query: Record<string, string> = { path: filePath(view, path) };
+  const query = pinned(view, { path: filePath(view, path) });
   const previous = view.preview;
   if (previous && previous.next !== null) {
     query.offset = String(previous.next);
@@ -257,7 +269,7 @@ async function readFileChunk(view: Viewer, path: string, signal: AbortSignal) {
   }
   const preview = await read<ExplorerPreview>(
     view.cid,
-    endpoint(view.cid, "/file", query),
+    endpoint(view.cid, "GET /api/conversations/{cid}/tree/file", query),
     signal,
   );
   if (signal.aborted || view.disposed) return;
@@ -319,10 +331,10 @@ async function startEditing(view: Viewer): Promise<void> {
 
 async function saveFile(view: Viewer, overwrite = false): Promise<void> {
   if (view.saving || !view.editing) return;
-  const query: Record<string, string> = {
+  const query = pinned(view, {
     path: filePath(view),
     canonicalPath: view.preview!.canonicalPath,
-  };
+  });
   if (view.editBase) query.version = view.editBase;
   if (overwrite) query.overwrite = "true";
   const text = view.draft;
@@ -331,7 +343,7 @@ async function saveFile(view: Viewer, overwrite = false): Promise<void> {
   try {
     const { response, data } = await backendFor(view.cid).apiJson<
       ExplorerPreview & { detail?: unknown }
-    >(endpoint(view.cid, "/file", query), {
+    >(endpoint(view.cid, "PUT /api/conversations/{cid}/tree/file", query), {
       method: "PUT",
       headers: { "content-type": "text/plain;charset=utf-8" },
       body: text,
@@ -451,14 +463,27 @@ function binaryFile(view: Viewer): SessionFile | null {
     preview: kind,
     references: 1,
     sources: [],
-    download_url: endpoint(view.cid, "/raw", { path }),
+    download_url: endpoint(
+      view.cid,
+      "GET /api/conversations/{cid}/tree/raw",
+      pinned(view, { path }),
+    ),
     ...(kind === "audio" || kind === "video"
-      ? { media_url: endpoint(view.cid, "/raw", { path, media: "1" }) }
+      ? {
+          media_url: endpoint(
+            view.cid,
+            "GET /api/conversations/{cid}/tree/raw",
+            pinned(view, { path, media: "1" }),
+          ),
+        }
       : {}),
     ...(kind === "image"
       ? {
           image_url: backendFor(view.cid).url(
-            `/api/conversations/${encodeURIComponent(view.cid)}/path-image?${new URLSearchParams({ path })}`,
+            apiPath("GET /api/conversations/{cid}/path-image", {
+              params: { cid: view.cid },
+              query: { path },
+            }),
           ),
         }
       : {}),
@@ -565,6 +590,7 @@ function preview(view: Viewer): TemplateResult {
             </button>`
         : nothing}
       ${!view.editing &&
+      can("message") &&
       item?.kind === "text" &&
       item.canonicalPath &&
       item.size <= MAX_PREVIEW &&
@@ -578,7 +604,11 @@ function preview(view: Viewer): TemplateResult {
         ? nothing
         : html`<a
             class="explorer-download"
-            href=${endpoint(view.cid, "/raw", { path: filePath(view) })}
+            href=${endpoint(
+              view.cid,
+              "GET /api/conversations/{cid}/tree/raw",
+              pinned(view, { path: filePath(view) }),
+            )}
             download
             aria-label="Download file"
             title="Download file"
@@ -605,12 +635,14 @@ function preview(view: Viewer): TemplateResult {
       : nothing}
     ${item?.kind === "missing" && item.canonicalPath && !view.editing
       ? html`<p class="explorer-status">This file doesn’t exist yet.</p>
-          <button
-            class="btn sm primary explorer-more"
-            @click=${() => startEditing(view)}
-          >
-            Create file
-          </button>`
+          ${can("message")
+            ? html`<button
+                class="btn sm primary explorer-more"
+                @click=${() => startEditing(view)}
+              >
+                Create file
+              </button>`
+            : nothing}`
       : nothing}
     ${view.previewError
       ? html`<p class="explorer-status" role="alert">

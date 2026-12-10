@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import { createHash } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -399,7 +400,10 @@ test("connected backend proxy streams and enforces the operator boundary", async
         await fetch(home + "/api/backends", {
           method: "POST",
           headers: {
-            "x-loopback-token": token,
+            "x-loopback-token": await ensureAgentToken(
+              worlds[0]!.env.CHAT_DATA_DIR!,
+              homeCid,
+            ),
             "x-recurse-agent": homeCid,
             "x-recurse-bundled-tool": "subagent",
             "content-type": "application/json",

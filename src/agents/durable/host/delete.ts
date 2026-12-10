@@ -4,6 +4,7 @@
 // A side conversation's fork is withdrawn from its parent's Harness.
 import { join } from "node:path";
 import { retirePath } from "../../../utils/trash-sweep";
+import { revokeAgentToken } from "../../../auth/agent_token/index.ts";
 import { modelStep } from "../../../utils";
 import type { DurableHost } from "./host.ts";
 import { closeHarness } from "./close.ts";
@@ -54,6 +55,10 @@ export async function retire(
   host.opened.delete(cid);
   host.retiring.delete(cid);
   host.clears.delete(cid);
+  await revokeAgentToken(host.deps.dataDir, cid).catch((error) =>
+    host.deps.log("agent_token_revoke_failed", { cid, error: String(error) }),
+  );
+  host.environments?.reap(cid);
   const key = host.deps.load(cid, ["tmp_key"])?.tmp_key;
   return host.keepStore(
     cid,
@@ -97,6 +102,8 @@ async function retireSide(
 
 async function retireStore(host: DurableHost, cid: string): Promise<boolean> {
   try {
+    // Revoke first, so the retired folder never carries a usable token.
+    await revokeAgentToken(host.deps.dataDir, cid);
     await retirePath(
       join(host.deps.dataDir, "conversations", cid),
       host.deps.trashDir,

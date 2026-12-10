@@ -95,14 +95,16 @@
      pushing the composer or leaving command cards in the closed layout. -->
 <div id="shell-overlay"></div>
 
+<!-- Outside #main, which is hidden and inert while the phone agent list is
+     open, so the notice and its live region stay usable over the list. -->
+<div id="connection-status" data-state="connecting">
+  <span class="connection-symbol" aria-hidden="true">!</span>
+  <span class="connection-label">Disconnected</span>
+  <button class="btn sm" type="button">Retry now</button>
+</div>
+<span id="connection-announcement" class="sr-only" role="status"
+  aria-live="polite" aria-atomic="true"></span>
 <main id="main">
-  <div id="connection-status" data-state="connecting">
-    <span class="connection-symbol" aria-hidden="true">!</span>
-    <span class="connection-label">Disconnected</span>
-    <button class="btn sm" type="button">Retry now</button>
-  </div>
-  <span id="connection-announcement" class="sr-only" role="status"
-    aria-live="polite" aria-atomic="true"></span>
   <span id="tree-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></span>
   <div id="topbar">
     <button id="menu-btn" type="button" title="Open agent list" aria-label="Open agent list"
@@ -118,6 +120,8 @@
       <span id="conv-title">Agents</span>
       <span id="title-copied" aria-live="polite">Copied ID</span>
       <span class="chip badge accent" id="chip-kids"></span>
+      <span class="chip badge" id="chip-permissions"></span>
+      <span class="chip badge environment-chip" id="chip-environment"></span>
       <span class="chip badge warn" id="chip-queued" role="img">
         <span class="queue-count" aria-hidden="true"></span>
         <svg data-icon="MESSAGE_ICON"></svg>

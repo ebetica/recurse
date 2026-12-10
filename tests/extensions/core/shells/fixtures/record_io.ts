@@ -10,7 +10,6 @@ import { RegistryStore } from "../../../../../src/extensions/core/shells/persist
 
 const trace = process.env.RECURSE_BLOCKING_TRACE!;
 const root = dirname(trace);
-const bootText = await readFile("/proc/sys/kernel/random/boot_id", "utf8");
 const release = join(root, "release-shell");
 const { host, faux } = fauxHost(root);
 faux.setResponses([
@@ -53,9 +52,8 @@ try {
   const record = records[0]!;
   running = records.length === 1 && record.status === "running";
   readBack =
-    typeof record.identity === "string" &&
-    record.bootId === bootText.trim().toLowerCase() &&
-    (await store.readRecord(record.id))?.identity === record.identity;
+    typeof record.pid === "number" &&
+    (await store.readRecord(record.id))?.pid === record.pid;
   await store.prune();
   survivedPrune = (await store.readRecord(record.id))?.status === "running";
   await writeFile(release, "finish");

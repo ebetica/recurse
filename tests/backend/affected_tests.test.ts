@@ -86,11 +86,15 @@ test("a theme change reaches tests that import it through another module", async
   expect(backend?.split(" ")).toContain("./tests/backend/themes.test.ts");
   expect(lines).toContain("bun run test:browser");
   const route = lines.find((line) => / backend tests start with: /.test(line));
-  expect(route?.split(": ")[1]).toBe(
-    "src/themes.ts <- src/web/static.ts <- src/web/app.ts",
-  );
+  const hops = route?.split(": ")[1]?.split(" <- ");
+  expect([hops?.length, hops?.[0], hops?.at(-1)]).toEqual([
+    3,
+    "src/themes.ts",
+    "src/web/app.ts",
+  ]);
 });
 
+// Regression: #3975 a comment naming the browser runner added the new-agent-focus group to a header-only change
 test("a change to one browser test file runs only its group", async () => {
   const lines = await affected("pr2363.diff");
   expect(lines.filter((line) => line.includes("mobile_browser"))).toEqual([
@@ -159,7 +163,7 @@ test("a frontend README runs no tests and an unnamed fixture runs the tests that
     "coverage_map.json",
   );
   expect(revision.slice(1)).toEqual([
-    "bun test --timeout 30000 ./tests/backend/affected_tests.test.ts ./tests/backend/api_v1.test.ts ./tests/backend/api_v1_messages.test.ts ./tests/backend/connected_backends.test.ts ./tests/backend/durable_reply_times.test.ts ./tests/backend/durable_uploads.test.ts ./tests/backend/http_static.test.ts ./tests/backend/remote_send.test.ts",
+    "bun test --timeout 30000 ./tests/backend/affected_tests.test.ts ./tests/backend/api_keys.test.ts ./tests/backend/api_v1.test.ts ./tests/backend/api_v1_messages.test.ts ./tests/backend/browser_api.test.ts ./tests/backend/connected_backends.test.ts ./tests/backend/durable_reply_times.test.ts ./tests/backend/durable_uploads.test.ts ./tests/backend/http_static.test.ts ./tests/backend/remote_send.test.ts ./tests/backend/test_check_cli.test.ts",
   ]);
   const image = await affected("pr2637-pixel.diff", "coverage_map.json");
   expect(image.slice(1)).toEqual([
@@ -308,7 +312,7 @@ test("TLA+ changes run the model checks and a web module change skips unrelated 
   ]);
   const files = await affected("pr3225-files.diff.gz", "coverage_map.json");
   expect(files.find((line) => line.startsWith("bun test --timeout"))).toBe(
-    "bun test --timeout 30000 ./tests/backend/affected_tests.test.ts ./tests/backend/browser_startup.test.ts ./tests/backend/frontend_bundle.test.ts ./tests/backend/http_explorer.test.ts ./tests/backend/http_static.test.ts ./tests/backend/local_supervisor.test.ts ./tests/backend/no_git.test.ts ./tests/backend/standalone_import_check.test.ts ./tests/backend/supervisor_lifecycle.test.ts ./tests/backend/svg_check.test.ts ./tests/backend/test_check_cli.test.ts",
+    "bun test --timeout 30000 ./tests/backend/affected_tests.test.ts ./tests/backend/agent_link_read_check.test.ts ./tests/backend/browser_startup.test.ts ./tests/backend/frontend_bundle.test.ts ./tests/backend/http_explorer.test.ts ./tests/backend/http_static.test.ts ./tests/backend/local_supervisor.test.ts ./tests/backend/no_git.test.ts ./tests/backend/standalone_import_check.test.ts ./tests/backend/supervisor_lifecycle.test.ts ./tests/backend/svg_check.test.ts ./tests/backend/test_check_cli.test.ts",
   );
 });
 

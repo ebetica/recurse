@@ -9,6 +9,7 @@ import type {
   Model,
   Models,
 } from "@earendil-works/pi-ai";
+import { withCurrentToolNames } from "../../permissions";
 
 type AnyModel = Model<Api>;
 
@@ -82,6 +83,29 @@ export function withReplayableInterruptions<T extends Models>(models: T): T {
       if (!METHODS.has(key as string)) return value.bind(target);
       return (model: AnyModel, context: Context, ...rest: unknown[]) =>
         value.call(target, model, replayContext(context, model), ...rest);
+    },
+  });
+}
+
+/** Models whose requests name stored tool calls by current tool names. */
+export function withCurrentToolNamesReplayed<T extends Models>(models: T): T {
+  return new Proxy(models, {
+    get(target, key) {
+      const value = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      if (!METHODS.has(key as string)) return value.bind(target);
+      return (model: AnyModel, context: Context, ...rest: unknown[]) => {
+        const messages = context.messages.map(withCurrentToolNames);
+        const renamed = messages.some(
+          (message, index) => message !== context.messages[index],
+        );
+        return value.call(
+          target,
+          model,
+          renamed ? { ...context, messages } : context,
+          ...rest,
+        );
+      };
     },
   });
 }

@@ -130,6 +130,8 @@ export const tests: BrowserTest[] = [
         this: MessagePort,
         message: unknown,
       ) {
+        if ((message as { type?: unknown } | null)?.type !== "save")
+          return send.call(this, message);
         MessagePort.prototype.postMessage = send;
         send.call(this, { type: "save", id, json: '{"attendees":99}' });
         send.call(this, message);
@@ -293,13 +295,13 @@ export const tests: BrowserTest[] = [
       draft: true,
     });
     expect(await useArtifactTool(base, "delete", draft.id)).toEqual({
-      isError: true,
+      isError: false,
       output: {
         type: "text",
-        text: expect.stringContaining("artifact has not been published"),
+        text: `Deleted Artifact ${draft.id}.`,
       },
     });
-    expect(await Bun.file(`${draft.repo_path}/.git/HEAD`).exists()).toBe(true);
+    expect(await Bun.file(`${draft.repo_path}/.git/HEAD`).exists()).toBe(false);
     await picker.selectOption(other.id);
     await browserExpect(count).toHaveText("0");
     await move.click();

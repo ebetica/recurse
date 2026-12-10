@@ -17,13 +17,23 @@ import {
 import { AgentStore, AgentClosed } from "./agent_store";
 import { Config } from "../../config";
 import { slowSpan } from "../../observability";
-import { applyTagChange, type TagChange } from "../../agent_metadata/index";
+import {
+  applyTagChange,
+  type TagChange,
+} from "../../shared/agent_metadata/index";
 import {
   conversationModelSettings,
   migrateConversationModelChoices,
   validLevel,
 } from "./conversation_model_choices";
 export { validLevel } from "./conversation_model_choices";
+import {
+  addCounts,
+  addReply,
+  storedCounts,
+  tokenUsageView,
+  type TokenCounts,
+} from "./token_usage";
 
 export type ConversationRecord = Record<string, unknown>;
 const isRecord = (value: unknown): value is ConversationRecord =>
@@ -50,6 +60,7 @@ const DURABLE_METADATA_KEYS: ReadonlySet<string> = new Set([
   "pending_model",
   "workdir",
   "cwd",
+  "machine",
   "muted",
   "taken_over",
   "taken_over_order",
@@ -80,6 +91,9 @@ const DURABLE_METADATA_KEYS: ReadonlySet<string> = new Set([
   "promoting",
   "promotion_error",
   "revived_from",
+  "permissions",
+  "token_usage",
+  "deleted_subagent_usage",
 ]);
 const MODEL_CHOICE_KEYS = [
   "model",
@@ -101,7 +115,8 @@ export function canonicalMetadata(
   for (const [key, value] of Object.entries(record)) {
     if (DURABLE_METADATA_KEYS.has(key))
       projected[key] =
-        (key === "pending_model" || key === "tags") && isRecord(value)
+        (key === "pending_model" || key === "tags" || key === "permissions") &&
+        isRecord(value)
           ? structuredClone(value)
           : Array.isArray(value)
             ? [...value]
@@ -637,6 +652,47 @@ export class ConversationStore {
     if (!this.enqueueDurableMetadata(cid, next)) return;
     this.projection.set(cid, next);
     this.notifyRowsChanged(cid);
+  }
+  /** Record the agent's current environment (absent: the local environment). */
+  recordEnvironment(cid: string, environment: string): void {
+    const current = this.projection.get(cid);
+    if (!current || (current.machine ?? "local") === environment) return;
+    const next = { ...current, machine: environment };
+    if (!this.enqueueDurableMetadata(cid, next)) return;
+    this.projection.set(cid, next);
+    this.notifyRowsChanged(cid);
+  }
+  /** Add one reply's provider usage to the agent's lifetime counter. */
+  recordTokenUsage(cid: string, reply: TokenCounts, now: number): void {
+    const current = this.projection.get(cid);
+    if (!current) return;
+    const next = {
+      ...current,
+      token_usage: addReply(current.token_usage, reply, now),
+    };
+    if (this.enqueueDurableMetadata(cid, next)) this.projection.set(cid, next);
+  }
+  /** Fold a deleted subtree's totals into its surviving parent. */
+  addDeletedSubagentUsage(cid: string, counts: TokenCounts): void {
+    const current = this.projection.get(cid);
+    if (!current) return;
+    const next = {
+      ...current,
+      deleted_subagent_usage: addCounts(
+        storedCounts(current.deleted_subagent_usage),
+        counts,
+      ),
+    };
+    if (this.enqueueDurableMetadata(cid, next)) this.projection.set(cid, next);
+  }
+  /** Lifetime token totals of `cid` and its live and deleted subagents. */
+  tokenUsage(cid: string): ReturnType<typeof tokenUsageView> | null {
+    const root = this.projection.get(cid);
+    if (!root) return null;
+    return tokenUsageView(
+      root,
+      this.walkDescendants(cid, this.projection.values(), "breadth"),
+    );
   }
   /** The directory tools run in: the last chdir, else the workdir. */
   toolCwd(record: ConversationRecord | null): string {

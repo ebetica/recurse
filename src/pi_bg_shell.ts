@@ -243,7 +243,9 @@ export class ShellRegistry {
   private async recordLive(rec: unknown, groups?: Groups): Promise<boolean> {
     if (!rec || typeof rec !== "object") return false;
     const record = rec as ShellRecord;
-    if (record.status !== "running") return false;
+    // A remote shell's pid names a process on its environment, never a local one.
+    if (record.status !== "running" || record.machine !== undefined)
+      return false;
     const pid = record.pid;
     if (!isInt(pid) || pid <= 0) return false;
     if (!this.hasProc) return this.pidAlive(pid);
@@ -362,7 +364,13 @@ export class ShellRegistry {
     const live: ShellRecord[] = [];
     const leaderDead: ShellRecord[] = [];
     for (const rec of records) {
-      if (!rec || typeof rec !== "object" || rec.status !== "running") continue;
+      if (
+        !rec ||
+        typeof rec !== "object" ||
+        rec.status !== "running" ||
+        rec.machine !== undefined
+      )
+        continue;
       try {
         const pid = rec.pid;
         if (!isInt(pid) || pid <= 0) continue;

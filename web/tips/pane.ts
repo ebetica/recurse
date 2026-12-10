@@ -19,6 +19,7 @@ import {
   syncPanes,
 } from "../panes.js";
 import { sharedTrees } from "../shared-trees.js";
+import { can } from "../access.js";
 import { paneItem } from "../panes/navigation.js";
 import { copyText } from "../tool_details.js";
 import { DRAFT, embedded, state as appState } from "../state.js";
@@ -49,6 +50,7 @@ const CONTROL_LABELS: Record<TipControl, string> = {
   shortcuts: "Show shortcuts",
   "settings-appearance": "Open Settings",
   "settings-remotes": "Open Settings",
+  "settings-environments": "Open Settings",
 };
 
 const phone = matchMedia("(max-width: 700px)");
@@ -225,7 +227,12 @@ function runControl(control: TipControl): void {
     default:
       window.dispatchEvent(
         new CustomEvent("recurse:open-settings", {
-          detail: control === "settings-remotes" ? "remotes" : "appearance",
+          detail:
+            control === "settings-remotes"
+              ? "remotes"
+              : control === "settings-environments"
+                ? "environments"
+                : "appearance",
         }),
       );
   }
@@ -418,7 +425,7 @@ registerPane({
   id: PANE_ID,
   title: "Tips",
   icon: TIPS_ICON,
-  available: (ctx: PaneContext) => !!ctx.node,
+  available: (ctx: PaneContext) => can("operate") && !!ctx.node,
   attention: () => !!saved.due,
   navigate,
   render(body: HTMLElement) {

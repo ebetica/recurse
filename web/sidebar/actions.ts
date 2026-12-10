@@ -6,7 +6,7 @@ import { refreshSidebarTree } from "./action-handlers.js";
 import { SIDEBAR_CHANGE } from "./events.js";
 import { requestUiStatus } from "../ui-events.js";
 import { state } from "../state.js";
-import type { Action } from "../../src/sidebar_script/index.js";
+import type { Action } from "../../src/shared/sidebar_script/index.js";
 import { askConfirm, askSnooze, askTag } from "./dialogs.js";
 import { drop, pending, type Change } from "./tag-state.js";
 
@@ -58,9 +58,9 @@ export async function runAction(
 /** Change the row's own mark on its backend, not the mark of its parent. */
 export async function setUnread(id: string, unread: boolean): Promise<void> {
   try {
-    const response = await backendFor(id).jpost(
-      `/api/conversations/${encodeURIComponent(id)}/unread`,
-      { unread },
+    const response = await backendFor(id).call(
+      "POST /api/conversations/{cid}/unread",
+      { params: { cid: parseConversationId(id).cid }, body: { unread } },
     );
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     void refreshSidebarTree();
@@ -82,17 +82,20 @@ async function send(
   for (const [backend, targets] of groups) {
     for (let i = 0; i < targets.length; i += MAX_IDS) {
       const batch = targets.slice(i, i + MAX_IDS);
-      const response = await backend
-        .jpost(backend.label ? "/api/v1/agents/tags" : "/api/sidebar/tags", {
+      const change = {
+        body: {
           ids: batch.map((id) => parseConversationId(id).cid),
           set,
           clear: action.clear,
-        })
-        .catch(() => null);
+        },
+      };
+      const response = await (
+        backend.label
+          ? backend.call("POST /api/v1/agents/tags", change)
+          : backend.call("POST /api/sidebar/tags", change)
+      ).catch(() => null);
       const body = response?.ok
-        ? ((await response.json().catch(() => null)) as {
-            missing?: string[];
-          } | null)
+        ? await response.json().catch(() => null)
         : null;
       const missing = new Set(body?.missing ?? []);
       const readsBefore = treeOf(backend).readsStarted;

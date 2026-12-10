@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import type { RemoteProcess } from "@earendil-works/pi-env";
 import {
   mkdtemp,
   mkdir,
@@ -17,7 +18,6 @@ import { FffWorker } from "../../../../src/extensions/extra/fff/fff_worker.ts";
 import { createFffExtension } from "../../../../src/extensions/extra/fff/fff.ts";
 import {
   fauxHost,
-  lifecycle,
   until,
 } from "../../../backend/fixtures/durable_host/host.ts";
 
@@ -28,7 +28,7 @@ const flags = (root: string, key: string) => ({
   "fff-history-db": path.join(root, `h-${key}`),
 });
 const threadOf = (service: FffWorker) =>
-  (service as unknown as { child: ReturnType<typeof Bun.spawn> }).child;
+  (service as unknown as { child: RemoteProcess }).child;
 
 async function fixture(run: (root: string) => Promise<void>) {
   const root = await mkdtemp(path.join(os.tmpdir(), "fff-worker-"));
@@ -581,13 +581,11 @@ test(
       try {
         const bundle = await service.open(root, flags(root, "crash"));
         const child = threadOf(service);
-        expect(lifecycle.ownedHandle(child)).not.toBeNull();
-        expect(
-          lifecycle.rows.get(lifecycle.ownedHandle(child)!.recordId),
-        ).toMatchObject({
-          kind: "file-search",
-          cid: null,
-        });
+        const stat = readFileSync(`/proc/${child.pid}/stat`, "utf8");
+        const parent = stat.split(") ")[1]!.split(" ")[1];
+        expect(readFileSync(`/proc/${parent}/cmdline`, "utf8")).toContain(
+          "pi-env",
+        );
         if (process.platform === "linux")
           expect(readFileSync(`/proc/${child.pid}/limits`, "utf8")).toMatch(
             /^Max core file size\s+0\s+0\s/m,
@@ -615,7 +613,7 @@ test(
           if (result.status === "rejected")
             expect(result.reason.message).toBe("File search crashed; retry");
         }
-        expect(child.signalCode).toBe("SIGBUS");
+        expect(await child.exited).toBe(128 + os.constants.signals.SIGBUS);
         const startupAbort = new AbortController();
         let startupResult: string | undefined;
         const startup = grep
@@ -634,6 +632,7 @@ test(
               startupResult = error.message;
             },
           );
+        await until(() => ![undefined, child].includes(threadOf(service)));
         const replacement = threadOf(service);
         process.kill(replacement.pid, "SIGSTOP");
         try {
@@ -680,7 +679,7 @@ test(
         ]);
         expect(threadOf(service).pid).not.toBe(child.pid);
         const restarted = threadOf(service);
-        restarted.disconnect();
+        restarted.closeStdin();
         await restarted.exited;
         expect(() => process.kill(-restarted.pid, 0)).toThrow();
         expect((await search()).content).toEqual([
@@ -689,7 +688,6 @@ test(
         const finalChild = threadOf(service);
         await host.close();
         expect(() => process.kill(-finalChild.pid, 0)).toThrow();
-        expect(lifecycle.ownedHandle(finalChild)).toBeNull();
       } finally {
         await host.close();
       }

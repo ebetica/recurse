@@ -76,34 +76,31 @@ export const tests: BrowserTest[] = [
       );
     const crossRepo = [
       [
-        "chanzuckerberg/agentic-cli-hooks#155",
-        "https://github.com/chanzuckerberg/agentic-cli-hooks/pull/155",
+        "example-org/hooks-repo#155",
+        "https://github.com/example-org/hooks-repo/pull/155",
       ],
       [
-        "chanzuckerberg/biohub-ai-infra#610",
-        "https://github.com/chanzuckerberg/biohub-ai-infra/pull/610",
+        "example-org/infra-repo#610",
+        "https://github.com/example-org/infra-repo/pull/610",
       ],
     ];
-    const repoLink = [
-      "evolutionaryscale",
-      "https://github.com/chanzuckerberg/biohub-ai-infra",
-    ];
+    const repoLink = ["models", "https://github.com/example-org/infra-repo"];
     const markdown = [
       "Full PR link",
-      "https://github.com/chanzuckerberg/agentic-cli-hooks/pull/156",
+      "https://github.com/example-org/hooks-repo/pull/156",
     ];
     await page.goto(`${base}#agent=${checkout}`);
     await reply.getByRole("link", { name: "#12", exact: true }).waitFor();
     expect(await hrefs()).toEqual([
       ...crossRepo,
       repoLink,
-      ["#12", "https://github.com/evolutionaryscale/evolutionaryscale/pull/12"],
-      ["#13", "https://github.com/evolutionaryscale/evolutionaryscale/pull/13"],
-      ["#14", "https://github.com/evolutionaryscale/evolutionaryscale/pull/14"],
-      ["#15", "https://github.com/evolutionaryscale/evolutionaryscale/pull/15"],
-      ["#16", "https://github.com/evolutionaryscale/evolutionaryscale/pull/16"],
-      ["#17", "https://github.com/evolutionaryscale/evolutionaryscale/pull/17"],
-      ["#18", "https://github.com/evolutionaryscale/evolutionaryscale/pull/18"],
+      ["#12", "https://github.com/example-lab/models/pull/12"],
+      ["#13", "https://github.com/example-lab/models/pull/13"],
+      ["#14", "https://github.com/example-lab/models/pull/14"],
+      ["#15", "https://github.com/example-lab/models/pull/15"],
+      ["#16", "https://github.com/example-lab/models/pull/16"],
+      ["#17", "https://github.com/example-lab/models/pull/17"],
+      ["#18", "https://github.com/example-lab/models/pull/18"],
       markdown,
     ]);
     await page.goto(`${base}#agent=${plain}`);

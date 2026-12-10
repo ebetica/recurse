@@ -5,6 +5,7 @@ import { parseConversationId } from "../backends/conversation-id/index.js";
 import { holdPdfPage } from "../pdf-view.js";
 import { inlineBoxSource } from "../comments/box/index.js";
 import { encodeRasterCrop } from "./crop-encoder.js";
+import { queueUpload, uploadBusy } from "../upload-queue.js";
 import type { CommentBox } from "./artifact-state.js";
 
 interface ImagePixels {
@@ -128,9 +129,13 @@ export async function uploadBlob(
   body.append("owner", parseConversationId(recipient).cid);
   body.append("crop_key", key);
   body.append("crop_expires", String(expires));
-  const response = await backendFor(recipient).api("/api/attachments", {
-    method: "POST",
-    body,
+  const response = await queueUpload(async () => {
+    const answer = await backendFor(recipient).call("POST /api/attachments", {
+      init: { body },
+    });
+    if (answer.status === 429)
+      throw uploadBusy(answer.headers.get("retry-after"));
+    return answer;
   });
   if (!response.ok) throw new Error("Crop upload failed");
   const uploaded = (await response.json()) as { url: string };

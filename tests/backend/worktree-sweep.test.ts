@@ -132,6 +132,7 @@ test("enter returns while its independent sweeper is blocked on membership", asy
         app.instance.liveStatus,
       );
     },
+    readable: () => null,
   } as Partial<TreeRoutesDeps> as TreeRoutesDeps);
   await publishLoopbackToken(env.CHAT_DATA_DIR!, served.running.port);
   const caller = Bun.spawn(

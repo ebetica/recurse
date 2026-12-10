@@ -3,7 +3,10 @@
 // Saved app state is operator-only HTTP: raw JSON, owner-scoped, no-store.
 // Operator-only path images: bounded no-store snapshots scoped by conversation.
 
-import { basename, extname } from "node:path";
+import type { ArtifactDeletion } from "../shared/artifact_records";
+import { realpath } from "node:fs/promises";
+import { basename, extname, isAbsolute, relative } from "node:path";
+import { resolveImagePath } from "../image_path";
 import { timingDetail, timingFailure } from "../observability/request_timing";
 
 import * as artifacts from "../artifacts";
@@ -24,14 +27,31 @@ import {
   type CropOperation,
 } from "../agents/runtime/attachments/crop";
 import type { OpenedDownload } from "../agents/runtime/attachments/preview";
+import type { UploadSource } from "../agents/runtime/attachments/publish";
 import { contentDisposition } from "../agents/runtime/attachments/published";
+import {
+  checkFreeSpace,
+  DiskFull,
+  type DiskSpace,
+  guardStream,
+  UploadSlots,
+  UploadsBusy,
+} from "../agents/runtime/attachments";
 import { parsePythonJson } from "../utils/python-json";
 import { parseUrlencoded } from "./login";
-import { HttpError, jsonResponse, type Exchange, type Router } from "./router";
+import type { Uploaded } from "../shared/api/index";
+import {
+  HttpError,
+  jsonResponse,
+  sendReply,
+  type Exchange,
+  type Router,
+} from "./router";
 import { rangedResponse, type OpenedFile } from "./static";
 import { conditionalBytes, PRIVATE_REVALIDATE, weakEtag } from "./caching";
 import { resizable, thumbnail } from "./thumbnails";
 import { agentMarked, isOperator } from "./request_auth";
+import { guestOf } from "./request";
 import { readPathImage } from "./path_image";
 
 /** Image extensions render inline; any other upload is a download. */
@@ -46,6 +66,7 @@ const ATTACH_TYPES: Readonly<Record<string, string>> = {
 const PREVIEW_CSP = "default-src 'none'; sandbox";
 const SVG_PREVIEW_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox";
+/** In-memory form uploads and local-image reads; streamed uploads go to 1 GiB. */
 const ATTACH_MAX_BYTES = 25 * 1024 * 1024;
 // Owner-bound, attacker-influenced bytes: never shared-cached or re-sniffed.
 const ARTIFACT_SAFE_HEADERS: Readonly<Record<string, string>> = {
@@ -69,8 +90,8 @@ const ARTIFACT_AGENT_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const MULTIPART_FIELD_MAX_BYTES = 1024 * 1024;
 /** Starlette's max_files and max_fields. */
 const MULTIPART_MAX_ITEMS = 1000;
-/** Upload bodies past one maximal file plus 1 MiB of form are refused. */
-export const UPLOAD_BODY_MAX_BYTES = ATTACH_MAX_BYTES + 1024 * 1024;
+/** Form bodies past one maximal form file plus 1 MiB of fields are refused. */
+const FORM_BODY_MAX_BYTES = ATTACH_MAX_BYTES + 1024 * 1024;
 
 type Status<T> = readonly [number, T];
 type Rec = Record<string, unknown>;
@@ -79,16 +100,19 @@ export interface FilesRoutesDeps {
   readonly themesFile: string;
   /** Effective Durable cwd, falling back to the conversation's workdir. */
   imageCwd(cid: string): Promise<string | null>;
+  /** The agent works on another environment: no guest path images here. */
+  elsewhere?(cid: string): boolean;
   /** 503 `service_storage_unavailable` + Retry-After until action-ready. */
   requireActionReady(): void;
   readonly drafts: {
     createAttachmentDraft(): Promise<{ id: string }>;
     abandonAttachmentDraft(token: unknown): Promise<boolean>;
-    readDraftFile(token: unknown, aid: string): Promise<[Manifest, Uint8Array]>;
+    openDraftFile(token: unknown, aid: string): Promise<OpenedDownload>;
     addDraftUpload(
       token: unknown,
-      data: Uint8Array,
+      data: UploadSource,
       filename: string,
+      options: { held: <T>(work: () => Promise<T>) => Promise<T> },
     ): Promise<Manifest>;
     releaseDraftFile(token: unknown, aid: string): Promise<boolean>;
   };
@@ -96,7 +120,7 @@ export interface FilesRoutesDeps {
   readonly files: {
     admitConversationUpload(
       owner: string | null,
-      data: Uint8Array,
+      data: UploadSource,
       filename: string,
       crop?: CropOperation,
     ): Promise<Record<string, unknown>>;
@@ -115,6 +139,8 @@ export interface FilesRoutesDeps {
     ): { releaseAttachment(aid: string): Promise<boolean> } | null;
   };
   readonly artifacts: ArtifactContext;
+  /** Free space of the data folder's filesystem, for the upload disk floor. */
+  uploadSpace(): Promise<DiskSpace>;
   /** mutation_guard.mutate_external_storage: run under the lifecycle lease. */
   mutateExternalStorage<T>(work: () => Promise<T>): Promise<T>;
   /** mutation_guard._to_thread_fenced. */
@@ -123,7 +149,7 @@ export interface FilesRoutesDeps {
     owner: string,
     id: string,
     expected: string,
-  ): Promise<{ result: Rec; complete: boolean }>;
+  ): Promise<{ result: ArtifactDeletion; complete: boolean }>;
 }
 
 const errorName = (error: unknown) =>
@@ -163,7 +189,10 @@ export function artifactFailure(error: unknown): never {
             : "storage_or_validation",
     );
   }
-  if (error instanceof artifacts.ArtifactGitMissing)
+  if (
+    error instanceof artifacts.ArtifactGitMissing ||
+    error instanceof artifacts.ArtifactUnavailable
+  )
     throw new HttpError(503, error.message);
   if (error instanceof artifacts.ArtifactNotFound)
     throw new HttpError(404, "artifact not found");
@@ -192,6 +221,23 @@ function artifactFilename(name: string): string {
     .replace(/^[.-]+|[.-]+$/g, "")
     .slice(0, 180);
   return safe || "artifact";
+}
+
+/** Saved name for a downloaded Artifact file: recurse-<title slug><ext>; non-entry pages append their own name. */
+function artifactDownloadName(
+  info: { id?: unknown; title?: unknown; entry?: unknown },
+  path: string,
+): string {
+  const words = String(info.title ?? "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-")
+    .replace(/^-+|-+$/g, "");
+  const slug =
+    Array.from(words).slice(0, 80).join("").replace(/-+$/, "") ||
+    String(info.id);
+  if (path === info.entry) return `recurse-${slug}${extname(path)}`;
+  return `recurse-${slug}-${artifactFilename(path)}`;
 }
 
 /** Starlette Response: text/* media types gain `; charset=utf-8`. */
@@ -326,7 +372,7 @@ async function readCapped(request: Request, max: number): Promise<Uint8Array> {
 /** Starlette's form for one request body, as FastAPI saw it. */
 async function parseForm(
   ex: Exchange,
-  maxBytes = UPLOAD_BODY_MAX_BYTES,
+  maxBytes = FORM_BODY_MAX_BYTES,
 ): Promise<Map<string, FormValue[]>> {
   const header = ex.request.headers.get("content-type") ?? "";
   const [type, options] = headerOptions(header);
@@ -443,17 +489,36 @@ const str = (ex: Exchange, name: string) => {
   return value === null || value === undefined ? null : String(value);
 };
 
+/** A guest sees only images whose real path is inside the agent's folder. */
+async function guestImageInside(cwd: string, ex: Exchange): Promise<void> {
+  const target = resolveImagePath(
+    cwd,
+    String(ex.query.path),
+    str(ex, "document"),
+  );
+  const [root, found] = await Promise.all([
+    realpath(cwd).catch(() => null),
+    target === null ? null : realpath(target).catch(() => null),
+  ]);
+  const inside = found === null || root === null ? ".." : relative(root, found);
+  if (inside === ".." || inside.startsWith("../") || isAbsolute(inside))
+    throw new HttpError(404, "image not found");
+}
+
 export function registerFileRoutes(
   router: Router,
   deps: FilesRoutesDeps,
 ): void {
-  const ok = () => jsonResponse({ ok: true });
+  const uploadSlots = new UploadSlots();
+  const ok = { ok: true } as const;
 
-  router.add(
-    ["GET", "HEAD"],
-    "/api/conversations/{cid}/path-image",
+  router.download(
+    "GET /api/conversations/{cid}/path-image",
     async (ex) => {
-      if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
+      if (
+        !guestOf(ex) &&
+        (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
+      )
         throw new HttpError(403, "only the operator can view local images");
       if (str(ex, "artifact") !== null)
         throw new HttpError(
@@ -462,6 +527,11 @@ export function registerFileRoutes(
         );
       const cwd = await deps.imageCwd(ex.params.cid!);
       if (!cwd) throw new HttpError(404, "conversation not found");
+      if (guestOf(ex)) {
+        if (deps.elsewhere?.(ex.params.cid!))
+          throw new HttpError(404, "image not found");
+        await guestImageInside(cwd, ex);
+      }
       let { data, media, name } = await readPathImage(
         cwd,
         String(ex.query.path),
@@ -503,15 +573,13 @@ export function registerFileRoutes(
     },
   );
 
-  router.post("/api/attachment-drafts", async () => {
+  router.api("POST /api/attachment-drafts", async () => {
     // Invariant: Staging for uploads made before the frontend draft has a
     // conversation id; gated so staging never races the startup scratch sweep.
     deps.requireActionReady();
     try {
-      return jsonResponse(
-        await deps.mutateExternalStorage(() =>
-          deps.drafts.createAttachmentDraft(),
-        ),
+      return await deps.mutateExternalStorage(() =>
+        deps.drafts.createAttachmentDraft(),
       );
     } catch (error) {
       if (error instanceof AttachmentError)
@@ -520,7 +588,7 @@ export function registerFileRoutes(
     }
   });
 
-  router.delete("/api/attachment-drafts/{token}", async (ex) => {
+  router.api("DELETE /api/attachment-drafts/{token}", async (ex) => {
     let removed: boolean;
     try {
       removed = await deps.mutateExternalStorage(() =>
@@ -532,47 +600,56 @@ export function registerFileRoutes(
       throw error;
     }
     if (!removed) throw new HttpError(404);
-    return ok();
+    return ok;
   });
 
-  router.add(
-    ["GET", "HEAD"],
-    "/api/attachment-drafts/{token}/{aid}",
-    async (ex) => {
-      // Invariant: Staged files render from their draft until transfer adopts
-      // them.
-      const { token, aid } = ex.params as { token: string; aid: string };
-      let manifest: Manifest;
-      let data: Uint8Array;
-      try {
-        [manifest, data] = await deps.drafts.readDraftFile(token, aid);
-      } catch (error) {
-        if (["KeyError", "ValueError"].includes(errorName(error)))
-          throw new HttpError(404, "attachment not found");
-        throw error;
-      }
-      const name = String(manifest.name || aid);
-      const ext = extname(name).replace(/^\./, "").toLowerCase();
-      const headers: Record<string, string> = {
-        "cache-control": "private, max-age=31536000, immutable",
-        "x-content-type-options": "nosniff",
-      };
-      if (ext && Object.hasOwn(ATTACH_TYPES, ext))
-        return bytesResponse(data, ATTACH_TYPES[ext]!, headers);
-      const filename = basename(name) || aid;
+  router.download("GET /api/attachment-drafts/{token}/{aid}", async (ex) => {
+    // Invariant: Staged files render from their draft until transfer adopts
+    // them.
+    const { token, aid } = ex.params;
+    let opened: OpenedDownload;
+    try {
+      opened = await deps.drafts.openDraftFile(token, aid);
+    } catch (error) {
+      if (["KeyError", "ValueError"].includes(errorName(error)))
+        throw new HttpError(404, "attachment not found");
+      throw error;
+    }
+    const name = String(opened.manifest.name || aid);
+    const ext = extname(name).replace(/^\./, "").toLowerCase();
+    const headers: Record<string, string> = {
+      "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+    };
+    const media =
+      ext && Object.hasOwn(ATTACH_TYPES, ext)
+        ? ATTACH_TYPES[ext]!
+        : "application/octet-stream";
+    if (media === "application/octet-stream")
       headers["content-disposition"] =
-        `attachment; filename*=utf-8''${quoteAll(filename)}`;
-      return bytesResponse(data, "application/octet-stream", headers);
-    },
-  );
+        `attachment; filename*=utf-8''${quoteAll(basename(name) || aid)}`;
+    const body = await servedBody(opened);
+    if (body instanceof Uint8Array) return bytesResponse(body, media, headers);
+    const plain = new Request(ex.request.url, { method: ex.request.method });
+    return rangedResponse(plain, body, { ...headers, "content-type": media });
+  });
 
-  router.post(
-    "/api/attachments",
+  router.api(
+    "POST /api/attachments",
     async (ex) => {
+      const type = headerOptions(
+        ex.request.headers.get("content-type") ?? "",
+      )[0];
+      if (type !== "multipart/form-data" && ex.query.filename !== undefined)
+        return await streamedUpload(ex);
       const form = await parseForm(ex);
       const file = formFile(form);
       const owner = formString(form, "owner");
       const draft = formString(form, "draft");
+      // Invariant: request auth checked a guest's `?owner=`; its form may
+      // name no other owner.
+      if (guestOf(ex) && (draft || owner !== str(ex, "owner")))
+        throw new HttpError(404, "conversation not found");
       let crop: CropOperation | undefined;
       if (form.has("crop_key") || form.has("crop_expires")) {
         if (
@@ -596,46 +673,98 @@ export function registerFileRoutes(
       if (data.length > ATTACH_MAX_BYTES)
         throw new HttpError(413, "file too large (max 25 MB)");
       if (!data.length) throw new HttpError(400, "empty file");
-      if (Boolean(owner) === Boolean(draft))
-        throw new HttpError(422, "exactly one attachment owner is required");
-      // Invariant: Refuse while the startup projection is not finalized, before
-      // any work.
-      deps.requireActionReady();
-      let saved: Rec;
-      let url: string;
-      try {
-        if (draft) {
-          saved = await deps.fenced(() =>
-            deps.drafts.addDraftUpload(draft, data, file.filename),
-          );
-          url = `/api/attachment-drafts/${draft}/${String(saved.id)}`;
-        } else {
-          saved = await deps.files.admitConversationUpload(
-            owner,
-            data,
-            file.filename,
-            crop,
-          );
-          url = `/api/conversations/${owner}/attachments/${String(saved.id)}`;
-        }
-      } catch (error) {
-        if (error instanceof Error && error.name === "KeyError")
-          throw new HttpError(404, keyErrorText(error));
-        if (error instanceof AttachmentError)
-          throw attachmentErrorResponse(error);
-        throw error;
-      }
-      return jsonResponse({
-        id: saved.id,
-        url,
-        filename: saved.name,
-        is_image: Object.hasOwn(ATTACH_TYPES, String(saved.ext)),
-      });
+      return await admitUpload(owner, draft, data, file.filename, crop);
     },
-    { longRunning: true },
+    {
+      longRunning: true,
+      query: {
+        owner: { type: "str" },
+        draft: { type: "str" },
+        filename: { type: "str" },
+      },
+    },
   );
 
-  router.get("/api/conversations/{cid}/attachment-crops", async (ex) => {
+  // Raw-body upload: `?owner=` or `?draft=` plus `?filename=`. The body is
+  // streamed to a staging file as it arrives, never held in memory.
+  const streamedUpload = async (ex: Exchange): Promise<Uploaded> => {
+    if (ex.request.headers.get("content-length") === "0" || !ex.request.body)
+      throw new HttpError(400, "empty file");
+    const declared = Number(ex.request.headers.get("content-length") ?? 0);
+    return await admitUpload(
+      str(ex, "owner"),
+      str(ex, "draft"),
+      ex.request.body,
+      String(ex.query.filename),
+      undefined,
+      Number.isSafeInteger(declared) && declared > 0 ? declared : 0,
+    );
+  };
+
+  const admitUpload = async (
+    owner: string | null,
+    draft: string | null,
+    body: UploadSource,
+    filename: string,
+    crop?: CropOperation,
+    declared = body instanceof Uint8Array ? body.length : 0,
+  ): Promise<Uploaded> => {
+    if (Boolean(owner) === Boolean(draft))
+      throw new HttpError(422, "exactly one attachment owner is required");
+    // Invariant: Refuse while the startup projection is not finalized, before
+    // any work.
+    deps.requireActionReady();
+    let release: () => void;
+    try {
+      release = uploadSlots.acquire(
+        draft ? `draft:${draft}` : `owner:${owner}`,
+      );
+    } catch (error) {
+      if (error instanceof UploadsBusy)
+        throw new HttpError(429, error.message, { "retry-after": "5" });
+      throw error;
+    }
+    let saved: Rec;
+    let url: string;
+    try {
+      await checkFreeSpace(deps.uploadSpace, declared);
+      const data =
+        body instanceof Uint8Array
+          ? body
+          : guardStream(body, deps.uploadSpace, declared);
+      if (draft) {
+        saved = await deps.drafts.addDraftUpload(draft, data, filename, {
+          held: deps.fenced,
+        });
+        url = `/api/attachment-drafts/${draft}/${String(saved.id)}`;
+      } else {
+        saved = await deps.files.admitConversationUpload(
+          owner,
+          data,
+          filename,
+          crop,
+        );
+        url = `/api/conversations/${owner}/attachments/${String(saved.id)}`;
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "KeyError")
+        throw new HttpError(404, keyErrorText(error));
+      if (error instanceof AttachmentError)
+        throw attachmentErrorResponse(error);
+      if (error instanceof DiskFull) throw new HttpError(507, error.message);
+      throw error;
+    } finally {
+      release();
+    }
+    return {
+      id: String(saved.id),
+      url,
+      filename: String(saved.name),
+      is_image: Object.hasOwn(ATTACH_TYPES, String(saved.ext)),
+    };
+  };
+
+  router.api("GET /api/conversations/{cid}/attachment-crops", async (ex) => {
     deps.requireActionReady();
     try {
       await deps.files.checkConversationCropOwner(ex.params.cid!);
@@ -644,13 +773,13 @@ export function registerFileRoutes(
         throw new HttpError(404, keyErrorText(error));
       throw error;
     }
-    return jsonResponse({ idempotent: true, now: Date.now() }, 200, {
-      "cache-control": "private, no-store",
-    });
+    return sendReply(ex, { idempotent: true, now: Date.now() }, (data) =>
+      jsonResponse(data, 200, { "cache-control": "private, no-store" }),
+    );
   });
 
-  router.delete(
-    "/api/conversations/{cid}/attachment-crops/{key}",
+  router.api(
+    "DELETE /api/conversations/{cid}/attachment-crops/{key}",
     async (ex) => {
       deps.requireActionReady();
       try {
@@ -666,12 +795,12 @@ export function registerFileRoutes(
           throw attachmentErrorResponse(error);
         throw error;
       }
-      return ok();
+      return ok;
     },
   );
 
-  router.delete(
-    "/api/attachments/{name}",
+  router.api(
+    "DELETE /api/attachments/{name}",
     async (ex) => {
       const owner = str(ex, "owner");
       const draft = str(ex, "draft");
@@ -698,7 +827,7 @@ export function registerFileRoutes(
         throw error;
       }
       if (!removed) throw new HttpError(404);
-      return ok();
+      return ok;
     },
     { query: { owner: { type: "str" }, draft: { type: "str" } } },
   );
@@ -715,9 +844,8 @@ export function registerFileRoutes(
     return value;
   };
 
-  router.add(
-    ["GET", "HEAD"],
-    "/api/conversations/{cid}/attachments/{attachment_id}",
+  router.download(
+    "GET /api/conversations/{cid}/attachments/{attachment_id}",
     async (ex) => {
       // Invariant: Resolve an opaque id only in the owner's admitted
       // collection; always download as inert bytes, whatever the manifest's
@@ -740,8 +868,8 @@ export function registerFileRoutes(
     },
   );
 
-  router.delete(
-    "/api/conversations/{cid}/attachments/{attachment_id}",
+  router.api(
+    "DELETE /api/conversations/{cid}/attachments/{attachment_id}",
     async (ex) => {
       const [status, removed] = await deps.files.composeFileDelete(
         ex.params.cid!,
@@ -751,7 +879,7 @@ export function registerFileRoutes(
         if (status === 404) throw new HttpError(404, "attachment not found");
         throw new HttpError(status);
       }
-      return ok();
+      return ok;
     },
   );
 
@@ -805,16 +933,14 @@ export function registerFileRoutes(
       ...(busy ? { "cache-control": "no-store" } : {}),
     });
   };
-  router.add(
-    ["GET", "HEAD"],
-    "/api/conversations/{cid}/attachments/{attachment_id}/preview",
+  router.download(
+    "GET /api/conversations/{cid}/attachments/{attachment_id}/preview",
     (ex) => preview(ex, false),
   );
   // Invariant: The thread and Files list show this; full-screen views and
   // downloads use the original bytes.
-  router.add(
-    ["GET", "HEAD"],
-    "/api/conversations/{cid}/attachments/{attachment_id}/thumbnail",
+  router.download(
+    "GET /api/conversations/{cid}/attachments/{attachment_id}/thumbnail",
     (ex) => preview(ex, true),
   );
 
@@ -823,8 +949,8 @@ export function registerFileRoutes(
     throw new HttpError(410, "attachment URLs are conversation-scoped");
   });
 
-  router.get(
-    "/api/artifacts",
+  router.api(
+    "GET /api/artifacts",
     async (ex) => {
       try {
         const owner = artifactOwner(ex.query.agent);
@@ -837,9 +963,7 @@ export function registerFileRoutes(
           selected &&
           !listed.artifacts.some((item) => item.id === selected) &&
           (await artifacts.hasDeletionReceipt(deps.artifacts, owner, selected));
-        return jsonResponse(
-          deleted ? { ...listed, deleted_selected: selected } : listed,
-        );
+        return deleted ? { ...listed, deleted_selected: selected } : listed;
       } catch (error) {
         if (error instanceof artifacts.ArtifactError) artifactFailure(error);
         throw error;
@@ -855,24 +979,25 @@ export function registerFileRoutes(
     },
   );
 
-  router.get(
-    "/api/artifacts/revision",
+  router.api(
+    "GET /api/artifacts/revision",
     async (ex) =>
-      jsonResponse(
+      sendReply(
+        ex,
         {
           revision: await artifacts.revision(
             deps.artifacts,
             artifactOwner(ex.query.agent),
           ),
         },
-        200,
-        { "cache-control": "private, no-store" },
+        (data) =>
+          jsonResponse(data, 200, { "cache-control": "private, no-store" }),
       ),
     { query: { agent: { type: "str", required: true } } },
   );
 
-  router.get(
-    "/api/artifacts/{artifact_id}/file",
+  router.raw(
+    "GET /api/artifacts/{artifact_id}/file",
     async (ex) => {
       // Invariant: Active documents (html, svg) get a sandboxing CSP wherever
       // they land.
@@ -897,7 +1022,18 @@ export function registerFileRoutes(
             : "inline";
         const headers: Record<string, string> = {
           ...ARTIFACT_SAFE_HEADERS,
-          "content-disposition": `${disposition}; filename="${filename}"`,
+          "content-disposition": download
+            ? contentDisposition(
+                artifactDownloadName(
+                  await artifacts.get(
+                    deps.artifacts,
+                    String(meta.owner),
+                    String(meta.id),
+                  ),
+                  String(meta.path),
+                ),
+              )
+            : `${disposition}; filename="${filename}"`,
         };
         if (media.startsWith("text/html") || media === artifacts.SVG_MEDIA_TYPE)
           headers["content-security-policy"] = artifacts.ARTIFACT_ACTIVE_CSP;
@@ -935,8 +1071,8 @@ export function registerFileRoutes(
     },
   );
 
-  router.get(
-    "/api/artifacts/{artifact_id}/page",
+  router.raw(
+    "GET /api/artifacts/{artifact_id}/page",
     async (ex) => {
       // Invariant: The running page of an HTML Artifact: always inline, always
       // sandboxed.
@@ -980,27 +1116,37 @@ export function registerFileRoutes(
     },
   );
 
-  router.add(
-    ["GET", "PUT"],
-    "/api/artifacts/{artifact_id}/app-state",
+  const appState = (ex: Exchange) => {
+    if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
+      throw new HttpError(403, "only the operator can access saved app state");
+    return { owner: artifactOwner(ex.query.agent), id: ex.params.artifact_id! };
+  };
+  const appStateOptions = {
+    query: { agent: { type: "str", required: true } },
+  } as const;
+  router.raw(
+    "GET /api/artifacts/{artifact_id}/app-state",
     async (ex) => {
-      if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
-        throw new HttpError(
-          403,
-          "only the operator can access saved app state",
-        );
-      const owner = artifactOwner(ex.query.agent);
-      const id = ex.params.artifact_id!;
+      const { owner, id } = appState(ex);
       try {
-        if (ex.request.method === "GET") {
-          return conditionalBytes(
-            ex.request,
-            await readAppState(deps.artifacts, owner, id),
-            "application/json",
-            ARTIFACT_SAFE_HEADERS["cache-control"]!,
-            ARTIFACT_SAFE_HEADERS,
-          );
-        }
+        return conditionalBytes(
+          ex.request,
+          await readAppState(deps.artifacts, owner, id),
+          "application/json",
+          ARTIFACT_SAFE_HEADERS["cache-control"]!,
+          ARTIFACT_SAFE_HEADERS,
+        );
+      } catch (error) {
+        artifactFailure(error);
+      }
+    },
+    appStateOptions,
+  );
+  router.api(
+    "PUT /api/artifacts/{artifact_id}/app-state",
+    async (ex) => {
+      const { owner, id } = appState(ex);
+      try {
         if (
           ex.request.headers
             .get("content-type")
@@ -1014,28 +1160,31 @@ export function registerFileRoutes(
         await deps.mutateExternalStorage(() =>
           writeAppState(deps.artifacts, owner, id, bytes),
         );
-        return new Response(null, {
-          status: 204,
-          headers: { ...ARTIFACT_SAFE_HEADERS, etag: weakEtag(bytes) },
-        });
+        return sendReply(
+          ex,
+          null,
+          () =>
+            new Response(null, {
+              status: 204,
+              headers: { ...ARTIFACT_SAFE_HEADERS, etag: weakEtag(bytes) },
+            }),
+        );
       } catch (error) {
         artifactFailure(error);
       }
     },
-    { query: { agent: { type: "str", required: true } } },
+    appStateOptions,
   );
 
-  router.get(
-    "/api/artifacts/{artifact_id}/versions",
+  router.api(
+    "GET /api/artifacts/{artifact_id}/versions",
     async (ex) => {
       try {
-        return jsonResponse(
-          await artifacts.versions(
-            deps.artifacts,
-            artifactOwner(ex.query.agent),
-            ex.params.artifact_id!,
-            ex.query.limit as number,
-          ),
+        return await artifacts.versions(
+          deps.artifacts,
+          artifactOwner(ex.query.agent),
+          ex.params.artifact_id!,
+          ex.query.limit as number,
         );
       } catch (error) {
         if (error instanceof artifacts.ArtifactError) artifactFailure(error);
@@ -1050,8 +1199,8 @@ export function registerFileRoutes(
     },
   );
 
-  router.post(
-    "/api/artifacts/{artifact_id}/restore",
+  router.api(
+    "POST /api/artifacts/{artifact_id}/restore",
     async (ex) => {
       const invalid = new HttpError(400, "invalid restore request");
       const payload = await requestJson(ex, invalid);
@@ -1066,15 +1215,13 @@ export function registerFileRoutes(
         throw invalid;
       try {
         const owner = artifactOwner(agent);
-        return jsonResponse(
-          await deps.mutateExternalStorage(() =>
-            artifacts.restore(
-              deps.artifacts,
-              owner,
-              ex.params.artifact_id!,
-              version,
-              (expected as string | null | undefined) ?? null,
-            ),
+        return await deps.mutateExternalStorage(() =>
+          artifacts.restore(
+            deps.artifacts,
+            owner,
+            ex.params.artifact_id!,
+            version,
+            (expected as string | null | undefined) ?? null,
           ),
         );
       } catch (error) {
@@ -1085,8 +1232,8 @@ export function registerFileRoutes(
     { longRunning: true },
   );
 
-  router.delete(
-    "/api/artifacts/{artifact_id}",
+  router.api(
+    "DELETE /api/artifacts/{artifact_id}",
     async (ex) => {
       const payload = await requestJson(
         ex,
@@ -1104,7 +1251,7 @@ export function registerFileRoutes(
           503,
           "Artifact was deleted, but cleanup is pending; retry",
         );
-      return jsonResponse(result);
+      return result;
     },
     { longRunning: true },
   );

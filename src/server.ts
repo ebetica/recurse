@@ -1,16 +1,20 @@
 // Server chain: errors/accounting/compression/auth/decode/router.
-// Refused callers never decode; trust proxy headers only from configured peers.
+// Refused callers never decode; trust proxy headers only from trusted proxies.
 // HTTP drain and runtime shutdown start together, before launcher KILL.
 // Direct startup probes loopback and the configured address before opening TCP.
 
 import type { Server } from "bun";
-import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
 import { createConnection } from "node:net";
-import { join } from "node:path";
 import { ServerStoppingError } from "./agents/durable/stopping_error";
+import {
+  DEFAULT_TRUSTED_PROXIES,
+  isTrustedProxy,
+  type TrustedProxies,
+} from "./trusted_proxies";
 import { ModelSelectionError } from "./agents/durable/model_selection";
 
 import { HTTP_DRAIN_SECONDS } from "./shutdown_budget";
+import { MAX_UPLOAD_BODY_BYTES } from "./agents/runtime/attachments";
 
 import {
   DEFAULT_MAX_ENCODED_BYTES,
@@ -38,7 +42,9 @@ import {
 } from "./web/router";
 
 const IDLE_TIMEOUT_SECONDS = 255;
-const MAX_REQUEST_BODY_BYTES = DEFAULT_MAX_ENCODED_BYTES + 1024 * 1024;
+// Invariant: Admits a streamed upload; other routes keep smaller route caps.
+const MAX_REQUEST_BODY_BYTES =
+  Math.max(DEFAULT_MAX_ENCODED_BYTES, MAX_UPLOAD_BODY_BYTES) + 1024 * 1024;
 
 const GRACEFUL_SHUTDOWN_SECONDS = HTTP_DRAIN_SECONDS;
 
@@ -136,11 +142,9 @@ const normalIp = (host: string) =>
 export function resolvePeer(
   peer: { host: string; port: number } | null,
   headers: { get(name: string): string | null },
-  trusted: readonly string[] = ["127.0.0.1"],
+  trusted: TrustedProxies = DEFAULT_TRUSTED_PROXIES,
 ): { client: { host: string; port: number } | null; scheme: string } {
-  const always = trusted.includes("*");
-  const isTrusted = (host: string) =>
-    always || (!!host && trusted.includes(normalIp(host)));
+  const isTrusted = (host: string) => isTrustedProxy(trusted, host);
   let scheme = "http";
   if (peer === null || !isTrusted(peer.host)) return { client: peer, scheme };
   const proto = headers.get("x-forwarded-proto");
@@ -149,57 +153,14 @@ export function resolvePeer(
   if (forwarded === null) return { client: peer, scheme };
   const hosts = forwarded.split(",").map((item) => item.trim());
   let chosen = parseHostPort(hosts[0]!);
-  if (!always)
-    for (const item of [...hosts].reverse()) {
-      const candidate = parseHostPort(item);
-      if (!isTrusted(candidate.host)) {
-        chosen = candidate;
-        break;
-      }
+  for (const item of [...hosts].reverse()) {
+    const candidate = parseHostPort(item);
+    if (!isTrusted(candidate.host)) {
+      chosen = candidate;
+      break;
     }
-  return { client: chosen.host ? chosen : peer, scheme };
-}
-
-/** Protect the socket with a private directory before listening. */
-export async function tailscaleSocket(dataDir: string): Promise<string> {
-  const directory = join(dataDir, "tailscale");
-  await mkdir(directory, { mode: 0o700 }).catch((error) => {
-    if (error.code !== "EEXIST") throw error;
-  });
-  const info = await lstat(directory);
-  if (!info.isDirectory() || info.uid !== process.getuid?.())
-    throw new Error(
-      "Tailscale socket directory must belong to the server user",
-    );
-  await chmod(directory, 0o700);
-  const socket = join(directory, "serve.sock");
-  const entry = await lstat(socket).catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-    return null;
-  });
-  if (entry) {
-    if (!entry.isSocket() || entry.uid !== process.getuid?.())
-      throw new Error(
-        "Tailscale socket path must be a socket owned by the server user",
-      );
-    await new Promise<void>((resolve, reject) => {
-      const probe = createConnection(socket);
-      probe.once("connect", () => {
-        probe.destroy();
-        reject(new Error("Tailscale socket is already listening"));
-      });
-      probe.once("error", (error: NodeJS.ErrnoException) => {
-        if (error.code === "ECONNREFUSED") resolve();
-        else reject(error);
-      });
-      probe.setTimeout(1000, () => {
-        probe.destroy();
-        reject(new Error("Tailscale socket did not answer the startup probe"));
-      });
-    });
-    await unlink(socket);
   }
-  return socket;
+  return { client: chosen.host ? chosen : peer, scheme };
 }
 
 interface ServerOptions {
@@ -207,9 +168,8 @@ interface ServerOptions {
   readonly logger: RuntimeLogger;
   readonly host?: string;
   readonly port?: number;
-  readonly forwardedAllowIps?: readonly string[];
-  /** Must be inside an owner-only directory prepared by tailscaleSocket. */
-  readonly tailscaleSocket?: string;
+  /** Peers whose forwarding headers count; default 127.0.0.1 only. */
+  readonly trustedProxies?: TrustedProxies;
   // Run once beside drain; drained settles when no request remains.
   readonly shutdown?: (drained: Promise<void>) => Promise<void>;
   readonly installSignals?: boolean;
@@ -226,7 +186,6 @@ export interface RunningServer {
 export function startServer(options: ServerOptions): RunningServer {
   const inflight = new Map<number, Exchange>();
   let nextId = 0;
-  let unixServer: Server | undefined;
   const serveOptions = {
     hostname: options.host ?? "127.0.0.1",
     port: options.port ?? 0,
@@ -242,14 +201,14 @@ export function startServer(options: ServerOptions): RunningServer {
       const { client, scheme } = resolvePeer(
         peer,
         request.headers as unknown as { get(name: string): string | null },
-        options.forwardedAllowIps,
+        options.trustedProxies,
       );
       const ex: Exchange = {
         request,
         url,
         path: unquote(url.pathname),
+        peer,
         client,
-        tailscaleSocket: srv === unixServer,
         scheme,
         route: null,
         params: {},
@@ -280,16 +239,6 @@ export function startServer(options: ServerOptions): RunningServer {
     },
   };
   const server = Bun.serve(serveOptions);
-  try {
-    if (options.tailscaleSocket) {
-      const { hostname: _hostname, port: _port, ...shared } = serveOptions;
-      unixServer = Bun.serve({ ...shared, unix: options.tailscaleSocket });
-    }
-  } catch (error) {
-    void server.stop(true);
-    throw error;
-  }
-  const servers = unixServer ? [server, unixServer] : [server];
 
   let closing: Promise<void> | null = null;
   const close = () =>
@@ -297,13 +246,13 @@ export function startServer(options: ServerOptions): RunningServer {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const drained = (async () => {
         await Promise.race([
-          Promise.all(servers.map((listener) => listener.stop(false))),
+          server.stop(false),
           new Promise<void>((resolve) => {
             timer = setTimeout(resolve, GRACEFUL_SHUTDOWN_SECONDS * 1000);
           }),
         ]);
         clearTimeout(timer);
-        await Promise.all(servers.map((listener) => listener.stop(true)));
+        await server.stop(true);
       })();
       // Invariant: Shutdown starts with the drain, not after it: runs never
       // wait on HTTP, and an open request must not use up the launcher's grace

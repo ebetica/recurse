@@ -18,6 +18,7 @@ import {
   sourceHeader,
 } from "../../tools/code_map_headers.ts";
 import { hasCommentOpener, scanTsComments } from "./ts_comments.ts";
+import { repoFiles } from "./repo_files.ts";
 
 const HEADER_BASELINE = "tests/checks/source_header_baseline.json";
 const HEADER_ROOT = /^(?:src|web|tools|scripts)\//;
@@ -297,7 +298,7 @@ function report(violations: Violation[], summary = false): string {
 if (import.meta.main) {
   if (process.argv.includes("--help")) {
     console.log(`Usage: bun tests/checks/comment_check.ts [--strict] [--summary]
-Check tracked JS/TS files outside fixtures. Ordinary body comments need no
+Check tracked and new unignored JS/TS files outside fixtures. Ordinary body comments need no
 label. Body comments, file headers and declaration docs may span up to four
 lines; data declaration docs must fit on one line. In tests only tags, tool
 directives and licenses are allowed.
@@ -310,27 +311,18 @@ JS/TS results are cached in the checkout's git directory, keyed by this
 checker's source and each file's path and content.`);
     process.exit(0);
   }
-  const tracked = Bun.spawnSync([
-    "git",
-    "ls-files",
-    "-z",
-    "--",
+  const files = repoFiles(
     ".",
     ":(glob,exclude)" + ["play", "ground"].join("") + "/**",
     ":(glob,exclude)web/vendor/**",
     ":(glob,exclude)web/dist/**",
     ":(glob,exclude)scripts/patches/**",
     ":(glob,exclude)**/*.lock",
-  ]);
-  if (tracked.exitCode !== 0) throw new Error(tracked.stderr.toString());
-  const files = tracked.stdout
-    .toString()
-    .split("\0")
-    .filter(
-      (file) =>
-        (checksComments(file) || checksHeader(file)) &&
-        !lstatSync(file).isSymbolicLink(),
-    );
+  ).filter(
+    (file) =>
+      (checksComments(file) || checksHeader(file)) &&
+      !lstatSync(file).isSymbolicLink(),
+  );
   const cachePath = Bun.spawnSync([
     "git",
     "rev-parse",

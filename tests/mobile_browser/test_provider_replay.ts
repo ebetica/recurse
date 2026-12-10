@@ -13,6 +13,8 @@ export const tests: BrowserTest[] = [
       );
       const { agent } = await seeded.json();
       await page.goto(`${base}#agent=${agent}`);
+      await page.locator(`.agent.selected[data-id="${agent}"]`).waitFor();
+      await page.locator("#model-row.on").waitFor();
       await page.locator("#input").fill("First public message.");
       await page.locator("#send").click();
       await page.locator(".working.status-bar").waitFor();
@@ -88,6 +90,8 @@ export const tests: BrowserTest[] = [
       );
       const { agent } = await seeded.json();
       await page.goto(`${base}#agent=${agent}`);
+      await page.locator(`.agent.selected[data-id="${agent}"]`).waitFor();
+      await page.locator("#model-row.on").waitFor();
       await page.locator("#input").fill("Public stopped message.");
       await page.locator("#send").click();
       await page.locator(".working.status-bar").waitFor();

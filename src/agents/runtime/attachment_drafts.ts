@@ -2,6 +2,7 @@
 // Pinned-parent lock paths fail closed; reused locks are 0600, waits bounded.
 // Atomic JSON fsyncs the file, not parent. Expiry isolates failures/skips busy
 // locks; startup completes live-owner rollback instead of leaving it stuck.
+import { homeBlob } from "./attachments";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, open, readdir, unlink } from "node:fs/promises";
@@ -240,17 +241,20 @@ export class AttachmentDrafts {
     });
   }
 
-  /** Read one staged file; KeyError when no active draft holds it. */
-  async readDraftFile(
+  /**
+   * Open one checked staged file without reading it into memory; the caller
+   * closes the blob. KeyError when no active draft holds it.
+   */
+  async openDraftFile(
     tokenValue: unknown,
     attachmentId: string,
-  ): Promise<[Manifest, Uint8Array]> {
+  ): Promise<attachmentPreview.OpenedDownload> {
     const token = this.checkToken(tokenValue);
     const meta = await this.readMeta(token);
     if (!meta || meta.state !== "active")
       throw new DraftKeyError("attachment draft not found");
     try {
-      return await attachmentPreview.readDownload(
+      return await attachmentPreview.openDownload(
         this.dirs.uploadsDir(String(meta.tmp_key || "")),
         this.ownerLabel(token),
         attachmentId,
@@ -265,45 +269,75 @@ export class AttachmentDrafts {
     }
   }
 
-  /** Append one browser upload, serialized against transfer and expiry. */
+  /**
+   * Append one browser upload, serialized against transfer and expiry. Bytes
+   * stream in outside the draft lock and `held`; only commit takes them.
+   */
   async addDraftUpload(
     tokenValue: unknown,
-    data: Uint8Array,
+    data: publish.UploadSource,
     filename: string,
-    options: { now?: number } = {},
+    options: {
+      now?: number;
+      held?: <T>(work: () => Promise<T>) => Promise<T>;
+    } = {},
   ): Promise<Manifest> {
     const token = this.checkToken(tokenValue);
-    return this.withLocked(token, async () => {
+    const held = options.held ?? ((work) => work());
+    const activeCollection = async () => {
       const meta = await this.readMeta(token);
       if (!meta || meta.state !== "active")
         throw new DraftKeyError("attachment draft not found");
-      const collection = this.dirs.uploadsDir(String(meta.tmp_key));
-      const item = await publish.addUpload(
-        collection,
-        this.ownerLabel(token),
-        data,
-        filename,
-        {
-          now: options.now ?? this.now(),
-          ids: this.ids,
-        },
+      return this.dirs.uploadsDir(String(meta.tmp_key));
+    };
+    const collection = await held(() =>
+      this.withLocked(token, activeCollection),
+    );
+    const staged = await publish.stageUpload(
+      collection,
+      this.ownerLabel(token),
+      data,
+      filename,
+      { ids: this.ids },
+    );
+    try {
+      return await held(() =>
+        this.withLocked(token, () =>
+          this.commitDraftUpload(token, staged, options.now, activeCollection),
+        ),
       );
-      const current = await this.readMeta(token);
-      if (current && current.state === "active") {
-        let attachments: unknown = current.attachments;
-        if (attachments === undefined) attachments = [];
-        if (!Array.isArray(attachments))
-          throw new DraftKeyError("attachment draft not found");
-        const manifestId = item.id;
-        if (typeof manifestId !== "string")
-          throw new AttachmentError("attachment manifest is corrupt");
-        if (!attachments.includes(manifestId)) attachments.push(manifestId);
-        current.attachments = attachments;
-        current.updated = this.now();
-        await this.writeMeta(token, current);
-      }
-      return item;
+    } finally {
+      await publish.discardUpload(staged);
+    }
+  }
+
+  private async commitDraftUpload(
+    token: string,
+    staged: publish.StagedUpload,
+    now: number | undefined,
+    activeCollection: () => Promise<string>,
+  ): Promise<Manifest> {
+    if ((await activeCollection()) !== staged.collection)
+      throw new DraftKeyError("attachment draft not found");
+    const item = await publish.commitUpload(staged, this.ownerLabel(token), {
+      now: now ?? this.now(),
+      ids: this.ids,
     });
+    const current = await this.readMeta(token);
+    if (current && current.state === "active") {
+      let attachments: unknown = current.attachments;
+      if (attachments === undefined) attachments = [];
+      if (!Array.isArray(attachments))
+        throw new DraftKeyError("attachment draft not found");
+      const manifestId = item.id;
+      if (typeof manifestId !== "string")
+        throw new AttachmentError("attachment manifest is corrupt");
+      if (!attachments.includes(manifestId)) attachments.push(manifestId);
+      current.attachments = attachments;
+      current.updated = this.now();
+      await this.writeMeta(token, current);
+    }
+    return item;
   }
 
   private async releaseDraftFiles(
@@ -589,10 +623,13 @@ export class AttachmentDrafts {
       return true;
     let opened: Awaited<ReturnType<typeof attachmentPreview.openFile>> = null;
     try {
+      // importFile hashes the bytes it copies against the manifest.
       opened = await attachmentPreview.openFile(
         draftCollection,
         draftOwner,
         aid,
+        undefined,
+        false,
       );
     } catch (error) {
       if (!(error instanceof AttachmentError)) throw error;
@@ -642,6 +679,10 @@ export class AttachmentDrafts {
     blob: string,
     aid: string,
   ): Promise<void> {
+    try {
+      const remote = homeBlob(collection, blob);
+      if (remote) await remote.home.remove(remote.path);
+    } catch {}
     for (const name of [blob, `${aid}.json`]) {
       try {
         await unlink(join(collection, name));

@@ -25,13 +25,8 @@ import {
   SHELL_TASK,
   stopConversationShells,
 } from "../../../../src/extensions/core/shells/shells.ts";
-import { procStartTime } from "../../../../src/extensions/core/shells/process-groups.ts";
 import { REMINDERS } from "../../../../src/reminder_text.ts";
-import {
-  openShellHarness,
-  stopGroup,
-  userTexts,
-} from "./fixtures/durable_harness.ts";
+import { openShellHarness, userTexts } from "./fixtures/durable_harness.ts";
 import {
   openWorkerSqliteStorage,
   SqliteWorker,
@@ -148,7 +143,7 @@ const shellTasks = async (harness: Harness) =>
     (task) => task.record.kind === SHELL_TASK,
   );
 
-// Regression: #3800 a foreground command can be backgrounded when it outlives the foreground wait under load. #3155 fd240efab68ccd905d3753f72a7f9ae6da912e6f; bun test --preload "$RECURSE_AGENT_TMPDIR/heredoc-before-preload.ts" tests/extensions/core/shells/durable.test.ts -t 'shell hygiene preserves'; error: expect(received).toEndWith(expected).
+// Regression: #3800 a foreground command can be backgrounded when it outlives the foreground wait under load
 test("shell hygiene preserves heredocs and quoted bytes through the fake provider", async () => {
   const exact =
     "python3 - <<'EOF'\nx = 1\n y = 2\nEOF\nbun run x 2>&1 | tail -20";
@@ -804,8 +799,8 @@ test("a reap-style abort stops background shells", async () => {
     ),
   );
   await until(
-    () => groupMembers(pgid).length === 3,
-    "the shell and both sleeps",
+    () => groupMembers(pgid).length === 4,
+    "the wrapper, the shell and both sleeps",
   );
   await conversation.abort(context, { background: true });
   expect(groupMembers(pgid)).toEqual([]);
@@ -814,140 +809,108 @@ test("a reap-style abort stops background shells", async () => {
   await shells.shutdown();
 });
 
-test("a resumed shell task verifies the recorded identity: a reused pid is never signaled", async () => {
-  const db = join(root, "identity.sqlite");
+test("a background shell's `cmd &` child dies when its main process exits, and its completion still notifies", async () => {
+  const { harness, conversation, shells } = await openShellHarness(
+    new MemoryStorage(),
+    { cwd: root, config: config() },
+  );
+  const childFile = join(root, "group-rule-child.pid");
+  const started = await run(
+    conversation,
+    {
+      command: `sleep 30 & echo $! > ${childFile}; sleep 0.2; echo main-done`,
+      background: true,
+    },
+    "group-rule",
+  );
+  const id = /shell `([^`]+)`/.exec(started)![1];
+  const notice = await until(
+    async () =>
+      (await userTexts(conversation)).find((text) =>
+        text.includes(`Shell \`${id}\``),
+      ),
+    "the completion notice",
+  );
+  expect(notice).toContain("exited 0");
+  expect(notice).toContain("main-done");
+  const child = Number(readFileSync(childFile, "utf8"));
+  expect(groupMembers(child)).toEqual([]);
+  expect(() => process.kill(child, 0)).toThrow();
+  await harness.close(context);
+  await shells.shutdown();
+});
+
+test("Stop processes sends TERM, then KILLs a group that ignores it", async () => {
+  const { harness, conversation, shells } = await openShellHarness(
+    new MemoryStorage(),
+    { cwd: root, config: { ...config(), killGraceMs: 200 } },
+  );
+  const started = await run(
+    conversation,
+    {
+      command:
+        "trap 'echo got-term' TERM; echo armed; while :; do sleep 0.05; done",
+      background: true,
+    },
+    "term-kill",
+  );
+  const pgid = pgidOf(started);
+  const logPath = /full log: (\S+)/.exec(started)![1]!;
+  await until(() => readFileSync(logPath, "utf8").includes("armed"), "armed");
+  expect(
+    await stopConversationShells(harness, conversation.id, context),
+  ).toEqual({ stopped: 1, pending: [] });
+  expect(readFileSync(logPath, "utf8")).toContain("got-term");
+  expect(groupMembers(pgid)).toEqual([]);
+  await harness.close(context);
+  await shells.shutdown();
+});
+
+test("Stop processes kills a background shell's setsid descendant by its launch id", async () => {
+  const { harness, conversation, shells } = await openShellHarness(
+    new MemoryStorage(),
+    { cwd: root, config: config() },
+  );
+  const escapedFile = join(root, "stop-escaped.pid");
+  await run(
+    conversation,
+    {
+      command: `setsid sh -c 'echo $$ > ${escapedFile}; exec sleep 60' & sleep 60`,
+      background: true,
+    },
+    "setsid-stop",
+  );
+  const escaped = await until(() => {
+    try {
+      return Number(readFileSync(escapedFile, "utf8")) || undefined;
+    } catch {
+      return undefined;
+    }
+  }, "the setsid child");
+  await until(() => groupMembers(escaped).length === 1, "the setsid sleep");
+  expect(
+    await stopConversationShells(harness, conversation.id, context),
+  ).toEqual({ stopped: 1, pending: [] });
+  expect(groupMembers(escaped)).toEqual([]);
+  await harness.close(context);
+  await shells.shutdown();
+});
+
+test("a resumed shell task of a departed daemon posts one lost notice and signals nothing", async () => {
+  const db = join(root, "departed.sqlite");
   const first = await openShellHarness(
     await openWorkerSqliteStorage(worker, db),
     { cwd: root, config: config() },
   );
   const stranger = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-  const owned = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-  await until(
-    () => procStartTime(stranger.pid!) && procStartTime(owned.pid!),
-    "both processes",
-  );
-  const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-  const record = (pid: number, identity: string, shellId: string) => ({
-    shellId,
-    pid,
-    pgid: pid,
-    identity,
-    bootId,
-    logPath: join(root, `${shellId}.log`),
-    command: "sleep 30",
-    startedAt: Date.now(),
-    key: "agent-1",
-    mode: "background" as const,
-    noticeAt: null,
-    backgroundedAt: Date.now(),
-    inactivityMs: 0,
-  });
-  await first.harness.commit(async (tx) => {
-    const options = {
-      ownership: { kind: "conversation" as const },
-      conversationId: first.conversation.id,
-      background: true,
-    };
-    await tx.createTask(
-      first.shells.task,
-      record(
-        stranger.pid!,
-        String(Number(procStartTime(stranger.pid!)) + 1),
-        "reused",
-      ),
-      options,
-    );
-    await tx.createTask(
-      first.shells.task,
-      record(owned.pid!, procStartTime(owned.pid!)!, "survivor"),
-      options,
-    );
-  }, context);
-  await first.harness.close(context);
-
-  const second = await openShellHarness(
-    await openWorkerSqliteStorage(worker, db),
-    { cwd: root, config: config() },
-  );
-  second.harness.resume();
-  await until(
-    async () => (await shellTasks(second.harness)).length === 0,
-    "both tasks to resume and finish",
-  );
-  expect(groupMembers(stranger.pid!)).toEqual([stranger.pid!]);
-  expect(groupMembers(owned.pid!)).toEqual([]);
-  const restarted = async () =>
-    (await userTexts(second.conversation)).filter((text) =>
-      text.includes("because the server restarted"),
-    );
-  await until(
-    async () => (await restarted()).length === 2,
-    "both lost notices",
-  );
-  const lost = await restarted();
-  expect(lost.every((text) => !text.includes("could not be proven gone"))).toBe(
-    true,
-  );
-  stranger.kill("SIGKILL");
-  await second.harness.close(context);
-  await second.shells.shutdown();
-});
-
-function unverifiableAtFirst(refusals: number) {
-  return (group: Parameters<typeof stopGroup>[0]) =>
-    refusals-- > 0 ? Promise.resolve(false) : stopGroup(group);
-}
-
-test("a group an abort cannot prove gone keeps a shell task that retries until it is gone", async () => {
-  const { harness, conversation, shells } = await openShellHarness(
-    new MemoryStorage(),
-    {
-      cwd: root,
-      config: config(),
-      stopGroup: unverifiableAtFirst(2),
-    },
-  );
-  const started = await run(
-    conversation,
-    { command: "sleep 30", background: true },
-    "bg",
-  );
-  const id = /shell `([^`]+)`/.exec(started)![1];
-  expect(
-    await stopConversationShells(harness, conversation.id, context),
-  ).toEqual({ stopped: 0, pending: [id] });
-  expect(groupMembers(pgidOf(started)).length).toBeGreaterThan(0);
-  const [successor] = await shellTasks(harness);
-  expect(successor!.record.state).toMatchObject({
-    checkpoint: { phase: "stop" },
-  });
-  await until(
-    async () => (await shellTasks(harness)).length === 0,
-    "the retries to stop the group",
-  );
-  expect(groupMembers(pgidOf(started))).toEqual([]);
-  await harness.close(context);
-  await shells.shutdown();
-});
-
-test("after a restart, a group not yet proven gone stays owned and gets one lost notice", async () => {
-  const db = join(root, "unverified.sqlite");
-  const first = await openShellHarness(
-    await openWorkerSqliteStorage(worker, db),
-    { cwd: root, config: config() },
-  );
-  const owned = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-  const identity = await until(() => procStartTime(owned.pid!), "the process");
   await first.harness.commit(async (tx) => {
     await tx.createTask(
       first.shells.task,
       {
-        shellId: "held",
-        pid: owned.pid!,
-        pgid: owned.pid!,
-        identity,
-        bootId: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
-        logPath: join(root, "held.log"),
+        shellId: "departed",
+        pid: stranger.pid!,
+        pgid: stranger.pid!,
+        logPath: join(root, "departed.log"),
         command: "sleep 30",
         startedAt: Date.now(),
         key: "agent-1",
@@ -964,33 +927,23 @@ test("after a restart, a group not yet proven gone stays owned and gets one lost
     );
   }, context);
   await first.harness.close(context);
+
   const second = await openShellHarness(
     await openWorkerSqliteStorage(worker, db),
-    {
-      cwd: root,
-      config: config(),
-      stopGroup: unverifiableAtFirst(1),
-    },
+    { cwd: root, config: config() },
   );
   second.harness.resume();
-  await until(async () => {
-    const state = (await shellTasks(second.harness))[0]?.record.state as
-      | { checkpoint?: { phase: string } }
-      | undefined;
-    return (
-      state?.checkpoint?.phase === "stop" && groupMembers(owned.pid!).length > 0
-    );
-  }, "a failed first stop that keeps the task");
   await until(
     async () => (await shellTasks(second.harness)).length === 0,
-    "the retry to stop the group",
+    "the task to resume and finish",
   );
-  expect(groupMembers(owned.pid!)).toEqual([]);
+  expect(groupMembers(stranger.pid!)).toEqual([stranger.pid!]);
   const lost = (await userTexts(second.conversation)).filter((text) =>
-    text.includes("Shell `held`"),
+    text.includes("Shell `departed`"),
   );
   expect(lost).toHaveLength(1);
-  expect(lost[0]).toContain("could not be proven gone");
+  expect(lost[0]).toContain("because the server restarted");
+  stranger.kill("SIGKILL");
   await second.harness.close(context);
   await second.shells.shutdown();
 });
@@ -1051,8 +1004,7 @@ for (const [owner, delayed] of [
   ["old-owner", ""],
   ["old-owner", "delayed-setsid"],
 ] as const) {
-  // Regression: #2603 wait for the escaped child's new session, not its launcher PID.
-  test(`a group recorded with ${owner}${delayed ? ` (${delayed})` : ""} survives a SIGKILLed host and is recovered with one lost notice`, async () => {
+  test(`groups recorded with ${owner}${delayed ? ` (${delayed})` : ""} die with a SIGKILLed host, and resume kills the setsid child and posts one lost notice`, async () => {
     const db = join(root, `survivor-${owner}-${delayed}.sqlite`);
     const logDir = join(root, `logs-survivor-${owner}-${delayed}`);
     const first = await host([db, "survive", owner, logDir, delayed]);
@@ -1060,23 +1012,14 @@ for (const [owner, delayed] of [
     const { pgid, fgPgid, escaped } = first.lines.find(
       (line) => "pgid" in line,
     ) as Record<string, number>;
-    const survivors = Object.entries({ pgid, fgPgid, escaped }).map(
-      ([name, group]) => {
-        let identity = "gone";
-        try {
-          const raw = readFileSync(`/proc/${group}/stat`, "utf8");
-          const fields = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
-          identity = `pid=${group} pgid=${fields[2]} sid=${fields[3]} state=${fields[0]}`;
-        } catch {}
-        return { name, identity, members: groupMembers(group!) };
-      },
+    await until(
+      () => groupMembers(pgid!).length + groupMembers(fgPgid!).length === 0,
+      "the daemon to stop both groups",
     );
+    expect(groupMembers(escaped!)).toEqual([escaped!]);
     const second = await host([db, "resume", "none", logDir]);
     expect(second.code).toBe(0);
-    for (const { name, identity, members } of survivors)
-      expect(members.length, `${name}: ${identity}`).toBeGreaterThan(0);
-    for (const group of [pgid, fgPgid, escaped])
-      expect(groupMembers(group!)).toEqual([]);
+    expect(groupMembers(escaped!)).toEqual([]);
     const report = second.lines.at(-1)!;
     expect(report.lostNotices).toBe(1);
     expect(report.recoverPending).toEqual([]);

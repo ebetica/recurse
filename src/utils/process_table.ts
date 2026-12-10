@@ -10,7 +10,7 @@ import { slowSpan } from "../observability/slow-span";
 
 export const PROC = "/proc";
 export const BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id";
-export type ProcFile = "stat" | "comm" | "environ";
+type ProcFile = "stat" | "comm" | "environ";
 
 const { i32, u32, u64, ptr: pointer } = FFIType;
 const mac =
@@ -31,8 +31,6 @@ const mac =
     : null;
 /** Whether this host answers process identity (Linux, or macOS on arm64). */
 export const HAS_PROCESS_TABLE = process.platform === "linux" || mac !== null;
-/** Whether macOS answers /proc reads here instead of the filesystem. */
-export const PROCESS_TABLE_EMULATED = mac !== null;
 const PROC_PIDT_SHORTBSDINFO = 13;
 const PROC_PIDUNIQIDENTIFIERINFO = 17;
 const STATES = ["?", "R", "R", "S", "T", "Z"];
@@ -140,18 +138,6 @@ export async function procText(
 ): Promise<string> {
   if (emulated(root)) return macText(Number(pid), file);
   return readFile(`${root}/${pid}/${file}`, encoding);
-}
-
-export function procTextSync(
-  pid: number | string,
-  file: ProcFile,
-  root = PROC,
-): string {
-  return slowSpan("process_identity_read_sync", undefined, () => {
-    if (emulated(root)) return macText(Number(pid), file);
-    // oxlint-disable-next-line no-restricted-properties -- known: main-thread process identity/safety probes still use synchronous procfs helpers
-    return fs.readFileSync(`${root}/${pid}/${file}`, "utf8");
-  });
 }
 
 /** Entry names of `root`; on macOS, every pid above 0, as in procfs. */

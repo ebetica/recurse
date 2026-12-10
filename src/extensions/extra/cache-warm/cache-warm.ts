@@ -43,6 +43,8 @@ import { recordUsage } from "../../../../node_modules/@earendil-works/pi-durable
 
 const MAX_WARMING_AGE_MS = 60 * 60_000;
 const CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS = 0.05;
+// No cache TTL (Gemini, Codex, retention none): never warm; compact as if 5 min.
+const NO_CACHE_IDLE_MS = 5 * 60_000;
 
 export interface WarmingClock {
   now(): number;
@@ -319,12 +321,6 @@ export function createCacheWarm(options: {
       const streamOptions = requestOptions as
         | ModelsSimpleStreamOptions
         | undefined;
-      const canWarm = !(
-        streamOptions?.reasoning &&
-        model.api === "anthropic-messages" &&
-        (model.compat as { forceAdaptiveThinking?: boolean } | undefined)
-          ?.forceAdaptiveThinking !== true
-      );
       const retention =
         streamOptions?.cacheRetention ??
         (getProviderEnvValue("PI_CACHE_RETENTION") === "long"
@@ -332,9 +328,20 @@ export function createCacheWarm(options: {
           : "short");
       const seconds =
         retention === "none" ? undefined : model.promptCache?.[retention];
-      if (seconds === undefined || seconds * 1000 <= 10_000 || signal?.aborted)
+      const cached = seconds !== undefined;
+      if (
+        signal?.aborted ||
+        (cached ? seconds * 1000 <= 10_000 : !options.compactIdle())
+      )
         return;
-      const ttl = seconds * 1000;
+      const ttl = cached ? seconds * 1000 : NO_CACHE_IDLE_MS;
+      const canWarm = !(
+        !cached ||
+        (streamOptions?.reasoning &&
+          model.api === "anthropic-messages" &&
+          (model.compat as { forceAdaptiveThinking?: boolean } | undefined)
+            ?.forceAdaptiveThinking !== true)
+      );
       const request = {
         context: requestContext,
         options: { ...streamOptions, signal: undefined, onPayload: undefined },

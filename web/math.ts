@@ -4,7 +4,7 @@ import {
   escapedHtml,
   MATH_PLACEHOLDER_ATTR,
   MAX_TEX_LENGTH,
-} from "../src/markdown_math.js";
+} from "../src/shared/markdown/index.js";
 
 type Katex = typeof katexDefault;
 

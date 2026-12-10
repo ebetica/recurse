@@ -17,7 +17,15 @@ export {
   wrapSection,
   wrapTool,
 } from "@earendil-works/pi-durable";
-export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+export {
+  localFiles,
+  localEnvironment,
+  remoteFiles,
+} from "./local_environment.ts";
+export {
+  EnvironmentsDoc,
+  environmentTools,
+} from "../../../extensions/core/environments/index.ts";
 export {
   createEditTool,
   createReadTool,
@@ -29,6 +37,7 @@ export {
   customProviderSync,
   providerToken,
   withRequestedEffort,
+  withCurrentToolNamesReplayed,
 } from "../models.ts";
 export { SqliteWorker, openWorkerSqliteStorage } from "../sqlite_worker.ts";
 export { createPromptExtension } from "../prompt_sections.ts";
@@ -95,7 +104,6 @@ export {
   createShells,
   stopConversationShells,
   recoverInterruptedCommands,
-  groupOf,
   RegistryStore,
   SHELL_TASK,
 } from "../../../extensions/core/shells/index.ts";

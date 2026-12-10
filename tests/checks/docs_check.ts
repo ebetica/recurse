@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { marked, type Token } from "marked";
 import type { BindingName, Node } from "typescript";
 import { readSweepLedger, sweepProblem } from "./size_check.ts";
+import { repoFiles } from "./repo_files.ts";
 
 const ROOTS = /^(?:src|web|docs|tools|scripts|tests)\//;
 const BUILT = /^web\/dist(?:\/|$)/;
@@ -24,15 +25,6 @@ const HISTORY =
 const CLI_TOKEN =
   /(?<![\w./-])(?:--[\w-]*\w|RECURSE_[A-Z0-9_]+|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)(?![\w-])/g;
 const CODE_NAME = /^([\w$]+(?:\.[\w$]+)*)(?:\(.*\))?$/s;
-
-async function tracked(...specs: string[]): Promise<string[]> {
-  const proc = Bun.spawn(["git", "ls-files", "-z", "--", ...specs], {
-    stdout: "pipe",
-  });
-  const out = await new Response(proc.stdout).text();
-  if ((await proc.exited) !== 0) throw new Error("git ls-files failed");
-  return out.split("\0").filter(Boolean);
-}
 
 async function codeNames(files: string[]): Promise<Set<string>> {
   const { default: ts } = await import("typescript");
@@ -149,14 +141,12 @@ function* repetitions(
 }
 
 const problems: string[] = [];
-const docs = (
-  await tracked(
-    "AGENTS.md",
-    "README.md",
-    ":(glob)docs/**/*.md",
-    ":(glob)**/README.md",
-    `:(glob,exclude)${OPTIONAL}/**`,
-  )
+const docs = repoFiles(
+  "AGENTS.md",
+  "README.md",
+  ":(glob)docs/**/*.md",
+  ":(glob)**/README.md",
+  `:(glob,exclude)${OPTIONAL}/**`,
 ).filter((file) => !file.startsWith("node_modules/"));
 for (const file of docs) {
   const text = await readFile(file, "utf8");
@@ -178,7 +168,7 @@ for (const file of docs) {
   }
 }
 
-const markdown = (await tracked(".")).filter(
+const markdown = repoFiles(".").filter(
   (file) =>
     file.endsWith("/README.md") ||
     (file.endsWith(".md") && !file.startsWith(`${OPTIONAL}/`)),
@@ -201,7 +191,7 @@ for (const file of markdown) {
   if (!file.endsWith("/README.md")) continue;
   if (!names && text.includes("`"))
     names = await codeNames(
-      await tracked("src", "web", "tests", "tools", "scripts"),
+      repoFiles("src", "web", "tests", "tools", "scripts"),
     );
   const repeated = [...repetitions(file, marked.lexer(text), names)];
   if (repeated.length) remaining[file] = repeated.length;

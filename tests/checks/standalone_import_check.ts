@@ -9,6 +9,8 @@ import ts from "typescript";
 
 const WORKTREE = [
   "bun:ffi",
+  "src/auth/agent_token/index.ts",
+  "src/auth/agent_token/agent_token.ts",
   "src/local_dependencies.ts",
   "src/git_available.ts",
   "src/local_roots.ts",
@@ -60,9 +62,9 @@ const ENTRIES = new Map<string, readonly string[]>([
     [
       ...WORKTREE,
       "src/agents/durable/message_projection.ts",
-      "src/backends/label/index.ts",
-      "src/backends/label/label.ts",
-      "src/effort_levels.ts",
+      "src/shared/backend_label/index.ts",
+      "src/shared/backend_label/label.ts",
+      "src/shared/effort_levels.ts",
       "src/title_text.ts",
       "tools/subagent_args.ts",
       "tools/worktree.ts",

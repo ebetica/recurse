@@ -7,9 +7,10 @@
  * (`context`), tool calls (`tool_call`), results (`tool_result`), answers
  * (`agent_before_settle`, `agent_settled`) and compactions
  * (`session_before_compact`); see src/extensions/extra/hooks/README.md. An
- * agent's local hooks are the .ts files in $CHAT_DATA_DIR/hooks/agents/<id>/;
- * add, edit or remove them with your file tools, for yourself or another
- * agent. They run before the operator's global hooks; a block ends the chain.
+ * agent's own ("agent") hooks are the .ts files in hooks/agents/<id>/ of the server's
+ * data folder (on the server, even when you run on an environment; `list` shows
+ * their paths); add, edit or remove them with your file tools there, for
+ * yourself or another agent. They run before the operator's global hooks; a block ends the chain.
  * before_agent_start and tool_result may return env: { NAME: "v" | null } to
  * set or remove variables for your later bash commands (not hooks, codemode
  * or MCP); your own `env set` wins; RECURSE_*, PI_*, CHAT_DATA_DIR, BUN_* and
@@ -20,10 +21,17 @@
  *     file holds the event's fields, e.g. {"toolName":"bash","input":{...}}.
  *     It runs with your environment, overrides included; real runs don't.
  */
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runHook } from "../src/extensions/extra/hooks";
+import {
+  agentTokenIn,
+  agentTokenPath,
+  findEnvironmentServer,
+} from "../src/auth/agent_token";
+import { localEnvironment } from "../src/agents/durable/host/local_environment";
 import { toolHelp } from "./_help.ts";
 
 const fail = (message: string): never => {
@@ -31,18 +39,50 @@ const fail = (message: string): never => {
   process.exit(1);
 };
 
-async function list(agent: string) {
+/** The server's port and this caller's token: on an environment from the agent's
+ * folder there, else from the data folder's server.json. */
+async function server(): Promise<{ port: unknown; token: string }> {
+  const agentId = process.env.RECURSE_AGENT_ID;
+  const environment = agentId
+    ? findEnvironmentServer(
+        agentId,
+        // Compatibility: environments set up before the rename set only the old name.
+        process.env.RECURSE_ENVIRONMENT_AGENT_DIR ??
+          process.env.RECURSE_MACHINE_AGENT_DIR,
+        (path) => {
+          try {
+            return readFileSync(path, "utf8");
+          } catch {
+            return null;
+          }
+        },
+      )
+    : null;
+  if (environment) return environment;
   const data = process.env.CHAT_DATA_DIR ?? fail("CHAT_DATA_DIR is not set.");
-  const server = JSON.parse(
+  const published = JSON.parse(
     await readFile(join(data, "server.json"), "utf8").catch(() =>
       fail("No running instance found (server.json is missing)."),
     ),
   ) as { port?: number; token?: string };
+  return {
+    port: published.port,
+    token: agentId
+      ? (agentTokenIn(
+          await readFile(agentTokenPath(data, agentId), "utf8").catch(() => ""),
+          agentId,
+        ) ?? fail("This agent has no Recurse token yet."))
+      : String(published.token),
+  };
+}
+
+async function list(agent: string) {
+  const { port, token } = await server();
   const response = await fetch(
-    `http://127.0.0.1:${server.port}/api/hooks-tool/list?agent=${encodeURIComponent(agent)}`,
+    `http://127.0.0.1:${String(port)}/api/hooks-tool/list?agent=${encodeURIComponent(agent)}`,
     {
       headers: {
-        "x-loopback-token": String(server.token),
+        "x-loopback-token": token,
         "x-recurse-bundled-tool": "hooks",
       },
       signal: AbortSignal.timeout(20_000),
@@ -82,6 +122,7 @@ async function run(file: string, event: string, input: string) {
   const payload = JSON.parse(await readFile(input, "utf8")) as unknown;
   if (typeof payload !== "object" || payload === null || Array.isArray(payload))
     fail("The input file must hold a JSON object.");
+  const environment = localEnvironment(() => {});
   const outcome = await runHook({
     file: resolve(file),
     event,
@@ -93,14 +134,10 @@ async function run(file: string, event: string, input: string) {
       ),
     ),
     agentId: process.env.RECURSE_AGENT_ID ?? "",
-    own: async () => {},
-    release: async (proc) => {
-      try {
-        process.kill(-proc.pid, "SIGKILL");
-      } catch {}
-      return true;
-    },
-  }).catch((error: Error) => fail(`Hook failed: ${error.message}`));
+    environment: environment,
+  })
+    .catch((error: Error) => fail(`Hook failed: ${error.message}`))
+    .finally(() => environment.close());
   console.log(JSON.stringify(outcome, null, 2));
 }
 

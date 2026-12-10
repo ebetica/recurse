@@ -545,14 +545,23 @@ export const tests: BrowserTest[] = [
         const y = Math.min(box.y + box.height / 2, 650);
         const name = await detail.getAttribute("aria-label");
         await page.evaluate("window.__filesGestureTargets = []");
-        await drag(x, y, 0, -180);
-        await page.waitForFunction(
-          ({ element, before }: any) => element.scrollTop > before + 50,
-          { element: scroll, before },
+        const scrolled = scroll.evaluate(
+          (element: any) =>
+            new Promise((done) =>
+              element.addEventListener("scrollend", done, { once: true }),
+            ),
         );
+        await drag(x, y, 0, -180);
+        await scrolled;
+        expect(
+          await scroll.evaluate((element: any) => element.scrollTop),
+        ).toBeGreaterThan(before + 50);
         expect(await detail.getAttribute("aria-label")).toBe(name);
         expect(await pane.locator("mark.report-cbox").count()).toBe(0);
         await screenshot(page, `files-${kind}-touch-scroll`);
+        const zoomed = page.evaluate(
+          "new Promise((done) => visualViewport.addEventListener('scrollend', done, { once: true }))",
+        );
         await touch.send("Input.dispatchTouchEvent", {
           type: "touchStart",
           touchPoints: [
@@ -572,10 +581,31 @@ export const tests: BrowserTest[] = [
           type: "touchEnd",
           touchPoints: [],
         });
-        await page.waitForFunction("visualViewport.scale > 1.5");
+        await zoomed;
+        expect(
+          await page.evaluate<number>("visualViewport.scale"),
+        ).toBeGreaterThan(1.5);
         expect(await pane.locator("mark.report-cbox").count()).toBe(0);
-        const left = await page.evaluate<number>("visualViewport.offsetLeft");
-        await drag(280, 420, -100, 0);
+        const { left, top } = await page.evaluate<{
+          left: number;
+          top: number;
+        }>(
+          "({ left: visualViewport.offsetLeft, top: visualViewport.offsetTop })",
+        );
+        const panY = await page.evaluate(
+          ({ left, top }) => {
+            const onPage = (x: number, y: number) =>
+              !!(globalThis as any).document
+                .elementFromPoint(left + x, top + y)
+                ?.closest(".report-box-frame");
+            for (let offset = 0; offset < 400; offset += 4)
+              for (const y of [420 - offset, 420 + offset])
+                if (onPage(280, y) && onPage(180, y)) return y;
+            throw Error("No page under the pan path");
+          },
+          { left, top },
+        );
+        await drag(280, panY, -100, 0);
         await page.waitForFunction(
           (left) => (globalThis as any).visualViewport.offsetLeft > left + 20,
           left,

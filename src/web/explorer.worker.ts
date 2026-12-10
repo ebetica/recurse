@@ -24,10 +24,12 @@ import {
   type ExplorerReply,
   type ExplorerRequests,
   type ExplorerScope,
-  type ExplorerEntry,
-  type ExplorerListing,
-  type ExplorerPreview,
 } from "./explorer_io";
+import type {
+  ExplorerEntry,
+  ExplorerListing,
+  ExplorerPreview,
+} from "../shared/explorer_types";
 import {
   directory,
   pathParts,

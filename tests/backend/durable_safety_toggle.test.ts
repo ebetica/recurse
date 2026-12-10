@@ -34,6 +34,9 @@ import type {
   ConversationStore,
 } from "../../src/agents/storage";
 
+const fromSafetyWrite = () =>
+  new Error().stack?.includes("setSafetyReviewOff") === true;
+
 // Regression: #2912 conversation operator actions reject agent and loopback credentials.
 test("operator conversation actions require operator authentication", async () => {
   const { root, env } = appWorld({ password: true });
@@ -384,6 +387,7 @@ test("the operator safety route controls the next Durable bash review", async ()
     const queued = Promise.withResolvers<void>();
     const line = Promise.withResolvers<void>();
     conversation.commit = ((...args: Parameters<typeof commit>) => {
+      if (!fromSafetyWrite()) return commit.apply(conversation, args);
       conversation.commit = commit;
       started.push(
         commit.call(
@@ -480,6 +484,7 @@ test("an older request's Durable commit writes nothing once a newer request is a
       const queued = Promise.withResolvers<{ result: Promise<unknown> }>();
       let holding: Promise<unknown> = Promise.resolve();
       conversation.commit = ((...args: Parameters<typeof commit>) => {
+        if (!fromSafetyWrite()) return commit.apply(conversation, args);
         conversation.commit = commit;
         holding = commit.call(
           conversation,
@@ -608,6 +613,8 @@ test("service input is refused in its admission commit once an OFF is requested,
     const admitting =
       Promise.withResolvers<Awaited<ReturnType<typeof admit>>>();
     conversation.admit = (async (...args: Parameters<typeof admit>) => {
+      if (!JSON.stringify(args[1]).includes("checked at admission"))
+        return admit.apply(conversation, args);
       conversation.admit = admit;
       const id = await admit.apply(conversation, args);
       admitting.resolve(id);
@@ -666,6 +673,7 @@ test("an ON whose record write is refused still turns Durable review ON and supe
     durable.setSafetyReviewOff = (async (
       ...args: Parameters<typeof setter>
     ) => {
+      if (args[0] !== "held") return setter.apply(durable, args);
       durable.setSafetyReviewOff = setter;
       reached.resolve();
       await release.promise;
@@ -937,6 +945,8 @@ test("the model-choice migration keeps a safety request made while it flushes", 
     conversations.agentStore.flush = (async (
       ...args: Parameters<typeof flush>
     ) => {
+      if (args[0] !== "held")
+        return flush.apply(conversations.agentStore, args);
       conversations.agentStore.flush = flush;
       reached.resolve();
       await flushed.promise;
@@ -1109,7 +1119,8 @@ test("a takeover finishes when the node is replaced while it waits for the node 
   const started: Promise<unknown>[] = [];
   try {
     const { conversations, create, nodes } = world.instance;
-    await create.create({ cid: "held", model });
+    await create.create({ cid: "boss", model });
+    await create.create({ cid: "held", model, parent: "boss" });
     started.push(nodes.node("held").withLock(() => gate.promise));
     const acquired = titleAcquired(conversations, "held");
     const write = create.setTakenOver("held", true);
@@ -1145,7 +1156,8 @@ test("model admission and a takeover take conversation locks in one order", asyn
   const started: Promise<unknown>[] = [];
   try {
     const { configActions, conversations, create, nodes } = world.instance;
-    await create.create({ cid: "held", model });
+    await create.create({ cid: "boss", model });
+    await create.create({ cid: "held", model, parent: "boss" });
     expect(
       await configActions.requestModelChange("held", model, "high", null, true),
     ).not.toBeNull();

@@ -227,7 +227,24 @@ export async function remoteModelAndAttachments(world: RemoteWorld) {
     buffer: Buffer.from("Remote attachment arrived"),
   });
   await page.locator(".attach-chip:not(.uploading):not(.failed)").waitFor();
+  const deliverPath = `/conversations/${writable.id}/deliver`;
+  await page.route(`**${deliverPath}`, async (route) => {
+    const response = await route.fetch();
+    await page
+      .locator(".msg.assistant")
+      .filter({ hasText: "REMOTE_ACTIONS_OK" })
+      .waitFor();
+    await route.fulfill({ response });
+  });
+  const delivered = responded(deliverPath);
   await reply("REMOTE_ACTIONS_OK");
+  await (await delivered).finished();
+  await page.unroute(`**${deliverPath}`);
+  await page.evaluate(() => new Promise((done) => setTimeout(done)));
+  const downloadLink = page
+    .locator("#messages a[download]")
+    .filter({ hasText: "remote-note.txt" });
+  expect(await downloadLink.count()).toBe(1);
   const view = await remoteApi.get(`api/conversations/${writable.id}/view`);
   const input = view.blocks.find(
     (block: any) =>
@@ -235,9 +252,6 @@ export async function remoteModelAndAttachments(world: RemoteWorld) {
   );
   expect(input.origin).toBe("operator");
   expect(input.text).toContain("remote-note.txt");
-  const downloadLink = page
-    .locator("#messages a[download]")
-    .filter({ hasText: "remote-note.txt" });
   const downloadEvent = page.waitForEvent("download");
   await downloadLink.click();
   const download = await downloadEvent;

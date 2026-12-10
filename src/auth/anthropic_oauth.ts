@@ -21,6 +21,66 @@ function errorName(error: unknown): string {
   return error instanceof Error ? error.name : "Error";
 }
 
+const ERROR_BODY_LIMIT_BYTES = 4096;
+const OAUTH_ERROR_CODE = /^[a-z_]{1,64}$/;
+
+/** A non-2xx token response; carries only the status and a validated OAuth `error` code, never the body. */
+class TokenHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string | undefined,
+    url: string,
+  ) {
+    super(`HTTP request failed. status=${status}; url=${url}`);
+    this.name = "TokenHttpError";
+  }
+}
+
+/** Failure detail safe to log: error name, plus HTTP status and OAuth error code for HTTP failures. */
+function failureDetails(error: unknown): string {
+  if (!(error instanceof TokenHttpError)) return `details=${errorName(error)}`;
+  const code = error.code ? `; error=${error.code}` : "";
+  return `details=${error.name}; status=${error.status}${code}`;
+}
+
+async function readCappedText(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (size < ERROR_BODY_LIMIT_BYTES) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.byteLength;
+  }
+  await reader.cancel().catch(() => undefined);
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes.subarray(0, ERROR_BODY_LIMIT_BYTES));
+}
+
+/** The RFC 6749 `error` code from a JSON error body, only when it matches OAUTH_ERROR_CODE. */
+async function oauthErrorCode(response: Response): Promise<string | undefined> {
+  try {
+    const data: unknown = JSON.parse(await readCappedText(response));
+    if (typeof data !== "object" || data === null) return undefined;
+    const code = (data as Record<string, unknown>).error;
+    if (typeof code === "string" && OAUTH_ERROR_CODE.test(code)) return code;
+    if (typeof code === "object" && code !== null) {
+      const type = (code as Record<string, unknown>).type;
+      if (typeof type === "string" && OAUTH_ERROR_CODE.test(type)) return type;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 function requestSignal(
   parent: AbortSignal,
   timeoutMs: number,
@@ -63,12 +123,13 @@ async function postAnthropicJson(
       body: JSON.stringify(body),
       signal: request.signal,
     });
-    const responseBody = await response.text();
     if (!response.ok)
-      throw new Error(
-        `HTTP request failed. status=${response.status}; url=${url}`,
+      throw new TokenHttpError(
+        response.status,
+        await oauthErrorCode(response),
+        url,
       );
-    return responseBody;
+    return await response.text();
   } finally {
     request.dispose();
   }
@@ -133,7 +194,7 @@ export async function refreshAnthropicToken(
     );
   } catch (error) {
     throw new Error(
-      `Anthropic token refresh request failed. url=${ANTHROPIC_TOKEN_URL}; details=${errorName(error)}`,
+      `Anthropic token refresh request failed. url=${ANTHROPIC_TOKEN_URL}; ${failureDetails(error)}`,
     );
   }
   return parseTokenResponse(responseBody, "Anthropic token refresh");
@@ -216,7 +277,7 @@ async function exchangeCode(
     );
   } catch (error) {
     throw new Error(
-      `Token exchange request failed. url=${ANTHROPIC_TOKEN_URL}; details=${errorName(error)}`,
+      `Token exchange request failed. url=${ANTHROPIC_TOKEN_URL}; ${failureDetails(error)}`,
     );
   }
   return parseTokenResponse(responseBody, "Token exchange");

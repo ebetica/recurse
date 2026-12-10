@@ -3,6 +3,7 @@
 // `--bundle` builds in place and prunes stale hashed chunks; a `--watch`
 // (`bun run dev`) session writes no output list, so the next build prunes them.
 import {
+  chmod,
   copyFile,
   cp,
   mkdir,
@@ -28,6 +29,14 @@ export const APP_CSS_SOURCES = [
   "web/app.css",
 ] as const;
 
+/** Copy `from` as a fresh, writable file: a read-only install store (mode
+ * 0444) must not make the next in-place build fail to overwrite it. */
+async function copyWritable(from: string, to: string): Promise<void> {
+  await rm(to, { force: true });
+  await copyFile(from, to);
+  await chmod(to, 0o644);
+}
+
 /** Copy browser assets under their public names and assemble the shell CSS. */
 export async function copyFrontendAssets(
   codeDir: string,
@@ -40,13 +49,13 @@ export async function copyFrontendAssets(
   });
   for (const name of await readdir(webDir))
     if (name.endsWith(".css"))
-      await copyFile(join(webDir, name), join(outputDir, name));
+      await copyWritable(join(webDir, name), join(outputDir, name));
   for (const [source, publicName] of [
     ["diff/style.css", "diff.css"],
     ["files/style.css", "files.css"],
     ["panes/powerbar.css", "pane-powerbar.css"],
   ] as const)
-    await copyFile(join(webDir, source), join(outputDir, publicName));
+    await copyWritable(join(webDir, source), join(outputDir, publicName));
   await writeFile(
     join(outputDir, "app.css"),
     (
@@ -70,7 +79,10 @@ export async function copyFrontendAssets(
     )) + (await readFile(join(webDir, "dock/style.css"), "utf8")),
   );
   const katex = join(codeDir, "node_modules", "katex", "dist");
-  await copyFile(join(katex, "katex.min.css"), join(outputDir, "katex.css"));
+  await copyWritable(
+    join(katex, "katex.min.css"),
+    join(outputDir, "katex.css"),
+  );
   await rm(join(outputDir, "fonts"), { recursive: true, force: true });
   await cp(join(katex, "fonts"), join(outputDir, "fonts"), { recursive: true });
   // Invariant: The drawing editor loads its stylesheet and every font from
@@ -94,18 +106,18 @@ export async function copyFrontendAssets(
   await cp(join(excalidraw, "fonts"), join(outputDir, "excalidraw", "fonts"), {
     recursive: true,
   });
-  await copyFile(
+  await copyWritable(
     join(codeDir, "node_modules", "quickjs-wasi", "quickjs.wasm"),
     join(outputDir, "quickjs.wasm"),
   );
-  await copyFile(
+  await copyWritable(
     join(codeDir, "node_modules", "notebookjs", "notebook.min.js"),
     join(outputDir, "notebook.js"),
   );
   const pdfjs = join(codeDir, "node_modules", "pdfjs-dist");
   await rm(join(outputDir, "pdfjs"), { recursive: true, force: true });
   await mkdir(join(outputDir, "pdfjs"));
-  await copyFile(
+  await copyWritable(
     join(pdfjs, "legacy", "build", "pdf.worker.min.mjs"),
     join(outputDir, "pdfjs", "pdf.worker.js"),
   );

@@ -2,9 +2,10 @@
 // operator-only, byte-sniffed route; web images require a click per image and
 // send no referrer. Small raster data URLs need no network permission.
 import { backendFor } from "../backends/backend.js";
+import { apiPath } from "../../src/shared/api/index.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
 import type { SessionFile } from "../files/model.js";
-import { localImagePath } from "../../src/image_reference.js";
+import { localImagePath } from "../../src/shared/image_reference.js";
 
 const PATH_IMAGE_ROUTE =
   /^\/api(?:\/backends\/[A-Za-z0-9._-]{1,32})?\/conversations\/[^/]+\/path-image$/;
@@ -73,10 +74,15 @@ export function referenceImageUrl(
   if (!cid) return null;
   const path = localImagePath(source);
   if (path === null) return null;
-  const query = new URLSearchParams({ path, thumbnail: "1" });
-  if (documentPath) query.set("document", documentPath);
   return backendFor(cid).url(
-    `/api/conversations/${encodeURIComponent(parseConversationId(cid).cid)}/path-image?${query}`,
+    apiPath("GET /api/conversations/{cid}/path-image", {
+      params: { cid: parseConversationId(cid).cid },
+      query: {
+        path,
+        thumbnail: "1",
+        ...(documentPath ? { document: documentPath } : {}),
+      },
+    }),
   );
 }
 

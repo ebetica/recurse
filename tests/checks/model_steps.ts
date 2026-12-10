@@ -156,7 +156,7 @@ if (import.meta.main) {
     for (const name of actions.environment)
       if (!actions.all.includes(name))
         errors.push(
-          `${relative(root, path)}: environment action ${name} is not in Next`,
+          `${relative(root, path)}: listed action ${name} is not in Next`,
         );
   }
   for (const path of files(specs, /\.(tla|md)$/))

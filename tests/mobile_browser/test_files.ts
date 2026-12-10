@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { EventEmitter, once } from "node:events";
 import type { Locator, Page, Route } from "playwright";
-import type { TreeUpdate } from "../../src/web/tree_protocol";
+import type { TreeUpdate } from "../../src/shared/tree_protocol";
 import {
   captureErrors,
   closeWithRoutes,

@@ -11,6 +11,7 @@ import {
   type Manifest,
   displayName,
 } from "./base";
+import { homeBlob } from "./home_blobs";
 import { describe, publicMetadata, readDownload } from "./preview";
 import {
   collectionIdentityMatches,
@@ -55,7 +56,9 @@ async function resolvedUploads(
     if (!manifest) continue;
     const blob = join(collection, `${id}.blob`);
     try {
-      if ((await lstat(blob)).isFile()) result.push([id, blob, manifest]);
+      const remote = homeBlob(collection, `${id}.blob`);
+      if (remote) result.push([id, remote.path, manifest]);
+      else if ((await lstat(blob)).isFile()) result.push([id, blob, manifest]);
     } catch {}
   }
   return result;

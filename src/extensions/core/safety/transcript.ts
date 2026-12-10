@@ -533,6 +533,7 @@ export function formatPathOnlyProposedAction(
   toolName: "write" | "edit",
   input: unknown,
   protectedConfig?: string,
+  environment?: string,
 ): string {
   const record =
     input && typeof input === "object" && !Array.isArray(input)
@@ -546,18 +547,47 @@ export function formatPathOnlyProposedAction(
       2,
     );
   }
-  const normalized = raw.normalize("NFC").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "�");
-  const points = Array.from(normalized);
-  const bounded =
-    points.length > MAX_REVIEW_PATH_CHARS
-      ? `${points.slice(0, MAX_REVIEW_PATH_CHARS).join("")}… [path truncated; ${points.length} chars]`
-      : normalized;
   return JSON.stringify(
     {
       operation: toolName,
-      path: bounded,
+      path: boundedPath(raw),
       path_status: "untrusted-display-only",
+      ...(environment ? { environment: environment } : {}),
       ...(protectedConfig ? { protected_config: protectedConfig } : {}),
+    },
+    null,
+    2,
+  );
+}
+
+function boundedPath(raw: string): string {
+  const normalized = raw.normalize("NFC").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "�");
+  const points = Array.from(normalized);
+  return points.length > MAX_REVIEW_PATH_CHARS
+    ? `${points.slice(0, MAX_REVIEW_PATH_CHARS).join("")}… [path truncated; ${points.length} chars]`
+    : normalized;
+}
+
+export type CopyEnd = {
+  path: unknown;
+  environment: string;
+  protectedConfig?: string;
+};
+
+/** A copy is reviewed like a write: bounded paths only, both environments named,
+ * and each local end's protected config target. */
+export function formatCopyProposedAction(from: CopyEnd, to: CopyEnd): string {
+  const end = ({ path, environment, protectedConfig }: CopyEnd) => ({
+    path: typeof path === "string" ? boundedPath(path) : "missing-or-invalid",
+    environment,
+    ...(protectedConfig ? { protected_config: protectedConfig } : {}),
+  });
+  return JSON.stringify(
+    {
+      operation: "copy",
+      from: end(from),
+      to: end(to),
+      path_status: "untrusted-display-only",
     },
     null,
     2,

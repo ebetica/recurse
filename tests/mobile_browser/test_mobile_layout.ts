@@ -385,17 +385,20 @@ export const tests: BrowserTest[] = [
     await mockConversation(page, base, "leaf", () => leafThread);
     await mockConversation(page, base, "main", () => thread);
     let uploads = 0;
-    await page.route(`${base}api/attachments`, (route) => {
-      const name = `mobile-shell-${++uploads}.png`;
-      return route.fulfill({
-        json: {
-          id: name,
-          url: `/api/attachments/${name}`,
-          filename: name,
-          is_image: true,
-        },
-      });
-    });
+    await page.route(
+      (url) => url.pathname === "/api/attachments",
+      (route) => {
+        const name = `mobile-shell-${++uploads}.png`;
+        return route.fulfill({
+          json: {
+            id: name,
+            url: `/api/attachments/${name}`,
+            filename: name,
+            is_image: true,
+          },
+        });
+      },
+    );
     await gotoRoot(page, base);
     await page.locator("#messages").filter({ hasText: "Entry 79" }).waitFor();
     await page.locator("#menu-btn").click();

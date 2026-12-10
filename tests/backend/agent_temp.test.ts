@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { agentTempLeaf } from "../../src/state_paths";
+import { LOCAL_DEPENDENCIES_NAME } from "../../src/local_dependencies";
 import {
   cp,
   mkdir,
@@ -152,9 +153,9 @@ test("AgentTemp migrates legacy collections and drafts before adoption and retir
     expect(
       await readFile(join(temp.paths.DATA_DIR, ".agent-files-v1"), "utf8"),
     ).toBe("1\n");
-    expect((await drafts.readDraftFile(token, String(upload.id)))[1]).toEqual(
-      new TextEncoder().encode("hi"),
-    );
+    const draftFile = await drafts.openDraftFile(token, String(upload.id));
+    expect((await draftFile.blob.readFile()).toString()).toBe("hi");
+    await draftFile.blob.close();
     const conv = { ...records.get("a")!, attachment_draft: token };
     records.set("a", conv);
     await drafts.transferAttachmentDraft(token, conv);
@@ -247,11 +248,16 @@ test("a fenced upload cannot reopen a collection while supervisor reap drains it
       expect(directoryGuardChecked).toBe(true);
       expect(await exists(collection)).toBe(true);
       leaseReleased = false;
-      temp.addConversationUpload = async (...args) => {
-        entered.resolve();
-        await release.promise;
-        return add.apply(temp, args);
-      };
+      temp.addConversationUpload = async (owner, data, name, options) =>
+        add.call(temp, owner, data, name, {
+          ...options,
+          held: (work) =>
+            options!.held!(async () => {
+              entered.resolve();
+              await release.promise;
+              return work();
+            }),
+        });
       upload = reap.admitConversationUpload(
         cid,
         new Uint8Array(64),
@@ -361,4 +367,30 @@ test("legacy row without tmp_key gets one assigned under the real store's guards
     } finally {
       await store.agentStore.dispose();
     }
+  }));
+
+// Regression: #3993 startup orphan sweep retired managed worktree dependencies
+test("startup temp sweep keeps managed worktree dependencies", () =>
+  withRoot(async (root) => {
+    const { temp } = build(root, {
+      name: "dependencies",
+      tree: {},
+      conversations: [],
+      ops: [],
+    });
+    const scope = temp.paths.AGENT_RUNTIME_INSTANCE_DIR;
+    const typescript = join(
+      scope,
+      LOCAL_DEPENDENCIES_NAME,
+      "older",
+      "node_modules",
+      "typescript",
+      "package.json",
+    );
+    await mkdir(join(typescript, ".."), { recursive: true });
+    await writeFile(typescript, "{}");
+    await mkdir(join(scope, "orphan"));
+    await temp.pruneAgentTempStartup();
+    expect(await exists(join(scope, "orphan"))).toBe(false);
+    expect(await readFile(typescript, "utf8")).toBe("{}");
   }));

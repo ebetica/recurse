@@ -1,3 +1,4 @@
+export { piUsageCounts, recordTotal } from "./token_usage";
 export { AgentClosed, AgentStore, MailboxFull } from "./agent_store";
 export {
   CID_RE,

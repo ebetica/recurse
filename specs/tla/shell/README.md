@@ -25,7 +25,7 @@ Each action except Crash is a model step at the code site that takes it,
 which [the model-step check](../../../tests/checks/model_steps.ts) requires.
 `bash specs/tla/check.sh shell-trace` runs
 [the trace check](../../../tests/dev/model_trace.ts): it records the
-completion, monitor, stop-processes, retrying-stop, eviction and SIGKILL tests
+completion, monitor, stop-processes, TERM-then-KILL, eviction and SIGKILL tests
 of [Durable shell tasks](../../../tests/extensions/core/shells/durable.test.ts),
 [recovery](../../../tests/extensions/core/shells/recovery.test.ts) and
 [the Durable host](../../../tests/backend/durable_host.test.ts), and conforms
@@ -57,13 +57,13 @@ trace with Crash between them.
 Traces run with as many readers as they record and no queue bound.
 
 Record mutations succeed and are atomic; a write enqueued behind a pending
-write replaces it, and removals stay ordered with writes. The host's group
-stop is trusted: it reports the group gone only when it is. A crash loses the
+write replaces it, and removals stay ordered with writes. The group stop is
+trusted: the daemon reports a command ended only after killing its group, and
+a crashed host's daemon kills its groups. A crash loses the
 registry, watch, pins and queued mutations; a running write may have landed.
 Pi commits succeed, run their callback once, and deduplicate notices by
-request id. Launch failures, refused launches (unreadable identity, the live
-cap, a task that cannot be created), descendants that escape their group, and
-the launch-id kill of unrecorded groups are excluded; in the traced tests
+request id. Launch failures, refused launches (the live cap, a task that
+cannot be created) and descendants that escape their group are excluded; in the traced tests
 none occurs. Store pruning is one action that removes a terminal record
 without a completion.
 

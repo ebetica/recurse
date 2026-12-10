@@ -1,16 +1,17 @@
 // Authentication settings own provider sign-in and credential-store requests.
 // Provider actions and usage open in a sub-page on desktop, a sheet on phones.
 import { copyText } from "../tool_details.js";
+import type {
+  ApiResponse,
+  OpenAIStatus,
+  ProviderStatus,
+} from "../../src/shared/api/index.js";
 import { settingsClient } from "./target.js";
 import { settingsDetail, settingsRow } from "./layout.js";
-import { showUsageLimits, type UsageLimits } from "./usage-limits.js";
+import { showUsageLimits } from "./usage-limits.js";
 import { subscriptionLogin } from "./subscription-login.js";
 
-interface AuthStatus {
-  configured?: boolean;
-  label?: string;
-  type?: string;
-}
+type AuthStatus = ProviderStatus;
 async function errDetail(r: Response, fallback: string): Promise<string> {
   try {
     return ((await r.json()) as { detail?: string }).detail || fallback;
@@ -57,8 +58,7 @@ function markAuthError(body: HTMLElement): void {
 }
 
 export function buildClaudeSection(body: HTMLElement): void {
-  const { api, jpost } = settingsClient();
-  const prefix = "/api/pi/auth";
+  const { call } = settingsClient();
   body.innerHTML = `<div class="row auth-actions"></div>
     <div class="keypanel" hidden>
       <label class="field">Anthropic API key
@@ -97,8 +97,8 @@ export function buildClaudeSection(body: HTMLElement): void {
   };
   const login = subscriptionLogin(body, {
     name: "Claude",
-    prefix,
-    jpost,
+    login: "auth",
+    call,
     show,
     applyStatus,
     tokenExample:
@@ -108,7 +108,7 @@ export function buildClaudeSection(body: HTMLElement): void {
     login.hide();
     keypanel.hidden = true;
   };
-  api(prefix)
+  call("GET /api/pi/auth")
     .then((r) => r.json())
     .then(applyStatus)
     .catch(() => markAuthError(body));
@@ -133,7 +133,7 @@ export function buildClaudeSection(body: HTMLElement): void {
     const save = q<HTMLButtonElement>(".savekey");
     save.disabled = true;
     try {
-      const r = await jpost(`${prefix}/api-key`, { key });
+      const r = await call("POST /api/pi/auth/api-key", { body: { key } });
       if (!r.ok) {
         show("err", await errDetail(r, "Couldn't save the API key."));
         return;
@@ -151,7 +151,7 @@ export function buildClaudeSection(body: HTMLElement): void {
   async function logout() {
     signout.disabled = true;
     try {
-      const r = await jpost(`${prefix}/logout`);
+      const r = await call("POST /api/pi/auth/logout");
       if (r.ok) {
         applyStatus(await r.json());
         hidePanels();
@@ -165,15 +165,8 @@ export function buildClaudeSection(body: HTMLElement): void {
   }
 }
 
-interface OpenAIStatus {
-  subscription: "signed_in" | "codex_cli" | null;
-  api_key: "saved" | "environment" | null;
-  usage_limits?: UsageLimits;
-}
-
 export function buildOpenAISection(body: HTMLElement): void {
-  const { api, jpost } = settingsClient();
-  const prefix = "/api/pi/codex-auth";
+  const { call } = settingsClient();
   body.innerHTML = `
     <section class="openai-subscription">
       <h3>ChatGPT subscription</h3>
@@ -274,14 +267,14 @@ export function buildOpenAISection(body: HTMLElement): void {
   };
   const login = subscriptionLogin(sub, {
     name: "ChatGPT",
-    prefix,
-    jpost,
+    login: "codex-auth",
+    call,
     applyStatus,
     show: showSub,
     setBusy,
     tokenExample: '{"access_token":"…","refresh_token":"…","expires_in":…}',
   });
-  api(prefix)
+  call("GET /api/pi/codex-auth")
     .then((r) => {
       if (!r.ok) throw new Error();
       return r.json();
@@ -313,8 +306,9 @@ export function buildOpenAISection(body: HTMLElement): void {
     input.focus();
   };
   const change = async (
-    path: string,
-    data: object | undefined,
+    send: () => Promise<
+      ApiResponse<`POST /api/pi/codex-auth/${"logout" | "api-key" | "api-key/remove"}`>
+    >,
     fallback: string,
     show: ReturnType<typeof message>,
     done: () => void,
@@ -323,7 +317,7 @@ export function buildOpenAISection(body: HTMLElement): void {
     sub.inert = true;
     show("", "");
     try {
-      const response = await jpost(`${prefix}/${path}`, data);
+      const response = await send();
       if (!response.ok) return show("err", await errDetail(response, fallback));
       applyStatus(await response.json());
     } catch {
@@ -343,8 +337,7 @@ export function buildOpenAISection(body: HTMLElement): void {
     const key = input.value.trim();
     if (!key) return showKey("err", "Enter an API key first.");
     void change(
-      "api-key",
-      { key },
+      () => call("POST /api/pi/codex-auth/api-key", { body: { key } }),
       "Couldn't save the API key.",
       showKey,
       closeKeyPanel,
@@ -352,16 +345,14 @@ export function buildOpenAISection(body: HTMLElement): void {
   };
   removeKey.onclick = () =>
     void change(
-      "api-key/remove",
-      undefined,
+      () => call("POST /api/pi/codex-auth/api-key/remove"),
       "Couldn't remove the API key.",
       showKey,
       closeKeyPanel,
     );
   const logout = () =>
     void change(
-      "logout",
-      undefined,
+      () => call("POST /api/pi/codex-auth/logout"),
       usingCodexCli
         ? "Couldn't disconnect Codex."
         : "Couldn't remove the subscription sign-in.",
@@ -389,7 +380,7 @@ export const SHOW_MUSE_SUBSCRIPTION = false;
 // and mints the subscription key. This is separate billing from the Meta
 // pay-as-you-go API key; saving one never touches the other.
 export function buildMuseSubscriptionSection(body: HTMLElement): void {
-  const { api, jpost } = settingsClient();
+  const { call } = settingsClient();
   body.innerHTML = `
     <div class="row"><span class="authbtns">
         <button type="button" class="primary signin">Sign in</button>
@@ -432,7 +423,7 @@ export function buildMuseSubscriptionSection(body: HTMLElement): void {
     window.dispatchEvent(new Event("recurse-auth-changed"));
   };
   const refresh = () =>
-    api("/api/pi/muse-auth")
+    call("GET /api/pi/muse-auth")
       .then((r) => r.json())
       .then(applyStatus)
       .catch(() => markAuthError(body));
@@ -448,7 +439,7 @@ export function buildMuseSubscriptionSection(body: HTMLElement): void {
       return;
     }
     try {
-      const r = await jpost("/api/pi/muse-auth/poll");
+      const r = await call("POST /api/pi/muse-auth/poll");
       if (!r.ok) {
         const detail = await errDetail(r, "Sign-in failed.");
         device.hidden = true;
@@ -456,7 +447,7 @@ export function buildMuseSubscriptionSection(body: HTMLElement): void {
         show("err", detail);
         return;
       }
-      const j = (await r.json()) as AuthStatus & {
+      const j = (await r.json()) as unknown as AuthStatus & {
         status?: string;
         interval?: number;
         expires_in?: number;
@@ -485,9 +476,9 @@ export function buildMuseSubscriptionSection(body: HTMLElement): void {
     stopPolling();
     signin.disabled = true;
     try {
-      const r = await jpost("/api/pi/muse-auth/start");
+      const r = await call("POST /api/pi/muse-auth/start");
       if (!r.ok) throw new Error();
-      const j = (await r.json()) as {
+      const j = (await r.json()) as unknown as {
         url: string;
         user_code: string;
         interval?: number;
@@ -516,7 +507,7 @@ export function buildMuseSubscriptionSection(body: HTMLElement): void {
   signout.addEventListener("click", async () => {
     signout.disabled = true;
     try {
-      const r = await jpost("/api/pi/muse-auth/logout");
+      const r = await call("POST /api/pi/muse-auth/logout");
       if (r.ok) {
         stopPolling();
         applyStatus(await r.json());
@@ -536,8 +527,8 @@ export function buildProviderApiKeySection(
   body: HTMLElement,
   provider: "Gemini" | "OpenRouter",
 ): void {
-  const { api, jpost } = settingsClient();
-  const path = `/api/pi/${provider.toLowerCase()}-auth`;
+  const { call } = settingsClient();
+  const auth = provider === "Gemini" ? "gemini-auth" : "openrouter-auth";
   body.innerHTML = `
     <div class="row auth-actions"><button type="button" class="settings-row apikey">API key</button>
       <button type="button" class="settings-row danger signout" hidden>Log out</button></div>
@@ -567,7 +558,7 @@ export function buildProviderApiKeySection(
     signout.hidden = !on;
     window.dispatchEvent(new Event("recurse-auth-changed"));
   };
-  api(path)
+  call(`GET /api/pi/${auth}`)
     .then((r) => {
       if (!r.ok) throw new Error("Couldn't load sign-in status.");
       return r.json();
@@ -582,7 +573,9 @@ export function buildProviderApiKeySection(
     }
     save.disabled = true;
     try {
-      const r = await jpost(`${path}/api-key`, { key: value });
+      const r = await call(`POST /api/pi/${auth}/api-key`, {
+        body: { key: value },
+      });
       if (!r.ok) {
         show("err", await errDetail(r, "Couldn't save the API key."));
         return;
@@ -600,7 +593,7 @@ export function buildProviderApiKeySection(
   signout.addEventListener("click", async () => {
     signout.disabled = true;
     try {
-      const r = await jpost(`${path}/logout`);
+      const r = await call(`POST /api/pi/${auth}/logout`);
       if (r.ok) {
         applyStatus(await r.json());
         show("", "Logged out.");
@@ -615,7 +608,7 @@ export function buildProviderApiKeySection(
 /** Custom endpoint keys; the section stays hidden while none is configured. */
 export function buildCustomKeysSection(body: HTMLElement): void {
   body.dataset.themeProtected = "provider-sign-in";
-  const { api, jpost } = settingsClient();
+  const { call } = settingsClient();
   body.innerHTML =
     '<div class="customkeys group" aria-busy="true"></div><p class="msg"></p>';
   const list = body.querySelector<HTMLElement>(".customkeys")!;
@@ -666,9 +659,9 @@ export function buildCustomKeysSection(body: HTMLElement): void {
         }
         save.disabled = true;
         try {
-          const r = await jpost(
-            `/api/pi/custom-provider-auth/${encodeURIComponent(name)}/api-key`,
-            { key },
+          const r = await call(
+            "POST /api/pi/custom-provider-auth/{name}/api-key",
+            { params: { name }, body: { key } },
           );
           if (!r.ok) {
             show("err", await errDetail(r, "Couldn't save the API key."));
@@ -688,8 +681,9 @@ export function buildCustomKeysSection(body: HTMLElement): void {
       async function logout() {
         signout.disabled = true;
         try {
-          const r = await jpost(
-            `/api/pi/custom-provider-auth/${encodeURIComponent(name)}/logout`,
+          const r = await call(
+            "POST /api/pi/custom-provider-auth/{name}/logout",
+            { params: { name } },
           );
           if (!r.ok) {
             show("err", await errDetail(r, "Couldn't log out."));
@@ -713,7 +707,7 @@ export function buildCustomKeysSection(body: HTMLElement): void {
     }
     list.setAttribute("aria-busy", "false");
   };
-  api("/api/pi/custom-provider-auth")
+  call("GET /api/pi/custom-provider-auth")
     .then((r) => {
       if (!r.ok) throw new Error("Couldn't load custom model keys.");
       return r.json();

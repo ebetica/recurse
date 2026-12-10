@@ -4,7 +4,7 @@ import {
   TIMING_STAGES,
   TIMING_TARGETS,
   sanitizeStall,
-} from "./timing_labels";
+} from "../shared/timing_labels";
 import {
   INFO,
   logEvent,

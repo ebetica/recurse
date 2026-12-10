@@ -2,7 +2,8 @@
 // ../tree.ts owns per-backend version checks, snapshots, status and backoff.
 // polling/poll.ts commits all snapshots; offline sections keep theirs.
 import { html, nothing, type TemplateResult } from "lit";
-import { api } from "../../api.js";
+import { can } from "../../access.js";
+import { call } from "../../api.js";
 import { backgroundWork } from "../../background-work.js";
 import { embeddedFrameHidden, state } from "../../state.js";
 import {
@@ -93,21 +94,14 @@ export function refreshRemoteTrees(
 }
 
 async function discover(signal: AbortSignal): Promise<void> {
-  if (discovering) return;
+  if (discovering || !can("operate")) return;
   discovering = true;
   discoveryRequested = false;
   let listed = false;
   try {
-    const response = await api("/api/backends", { signal });
+    const response = await call("GET /api/backends", { init: { signal } });
     if (!response.ok) return;
-    const rows = (await response.json()) as Array<{
-      label: string;
-      url: string;
-      state: string;
-      reason: string | null;
-      compatibility?: string;
-      last_contact: number | null;
-    }>;
+    const rows = await response.json();
     const approved = rows.filter((row) => row.state !== "pending");
     for (const backend of remotes()) {
       if (approved.some((row) => row.label === backend.label)) continue;
@@ -160,6 +154,7 @@ function queueDiscovery(): void {
 }
 
 export function startBackendDiscovery(): void {
+  if (!can("operate")) return;
   queueDiscovery();
   window.addEventListener("recurse:refresh-remotes", () => {
     discoveryRequested = true;

@@ -4,6 +4,11 @@
 // Home sync uses only settings_sync's route inventory.
 
 import type { Config } from "../config";
+import type {
+  ApiReply,
+  OpenAIStatus,
+  ProviderStatus,
+} from "../shared/api/index";
 import {
   PI_MODEL_ROUTES,
   THINKING_LEVELS,
@@ -60,8 +65,8 @@ import {
   saveMcpConfig,
 } from "../mcp_config";
 import { conditionalJson } from "./caching";
-import { jsonDictBody } from "./request";
-import { HttpError, jsonResponse, type Router } from "./router";
+import { apiBody, jsonDictBody } from "./request";
+import { HttpError, jsonResponse, sendReply, type Router } from "./router";
 import type { RecurseUpdates } from "../recurse_update";
 import { requireOperator } from "./backend_keys";
 import { McpCheckBusy, type McpChecks } from "../mcp_checks";
@@ -81,11 +86,11 @@ const PI_PROVIDER_LABELS: readonly (readonly [string, string])[] = [
 function ladderModels(
   config: Config,
   levels: Record<number, { model: string }>,
-): Rec[] {
+): ApiReply<"GET /api/settings/effort-levels">["models"] {
   const catalog = new Map(
     config.models.chatModels().map((option) => [option.id, option]),
   );
-  const shown: Rec[] = [];
+  const shown: ApiReply<"GET /api/settings/effort-levels">["models"] = [];
   const seen = new Set<string>();
   for (const level of Object.keys(levels)
     .map(Number)
@@ -110,7 +115,9 @@ function ladderModels(
  * custom providers only, Anthropic, ChatGPT subscription, OpenAI API key,
  * Gemini, OpenRouter, then custom, each in Pi's order. `reasoning_levels` is null
  * when Pi's list does not give a model's levels; any level is then allowed. */
-function settingsModelList(config: Config): Rec[] {
+function settingsModelList(
+  config: Config,
+): ApiReply<"GET /api/settings/model-list">["models"] {
   return config.models.authedChatModels().map((option) => ({
     id: option.id,
     label: option.label,
@@ -170,7 +177,7 @@ export function registerMcpServerRoutes(
 ): void {
   const plain = async (work: () => Promise<string>) => {
     try {
-      return jsonResponse({ text: await work() });
+      return { text: await work() };
     } catch (error) {
       if (error instanceof McpConfigError)
         throw new HttpError(400, error.message);
@@ -186,20 +193,20 @@ export function registerMcpServerRoutes(
     if (!deps.mcpChecks) throw new Error("MCP checks unavailable");
     return deps.mcpChecks.resolve(value);
   };
-  router.get("/api/settings/mcp-servers/status", async () => {
+  router.api("GET /api/settings/mcp-servers/status", async () => {
     try {
       const path = await configPath();
       const servers = deps.mcpChecks
         ? await deps.mcpChecks.statuses()
         : await mcpStatuses(path);
       const signedIn = mcpSignedIn(path, await mcpConfig(path));
-      return jsonResponse({
+      return {
         servers: servers.map((server) =>
           signedIn.has(server.name)
             ? { ...server, signedIn: signedIn.get(server.name) }
             : server,
         ),
-      });
+      };
     } catch {
       throw new HttpError(400, "MCP configuration unavailable");
     }
@@ -214,10 +221,10 @@ export function registerMcpServerRoutes(
       throw new HttpError(400, "MCP configuration unavailable");
     }
   };
-  router.post(
-    "/api/settings/mcp-servers/sign-in",
+  router.api(
+    "POST /api/settings/mcp-servers/sign-in",
     async (ex) => {
-      const name = field(await jsonDictBody(ex), "name");
+      const name = field(await apiBody(ex), "name");
       if (typeof name !== "string") throw new HttpError(400, "name required");
       const started = await signIn(async (path) =>
         startMcpSignIn(
@@ -227,12 +234,12 @@ export function registerMcpServerRoutes(
           resolve,
         ),
       );
-      return jsonResponse(started ?? { signedIn: true });
+      return started ?? { signedIn: true };
     },
     { longRunning: true },
   );
-  router.post("/api/settings/mcp-servers/sign-out", async (ex) => {
-    const name = field(await jsonDictBody(ex), "name");
+  router.api("POST /api/settings/mcp-servers/sign-out", async (ex) => {
+    const name = field(await apiBody(ex), "name");
     if (typeof name !== "string") throw new HttpError(400, "name required");
     await signIn(async (path) => {
       const entry = (await mcpConfig(path)).find((each) => each.name === name);
@@ -247,7 +254,7 @@ export function registerMcpServerRoutes(
         mcpStatusVersion(path),
       );
     });
-    return jsonResponse({ signedIn: false });
+    return { signedIn: false };
   });
   router.get(
     MCP_CALLBACK_PATH,
@@ -282,10 +289,10 @@ export function registerMcpServerRoutes(
     },
     { longRunning: true },
   );
-  router.post(
-    "/api/settings/mcp-servers/finish-sign-in",
+  router.api(
+    "POST /api/settings/mcp-servers/finish-sign-in",
     async (ex) => {
-      const url = field(await jsonDictBody(ex), "url");
+      const url = field(await apiBody(ex), "url");
       if (typeof url !== "string") throw new HttpError(400, "url required");
       const name = await signIn(async (path) => {
         const { query, accepts } = pastedAnswer(url);
@@ -298,12 +305,12 @@ export function registerMcpServerRoutes(
         );
       });
       await deps.mcpChecks?.start(name).catch(() => {});
-      return jsonResponse({ signedIn: true });
+      return { signedIn: true };
     },
     { longRunning: true },
   );
-  router.post("/api/settings/mcp-servers/check", async (ex) => {
-    const name = field(await jsonDictBody(ex), "name");
+  router.api("POST /api/settings/mcp-servers/check", async (ex) => {
+    const name = field(await apiBody(ex), "name");
     if (typeof name !== "string") throw new HttpError(400, "name required");
     if (!deps.mcpChecks) throw new HttpError(503, "MCP checks unavailable");
     try {
@@ -316,13 +323,13 @@ export function registerMcpServerRoutes(
         throw new HttpError(400, error.message);
       throw new HttpError(400, "MCP configuration unavailable");
     }
-    return jsonResponse({ checking: true }, 202);
+    return sendReply(ex, { checking: true }, (data) => jsonResponse(data, 202));
   });
-  router.get("/api/settings/mcp-servers", async () =>
+  router.api("GET /api/settings/mcp-servers", async () =>
     plain(async () => readMaskedMcpConfig(await deps.piAgentDir())),
   );
-  router.put("/api/settings/mcp-servers", async (ex) => {
-    const text = field(await jsonDictBody(ex), "text");
+  router.api("PUT /api/settings/mcp-servers", async (ex) => {
+    const text = field(await apiBody(ex), "text");
     if (typeof text !== "string") throw new HttpError(400, "text required");
     return plain(() =>
       deps.mutateExternalStorage(async () => {
@@ -372,8 +379,11 @@ function truthy(value: unknown): boolean {
 }
 
 /** `(body or {}).get(name, fallback)`. */
-const field = (body: Rec, name: string, fallback: unknown = null) =>
-  Object.hasOwn(body, name) ? body[name] : fallback;
+const field = <B extends object>(
+  body: B,
+  name: keyof B & string,
+  fallback: unknown = null,
+) => (Object.hasOwn(body, name) ? (body as Rec)[name] : fallback);
 
 export function registerSettingsRoutes(
   router: Router,
@@ -383,11 +393,11 @@ export function registerSettingsRoutes(
   const json = (value: unknown) => jsonResponse(value);
   const long = { longRunning: true };
   const brandPath = brandingFile(config.paths.CONFIG_DIR);
-  router.get("/api/settings/branding", async () =>
-    json(brandResponse(await readBrand(brandPath), config.displayName)),
+  router.api("GET /api/settings/branding", async () =>
+    brandResponse(await readBrand(brandPath), config.displayName),
   );
-  router.post("/api/settings/branding", async (ex) => {
-    const fields = await jsonDictBody(ex);
+  router.api("POST /api/settings/branding", async (ex) => {
+    const fields = await apiBody(ex);
     if (
       fields.name !== undefined &&
       fields.name !== null &&
@@ -397,16 +407,14 @@ export function registerSettingsRoutes(
     if (fields.icon !== undefined && fields.icon !== null)
       throw new HttpError(400, "Upload an icon file instead.");
     try {
-      return json(
-        brandResponse(
-          await writeBrand(brandPath, {
-            ...(fields.name === undefined
-              ? {}
-              : { name: fields.name as string | null }),
-            ...(fields.icon === null ? { icon: null } : {}),
-          }),
-          config.displayName,
-        ),
+      return brandResponse(
+        await writeBrand(brandPath, {
+          ...(fields.name === undefined
+            ? {}
+            : { name: fields.name as string | null }),
+          ...(fields.icon === null ? { icon: null } : {}),
+        }),
+        config.displayName,
       );
     } catch (error) {
       throw new HttpError(400, (error as Error).message);
@@ -426,15 +434,13 @@ export function registerSettingsRoutes(
       throw new HttpError(400, (error as Error).message);
     }
   });
-  router.get("/api/settings/theme", async () =>
-    json(themeResponse(await readTheme(config.paths.THEMES_FILE))),
+  router.api("GET /api/settings/theme", async () =>
+    themeResponse(await readTheme(config.paths.THEMES_FILE)),
   );
-  router.post("/api/settings/theme", async (ex) => {
-    const fields = await jsonDictBody(ex);
+  router.api("POST /api/settings/theme", async (ex) => {
+    const fields = await apiBody(ex);
     try {
-      return json(
-        themeResponse(await writeTheme(config.paths.THEMES_FILE, fields)),
-      );
+      return themeResponse(await writeTheme(config.paths.THEMES_FILE, fields));
     } catch (error) {
       throw new HttpError(400, (error as Error).message);
     }
@@ -455,19 +461,20 @@ export function registerSettingsRoutes(
     }
   };
 
-  router.get("/api/models", async (ex) => {
+  router.api("GET /api/models", async (ex) => {
     // Invariant: Only models whose provider is logged in are offered;
     // `providers` reports each login state so the UI can prompt a first login.
     await deps.providers.refreshOpenAI();
     const authed = config.models.authedModelProviders();
     const custom = config.models.customModelProviders();
-    const providers: Rec[] = PI_PROVIDER_LABELS.filter(
-      ([id]) => id !== "gemini" || !Object.hasOwn(custom, "google"),
-    ).map(([id, label]) => ({
-      id,
-      label,
-      authed: logicalProviderAuthed(id, authed),
-    }));
+    const providers: ApiReply<"GET /api/models">["providers"] =
+      PI_PROVIDER_LABELS.filter(
+        ([id]) => id !== "gemini" || !Object.hasOwn(custom, "google"),
+      ).map(([id, label]) => ({
+        id,
+        label,
+        authed: logicalProviderAuthed(id, authed),
+      }));
     const catalog = config.models.signedInChatModels(authed);
     for (const name of Object.keys(custom))
       providers.push({
@@ -476,61 +483,64 @@ export function registerSettingsRoutes(
         custom: true,
         authed: authed.has(name),
       });
-    return conditionalJson(ex.request, {
+    const reply = {
       default: config.models.signedInDefaultChatModel(catalog),
       models: catalog,
       backend: "pi",
       providers,
-    });
+    };
+    return sendReply(ex, reply, (data) => conditionalJson(ex.request, data));
   });
 
   // Invariant: Settings > Update model list: the only trigger that refreshes
   // Pi's model catalogs from pi.dev. POST starts (or joins) a background
   // update; GET reads its status. Neither waits for the update.
-  router.get("/api/settings/model-list-update", async () =>
-    json(deps.modelUpdates.status()),
+  router.api("GET /api/settings/model-list-update", async () =>
+    deps.modelUpdates.status(),
   );
-  router.post("/api/settings/model-list-update", async () =>
-    jsonResponse(deps.modelUpdates.start(), 202),
+  router.api("POST /api/settings/model-list-update", async (ex) =>
+    sendReply(ex, deps.modelUpdates.start(), (data) => jsonResponse(data, 202)),
   );
 
-  router.get("/api/settings/update", async () =>
-    json(await deps.recurseUpdates.status()),
+  router.api("GET /api/settings/update", async () =>
+    deps.recurseUpdates.status(),
   );
   // Invariant: Only an operator session checks on demand or updates Recurse;
   // agents, service principals, backend keys and loopback tokens never do.
-  router.post("/api/settings/update/check", async (ex) => {
+  router.api("POST /api/settings/update/check", async (ex) => {
     requireOperator(ex);
     const status = await deps.recurseUpdates.status({ checkNow: true });
     if (status.skipped) throw new HttpError(409, status.skipped);
-    return jsonResponse(status, 202);
+    return sendReply(ex, status, (data) => jsonResponse(data, 202));
   });
-  router.post("/api/settings/update", async (ex) => {
+  router.api("POST /api/settings/update", async (ex) => {
     requireOperator(ex);
     const refused = deps.recurseUpdates.apply();
     if (refused) throw new HttpError(409, refused);
-    return jsonResponse(await deps.recurseUpdates.status(), 202);
+    return sendReply(ex, await deps.recurseUpdates.status(), (data) =>
+      jsonResponse(data, 202),
+    );
   });
 
-  router.get("/api/settings/deleted-agent-history", async () =>
-    json({ days: config.deletedAgentHistoryDays() }),
-  );
-  router.post("/api/settings/deleted-agent-history", async (ex) => {
-    const body = await jsonDictBody(ex);
-    return json({
+  router.api("GET /api/settings/deleted-agent-history", async () => ({
+    days: config.deletedAgentHistoryDays(),
+  }));
+  router.api("POST /api/settings/deleted-agent-history", async (ex) => {
+    const body = await apiBody(ex);
+    return {
       days: await mutate(() =>
         config.setDeletedAgentHistoryDays(field(body, "days")),
       ),
-    });
+    };
   });
 
-  router.get("/api/settings/safety-review-model", async () => {
+  router.api("GET /api/settings/safety-review-model", async () => {
     const model = config.safetyReview.model();
     const route = PI_MODEL_ROUTES.find(
       ([id]) => id === model?.split("/")[0],
     )?.[1];
     const unusable = config.safetyReview.unusableLevelOnePin();
-    return json({
+    return {
       model: model ?? null,
       invalid: model === undefined,
       ...(route && { route }),
@@ -538,39 +548,37 @@ export function registerSettingsRoutes(
       models: await config.safetyReview.modelsForSignIns(
         await deps.credentials.storedModelProviders(),
       ),
-    });
+    };
   });
-  router.post("/api/settings/safety-review-model", async (ex) => {
-    const body = await jsonDictBody(ex);
-    return json({
+  router.api("POST /api/settings/safety-review-model", async (ex) => {
+    const body = await apiBody(ex);
+    return {
       model: await mutate(() =>
         config.safetyReview.setModel(field(body, "model"), () =>
           deps.credentials.storedModelProviders(),
         ),
       ),
-    });
+    };
   });
 
-  router.get("/api/settings/prompt-cache-warming", async () =>
-    json({ enabled: config.keepPromptCacheWarm() }),
-  );
-  router.post("/api/settings/prompt-cache-warming", async (ex) => {
-    const body = await jsonDictBody(ex);
+  router.api("GET /api/settings/prompt-cache-warming", async () => ({
+    enabled: config.keepPromptCacheWarm(),
+  }));
+  router.api("POST /api/settings/prompt-cache-warming", async (ex) => {
+    const body = await apiBody(ex);
     const enabled = await mutate(() =>
       config.setKeepPromptCacheWarm(field(body, "enabled")),
     );
     deps.promptCacheWarmingChanged?.();
-    return json({ enabled });
+    return { enabled };
   });
 
-  router.get("/api/settings/idle-compaction", async () =>
-    json({
-      enabled: config.compactIdleConversations(),
-      minimum_tokens: config.idleCompactionMinimumTokens(),
-    }),
-  );
-  router.post("/api/settings/idle-compaction", async (ex) => {
-    const body = await jsonDictBody(ex);
+  router.api("GET /api/settings/idle-compaction", async () => ({
+    enabled: config.compactIdleConversations(),
+    minimum_tokens: config.idleCompactionMinimumTokens(),
+  }));
+  router.api("POST /api/settings/idle-compaction", async (ex) => {
+    const body = await apiBody(ex);
     const enabled = await mutate(() =>
       config.setCompactIdleConversations(
         field(body, "enabled"),
@@ -578,15 +586,15 @@ export function registerSettingsRoutes(
       ),
     );
     deps.promptCacheWarmingChanged?.();
-    return json({
+    return {
       enabled,
       minimum_tokens: config.idleCompactionMinimumTokens(),
-    });
+    };
   });
 
-  router.get("/api/settings/maximum-context-window", async () =>
-    json({ maximum_context_window: config.maximumContextWindow() }),
-  );
+  router.api("GET /api/settings/maximum-context-window", async () => ({
+    maximum_context_window: config.maximumContextWindow(),
+  }));
 
   router.get("/api/settings/default-efforts", async () => {
     const overrides = config.models.defaultEfforts();
@@ -604,15 +612,16 @@ export function registerSettingsRoutes(
     });
   });
 
-  router.get("/api/settings/model-list", async (ex) => {
+  router.api("GET /api/settings/model-list", async (ex) => {
     await deps.providers.refreshOpenAI();
-    return conditionalJson(ex.request, {
-      models: settingsModelList(config),
-      reasoning: [...THINKING_LEVELS],
-    });
+    return sendReply(
+      ex,
+      { models: settingsModelList(config), reasoning: [...THINKING_LEVELS] },
+      (data) => conditionalJson(ex.request, data),
+    );
   });
 
-  router.get("/api/settings/effort-levels", async (ex) => {
+  router.api("GET /api/settings/effort-levels", async (ex) => {
     // Invariant: Content-derived validator: reachability flips on login without
     // touching the ladder file, so an unchanged ladder is a cheap 304 only
     // while the payload is identical.
@@ -626,20 +635,24 @@ export function registerSettingsRoutes(
           .sort((a, b) => a - b)
           .map((level) => [String(level), record[level]]),
       );
-    return conditionalJson(ex.request, {
-      default_level: config.levels.defaultEffortLevel(),
-      levels: byLevel(levels),
-      reachability: byLevel(reachability),
-      models: ladderModels(config, levels),
-      reasoning: [...THINKING_LEVELS],
-    });
+    return sendReply(
+      ex,
+      {
+        default_level: config.levels.defaultEffortLevel(),
+        levels: byLevel(levels),
+        reachability: byLevel(reachability),
+        models: ladderModels(config, levels),
+        reasoning: [...THINKING_LEVELS],
+      },
+      (data) => conditionalJson(ex.request, data),
+    );
   });
 
-  router.post("/api/settings/effort-levels", async (ex) => {
-    const body = await jsonDictBody(ex);
-    return json({
+  router.api("POST /api/settings/effort-levels", async (ex) => {
+    const body = await apiBody(ex);
+    return {
       levels: await mutate(() => config.levels.setEffortLevels(body)),
-    });
+    };
   });
 
   router.post("/api/settings/default-efforts", async (ex) => {
@@ -651,13 +664,13 @@ export function registerSettingsRoutes(
     });
   });
 
-  router.post("/api/settings/maximum-context-window", async (ex) => {
-    const body = await jsonDictBody(ex);
-    return json({
+  router.api("POST /api/settings/maximum-context-window", async (ex) => {
+    const body = await apiBody(ex);
+    return {
       maximum_context_window: await mutate(() =>
         config.setMaximumContextWindow(field(body, "maximum_context_window")),
       ),
-    });
+    };
   });
 
   registerMcpServerRoutes(router, deps);
@@ -674,7 +687,7 @@ export function registerSettingsRoutes(
 
   /** The code-exchange routes of Claude and Codex share one error mapping. */
   function oauthRoutes(
-    prefix: string,
+    prefix: "/api/pi/auth" | "/api/pi/codex-auth",
     title: string,
     auth: AnthropicAuth | CodexAuth,
     importAmbient: (() => Promise<boolean>) | null,
@@ -683,27 +696,25 @@ export function registerSettingsRoutes(
     // Invariant: Usage limits belong to one login.
     const changeLogin = <T>(change: () => Promise<T>): Promise<T> =>
       deps.usageLimits.changeLogin(subscription, change);
-    router.get(prefix, async () => {
+    router.api(`GET ${prefix}`, async () => {
       if (await importAmbient?.()) await deps.providers.refresh();
-      return json(await withUsage(subscription, await auth.authStatus()));
+      return await withUsage(subscription, await auth.authStatus());
     });
 
-    router.post(`${prefix}/login-url`, async () =>
-      json(await auth.startLogin()),
-    );
+    router.api(`POST ${prefix}/login-url`, async () => await auth.startLogin());
 
-    router.post(
-      `${prefix}/code`,
+    router.api(
+      `POST ${prefix}/code`,
       async (ex) => {
         // Invariant: A rate-limited server-side exchange falls back to a
         // command the operator runs from their own IP: {"fallback": "local",
         // ...}.
-        const body = await jsonDictBody(ex);
+        const body = await apiBody(ex);
         const code = field(body, "code", "") as string;
         try {
-          return json(
-            await providerAuthUpdated(
-              await changeLogin<object>(() => auth.completeLogin(code)),
+          return await providerAuthUpdated(
+            await changeLogin<ProviderStatus | OpenAIStatus>(() =>
+              auth.completeLogin(code),
             ),
           );
         } catch (error) {
@@ -711,10 +722,10 @@ export function registerSettingsRoutes(
             throw new HttpError(422, (error as Error).message);
           if (error instanceof HttpStatusError && error.status === 429) {
             try {
-              return json({
-                fallback: "local",
+              return {
+                fallback: "local" as const,
                 ...(await auth.localExchangeCommand(code)),
-              });
+              };
             } catch (inner) {
               if (isValueError(inner))
                 throw new HttpError(422, (inner as Error).message);
@@ -727,18 +738,16 @@ export function registerSettingsRoutes(
       long,
     );
 
-    router.post(
-      `${prefix}/token-json`,
+    router.api(
+      `POST ${prefix}/token-json`,
       async (ex) => {
         // Invariant: The pasted JSON carries tokens: it stays on this channel,
         // unlogged.
-        const body = await jsonDictBody(ex);
+        const body = await apiBody(ex);
         try {
-          return json(
-            await providerAuthUpdated(
-              await changeLogin<object>(() =>
-                auth.completeLoginWithToken(field(body, "token", "") as string),
-              ),
+          return await providerAuthUpdated(
+            await changeLogin<ProviderStatus | OpenAIStatus>(() =>
+              auth.completeLoginWithToken(field(body, "token", "") as string),
             ),
           );
         } catch (error) {
@@ -750,26 +759,27 @@ export function registerSettingsRoutes(
       long,
     );
 
-    router.post(
-      `${prefix}/logout`,
+    router.api(
+      `POST ${prefix}/logout`,
       async () => {
         await changeLogin(() => auth.logout());
-        return json(await providerAuthUpdated(await auth.authStatus()));
+        return await providerAuthUpdated(await auth.authStatus());
       },
       long,
     );
   }
 
-  function apiKeyRoute(prefix: string, save: (key: string) => Promise<object>) {
-    router.post(
-      `${prefix}/api-key`,
+  function apiKeyRoute(
+    prefix: "/api/pi/auth" | "/api/pi/codex-auth",
+    save: (key: string) => Promise<ProviderStatus | OpenAIStatus>,
+  ) {
+    router.api(
+      `POST ${prefix}/api-key`,
       async (ex) => {
-        const body = await jsonDictBody(ex);
+        const body = await apiBody(ex);
         try {
-          return json(
-            await providerAuthUpdated(
-              await save(field(body, "key", "") as string),
-            ),
+          return await providerAuthUpdated(
+            await save(field(body, "key", "") as string),
           );
         } catch (error) {
           if (isValueError(error))
@@ -781,10 +791,10 @@ export function registerSettingsRoutes(
     );
   }
 
-  const claude = "/api/pi/auth";
+  const claude = "/api/pi/auth" as const;
   // Each OpenAI route changes alone; subscription usage survives key changes.
   // Codex CLI sign-in auto-imports only before either is saved or removed.
-  const openai = "/api/pi/codex-auth";
+  const openai = "/api/pi/codex-auth" as const;
   oauthRoutes(
     claude,
     "Claude",
@@ -803,28 +813,24 @@ export function registerSettingsRoutes(
     await deps.codex.setApiKey(key);
     return withUsage("openai-codex", await deps.codex.authStatus());
   });
-  router.post(
-    `${openai}/api-key/remove`,
+  router.api(
+    "POST /api/pi/codex-auth/api-key/remove",
     async () => {
       await deps.codex.removeApiKey();
-      return json(
-        await providerAuthUpdated(
-          await withUsage("openai-codex", await deps.codex.authStatus()),
-        ),
+      return await providerAuthUpdated(
+        await withUsage("openai-codex", await deps.codex.authStatus()),
       );
     },
     long,
   );
 
-  router.get("/api/pi/muse-auth", async () =>
-    json(await deps.muse.authStatus()),
-  );
+  router.api("GET /api/pi/muse-auth", async () => await deps.muse.authStatus());
 
-  router.post(
-    "/api/pi/muse-auth/start",
+  router.api(
+    "POST /api/pi/muse-auth/start",
     async () => {
       try {
-        return json(await deps.muse.startLogin());
+        return await deps.muse.startLogin();
       } catch (error) {
         throw new HttpError(502, `Muse login failed: ${excText(error)}`);
       }
@@ -832,8 +838,8 @@ export function registerSettingsRoutes(
     long,
   );
 
-  router.post(
-    "/api/pi/muse-auth/poll",
+  router.api(
+    "POST /api/pi/muse-auth/poll",
     async () => {
       let result: Rec;
       try {
@@ -843,34 +849,31 @@ export function registerSettingsRoutes(
           throw new HttpError(422, (error as Error).message);
         throw new HttpError(502, `Muse login failed: ${excText(error)}`);
       }
-      return json(
-        result.configured === true ? await providerAuthUpdated(result) : result,
-      );
+      return result.configured === true
+        ? await providerAuthUpdated(result)
+        : result;
     },
     long,
   );
 
-  router.post(
-    "/api/pi/muse-auth/logout",
+  router.api(
+    "POST /api/pi/muse-auth/logout",
     async () => {
       await deps.muse.logout();
-      return json(await providerAuthUpdated(await deps.muse.authStatus()));
+      return await providerAuthUpdated(await deps.muse.authStatus());
     },
     long,
   );
 
-  router.get("/api/pi/gemini-auth", async () =>
-    json({
-      configured:
-        (await deps.credentials.storedModelProviders()).get(
-          GEMINI_CREDENTIAL,
-        ) === "api_key",
-    }),
-  );
-  router.post(
-    "/api/pi/gemini-auth/api-key",
+  router.api("GET /api/pi/gemini-auth", async () => ({
+    configured:
+      (await deps.credentials.storedModelProviders()).get(GEMINI_CREDENTIAL) ===
+      "api_key",
+  }));
+  router.api(
+    "POST /api/pi/gemini-auth/api-key",
     async (ex) => {
-      const { key: raw } = await jsonDictBody(ex);
+      const { key: raw } = await apiBody(ex);
       const key = typeof raw === "string" ? pyStrip(raw) : "";
       if (
         key.length < GEMINI_MIN_KEY_LENGTH ||
@@ -890,27 +893,28 @@ export function registerSettingsRoutes(
         type: "api_key",
         key,
       });
-      return json(await providerAuthUpdated({ configured: true }));
+      return await providerAuthUpdated({ configured: true });
     },
     long,
   );
-  router.post(
-    "/api/pi/gemini-auth/logout",
+  router.api(
+    "POST /api/pi/gemini-auth/logout",
     async () => {
       await deps.credentials.removeCredentials([GEMINI_CREDENTIAL]);
-      return json(await providerAuthUpdated({ configured: false }));
+      return await providerAuthUpdated({ configured: false });
     },
     long,
   );
 
-  router.get("/api/pi/openrouter-auth", async () =>
-    json(await deps.openrouter.authStatus()),
+  router.api(
+    "GET /api/pi/openrouter-auth",
+    async () => await deps.openrouter.authStatus(),
   );
 
-  router.post(
-    "/api/pi/openrouter-auth/api-key",
+  router.api(
+    "POST /api/pi/openrouter-auth/api-key",
     async (ex) => {
-      const body = await jsonDictBody(ex);
+      const body = await apiBody(ex);
       try {
         await deps.openrouter.setApiKey(field(body, "key", "") as string);
       } catch (error) {
@@ -918,41 +922,35 @@ export function registerSettingsRoutes(
           throw new HttpError(422, (error as Error).message);
         throw error;
       }
-      return json(
-        await providerAuthUpdated(await deps.openrouter.authStatus()),
-      );
+      return await providerAuthUpdated(await deps.openrouter.authStatus());
     },
     long,
   );
 
-  router.post(
-    "/api/pi/openrouter-auth/logout",
+  router.api(
+    "POST /api/pi/openrouter-auth/logout",
     async () => {
       await deps.openrouter.logout();
-      return json(
-        await providerAuthUpdated(await deps.openrouter.authStatus()),
-      );
+      return await providerAuthUpdated(await deps.openrouter.authStatus());
     },
     long,
   );
 
-  router.get("/api/pi/custom-provider-auth", async () => {
+  router.api("GET /api/pi/custom-provider-auth", async () => {
     const configured = config.models.configuredCustomProviders();
-    return json(
-      Object.fromEntries(
-        Object.keys(config.models.customModelProviders()).map((name) => [
-          name,
-          { configured: configured.has(name) },
-        ]),
-      ),
+    return Object.fromEntries(
+      Object.keys(config.models.customModelProviders()).map((name) => [
+        name,
+        { configured: configured.has(name) },
+      ]),
     );
   });
 
-  router.post(
-    "/api/pi/custom-provider-auth/{name}/api-key",
+  router.api(
+    "POST /api/pi/custom-provider-auth/{name}/api-key",
     async (ex) => {
       const name = ex.params.name!;
-      const body = await jsonDictBody(ex);
+      const body = await apiBody(ex);
       if (!Object.hasOwn(config.models.customModelProviders(), name))
         throw new HttpError(404, "no such custom provider");
       const raw = field(body, "key");
@@ -965,13 +963,13 @@ export function registerSettingsRoutes(
         type: "api_key",
         key: trimmed,
       });
-      return json(await providerAuthUpdated({ [name]: { configured: true } }));
+      return await providerAuthUpdated({ [name]: { configured: true } });
     },
     long,
   );
 
-  router.post(
-    "/api/pi/custom-provider-auth/{name}/logout",
+  router.api(
+    "POST /api/pi/custom-provider-auth/{name}/logout",
     async (ex) => {
       const name = ex.params.name!;
       if (!Object.hasOwn(config.models.customModelProviders(), name))
@@ -980,11 +978,11 @@ export function registerSettingsRoutes(
       // Invariant: An ambient env key survives the removal and still
       // authenticates: recompute after the snapshot refresh.
       await providerAuthUpdated(null);
-      return json({
+      return {
         [name]: {
           configured: config.models.configuredCustomProviders().has(name),
         },
-      });
+      };
     },
     long,
   );

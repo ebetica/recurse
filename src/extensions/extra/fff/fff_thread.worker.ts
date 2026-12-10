@@ -1,6 +1,8 @@
 // Native calls and indexes live in this isolated search process. Retain at most
 // eight idle conversation bundles; busy bundles stay pinned until calls join.
-// Shutdown destroys finders. IPC disconnect exits with native pools.
+// Shutdown destroys finders. Requests arrive as JSON lines on stdin, replies
+// leave on stdout (fff_worker.ts); stdin ending exits with native pools.
+import { jsonLine, stdinLines } from "../json-lines/index.ts";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
   importFff,
@@ -32,13 +34,14 @@ export type SearchReply =
   | { id: number; value: SearchValue }
   | { id: number; error: string };
 
-if (!process.send) throw new Error("File search requires parent IPC");
+// Captured first, so nothing a library does to stdout changes replies.
+const write = process.stdout.write.bind(process.stdout);
+const prefix = process.argv[2] ?? "";
 const port = {
   postMessage(reply: SearchReply): void {
-    process.send!(reply);
+    write(jsonLine(reply, prefix));
   },
 };
-process.on("disconnect", () => process.exit(0));
 type Bundle = Awaited<ReturnType<typeof loadFffTools>>;
 type Connection = {
   cwd: string;
@@ -167,7 +170,7 @@ async function request(
   }
 }
 
-process.on("message", (message: SearchMessage) => {
+function receive(message: SearchMessage) {
   if (message.op === "abort") {
     calls.get(message.id)?.controller.abort();
     return;
@@ -191,4 +194,15 @@ process.on("message", (message: SearchMessage) => {
       controller: new AbortController(),
       done,
     });
-});
+}
+
+for await (const line of stdinLines()) {
+  let message: SearchMessage;
+  try {
+    message = JSON.parse(line) as SearchMessage;
+  } catch {
+    continue;
+  }
+  receive(message);
+}
+process.exit(0);

@@ -3,6 +3,7 @@
 // is read until a click. Plain clicks open in Recurse; modified clicks
 // download through the same operator-only file route.
 import { parseConversationId } from "./backends/conversation-id/index.js";
+import { apiPath } from "../src/shared/api/index.js";
 
 const UNSAFE_PATH = /[\p{Cc}\p{Cf}]/u;
 const SEGMENT = String.raw`[\w.@+-]+`;
@@ -45,7 +46,10 @@ function fileLink(
   owner: string,
   link = document.createElement("a"),
 ) {
-  link.href = `/api/conversations/${encodeURIComponent(parseConversationId(owner).cid)}/tree/raw?${new URLSearchParams({ path })}`;
+  link.href = apiPath("GET /api/conversations/{cid}/tree/raw", {
+    params: { cid: parseConversationId(owner).cid },
+    query: { path },
+  });
   link.dataset.filePath = path;
   link.dataset.fileOwner = owner;
   link.classList.add("file-path-link");

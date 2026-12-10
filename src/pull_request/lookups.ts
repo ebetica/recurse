@@ -1,5 +1,11 @@
 // GitHub pull requests and origin links. One instance shares the lookup caches
 // and GitHub CLI backoff across branch lookups, PR details, and PR patches.
+import type {
+  DiffUnavailable,
+  PrValue,
+  PullRequestDiff,
+  PullRequestFileDiff,
+} from "../shared/diff_types";
 import { createHash } from "node:crypto";
 import { branchAt, gitText, pyStrip, type GitText } from "../git";
 import { GitHubCli } from "./github";
@@ -47,18 +53,7 @@ interface Head {
   branch: string;
 }
 
-export interface PrValue {
-  number: number;
-  title: string;
-  url: string;
-  baseRefName?: string;
-  /** OPEN, MERGED or CLOSED, as `gh pr list` reports it. */
-  state: string;
-  /** Its status checks in one word; null when it has none. */
-  checks: "pass" | "fail" | "pending" | null;
-  /** When it was opened, in epoch seconds; only from `pullRequest`. */
-  createdAt?: number;
-}
+export type { PrValue };
 
 const FAILED_CHECKS = new Set([
   "FAILURE",
@@ -304,7 +299,7 @@ export class PullRequests {
     url: string,
     path: string | null = null,
     queue = url,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<PullRequestDiff | PullRequestFileDiff | DiffUnavailable> {
     const pr = prIdentity(url);
     if (!pr) return { available: false, reason: "invalid-pull-request" };
     const now = this.now();

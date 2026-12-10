@@ -2,17 +2,17 @@
 // Only operator sessions sign in, dismiss or disconnect. Listing probes stale
 // connections in the background; remotes reach /api/remote-events only with
 // a callback token.
-import { authMethod, isOperator } from "./request_auth";
+import { authMethod, callerAgent, isOperator } from "./request_auth";
 import type { ConnectedBackends } from "../backends/connected";
-import { jsonDictBody } from "./request";
+import { apiBody, jsonDictBody } from "./request";
 import { HttpError, jsonResponse, type Router, type Exchange } from "./router";
 
-/** Loopback tokens identify the instance; the header names a live agent. */
+/** A live local agent, proved by its per-agent token. */
 export function requireLocalAgent(
   ex: Exchange,
   agents: { title(cid: string): string | undefined },
 ): string {
-  const cid = ex.request.headers.get("x-recurse-agent");
+  const cid = callerAgent(ex);
   if (authMethod(ex) !== "loopback" || !cid || agents.title(cid) === undefined)
     throw new HttpError(403, "local agent required");
   return cid;
@@ -40,7 +40,7 @@ export function registerBackendRoutes(
   } = { title: () => undefined, deliverPlatformNote: async () => {} },
 ): void {
   const requester = (ex: Exchange) => {
-    const cid = ex.request.headers.get("x-recurse-agent");
+    const cid = callerAgent(ex);
     return authMethod(ex) === "loopback" &&
       cid &&
       agents.title(cid) !== undefined
@@ -48,11 +48,11 @@ export function registerBackendRoutes(
       : null;
   };
   const requireOperator = requireBackendOperator;
-  router.get("/api/backends", async (ex) => {
+  router.api("GET /api/backends", async (ex) => {
     if (!requester(ex)) requireOperator(ex);
-    return jsonResponse(store.listForAgents(agents.title));
+    return store.listForAgents(agents.title);
   });
-  router.post("/api/backends", async (ex) => {
+  router.api("POST /api/backends", async (ex) => {
     const cid = requester(ex);
     if (!cid) requireOperator(ex);
     let body: Record<string, unknown>;
@@ -66,11 +66,11 @@ export function registerBackendRoutes(
         throw new HttpError(403, "agents cannot supply passwords");
       await store.request(body.label, body.url, cid);
     } else await store.connect(body.label, body.url, body.password, body.code);
-    return jsonResponse({ ok: true });
+    return { ok: true };
   });
-  router.post("/api/backends/{label}/sign-in", async (ex) => {
+  router.api("POST /api/backends/{label}/sign-in", async (ex) => {
     requireOperator(ex);
-    const body = await jsonDictBody(ex);
+    const body = await apiBody(ex);
     const label = ex.params.label!;
     const cid = store
       .list()
@@ -93,7 +93,7 @@ export function registerBackendRoutes(
           .deliverPlatformNote(cid, text, { startTurn })
           .catch(() => {});
     }
-    return jsonResponse({ ok: true });
+    return { ok: true };
   });
   router.post("/api/remote-events", async (ex) => {
     const label = ex.state.remote_event_label;
@@ -105,11 +105,8 @@ export function registerBackendRoutes(
     store.remoteEvent(label, type);
     return jsonResponse({ ok: true });
   });
-  router.delete("/api/backends/{label}", async (ex) => {
+  router.api("DELETE /api/backends/{label}", async (ex) => {
     requireOperator(ex);
-    return jsonResponse({
-      ok: true,
-      warning: await store.disconnect(ex.params.label!),
-    });
+    return { ok: true, warning: await store.disconnect(ex.params.label!) };
   });
 }

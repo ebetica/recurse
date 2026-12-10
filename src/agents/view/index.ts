@@ -9,4 +9,8 @@ export {
   CompletedReplyStorageUnavailable,
   unavailable,
 } from "./reader";
-export { pendingUserFields, splitPiUserText } from "./session_entries";
+export {
+  pendingUserFields,
+  SIDE_QUESTION_LINE,
+  splitPiUserText,
+} from "./session_entries";

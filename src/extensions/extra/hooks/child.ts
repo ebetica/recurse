@@ -1,23 +1,33 @@
-// One hook event in a fresh Bun process (run.ts): load a Pi extension file
-// with a stub `pi`, run its handlers for the event as Pi does, and report over
-// IPC; if the server goes away first, stop the whole group. Only `pi.on`,
-// `pi.exec` and the IGNORED calls work; other `pi.*` and `ctx.*` throw.
+// One hook event in a fresh Bun process (run.ts): read the input line, load
+// a Pi extension file with a stub `pi`, run its handlers as Pi does and reply
+// in JSON lines behind the run's prefix. Only `pi.on`, `pi.exec` and the
+// IGNORED calls work; other `pi.*` and `ctx.*` throw.
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { jsonLine, stdinLines } from "../json-lines/index.ts";
 
 type Input = {
   file: string;
+  /** On a remote environment: the file's text, loaded from a scratch copy. */
+  source?: string;
   event?: string;
   payload?: Record<string, unknown>;
   agentId: string;
+  prefix: string;
   timeouts: { fallback: number; max: number };
 };
 type Handler = (event: unknown, ctx: unknown) => unknown;
 type Message = Record<string, unknown>;
 
-const send = (message: Message) => process.send!(message);
+// Captured before the hook loads, so the hook cannot redirect replies.
+const write = process.stdout.write.bind(process.stdout);
+let prefix = "";
+const send = (message: Message) => void write(jsonLine(message, prefix));
 // Exit only once the last message is written; an early exit can lose it.
 const finish = (message: Message, code = 0): void =>
-  void process.send!(message, undefined, undefined, () => process.exit(code));
+  void write(jsonLine(message, prefix), () => process.exit(code));
 /** The error's message, with the line and column of a load error. */
 const describe = (error: unknown) => {
   if (!(error instanceof Error)) return String(error);
@@ -28,6 +38,19 @@ const describe = (error: unknown) => {
     : error.message;
 };
 const fail = (error: unknown) => finish({ error: describe(error) }, 1);
+/** Import the hook file, or a scratch copy of the text sent from the server. */
+async function load(input: Input): Promise<unknown> {
+  if (input.source === undefined)
+    return await import(pathToFileURL(input.file).href);
+  const dir = await mkdtemp(join(tmpdir(), "recurse-hook-"));
+  try {
+    const copy = join(dir, basename(input.file));
+    await writeFile(copy, input.source, { mode: 0o600 });
+    return await import(pathToFileURL(copy).href);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 /** No-op Pi calls, reported as `pi.<name>` events so listings flag them. */
 const IGNORED = [
   "registerCommand",
@@ -64,6 +87,7 @@ async function exec(
 }
 
 async function run(input: Input): Promise<void> {
+  prefix = input.prefix;
   const handlers = new Map<string, Handler[]>();
   const ignored = new Set<string>();
   const api: Message = {
@@ -89,7 +113,7 @@ async function run(input: Input): Promise<void> {
         ? undefined
         : (target[key] ?? unsupported(`pi.${key}`)),
   });
-  const module = (await import(pathToFileURL(input.file).href)) as Message;
+  const module = (await load(input)) as Message;
   if (typeof module.default !== "function")
     throw new Error("the file has no default export function");
   const timeout =
@@ -176,7 +200,9 @@ async function run(input: Input): Promise<void> {
   });
 }
 
-process.on("disconnect", () => process.kill(-process.pid, "SIGKILL"));
 process.on("unhandledRejection", fail);
 process.on("uncaughtException", fail);
-process.once("message", (input) => run(input as Input).catch(fail));
+for await (const line of stdinLines()) {
+  run(JSON.parse(line) as Input).catch(fail);
+  break;
+}

@@ -121,11 +121,17 @@ export async function runSpec(
         vars[String(op.as ?? "attachment")] = item.id;
         result = item;
       } else if (op.op === "read") {
-        const [manifest, data] = await drafts.readDraftFile(
+        const opened = await drafts.openDraftFile(
           token(),
           String(vars[String(op.id ?? "attachment")]),
         );
-        result = { manifest, hex: Buffer.from(data).toString("hex") };
+        const data = await opened.blob
+          .readFile()
+          .finally(() => opened.blob.close());
+        result = {
+          manifest: opened.manifest,
+          hex: data.toString("hex"),
+        };
       } else if (op.op === "release") {
         result = await drafts.releaseDraftFile(
           token(),

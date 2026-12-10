@@ -61,7 +61,7 @@ export function bearerParts(
   if (header.split(" ").length !== 2) return null;
   const [scheme, token] = header.split(" ") as [string, string];
   if (scheme.toLowerCase() !== "bearer" || !token) return null;
-  if (token.toLowerCase().startsWith("recurse-link_")) return null;
+  if (/^recurse-(link|api)_/i.test(token)) return null;
   for (const char of token) {
     const code = char.codePointAt(0)!;
     if (code <= 0x20 || code === 0x7f) return null;

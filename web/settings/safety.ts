@@ -8,12 +8,11 @@ import {
 import { settingsDetail } from "./layout.js";
 import { settingsClient } from "./target.js";
 
-const ENDPOINT = "/api/settings/safety-review-model";
 const DEFAULT = "Automatic";
 const INVALID = "Invalid saved choice";
 
 export function buildSafetyReviewRow(body: HTMLElement): void {
-  const { api, jpost } = settingsClient();
+  const { call } = settingsClient();
   let summary = "Checking…";
   const message = document.createElement("p");
   message.className = "msg";
@@ -27,16 +26,10 @@ export function buildSafetyReviewRow(body: HTMLElement): void {
   confirmation.className = "msg ok";
   confirmation.setAttribute("role", "status");
   body.append(confirmation);
-  api(ENDPOINT)
+  call("GET /api/settings/safety-review-model")
     .then(async (response) => {
       if (!response.ok) throw new Error();
-      const state = (await response.json()) as {
-        model: string | null;
-        invalid: boolean;
-        route?: string;
-        level_one_unusable?: string;
-        models: { id: string; label: string; route?: string }[];
-      };
+      const state = await response.json();
       const models = [{ id: "", label: DEFAULT, route: "" }, ...state.models];
       const labels = new Map(models.map(({ id, label }) => [id, label]));
       const routes = new Map(models.map(({ id, route }) => [id, route ?? ""]));
@@ -67,7 +60,10 @@ export function buildSafetyReviewRow(body: HTMLElement): void {
           message.className = "msg";
           message.textContent = "Saving…";
           try {
-            const response = await jpost(ENDPOINT, { model: id || null });
+            const response = await call(
+              "POST /api/settings/safety-review-model",
+              { body: { model: id || null } },
+            );
             if (!response.ok) throw new Error();
             saved = id;
             summary = nameOf(saved);

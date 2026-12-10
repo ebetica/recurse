@@ -3,6 +3,7 @@
 // On touch, reserve 28px for handles below, or 64px for the toolbar above.
 import { autosize } from "./composer/index.js";
 import { inputEl } from "./dom.js";
+import { can } from "./access.js";
 import {
   appendSelectionQuote,
   selectionCommentRange,
@@ -41,6 +42,7 @@ function hide(): void {
 
 function place(element: HTMLElement, range: Range): void {
   if (
+    !can("message") ||
     !range.startContainer.isConnected ||
     !range.endContainer.isConnected ||
     !inAgentContent(range.startContainer) ||

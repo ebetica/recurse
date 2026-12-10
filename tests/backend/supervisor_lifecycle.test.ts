@@ -668,14 +668,13 @@ test("a tool ignoring abort cannot hold shutdown; the existing lock still exclud
       });
     expect(members().length).toBeGreaterThan(0);
     await lateReady.promise;
-    const originalInspect = opened.harness.inspect;
-    // test-check-allow: T3 Delays real inspection during native shutdown.
-    const scan = spyOn(opened.harness, "inspect").mockImplementation(
-      async (ctx) => {
-        const snapshot = await originalInspect.call(opened.harness, ctx);
+    const originalShutdown = opened.shells.shutdown;
+    // test-check-allow: T3 Holds native shutdown after the real shell stop.
+    const scan = spyOn(opened.shells, "shutdown").mockImplementation(
+      async () => {
+        await originalShutdown.call(opened.shells);
         cleanupReached.resolve();
         await cleanupGate.promise;
-        return snapshot;
       },
     );
     unscan = () => scan.mockRestore();
@@ -688,7 +687,6 @@ test("a tool ignoring abort cannot hold shutdown; the existing lock still exclud
       ),
     ).toBe(true);
     await cleanupReached.promise;
-    await opened.shells.shutdown();
     expect(members()).toEqual([]);
     lateGate.resolve();
     let messages = "";

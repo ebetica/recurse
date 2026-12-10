@@ -11,7 +11,7 @@ import {
 import { openSync, closeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { EFFORT_LEVELS } from "../../src/effort_levels.ts";
+import { EFFORT_LEVELS } from "../../src/shared/effort_levels.ts";
 import { ownSession, request, waitReady, waitSettled } from "../live_e2e.ts";
 import {
   assertAuthUnchanged,

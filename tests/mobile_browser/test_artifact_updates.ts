@@ -598,7 +598,6 @@ export const tests: BrowserTest[] = [
       );
       await (await emptyArtifacts).finished();
       await entry.waitFor({ state: "detached" });
-      expect(await entry.count()).toBe(0);
       published = true;
       await entry.waitFor({ state: "attached", timeout: 25_000 });
       await page.locator("#pane-fab").click();

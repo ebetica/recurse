@@ -9,7 +9,7 @@ import {
   isFlatAttachmentUrl,
   isScopedAttachmentUrl,
   localImagePath,
-} from "../image_reference";
+} from "../shared/image_reference";
 
 const MAX_IMAGES = 8;
 const MAX_ACTIVE = 4;
@@ -24,7 +24,7 @@ type Check = {
 async function imagePaths(reply: string): Promise<Map<string, string>> {
   const [{ parseFragment }, { parseMessageMarkdown }] = await Promise.all([
     import("parse5"),
-    import("../message_markdown"),
+    import("../shared/markdown"),
   ]);
   const paths = new Map<string, string>();
   const nodes = parseFragment(parseMessageMarkdown(reply)).childNodes.reverse();

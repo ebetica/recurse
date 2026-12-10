@@ -42,7 +42,7 @@ test("native env set, unset, list, and file load reach the next bash call", asyn
   world.faux.setResponses([
     ...commands.map((args, index) =>
       fauxAssistantMessage(
-        [fauxToolCall("env", args, { id: `env-${index}` })],
+        [fauxToolCall("env_vars", args, { id: `env-${index}` })],
         { stopReason: "toolUse" },
       ),
     ),
@@ -108,7 +108,7 @@ test("of two concurrent loads that together exceed the limit, one is refused", a
   expect(names.filter((name) => name.startsWith("BIG_"))).toHaveLength(4);
 });
 
-// Regression: #3773 an env-tool PATH override ran an agent-written ls unreviewed (fails at 55e234d53: bun test tests/backend/environment_tool.test.ts, expect(existsSync(marker)).toBe(false) Received: true)
+// Regression: #3773 an env-tool PATH override ran an agent-written ls unreviewed
 test("a PATH override sends a read-only bash command to review instead of running an agent-written ls", async () => {
   const reviewed = durable.fauxHost(
     join(root, "reviewed"),
@@ -125,7 +125,7 @@ test("a PATH override sends a read-only bash command to review instead of runnin
     fauxAssistantMessage(
       [
         fauxToolCall(
-          "env",
+          "env_vars",
           { action: "set", name: "PATH", value: `${bin}:/usr/bin:/bin` },
           { id: "path" },
         ),
@@ -190,7 +190,7 @@ test("a hook-set PATH sends read-only ls to review, which sees the value; a hook
   expect(reviews).toHaveLength(1);
   expect(reviews[0]).toContain("environmentSetByHooks");
   expect(reviews[0]).toContain(
-    `PATH=${bin}:/usr/bin:/bin (from path.ts (local))`,
+    `PATH=${bin}:/usr/bin:/bin (from path.ts (agent))`,
   );
   await writeFile(
     join(hooks, "path.ts"),
@@ -204,4 +204,67 @@ test("a hook-set PATH sends read-only ls to review, which sees the value; a hook
   expect(reviews[1]).toContain('"role":"toolResult"');
   expect(reviews[1]).not.toContain("environmentSetByHooks");
   await reviewed.host.close();
+}, 30_000);
+
+test("a resumed session whose history calls the old env tool replays it to the model as env_vars", async () => {
+  const data = join(root, "legacy");
+  const first = durable.fauxHost(data);
+  first.faux.setResponses([
+    fauxAssistantMessage(
+      [
+        fauxToolCall(
+          "env",
+          { action: "set", name: "OLD", value: "1" },
+          { id: "old" },
+        ),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    fauxAssistantMessage([fauxText("first done")]),
+    fauxAssistantMessage([fauxText("filler done")]),
+  ]);
+  const opened = await first.host.open("c1");
+  await first.host.send("c1", "old call", "r1");
+  await opened.conversation.waitForIdle(context);
+  await first.host.send("c1", "y".repeat(120_000), "r1b");
+  await opened.conversation.waitForIdle(context);
+  await first.host.close();
+
+  const resumed = durable.fauxHost(data, "faux/faux-1", true);
+  const sent: string[] = [];
+  const capture = (reply: string) => (request: { messages: unknown[] }) => {
+    sent.push(
+      JSON.stringify(
+        request.messages.filter(
+          (message) => (message as { role: string }).role !== "system",
+        ),
+      ),
+    );
+    return fauxAssistantMessage([fauxText(reply)]);
+  };
+  resumed.faux.setResponses([
+    (request) => {
+      capture("")(request);
+      return fauxAssistantMessage(
+        [fauxToolCall("bash", { command: "touch reviewed" }, { id: "rev" })],
+        { stopReason: "toolUse" },
+      );
+    },
+    capture("DENY: test refusal"),
+    capture("resumed"),
+    capture("summary"),
+  ]);
+  const reopened = await resumed.host.open("c1");
+  await resumed.host.send("c1", "again", "r2");
+  await reopened.conversation.waitForIdle(context);
+  await resumed.host.compact("c1");
+  await durable.until(() => sent.length === 4);
+  await resumed.host.close();
+  for (const request of sent) {
+    expect(request).toContain("env_vars");
+    expect(request).not.toMatch(/(?:[nN]ame|tool_name)\\*":\\*"env\\*"/);
+  }
+  expect(sent[0]).toContain('"toolName":"env_vars"');
+  expect(sent[1]).toContain('\\"tool_name\\":\\"env_vars\\"');
+  expect(sent[3]).toContain("[Assistant tool calls]: env_vars(action=");
 }, 30_000);

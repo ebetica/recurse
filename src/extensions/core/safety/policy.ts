@@ -6,8 +6,17 @@ const OPERATOR_CONFIG = ["mcp.json"];
 // Global hooks: every file inside is protected too.
 const OPERATOR_CONFIG_DIRS = ["hooks"];
 
-export function protectedConfigPaths(configDir: string): string[] {
-  return OPERATOR_CONFIG.map((file) => resolve(configDir, file));
+// Permission sets live in the instance config folder, not Pi's agent folder.
+const DATA_CONFIG = ["config/permissions.json"];
+
+export function protectedConfigPaths(
+  configDir: string,
+  dataDir?: string,
+): string[] {
+  return [
+    ...OPERATOR_CONFIG.map((file) => resolve(configDir, file)),
+    ...(dataDir ? DATA_CONFIG.map((file) => resolve(dataDir, file)) : []),
+  ];
 }
 
 export function protectedConfigDirs(configDir: string): string[] {
@@ -21,7 +30,7 @@ export function buildReviewerSystemPrompt(
 ): string {
   const protectedPaths = configDir
     ? [
-        ...protectedConfigPaths(configDir),
+        ...protectedConfigPaths(configDir, dataDir),
         ...protectedConfigDirs(configDir).map(
           (dir) => `${dir} and every file in it`,
         ),

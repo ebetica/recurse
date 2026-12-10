@@ -3,6 +3,7 @@
 // /view tails are unsubscribed fallback, failed-stream catch-up, or settled-run
 // readback before painting idle.
 import { backendFor } from "./backends/backend.js";
+import { apiPath } from "../src/shared/api/index.js";
 import {
   openSseConnection,
   type SseConnection,
@@ -14,7 +15,10 @@ import { modelStep } from "./model-step/index.js";
 
 export function focusedEventsUrl(cid: string, viewing = false): string {
   return backendFor(cid).url(
-    `/api/conversations/${encodeURIComponent(cid)}/events?text_deltas=true${viewing ? "&viewing=true" : ""}`,
+    apiPath("GET /api/conversations/{cid}/events", {
+      params: { cid },
+      query: { text_deltas: "true", ...(viewing ? { viewing: "true" } : {}) },
+    }),
   );
 }
 

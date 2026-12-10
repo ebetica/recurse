@@ -160,6 +160,9 @@ export function rtkExtension(
           try {
             const { cwd, env } = await scope();
             if (env.RTK_DISABLED === "1") return;
+            // `rtk read` and friends exit 1 without a config directory, so a
+            // rewrite would break a command that runs fine as written.
+            if (!env.HOME && !env.CLAUDE_CONFIG_DIR) return;
             const { stdout } = await exec(rtk, ["rewrite", command], {
               cwd,
               env: baseEnv,

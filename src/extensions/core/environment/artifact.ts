@@ -3,6 +3,8 @@ import { Type } from "typebox";
 import { resolve } from "node:path";
 import {} from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { ArtifactContext } from "../../../artifacts";
 import {
   create,
@@ -12,12 +14,36 @@ import {
 } from "../../../artifacts";
 import {
   readAppState,
-  readAppStateFile,
+  readAppStateSource,
   writeAppState,
 } from "../../../artifact_app_state";
-import { artifactWorkingPath } from "../../../artifacts/working_path";
+import { artifactWorkingPath } from "../../../shared/artifacts";
 
-/** Markdown documents may link to other files in the Artifact with relative links. */
+const SOURCE_LIMIT = 8 * 1024 * 1024;
+
+/** A regular file's bytes from the agent's environment. */
+async function readFrom(
+  env: ExecutionEnv,
+  path: string,
+  context: Context,
+): Promise<Uint8Array> {
+  const info = await env.fileInfo(path, context);
+  if (!info.ok)
+    throw new Error(
+      info.error.code === "not_found"
+        ? `file not found: ${path}`
+        : info.error.message,
+    );
+  if (info.value.kind !== "file")
+    throw new Error(`${path} is not a regular file`);
+  if (info.value.size > SOURCE_LIMIT)
+    throw new Error(`${path} is larger than ${SOURCE_LIMIT} bytes`);
+  const bytes = await env.readBinaryFile(path, context);
+  if (!bytes.ok) throw new Error(bytes.error.message);
+  return bytes.value;
+}
+
+/** Documents can have subpages: other .md files linked from index.md with relative links. */
 export function createArtifact(
   context: ArtifactContext,
   owner: string,
@@ -25,6 +51,11 @@ export function createArtifact(
     id: string,
     signal?: AbortSignal,
   ) => Promise<{ complete: boolean }>,
+  sourceEnv?: (
+    path: string,
+    conversationId: unknown,
+    context: Context,
+  ) => Promise<ExecutionEnv | null>,
 ) {
   return defineExtension({
     name: "recurse-artifact",
@@ -35,7 +66,7 @@ export function createArtifact(
           "Create/delete only on explicit operator request; update requested Artifacts instead of duplicating them. Create/list/rename return ids, titles and working paths. " +
           "Edit the returned working path; git commit publishes automatically. Restore with git restore --source=<sha>, then commit. " +
           "File tools/bash expand $CHAT_DATA_DIR. Documents use index.md; apps use index.html with local imports, bundled by Bun. " +
-          "Markdown documents may link to other files in the Artifact with relative links. " +
+          "Documents can have subpages: other .md files linked from index.md with relative links. " +
           'Apps may use the network; browser storage is unavailable. <meta name="recurse-fill-pane"> sizes an app to the visible pane. Saved app state uses window.recurse.getState(), window.recurse.setState(value) and the recurse:statechange event. ' +
           "Use state with id to read the saved JSON; provide set_file to replace it. Use theme CSS vars (var(--bg), var(--text), var(--accent), var(--chart-1)). " +
           "Commit output reports publication/app checks; fix problems and recommit. Read wide/narrow screenshots. Link [Title](#artifact=ID); add &section=heading-slug to open a section.",
@@ -96,9 +127,15 @@ export function createArtifact(
                     context,
                     artifactOwner,
                     args.id,
-                    await readAppStateFile(
-                      resolve(api.env!.cwd, args.set_file),
-                    ),
+                    await (async () => {
+                      const path = resolve(api.env!.cwd, args.set_file!);
+                      const env = sourceEnv
+                        ? await sourceEnv(path, api.conversationId, execution)
+                        : null;
+                      return env === null
+                        ? readAppStateSource(context, path)
+                        : readFrom(env, path, execution);
+                    })(),
                   );
             return { output: [{ type: "text", text }] };
           }
@@ -127,13 +164,21 @@ export function createArtifact(
           if (args.title === undefined) throw new Error("title is required");
           let item;
           if (args.action === "create") {
+            const path =
+              args.from_file === undefined
+                ? undefined
+                : resolve(api.env!.cwd, args.from_file);
+            const env =
+              path === undefined || !sourceEnv
+                ? null
+                : await sourceEnv(path, api.conversationId, execution);
             item = await create(context, {
               owner,
               title: args.title,
               source:
-                args.from_file === undefined
-                  ? undefined
-                  : resolve(api.env!.cwd, args.from_file),
+                path === undefined || env === null
+                  ? path
+                  : { path, bytes: await readFrom(env, path, execution) },
             });
           } else {
             if (!args.id) throw new Error("id is required for rename");

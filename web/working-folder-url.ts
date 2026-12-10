@@ -1,12 +1,20 @@
 // Working-folder API URLs, importable without loading the Explorer or a DOM.
 import { backendFor } from "./backends/index.js";
+import { apiPath, type ApiArgs } from "../src/shared/api/index.js";
 
-export function endpoint(
+type TreeKey =
+  | "GET /api/conversations/{cid}/tree"
+  | "GET /api/conversations/{cid}/tree/file"
+  | "PUT /api/conversations/{cid}/tree/file"
+  | "GET /api/conversations/{cid}/tree/raw"
+  | "GET /api/conversations/{cid}/tree/search";
+
+export function endpoint<K extends TreeKey>(
   cid: string,
-  suffix = "",
-  query: Record<string, string> = {},
+  key: K,
+  query: NonNullable<ApiArgs<K>["query"]>,
 ): string {
   return backendFor(cid).url(
-    `/api/conversations/${encodeURIComponent(cid)}/tree${suffix}?${new URLSearchParams(query)}`,
+    apiPath(key, { params: { cid }, query } as unknown as ApiArgs<K>),
   );
 }

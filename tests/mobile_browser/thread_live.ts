@@ -977,7 +977,6 @@ export const liveTests: BrowserTest[] = [
         hasText: "Queued",
       });
       await queued.waitFor();
-      expect(await queued.count()).toBe(1);
       expect(
         await page
           .locator(".msg.user.pending", { hasText: "is anyone there?" })

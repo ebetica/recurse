@@ -334,7 +334,7 @@ function positionPopover(): void {
   popoverInput.className = file ? "composer-input" : "text-field";
   popoverInput.rows = file ? 1 : 3;
   popoverInput.style.height = "";
-  popoverLabel.className = draft.edit ? "" : "sr-only";
+  popoverLabel.className = "sr-only";
   popoverLabel.textContent = draft.edit
     ? "Edit comment"
     : draft.box

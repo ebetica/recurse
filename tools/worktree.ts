@@ -35,6 +35,11 @@ import {
 } from "node:path";
 import { URL as NodeURL, fileURLToPath } from "node:url";
 import { toolHelp } from "./_help.ts";
+import {
+  findEnvironmentServer,
+  worktreesUnavailable,
+  worktreeRefusal,
+} from "../src/auth/agent_token";
 import { retire, sweep } from "../src/utils/trash.ts";
 import {
   dependencyPaths,
@@ -582,6 +587,29 @@ function membershipFromEnv(root: Root): MembershipConfig | null {
       timeout: 10,
     };
   }
+  // On an environment, the agent's own token and the environment's loopback port.
+  const environment = process.env.RECURSE_AGENT_ID
+    ? findEnvironmentServer(
+        process.env.RECURSE_AGENT_ID,
+        // Compatibility: environments set up before the rename set only the old name.
+        process.env.RECURSE_ENVIRONMENT_AGENT_DIR ??
+          process.env.RECURSE_MACHINE_AGENT_DIR,
+        (path) => {
+          try {
+            return readFileSync(path, "utf8");
+          } catch {
+            return null;
+          }
+        },
+      )
+    : null;
+  if (environment)
+    return {
+      baseUrl: `http://127.0.0.1:${environment.port}`,
+      token: environment.token,
+      endpoint: "/api/subagent-tool/conversations",
+      timeout: 10,
+    };
   try {
     const published = JSON.parse(
       readFileSync(join(root.dataDir, "server.json"), "utf8"),
@@ -665,6 +693,24 @@ export async function getLiveAgentIds(
   } catch {
     return [observedAt, UNKNOWN, false];
   }
+  return snapshotOf(payload, observedAt);
+}
+
+/** The membership a server wrote to `path` (its environment's sweep); unknown
+ * when unreadable. Same shape as the endpoint's reply, plus observed_at. */
+function snapshotFromFile(path: string): MembershipSnapshot {
+  try {
+    const payload = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    const observedAt = asRecord(payload)?.observed_at;
+    if (typeof observedAt !== "number" || !Number.isFinite(observedAt))
+      return [Date.now() / 1000, UNKNOWN, false];
+    return snapshotOf(payload, observedAt);
+  } catch {
+    return [Date.now() / 1000, UNKNOWN, false];
+  }
+}
+
+function snapshotOf(payload: unknown, observedAt: number): MembershipSnapshot {
   const snapshot = asRecord(payload);
   if (
     snapshot === null ||
@@ -1028,6 +1074,8 @@ async function sweepOnce(
     const outcome = await withCleanerLock(
       root,
       async () => {
+        // An environment's server supplies membership once; one pass, no relaunch.
+        const given = process.env.WORKTREE_MEMBERSHIP_FILE;
         const pidPath = join(root.markers, ".sweeper.pid");
         writeFileSync(pidPath, String(process.pid));
         sweepLog(root, `started ${process.pid}`);
@@ -1035,10 +1083,12 @@ async function sweepOnce(
         try {
           for (;;) {
             if (!isDirectory(root.dataDir)) return "root-gone";
-            const membership = membershipFromEnv(root);
-            const snapshot: MembershipSnapshot = membership
-              ? await getLiveAgentIds(membership)
-              : [Date.now() / 1000, UNKNOWN, false];
+            const membership = given ? null : membershipFromEnv(root);
+            const snapshot: MembershipSnapshot = given
+              ? snapshotFromFile(given)
+              : membership
+                ? await getLiveAgentIds(membership)
+                : [Date.now() / 1000, UNKNOWN, false];
             const requests = pendingReaps(root);
             const released = new Set(
               requests.filter(
@@ -1086,7 +1136,7 @@ async function sweepOnce(
                 root,
                 "local dependency trash remains; next sweep retries",
               );
-            if (pendingReaps(root).length === 0) return result;
+            if (given || pendingReaps(root).length === 0) return result;
             await Bun.sleep(1000);
           }
         } finally {
@@ -1097,7 +1147,11 @@ async function sweepOnce(
       0,
       ".sweeper.lock",
     );
-    if (isDirectory(root.dataDir) && pendingReaps(root).length)
+    if (
+      !process.env.WORKTREE_MEMBERSHIP_FILE &&
+      isDirectory(root.dataDir) &&
+      pendingReaps(root).length
+    )
       startSweep(root);
     return outcome;
   } catch (error) {
@@ -1262,6 +1316,11 @@ async function runEnter(args: EnterArgs): Promise<number> {
   const cid = args.agent || selfId();
   if (cid === null) {
     process.stderr.write("RECURSE_AGENT_ID is not set (or pass --agent).\n");
+    return 1;
+  }
+  const away = worktreesUnavailable(process.env);
+  if (away !== null) {
+    process.stderr.write(`${worktreeRefusal(away)}\n`);
     return 1;
   }
   const root = rootFromEnv(args.root);

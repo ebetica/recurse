@@ -1,6 +1,7 @@
+import "./fixtures/isolated_home";
 import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, writeFile, symlink } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import {
   createModels,
@@ -19,7 +20,7 @@ test("project imports preserve text, recurse once, and refuse unsafe or oversize
   await mkdir(agent);
   const source =
     "@sub/rules.md @sub/rules.md @missing.md @large.md @../agent/private.md @linked.md @.hidden.md @auth.json @.hidden/rules.md @linked-dir/rules.md\n`@inline.md`\n``@double.md``\n```md\n@fenced.md\n```\n~~~\n@tilde.md\n~~~\n    @indented.md\n\t@indented.md\n" +
-    `@~/${relative(homedir(), join(repo, "home.md"))}\n@cap0.md @cap1.md @cap2.md @cap3.md\n`;
+    `@~/${relative(process.env.HOME!, join(repo, "home.md"))}\n@cap0.md @cap1.md @cap2.md @cap3.md\n`;
   await mkdir(join(repo, "sub"));
   await mkdir(join(repo, ".hidden"));
   await writeFile(join(repo, ".hidden", "rules.md"), "Private");

@@ -2,12 +2,7 @@
 // Merged work shows its first-parent change; unmerged work stops at main or
 // the nearest strict ancestor among 200 recent refs, measured by one bounded
 // yielding walk of head's history; an oversized walk counts each with Git.
-export interface SelectedWork {
-  ref: string;
-  headSha: string;
-  stop: string | null;
-  commits: number;
-}
+import type { SelectedWork } from "./shared/diff_types";
 
 type Git = (
   args: string[],

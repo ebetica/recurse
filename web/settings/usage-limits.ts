@@ -3,16 +3,9 @@
 // reported (`usage_limits` on the login's status). Nothing here polls; the
 // rows change when the section reads the status again.
 
-interface UsageWindow {
-  minutes: number;
-  used_percent: number;
-  resets_at: number | null;
-}
+import type { UsageLimits } from "../../src/shared/api/index.js";
 
-export interface UsageLimits {
-  checked_at: number;
-  windows: UsageWindow[];
-}
+type UsageWindow = UsageLimits["windows"][number];
 
 const DAY_MS = 86_400_000;
 const pad = (n: number) => String(n).padStart(2, "0");

@@ -492,9 +492,9 @@ export class SupervisorLifecycle {
         logException(deps.log, event, error, { level: WARNING });
       }
     };
-    const tasks: Promise<unknown>[] = [];
-    if (this.watcherTask !== null) tasks.push(this.watcherTask);
-    tasks.push(...this.jobs.values());
+    const jobs: Promise<unknown>[] = [...this.jobs.values()];
+    if (this.watcherTask !== null) jobs.push(this.watcherTask);
+    const tasks: Promise<unknown>[] = [...jobs];
     const quietly = async (fn: () => unknown) => {
       try {
         await fn();
@@ -523,9 +523,17 @@ export class SupervisorLifecycle {
     for (const set of deps.joinTaskSets)
       guarded(() => void tasks.push(set.drain()));
     // Invariant: Durable Harnesses close inside the same bound: a run that
-    // ignores its abort cannot hold up the closers below.
+    // ignores its abort cannot hold up the closers below. Maintenance jobs
+    // (the trash drain expires the Durable archive) read Durable storage, so
+    // Durable closes once they end or the bound passes, never under them.
     const durable = deps.durable;
-    if (durable) guarded(() => void tasks.push(durable.close()));
+    if (durable)
+      guarded(
+        () =>
+          void tasks.push(
+            this.boundedJoin(jobs, false).then(() => durable.close()),
+          ),
+      );
     await quietly(() => this.boundedJoin(tasks));
     await storeStep("shutdown_store_flush_failed", () =>
       deps.agentStore.flushAll(),
@@ -541,7 +549,10 @@ export class SupervisorLifecycle {
     );
   }
 
-  private async boundedJoin(tasks: Promise<unknown>[]): Promise<void> {
+  private async boundedJoin(
+    tasks: Promise<unknown>[],
+    report = true,
+  ): Promise<void> {
     let unfinished = tasks.length;
     const settled = Promise.allSettled(
       tasks.map((task) =>
@@ -560,7 +571,7 @@ export class SupervisorLifecycle {
     });
     const outcome = await Promise.race([settled, bound]);
     clearTimeout(timer);
-    if (outcome === "timeout")
+    if (outcome === "timeout" && report)
       logEvent(this.deps.log, WARNING, "shutdown_join_timeout", {
         fields: {
           unfinished,

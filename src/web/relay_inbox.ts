@@ -5,7 +5,7 @@
 import { authMethod, isOperator } from "./request_auth";
 import { validBackendKeyName } from "../auth/backend_keys";
 import type { HomeCallbacks, KeyInfo } from "../backends/home_callbacks";
-import { keyedLabel } from "../backends/label";
+import { keyedLabel } from "../shared/backend_label";
 import type { RelayQueue } from "./relay_queue";
 import { jsonDictBody } from "./request";
 import { modelStep } from "../utils";

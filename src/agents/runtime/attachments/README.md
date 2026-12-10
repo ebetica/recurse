@@ -16,6 +16,13 @@ versioned product ([src/artifacts/README.md](../../../artifacts/README.md)).
 
 ## How it works
 
+With a remote default environment, a collection's manifests, locks, quotas and
+ids stay here, while each upload's bytes live at the same path under that
+environment's data folder ([home_blobs.ts](home_blobs.ts)). Uploads stream there
+a megabyte at a time; every read hashes the whole file against its manifest
+before any byte is used; while that environment is unreachable uploads and
+downloads fail and nothing is written here.
+
 The store works only on directories and open handles it is given. It never works
 out owners, reads transcripts, or recreates a deleted agent's directory.
 `agent_temp.ts` owns the directory's lifetime; the agent's node and the
@@ -24,7 +31,15 @@ an agent fences new writes first, so a late write cannot bring its directory bac
 
 Each file gets an opaque storage ID, with its display name kept separately.
 An upload is copied and hashed in bounded chunks and stored atomically, only
-after its bytes and metadata validate. A publication copies nothing: its record
+after its bytes and metadata validate. Each upload may be up to 1 GiB, with no
+per-conversation total. Large uploads arrive as a raw request body that is
+streamed to a hidden staging file beside the collection, without its lock, and
+renamed into place under it, so memory use stays flat and other file work is
+not held up. Small files and comment crops keep the in-memory form, capped at
+25 MiB. Passing a cap stops reading at once, answers 413 and removes the
+partial file; staging files left by a crash are removed by later maintenance
+once untouched for an hour. Downloads stream from disk and prompts inline only
+small images, so a large upload reaches the agent as a path. A publication copies nothing: its record
 keeps the source's absolute path, and replies and Files rows open that path in
 the Explorer, so they show the file's current contents and break when it moves
 or is deleted. Publications made before this keep their copied bytes, their

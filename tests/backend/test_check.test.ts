@@ -18,6 +18,32 @@ const fixture = (name: string) =>
     "utf8",
   );
 
+// Regression: #3885 a self-restoring commit wrapper was consumed by an unrelated earlier commit.
+test("a replaced method that restores itself on its first call is flagged", () => {
+  expect(
+    checkTests("tests/backend/example.test.ts", fixture("one-shot")).map(
+      (v) => `${v.line}:${v.rule}`,
+    ),
+  ).toEqual(["2:T6", "7:T6"]);
+});
+
+// Regression: #3968 the share-link test re-read a transient status it had just waited for.
+test("an assertion that re-reads the state a wait just proved is flagged", () => {
+  expect(
+    checkTests(
+      "tests/mobile_browser/example.ts",
+      fixture("reread-after-wait"),
+    ).map((v) => `${v.line}:${v.rule} ${v.reason}`),
+  ).toEqual([
+    "5:T6 positive visibility snapshot; wait with locator.waitFor() or browserExpect(locator).toBeVisible()",
+    "5:T6 re-reads a state it just waited for",
+    "7:T6 re-reads a state it just waited for",
+    "9:T6 re-reads a state it just waited for",
+    "11:T6 re-reads a state it just waited for",
+    "31:T6 re-reads a state it just waited for",
+  ]);
+});
+
 test("AST rules fire and their allowed counter-examples pass", () => {
   expect(
     checkTests("tests/mobile_browser/example.ts", fixture("rules")).map(

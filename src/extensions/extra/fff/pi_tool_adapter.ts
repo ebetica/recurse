@@ -20,6 +20,9 @@ const descriptions: Record<string, string> = {
 
 export function adaptPiTool(
   tool: ToolDefinition<ToolDefinition["parameters"], JsonValue>,
+  streamMask: (
+    emit: (text: string) => void,
+  ) => Promise<(chunk: string) => void> = async (emit) => emit,
 ) {
   const help: Record<string, string> = {
     pattern:
@@ -56,6 +59,7 @@ export function adaptPiTool(
       if (!api.env)
         throw new Error(`${tool.name} requires an execution environment`);
       let output = "";
+      const report = await streamMask((text) => api.output(text));
       let updates = Promise.resolve();
       let updateError: unknown;
       let result;
@@ -69,8 +73,8 @@ export function adaptPiTool(
               .filter((block) => block.type === "text")
               .map((block) => block.text)
               .join("\n");
-            if (text.startsWith(output)) api.output(text.slice(output.length));
-            else api.output(`\n${text}`);
+            if (text.startsWith(output)) report(text.slice(output.length));
+            else report(`\n${text}`);
             output = text;
             if (partial.details !== undefined) {
               updates = updates

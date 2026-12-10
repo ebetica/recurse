@@ -129,6 +129,8 @@ interface StillRunningShell {
   /** Ms since the shell was backgrounded (not since process start). */
   elapsedMs: number;
   logPath: string;
+  /** Ran on a remote environment; its log stays on the server ("local"). */
+  remote?: boolean;
   /** Already-truncated last log line, or "(no output yet)". */
   lastLine: string;
 }
@@ -142,14 +144,14 @@ export function formatStillRunningShell(
   maxCommandChars = 300,
 ): string {
   const pgid = shell.pgid === undefined ? "?" : String(shell.pgid);
-  return `Shell \`${shell.id}\` (${middleElide(shell.command, maxCommandChars)}) still running \u2014 pid ${shell.pid}, pgid ${pgid}, ${fmtElapsed(shell.elapsedMs)} elapsed.\nStop it (whole group): kill -- -${pgid}\nLog: ${shell.logPath}\nLast: ${shell.lastLine}`;
+  return `Shell \`${shell.id}\` (${middleElide(shell.command, maxCommandChars)}) still running \u2014 pid ${shell.pid}, pgid ${pgid}, ${fmtElapsed(shell.elapsedMs)} elapsed.\nStop it (whole group): kill -- -${pgid}\nLog: ${logRef(shell)}\nLast: ${shell.lastLine}`;
 }
 
 /** Completion notice: exit status, elapsed time, pid/pgid, log and output. */
 export function formatShellCompletion(
   shell: Pick<
     StillRunningShell,
-    "id" | "command" | "pid" | "pgid" | "logPath"
+    "id" | "command" | "pid" | "pgid" | "logPath" | "remote"
   > & {
     exitCode: number | null;
     signal: string | null;
@@ -164,7 +166,18 @@ export function formatShellCompletion(
   const elapsed = fmtElapsed(
     (shell.endedAt ?? shell.startedAt) - shell.startedAt,
   );
-  return `Shell \`${shell.id}\` (${middleElide(shell.command, COMMAND_CHARS_IN_MESSAGES)}) ${how} after ${elapsed} (was pid ${shell.pid ?? "?"}, pgid ${shell.pgid ?? "?"}).\nLog: ${shell.logPath}\n${output}`;
+  return `Shell \`${shell.id}\` (${middleElide(shell.command, COMMAND_CHARS_IN_MESSAGES)}) ${how} after ${elapsed} (was pid ${shell.pid ?? "?"}, pgid ${shell.pgid ?? "?"}).\nLog: ${logRef(shell)}\n${output}`;
+}
+
+/** Where a remote shell's log is read from: the server's own machine. */
+export const LOG_ENVIRONMENT = ' environment: "local"';
+
+/** The log path, naming the environment to read it with when it differs
+ * from the one the command ran on. */
+export function logRef(shell: { logPath: string; remote?: boolean }): string {
+  return shell.remote
+    ? `${shell.logPath} (read with${LOG_ENVIRONMENT})`
+    : shell.logPath;
 }
 
 /** Human-friendly elapsed time: `12s`, `3m4s`, `1h2m`. */

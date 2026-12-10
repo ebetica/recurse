@@ -2,6 +2,7 @@
 // Retries are page-stable; successful tasks fence captured live generations.
 // Storage generation identifies sessions across clear, not cache eviction.
 // Keep provenance and model text; artifact IDs name real tasks or entries.
+import type { ViewEnvelope, ViewPage } from "../../shared/conversation_view";
 import type {
   Conversation,
   Harness,
@@ -13,10 +14,8 @@ import type {
 } from "@earendil-works/pi-durable";
 import { InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import {
-  SERVER_COMPACTION_MARKER,
-  serverCompactionSource,
-} from "../../extensions/core/context/server-compaction";
+import { serverCompactionSource } from "../../extensions/core/context/server-compaction";
+import { SERVER_COMPACTION_MARKER } from "../../shared/server_compaction_marker";
 import { ReportDoc } from "./report";
 import { ReplyTimesDoc } from "./reply_times";
 import { LOST_STOP_REASON, thinkingInfo } from "../view";
@@ -521,13 +520,13 @@ export class DurableRows {
     conversation: ViewConversation,
     context: Context,
     live: Readonly<LiveState> | undefined,
-    envelope: Rec,
+    envelope: ViewEnvelope,
     options: PageOptions,
     replyTimes: () => Promise<ReplyTimes> = async () => ({}),
     files: PublishedFiles = async () => ({ files: {}, complete: true }),
     inbox?: Readonly<InboxState>,
     notify?: () => void,
-  ): Promise<Rec> {
+  ): Promise<ViewPage> {
     this.replyTimes = replyTimes;
     await this.catchUp(conversation, context);
     const before = options.before ?? null;
@@ -845,14 +844,14 @@ export class DurableViews {
     harness: ViewSession,
     conversation: ViewConversation,
     context: Context,
-    envelope: Rec,
+    envelope: ViewEnvelope,
     options: PageOptions,
     files?: PublishedFiles,
     notify?: () => void,
-  ): Promise<Rec> {
+  ): Promise<ViewPage> {
     let live: Readonly<LiveState> | undefined;
     let artifactPrefix: string | undefined;
-    let page: Rec = unavailable();
+    let page: ViewPage = unavailable();
     for await (const view of this.cache.acquire(cid)) {
       if (view === null) return page;
       const [report, snapshot, inbox] = await Promise.all([
@@ -891,9 +890,8 @@ export class DurableViews {
       );
       break;
     }
-    const blocks = Map.groupBy(
-      (page.blocks as Rec[] | undefined) ?? [],
-      (block) => String(block.id).slice(String(block.id).indexOf("#") + 1),
+    const blocks = Map.groupBy(page.blocks ?? [], (block) =>
+      String(block.id).slice(String(block.id).indexOf("#") + 1),
     );
     await Promise.all(
       (live?.tools ?? []).map(async (slot) => {

@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import type { Locator } from "playwright";
-import { EFFORT_LEVELS } from "../../src/effort_levels";
+import { EFFORT_LEVELS } from "../../src/shared/effort_levels";
 import {
   captureErrors,
   closeWithRoutes,
@@ -17,6 +17,7 @@ import {
   expectHitCorners,
   visibleAndUncovered,
 } from "./page_checks";
+import { fulfillApi } from "./api_reply";
 import { routeArtifacts } from "./artifact_support";
 import { ALL_REASONING_LEVELS as ALL_LEVELS } from "./settings_support";
 
@@ -45,8 +46,8 @@ const ladder = {
     ]),
   ),
   models: [
-    { id: "test/model-a", label: "Test A" },
-    { id: "test/model-b", label: "Test B" },
+    { id: "test/model-a", label: "Test A", context_window: null },
+    { id: "test/model-b", label: "Test B", context_window: null },
   ],
   reasoning: ["low", "medium", "high", "xhigh", "max"],
 };
@@ -601,36 +602,38 @@ export const tests: BrowserTest[] = [
     const long = `Anthropic: ${shown}`;
     await routeArtifacts(page, base);
     await page.route(`${base}api/settings/effort-levels`, (route) =>
-      route.fulfill({
-        json: {
-          ...ladder,
-          levels: {
-            ...ladder.levels,
-            5: { model: "test/model-c", reasoning: "max" },
-            6: { model: "test/model-d", reasoning: "max" },
-          },
-          reachability: {
-            ...ladder.reachability,
-            5: {
-              model: "test/model-c",
-              reasoning: "max",
-              reachable: true,
-              reason: "",
-            },
-            6: {
-              model: "test/model-d",
-              reasoning: "max",
-              reachable: true,
-              reason: "",
-            },
-          },
-          models: [
-            { id: "test/model-d", label: "Gemini 3.5 Flash" },
-            { id: "test/model-a", label: "GPT-6 Sol" },
-            { id: "test/model-b", label: long },
-            { id: "test/model-c", label: "GPT-6.2 Sol" },
-          ],
+      fulfillApi(route, "GET /api/settings/effort-levels", {
+        ...ladder,
+        levels: {
+          ...ladder.levels,
+          5: { model: "test/model-c", reasoning: "max" },
+          6: { model: "test/model-d", reasoning: "max" },
         },
+        reachability: {
+          ...ladder.reachability,
+          5: {
+            model: "test/model-c",
+            reasoning: "max",
+            reachable: true,
+            reason: "",
+          },
+          6: {
+            model: "test/model-d",
+            reasoning: "max",
+            reachable: true,
+            reason: "",
+          },
+        },
+        models: [
+          {
+            id: "test/model-d",
+            label: "Gemini 3.5 Flash",
+            context_window: null,
+          },
+          { id: "test/model-a", label: "GPT-6 Sol", context_window: null },
+          { id: "test/model-b", label: long, context_window: null },
+          { id: "test/model-c", label: "GPT-6.2 Sol", context_window: null },
+        ],
       }),
     );
     await page.route(`${base}api/conversations`, (route) =>
@@ -767,8 +770,9 @@ export const tests: BrowserTest[] = [
     const errors = captureErrors(page);
     await page.route(`${base}api/settings/effort-levels`, async (route) => {
       const response = await route.fetch();
-      return route.fulfill({
-        json: { ...(await response.json()), models: [] },
+      return fulfillApi(route, "GET /api/settings/effort-levels", {
+        ...(await response.json()),
+        models: [],
       });
     });
     const outside = {
@@ -782,8 +786,9 @@ export const tests: BrowserTest[] = [
     const started = page.waitForRequest(`${base}api/settings/model-list`);
     await page.route(`${base}api/settings/model-list`, async (route) => {
       await gate;
-      return route.fulfill({
-        json: { models: [outside], reasoning: ALL_LEVELS },
+      return fulfillApi(route, "GET /api/settings/model-list", {
+        models: [outside],
+        reasoning: ALL_LEVELS,
       });
     });
     expect(

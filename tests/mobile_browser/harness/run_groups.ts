@@ -4,12 +4,42 @@ import { join } from "node:path";
 import { chromium, type Browser } from "playwright";
 import { retire, sweep } from "../../../src/utils/trash";
 import { ROOT, startServer, stopServer } from "./backend";
+import { liveChildren } from "./children";
 import { closeWithRoutes } from "./contexts";
+import {
+  failurePageSnapshots,
+  recordPageSnapshots,
+  startPageSnapshots,
+} from "./page_snapshots";
 import {
   browserProgress,
   setCurrentGroup,
   setCurrentGroupLog,
 } from "./group_log";
+
+function showSelectedSubagents(browser: Browser): void {
+  const levels = () => {
+    const page = globalThis as any;
+    if (page.window !== page.window.top) return;
+    try {
+      const storage = page.localStorage;
+      if (storage.getItem("recurse.sidebarOpenLevels") === null)
+        storage.setItem("recurse.sidebarOpenLevels", "1");
+    } catch {}
+  };
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (...args) => {
+    const context = await newContext(...args);
+    await context.addInitScript(levels);
+    return context;
+  };
+  const newPage = browser.newPage.bind(browser);
+  browser.newPage = async (...args) => {
+    const page = await newPage(...args);
+    await page.context().addInitScript(levels);
+    return page;
+  };
+}
 
 export type BrowserTest = (
   browser: Browser,
@@ -84,12 +114,15 @@ export async function runBrowserTests(
           });
           activeCleanup = cleanup;
           coverage?.instrument(browser);
+          showSelectedSubagents(browser);
+          recordPageSnapshots(browser);
           for (const test of tests) {
             if (interrupted) break;
             try {
               browserProgress(
                 `test:${test.name} server_pid=${server.process.pid}`,
               );
+              startPageSnapshots();
               await test(browser, server.base, server.data, server.process.pid);
               console.log(`PASS: ${label}/${test.name}`);
               passedTests++;
@@ -99,6 +132,8 @@ export async function runBrowserTests(
               );
               console.error(`FAIL: ${label}/${test.name}`);
               console.error(error);
+              for (const line of await failurePageSnapshots(browser))
+                console.error(`Failure snapshot: ${line}`);
             } finally {
               browserProgress(`test-cleanup:${test.name}`);
               await coverage?.flush();
@@ -149,6 +184,14 @@ export async function runBrowserTests(
     process.off("SIGTERM", interrupt);
   }
   if (interrupted) throw Error("Browser suite interrupted");
+  for (const { pid, argv } of await liveChildren()) {
+    failures.push(
+      `worker child still running after its last group: ${pid} ${argv}`,
+    );
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
   if (failures.length)
     throw new Error(`FAILURES (${failures.length})\n${failures.join("\n")}`);
   console.log(`PASS: all ${total} browser tests`);

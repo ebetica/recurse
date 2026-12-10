@@ -18,7 +18,7 @@ export function setSettingsLabel(label: string): void {
 
 /** The client for the Recurse shown now. Each section binds it when built, so
  * its later requests (polls, saves) never go to a Recurse chosen afterwards. */
-export function settingsClient(): Pick<Backend, "api" | "jpost"> {
-  const { api, jpost } = target;
-  return { api, jpost };
+export function settingsClient(): Pick<Backend, "api" | "jpost" | "call"> {
+  const { api, jpost, call } = target;
+  return { api, jpost, call };
 }

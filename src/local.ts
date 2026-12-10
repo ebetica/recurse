@@ -16,6 +16,8 @@ import {
   validateLaunchEnvironment,
   type Roots,
 } from "./local_roots";
+import { parseProxySignIn } from "./proxy_sign_in";
+import { parseTrustedProxies } from "./trusted_proxies";
 import { buildCurrentGeneration } from "./launcher/build.cli";
 import {
   HERE,
@@ -51,7 +53,7 @@ export const PREBUILT_ARTIFACTS = [
 ] as const;
 
 const USAGE =
-  "usage: src/local.ts [-h] [--version] [--once] [--prebuilt] [repo]";
+  "usage: src/local.ts [-h] [--version] [--once] [--prebuilt] [--default-environment LABEL] [repo]";
 const HELP = `${USAGE}
 
 Run Recurse locally. See the header of src/local.ts.
@@ -69,6 +71,12 @@ options:
   --prebuilt            serve installed artifacts without installs or
                         builds (a missing target clone is made once);
                         implies --once
+  --default-environment LABEL
+                        keep the data folder (memories, worktrees,
+                        scratch) in environment LABEL (a computer
+                        running ./recurse serve) and start top-level
+                        agents there (default: this computer); Settings
+                        never changes it
 
 commands of ./recurse (run before any setup):
   update                update this checkout in place on the channel it
@@ -77,6 +85,22 @@ commands of ./recurse (run before any setup):
                         unfinished turns resume after restart
   update --check        print the channel and the installed and available
                         versions; changes nothing
+  serve                 run this computer as a machine that Recurse
+                        servers dial (./recurse serve --help); open a
+                        folder named serve as ./serve
+  environment add|list|remove
+                        manage this server's environments
+                        (./recurse environment --help)
+  api-key add|list|revoke
+                        manage agent-tree API keys; add prints the key
+                        once (./recurse api-key --help)
+  share-link create|list|revoke
+                        manage share links that let guests read an agent
+                        subtree; create prints the link once
+                        (./recurse share-link --help)
+  export [--out FILE]   write this instance's data to one archive file
+  import ARCHIVE        read an archive into this stopped instance (dry
+                        run unless --apply); see export --help
 
 environment:
   RECURSE_READ_ONLY_SIGN_INS
@@ -367,19 +391,38 @@ interface Args {
   repo: string | null;
   once: boolean;
   prebuilt: boolean;
+  defaultEnvironment: string | null;
 }
 
 /** argparse's grammar: flags anywhere, at most one positional. */
 function parseArgs(argv: readonly string[]): Args | "help" | "version" {
-  const args: Args = { repo: null, once: false, prebuilt: false };
+  const args: Args = {
+    repo: null,
+    once: false,
+    prebuilt: false,
+    defaultEnvironment: null,
+  };
   let positional = false;
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
     if (!positional && (arg === "-h" || arg === "--help")) return "help";
     if (!positional && arg === "--version") return "version";
     if (!positional && (arg === "--once" || arg === "--no-supervise"))
       args.once = true;
     else if (!positional && arg === "--prebuilt") args.prebuilt = true;
-    else if (!positional && arg === "--") positional = true;
+    // Compatibility: --default-environment is the flag's name before the rename.
+    else if (
+      !positional &&
+      (arg === "--default-environment" || arg === "--default-machine")
+    ) {
+      const label = argv[++i];
+      if (label === undefined || label.startsWith("-"))
+        throw new LauncherExit(
+          2,
+          `${USAGE}\nlocal.ts: error: --default-environment needs a label`,
+        );
+      args.defaultEnvironment = label;
+    } else if (!positional && arg === "--") positional = true;
     else if (!positional && arg.startsWith("-") && arg !== "-")
       throw new LauncherExit(
         2,
@@ -407,7 +450,10 @@ export async function main(
   argv: readonly string[] = process.argv.slice(2),
   deps: MainDeps = mainDeps(),
 ): Promise<void> {
-  const args = parseArgs(argv);
+  // `export` and `import` are launcher words, like `update` in ./recurse.
+  const transfer =
+    argv[0] === "export" || argv[0] === "import" ? argv[0] : null;
+  const args = parseArgs(transfer ? [] : argv);
   if (args === "help") {
     process.stdout.write(HELP);
     return;
@@ -416,6 +462,9 @@ export async function main(
     process.stdout.write(await versionLine());
     return;
   }
+  // The server (and each supervised restart) reads home from here.
+  if (args.defaultEnvironment !== null)
+    process.env.RECURSE_DEFAULT_ENVIRONMENT = args.defaultEnvironment;
   try {
     bunGate(deps.bunVersion);
     // Invariant: Validate isolation before dotenv and again after it can add
@@ -425,6 +474,8 @@ export async function main(
     if (envFile || !process.env.RECURSE_ISOLATED_ROOT)
       await loadDotenv(envFile || join(HERE, ".env"));
     deps.validateIsolatedEnvironment(process.env);
+    parseTrustedProxies(process.env.RECURSE_TRUSTED_PROXIES);
+    parseProxySignIn(process.env);
     if (args.prebuilt) await deps.validatePrebuiltArtifacts();
     await deps.prepareLocalEnvironment();
   } catch (error) {
@@ -450,6 +501,13 @@ export async function main(
   } catch (error) {
     logError("supervisor_data_dir_refused", error);
     throw new LauncherExit(2);
+  }
+  if (transfer) {
+    const { runTransfer } = await import("./transfer");
+    const name = process.env.CHAT_APP_NAME ?? "Recurse";
+    const code = await runTransfer(transfer, argv.slice(1), dataDir, name);
+    if (code) throw new LauncherExit(code);
+    return;
   }
   const host = process.env.HOST ?? "127.0.0.1";
   const port = await deps.resolveListenPort(host);

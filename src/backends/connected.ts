@@ -6,7 +6,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, open, rename, unlink, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { readRegular } from "../auth/service";
-import { validBackendLabel } from "./label";
+import { validBackendLabel } from "../shared/backend_label";
 import { HttpError } from "../web/router";
 import {
   remoteCall,
@@ -16,7 +16,7 @@ import {
 } from "./remote_client";
 import { SYNC_PATHS } from "./settings_sync";
 import { modelStep, modelTracing } from "../utils";
-import { API_MAJOR, API_REVISION } from "../web/api_v1/schema";
+import { API_MAJOR, API_REVISION } from "../shared/api_v1_schema";
 
 interface RecordRow {
   label: string;

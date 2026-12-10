@@ -4,10 +4,13 @@
 // Remote agent ids have exactly one validated backend-label suffix.
 import { escapeReminderMarkers } from "../../reminder_text";
 import { splitSkillInvocation } from "../../skill_context";
+import { SIDE_QUESTION_LINE } from "../view";
 
 const DELIVERY = "[recurse-delivery:";
 const DELIVERY_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
-const SENDER_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:@[A-Za-z0-9._-]{1,32})?$/;
+// `key.<name>`: API key; `guest.<id>`: share-link guest; agent ids have no dot.
+const SENDER_ID =
+  /^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:@[A-Za-z0-9._-]{1,32})?|key\.[A-Za-z0-9._-]{1,32}|guest\.[a-f0-9]{16})$/;
 const ORIGINS = new Set([
   "operator",
   "service",
@@ -32,6 +35,7 @@ export function escapeOriginMarkers(content: string): string {
 }
 function escapeSenderMarkers(content: string): string {
   return content
+    .replaceAll("[recurse-side-question:", "[recurse-side-question-quoted:")
     .replaceAll("[recurse-from-name:", "[recurse-from-name-quoted:")
     .replaceAll("[recurse-from:", "[recurse-from-quoted:");
 }
@@ -89,6 +93,7 @@ export function messageOrigin(
 export function formatUserMessages(
   messages: readonly Record<string, unknown>[],
   recipient: string | null = null,
+  sideQuestion = false,
 ): string {
   const rendered: string[] = [];
   let leadingSkill: string | null = null;
@@ -107,6 +112,7 @@ export function formatUserMessages(
       [
         `[recurse-origin: ${messageOrigin(message, recipient)}]`,
         ...senderLines(message.from, message.from_name),
+        ...(sideQuestion ? [SIDE_QUESTION_LINE] : []),
       ].join("\n") + `\n${content}`,
     );
   }
@@ -116,8 +122,9 @@ export function formatUserMessages(
 export function stampMessage(
   message: Record<string, unknown>,
   recipient: string | null,
+  sideQuestion = false,
 ): string {
-  return formatUserMessages([message], recipient);
+  return formatUserMessages([message], recipient, sideQuestion);
 }
 export function formatHiddenMessages(
   userMessage: string,

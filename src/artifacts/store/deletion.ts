@@ -1,4 +1,5 @@
 // Write the receipt before displacing a repository; startup resumes unfinished deletions.
+import type { ArtifactDeletion } from "../../shared/artifact_records";
 import { Buffer } from "node:buffer";
 import {
   lstat,
@@ -10,6 +11,7 @@ import {
 import { join } from "node:path";
 import { retirePath } from "../../utils/trash-sweep";
 import {
+  ArtifactConflict,
   ArtifactCorrupt,
   ArtifactError,
   ArtifactNotFound,
@@ -17,6 +19,8 @@ import {
   OWNER_RE,
   changed,
   context,
+  homeUnavailable,
+  localOnly,
   deletionReceiptName,
   isMissing,
   normalizedId,
@@ -25,20 +29,32 @@ import {
   ownerRoot,
   pathExists,
   readMarker,
+  readMarkerOnHome,
+  replaceOnHome,
+  retireOnHome,
   withOwnerLock,
   writeFileAtomic,
   type ArtifactContext,
+  type ArtifactHome,
+  type ResolvedContext,
   type RecordValue,
 } from "./layout";
 import { expectVersion, published, repoTitle } from "./refs";
 
-function deletionResult(value: RecordValue, already: boolean): RecordValue {
+const MAX_LISTED = 10_000;
+
+function deletionResult(
+  value: RecordValue,
+  already: boolean,
+): ArtifactDeletion {
+  // Spec: parseMarker and the written receipt keep id, owner_agent_id,
+  // version and deletion_id strings.
   return {
-    id: value.id,
-    owner_agent_id: value.owner_agent_id,
+    id: value.id as string,
+    owner_agent_id: value.owner_agent_id as string,
     title: value.title,
-    version: value.version,
-    deletion_id: value.deletion_id,
+    version: value.version as string,
+    deletion_id: value.deletion_id as string,
     deleted: true,
     already_deleted: already,
     notification_pending: Boolean(value.notification_pending ?? true),
@@ -51,11 +67,13 @@ export async function deleteArtifact(
   idValue: string,
   expected: string,
   signal?: AbortSignal,
-): Promise<RecordValue> {
+): Promise<ArtifactDeletion> {
   signal?.throwIfAborted();
   const ctx = context(value);
   const owner = normalizedOwner(ownerValue);
   const artifactId = normalizedId(idValue);
+  if (ctx.onHome)
+    return deleteOnHome(ctx, ctx.onHome, owner, artifactId, expected);
   const root = await ownerRoot(ctx, owner);
   const markerFile = join(root, deletionReceiptName(artifactId));
   const repo = join(root, artifactId);
@@ -103,6 +121,55 @@ export async function deleteArtifact(
   return deletionResult(done.result, false);
 }
 
+/** Delete on the remote home: write the receipt there, then rename the
+ * repository into home's trash, but only while the receipt still names this
+ * deletion. With no owner lock there, a later publish finds no repository; a
+ * racing restore can leave an older receipt version. */
+async function deleteOnHome(
+  ctx: ResolvedContext,
+  home: ArtifactHome,
+  owner: string,
+  artifactId: string,
+  expected: string,
+): Promise<ArtifactDeletion> {
+  const root = join(ctx.artifactsDir, owner);
+  const markerFile = join(root, deletionReceiptName(artifactId));
+  const repo = join(root, artifactId);
+  const rootKind = await home.kind(root);
+  if (rootKind === null) throw homeUnavailable(home);
+  if (rootKind === "missing") throw new ArtifactNotFound("artifact not found");
+  if (rootKind !== "directory")
+    throw new ArtifactCorrupt("artifact owner folder is not a folder");
+  const marker = await readMarkerOnHome(home, markerFile, owner, artifactId);
+  const listed = await home.list(join(repo, ".git"), 1);
+  if (listed === null) throw homeUnavailable(home);
+  const exists = listed.length > 0;
+  if (marker !== null && !exists) return deletionResult(marker, true);
+  if (!exists && marker === null)
+    throw new ArtifactNotFound("artifact not found");
+  const current = await published(ctx, repo, false);
+  expectVersion(current, expected);
+  const receipt: RecordValue = {
+    owner_agent_id: owner,
+    id: artifactId,
+    title: await repoTitle(ctx, repo, artifactId),
+    version: current ?? "",
+    deletion_id: marker?.deletion_id || ctx.ids(),
+    notification_pending: marker?.notification_pending ?? true,
+  };
+  await replaceOnHome(home, markerFile, encodeRecord(receipt));
+  const kept = await readMarkerOnHome(home, markerFile, owner, artifactId);
+  if (kept?.deletion_id !== receipt.deletion_id)
+    throw new ArtifactConflict("artifact changed while it was being deleted");
+  await retireOnHome(ctx, home, repo);
+  await changed(ctx, owner);
+  return deletionResult(receipt, false);
+}
+
+function encodeRecord(value: RecordValue): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(value));
+}
+
 export async function hasDeletionReceipt(
   value: ArtifactContext,
   owner: string,
@@ -110,7 +177,13 @@ export async function hasDeletionReceipt(
 ): Promise<boolean> {
   if (!ID_RE.test(id)) return false;
   try {
-    const root = await ownerRoot(context(value), owner);
+    const ctx = context(value);
+    if (ctx.onHome) {
+      const owned = normalizedOwner(owner);
+      const path = join(ctx.artifactsDir, owned, deletionReceiptName(id));
+      return (await readMarkerOnHome(ctx.onHome, path, owned, id)) !== null;
+    }
+    const root = await ownerRoot(ctx, owner);
     return (
       (await readMarker(join(root, deletionReceiptName(id)), owner, id)) !==
       null
@@ -130,6 +203,21 @@ export async function finalizeDelete(
   const ctx = context(value);
   const owner = normalizedOwner(ownerValue);
   const artifactId = normalizedId(idValue);
+  if (ctx.onHome) {
+    const markerFile = join(
+      ctx.artifactsDir,
+      owner,
+      deletionReceiptName(artifactId),
+    );
+    const home = ctx.onHome;
+    const marker = await readMarkerOnHome(home, markerFile, owner, artifactId);
+    if (marker === null || marker.finalized) return false;
+    if (marker.deletion_id !== deletionId) return false;
+    marker.notification_pending = false;
+    marker.finalized = true;
+    await replaceOnHome(home, markerFile, encodeRecord(marker));
+    return true;
+  }
   const root = await ownerRoot(ctx, owner);
   const markerFile = join(root, deletionReceiptName(artifactId));
   const marker = await readMarker(markerFile, owner, artifactId);
@@ -155,9 +243,10 @@ export async function finalizeDelete(
 
 export async function recoverableDeletions(
   value: ArtifactContext,
-): Promise<RecordValue[]> {
+): Promise<ArtifactDeletion[]> {
   const ctx = context(value);
-  const rows: RecordValue[] = [];
+  if (ctx.onHome) return deletionsOnHome(ctx, ctx.onHome);
+  const rows: ArtifactDeletion[] = [];
   let rootInfo;
   try {
     rootInfo = await stat(ctx.artifactsDir);
@@ -194,6 +283,38 @@ export async function recoverableDeletions(
   return rows;
 }
 
+/** Unfinished deletion receipts on the remote home; none while it is
+ * unreachable, so the next connection retries. */
+async function deletionsOnHome(
+  ctx: ResolvedContext,
+  home: ArtifactHome,
+): Promise<ArtifactDeletion[]> {
+  const rows: ArtifactDeletion[] = [];
+  const owners = (await home.list(ctx.artifactsDir, MAX_LISTED)) ?? [];
+  for (const owner of owners) {
+    if (owner.kind !== "directory" || !OWNER_RE.test(owner.name)) continue;
+    const root = join(ctx.artifactsDir, owner.name);
+    for (const entry of (await home.list(root, MAX_LISTED)) ?? []) {
+      const name = entry.name;
+      if (!name.startsWith(".deleted-") || !name.endsWith(".json")) continue;
+      const id = name.slice(".deleted-".length, -".json".length);
+      try {
+        const marker = await readMarkerOnHome(
+          home,
+          join(root, name),
+          owner.name,
+          id,
+        );
+        if (marker !== null && !marker.finalized)
+          rows.push(deletionResult(marker, false));
+      } catch (error) {
+        if (!(error instanceof ArtifactError)) throw error;
+      }
+    }
+  }
+  return rows;
+}
+
 export async function cancelStaleDeletion(
   value: ArtifactContext,
   ownerValue: string,
@@ -203,6 +324,7 @@ export async function cancelStaleDeletion(
   const ctx = context(value);
   const owner = normalizedOwner(ownerValue);
   const artifactId = normalizedId(idValue);
+  localOnly(ctx, "Cancelling a stale Artifact deletion");
   const root = await ownerRoot(ctx, owner);
   const markerFile = join(root, deletionReceiptName(artifactId));
   const repo = join(root, artifactId);

@@ -1,5 +1,6 @@
 // Reads of an open conversation for the inspector and turn views: the latest
 // captured request, tool payloads, context usage, and stored entries by id.
+import type { ThinkingText, TurnPrompt } from "../../../shared/inspector_types";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { EntryId } from "@earendil-works/pi-durable";
 import type { DurableHost } from "./host.ts";
@@ -132,7 +133,7 @@ export async function thinking(
   cid: string,
   offset: number,
   liveRow?: string,
-): Promise<Rec | null> {
+): Promise<ThinkingText | null> {
   const { thinkingText, thinkingKey } = await runtime();
   const live = offset === -1 ? await host.live(cid) : undefined;
   const message =
@@ -158,7 +159,7 @@ export async function turnPrompt(
   host: DurableHost,
   cid: string,
   offset: number,
-): Promise<Rec | null> {
+): Promise<TurnPrompt | null> {
   const message = (await entry(host, cid, offset))?.model?.[0] as
     | Rec
     | undefined;

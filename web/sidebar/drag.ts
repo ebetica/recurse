@@ -3,6 +3,7 @@ import { listEl } from "../dom.js";
 import { state, DRAFT } from "../state.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
 import { canDrop, reparentValidity } from "../reparent.js";
+import { moveAgent } from "./tree-changes.js";
 
 let sourceId: string | null = null;
 export const isDraggingAgent = (): boolean => sourceId !== null;
@@ -11,7 +12,6 @@ export const isDraggingAgent = (): boolean => sourceId !== null;
 export function initAgentDrag(
   blocked: () => boolean,
   repaint: () => void,
-  move: (source: string, parent: string | null) => void,
 ): void {
   const rowOf = (event: DragEvent) =>
     (event.target as Element | null)?.closest<HTMLElement>(".agent[data-id]");
@@ -106,7 +106,7 @@ export function initAgentDrag(
     const source = sourceId;
     const target = destination(event);
     end();
-    if (source && target) move(source, target.parent);
+    if (source && target) moveAgent(source, target.parent);
   });
   listEl.addEventListener("dragend", end);
 }

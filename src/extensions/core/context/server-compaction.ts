@@ -1,7 +1,7 @@
 // Server-only markers retain a history boundary for lazy readable summaries.
 import type { EntryId } from "@earendil-works/pi-durable";
 
-export const SERVER_COMPACTION_MARKER = "Conversation compacted on the server.";
+import { SERVER_COMPACTION_MARKER } from "../../../shared/server_compaction_marker.js";
 
 /** A unique summary marker referencing the last compacted entry. */
 export function serverCompactionSummary(through: EntryId, at: EntryId): string {

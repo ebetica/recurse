@@ -2,6 +2,17 @@
 // Reap IDs must be absent; clear/import use new IDs. Only unpublished creates
 // roll back. Imports drop foreign ownership and reset safety on.
 // TaskSet work outlives HTTP; concurrent revives share it.
+import {
+  droppedParts,
+  meet,
+  storedPermissions,
+  allowsEnvironment,
+  placementRefusal,
+  loggedSet,
+  PERMISSIONS_TRACE,
+  type PermissionRecord,
+} from "../../permissions";
+import { modelStep } from "../../utils";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
@@ -69,14 +80,18 @@ export class SupervisorRevive {
   }
 
   /** Revive one archive under `parent` (null: top level). */
-  async revive(target: string, parent: string | null) {
+  async revive(
+    target: string,
+    parent: string | null,
+    cap: Reviver | null = null,
+  ) {
     const entry = await this.resolve(target);
     let work = this.inFlight.get(entry.archive_id);
     // Invariant: The TaskSet owns the work, so a caller that leaves never
     // cancels it.
     if (work === undefined) {
       const release = this.deps.archive.hold?.(entry.archive_id);
-      work = this.reviveOnce(entry, parent).finally(() => release?.());
+      work = this.reviveOnce(entry, parent, cap).finally(() => release?.());
       this.inFlight.set(entry.archive_id, work);
       const done = work.catch(() => undefined);
       void this.deps.tasks.spawn(`revive:${entry.archive_id}`, () => done);
@@ -86,14 +101,18 @@ export class SupervisorRevive {
   }
 
   // Copy an external source to this archive; every call gets a new identity.
-  async reviveFrom(path: string, parent: string | null) {
+  async reviveFrom(
+    path: string,
+    parent: string | null,
+    cap: Reviver | null = null,
+  ) {
     const work = (async () => {
       if (!this.deps.importFrom)
         throw new ReviveRefused("Path revive is unavailable.", 422);
       const entry = await this.deps.importFrom(path);
       const release = this.deps.archive.hold?.(entry.archive_id);
       try {
-        return await this.reviveOnce(entry, parent);
+        return await this.reviveOnce(entry, parent, cap);
       } finally {
         release?.();
       }
@@ -107,6 +126,7 @@ export class SupervisorRevive {
   private async reviveOnce(
     entry: ArchivedAgent,
     parent: string | null,
+    cap: Reviver | null,
   ): Promise<Revived> {
     const { archive, load } = this.deps;
     if (entry.revived_as)
@@ -130,7 +150,16 @@ export class SupervisorRevive {
       );
     if (conv === null) {
       const from = join(archive.root, entry.archive_id);
-      conv = await this.restoreAndCreate(from, entry, cid, parent, notes);
+      conv = await this.restoreAndCreate(from, entry, cid, parent, notes, cap);
+      modelStep("Permissions", "Revive", PERMISSIONS_TRACE, {
+        params: [cap?.id ?? null, cid, parent],
+        state: {
+          perm: {
+            [cid]: loggedSet(storedPermissions(conv.permissions).set),
+            "...": 0,
+          },
+        },
+      });
     }
     // Invariant: The archive counts as revived only once the store settled and
     // the note is in; a failure or crash before then leaves it to retry (both
@@ -153,7 +182,16 @@ export class SupervisorRevive {
     cid: string,
     parent: string | null,
     notes: string[],
+    cap: Reviver | null,
   ): Promise<ConversationRecord> {
+    // Invariant: a revived agent starts on its parent's environment, so one its
+    // set leaves out is refused before the archive is touched.
+    const permissions = revivedPermissions(entry.permissions, cap);
+    const environment =
+      parent === null ? null : this.deps.load(parent)?.machine;
+    const placed = typeof environment === "string" ? environment : "local";
+    if (!allowsEnvironment(permissions.set, placed))
+      throw new ReviveRefused(placementRefusal(permissions, placed), 403);
     const dir = this.deps.storageDir(cid);
     if (!(await this.deps.archive.move(from, dir)))
       throw new ReviveRefused(
@@ -176,6 +214,7 @@ export class SupervisorRevive {
           : entry.title,
       parent,
       revivedFrom: entry.archive_id,
+      permissions,
       workdir: keepDir ? entry.workdir : fallbackDir,
     };
     const model: CreateOptions =
@@ -260,4 +299,24 @@ export class SupervisorRevive {
     });
     if (delivered === null) throw new Error(`${cid} refused its revive note`);
   }
+}
+
+export interface Reviver {
+  id: string;
+  record: PermissionRecord;
+}
+
+/** Revive restores the stored set, capped by the reviver's when an agent revives. */
+function revivedPermissions(
+  stored: unknown,
+  cap: Reviver | null,
+): PermissionRecord {
+  const record = storedPermissions(stored);
+  if (cap === null) return record;
+  const dropped = droppedParts(record.set, cap.record.set);
+  return {
+    name: record.name,
+    set: meet(cap.record.set, record.set),
+    ...(dropped.length && { narrowed: dropped }),
+  };
 }

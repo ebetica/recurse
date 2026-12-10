@@ -28,9 +28,43 @@ const DIRECTORY = fsConstants.O_DIRECTORY ?? 0;
 export const DIRECTORY_FLAGS = fsConstants.O_RDONLY | DIRECTORY;
 export const MAX_MARKER_BYTES = 4 * 1024;
 
+export interface ArtifactHome {
+  readonly label: string;
+  readonly dataDir: string | null;
+  readonly install: { bun: string; root: string } | null;
+  list(
+    dir: string,
+    max: number,
+  ): Promise<{ name: string; kind: string }[] | null>;
+  read(
+    path: string,
+    max: number,
+  ): Promise<{ bytes: Uint8Array; size: number } | null>;
+  load(
+    path: string,
+    max: number,
+  ): Promise<{ bytes: Uint8Array; size: number } | "missing" | null>;
+  append(path: string, bytes: Uint8Array, fresh?: boolean): Promise<boolean>;
+  ensureDir(path: string): Promise<boolean>;
+  rename(from: string, to: string): Promise<boolean>;
+  remove(path: string): Promise<boolean>;
+  kind(path: string): Promise<string | null>;
+  readonly connected: boolean;
+  run(
+    argv: readonly string[],
+    env: Record<string, string>,
+    max: number,
+    ms: number,
+  ): Promise<
+    { code: number; stdout: Uint8Array; stderr: Uint8Array } | "over" | null
+  >;
+}
+
 export interface ArtifactContext {
   readonly artifactsDir: string;
   readonly trashDir: string;
+  /** The remote default environment, when the repositories live there. */
+  readonly home?: () => ArtifactHome | null;
   // Return one 32-character hexadecimal id; defaults to a cryptographic UUID.
   readonly ids?: () => string;
   /** Supply the UTC clock used for Git commit dates. */
@@ -45,6 +79,8 @@ export type ResolvedContext = ArtifactContext & {
   ids: () => string;
   now: () => Date;
   gitTimeoutMs: number;
+  /** Set when Git and files go through a remote home, never node:fs. */
+  onHome?: ArtifactHome;
 };
 export type RecordValue = Record<string, unknown>;
 type SystemError = Error & { code?: string; path?: string };
@@ -72,6 +108,59 @@ export class ArtifactGitMissing extends ArtifactError {
     super(gitMissing("Artifacts"));
   }
 }
+/** The remote default environment holding the Artifacts is not answering. */
+export class ArtifactUnavailable extends ArtifactError {}
+
+export function homeUnavailable(home: { label: string }): ArtifactUnavailable {
+  return new ArtifactUnavailable(
+    `Artifacts are in the default environment ${home.label}, which is unavailable`,
+  );
+}
+
+/** Move `path` on the remote home into its trash with a same-filesystem
+ * rename; false when `path` was already gone. */
+export async function retireOnHome(
+  ctx: ResolvedContext,
+  home: ArtifactHome,
+  path: string,
+): Promise<boolean> {
+  if (!(await home.ensureDir(ctx.trashDir))) throw homeUnavailable(home);
+  const into = join(ctx.trashDir, randomUUID().replaceAll("-", ""));
+  if (await home.rename(path, into)) return true;
+  if (!home.connected) throw homeUnavailable(home);
+  const gone = await home.list(dirname(path), 1024);
+  if (gone === null) throw homeUnavailable(home);
+  if (gone.some((entry) => entry.name === basename(path)))
+    throw new ArtifactCorrupt("artifact folder could not be retired");
+  return false;
+}
+
+/** Write `bytes` to `path` on the remote home through a fresh temporary
+ * file and a rename, so readers never see a partial file. */
+export async function replaceOnHome(
+  home: ArtifactHome,
+  path: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  const temporary = join(dirname(path), `.${randomUUID()}.tmp`);
+  if (
+    !(await home.append(temporary, bytes, true)) ||
+    !(await home.rename(temporary, path))
+  ) {
+    await home.remove(temporary);
+    throw homeUnavailable(home);
+  }
+}
+
+/** Refuse work not yet done through a remote home, rather than touch the
+ * server's disk. */
+export function localOnly(ctx: ResolvedContext, what: string): void {
+  if (ctx.onHome)
+    throw new ArtifactInvalid(
+      `${what} is not supported yet while Artifacts are in the default environment ${ctx.onHome.label}`,
+    );
+}
+
 /** An app failed to build; the message carries the end of Bun's output. */
 export class ArtifactBuild extends ArtifactError {}
 
@@ -84,11 +173,22 @@ export function context(value: ArtifactContext): ResolvedContext {
   ) {
     throw new ArtifactInvalid("invalid artifact Git timeout");
   }
-  return {
+  const resolved = {
     ...value,
     ids: value.ids ?? (() => randomUUID().replaceAll("-", "")),
     now: value.now ?? (() => new Date()),
     gitTimeoutMs,
+  };
+  const home = value.home?.() ?? null;
+  if (home === null) return resolved;
+  const data = home.dataDir;
+  if (data === null) throw homeUnavailable(home);
+  return {
+    ...resolved,
+    artifactsDir: join(data, "artifact_repos"),
+    // The environment's minute sweep drains this folder in bounded batches.
+    trashDir: join(dirname(data), ".trash"),
+    onHome: home,
   };
 }
 
@@ -305,6 +405,7 @@ async function resolveOwnerRoot(
   ownerValue: string,
   create = false,
 ): Promise<string> {
+  localOnly(ctx, "This Artifact operation");
   const owner = normalizedOwner(ownerValue);
   const root = join(ctx.artifactsDir, owner);
   if (create) {
@@ -333,8 +434,15 @@ export async function revision(
   value: ArtifactContext,
   owner: string,
 ): Promise<string | null> {
-  const ctx = context(value);
   try {
+    const ctx = context(value);
+    if (ctx.onHome) {
+      const read = await ctx.onHome.read(
+        join(ctx.artifactsDir, normalizedOwner(owner), ".revision"),
+        64,
+      );
+      return read === null ? null : Buffer.from(read.bytes).toString("utf8");
+    }
     const root = await ownerRoot(ctx, owner);
     return (await readFileBounded(join(root, ".revision"), 64)).toString(
       "utf8",
@@ -349,6 +457,13 @@ export async function changed(
   ctx: ResolvedContext,
   owner: string,
 ): Promise<void> {
+  if (ctx.onHome) {
+    const path = join(ctx.artifactsDir, normalizedOwner(owner), ".revision");
+    const stamp = new TextEncoder().encode(randomUUID());
+    if (!(await ctx.onHome.append(path, stamp, true)))
+      throw homeUnavailable(ctx.onHome);
+    return;
+  }
   await writeFileAtomic(
     { ...ctx, ids: () => randomUUID() },
     join(await ownerRoot(ctx, owner), ".revision"),
@@ -398,11 +513,42 @@ export async function readMarker(
     if (isMissing(error)) return null;
     throw new ArtifactCorrupt("artifact deletion marker is unsafe");
   }
+  let text: string;
+  try {
+    text = (await readFileBounded(path, MAX_MARKER_BYTES)).toString("utf8");
+  } catch {
+    throw new ArtifactCorrupt("artifact deletion marker is unsafe");
+  }
+  return parseMarker(text, owner, artifactId);
+}
+
+/** The deletion receipt at `path` on the remote home; null when missing. */
+export async function readMarkerOnHome(
+  home: ArtifactHome,
+  path: string,
+  owner: string,
+  artifactId: string,
+): Promise<RecordValue | null> {
+  const read = await home.load(path, MAX_MARKER_BYTES);
+  if (read === "missing") return null;
+  if (read === null) throw homeUnavailable(home);
+  if (read.size > MAX_MARKER_BYTES)
+    throw new ArtifactCorrupt("artifact deletion marker is unsafe");
+  return parseMarker(
+    Buffer.from(read.bytes).toString("utf8"),
+    owner,
+    artifactId,
+  );
+}
+
+function parseMarker(
+  text: string,
+  owner: string,
+  artifactId: string,
+): RecordValue {
   let loaded: unknown;
   try {
-    loaded = JSON.parse(
-      (await readFileBounded(path, MAX_MARKER_BYTES)).toString("utf8"),
-    );
+    loaded = JSON.parse(text);
   } catch {
     throw new ArtifactCorrupt("artifact deletion marker is unsafe");
   }
@@ -411,7 +557,9 @@ export async function readMarker(
   if (
     loaded.owner_agent_id !== owner ||
     loaded.id !== artifactId ||
-    !FULL_SHA_RE.test(String(loaded.version ?? "")) ||
+    // An empty version: the Artifact was never published.
+    typeof loaded.version !== "string" ||
+    (loaded.version !== "" && !FULL_SHA_RE.test(loaded.version)) ||
     typeof loaded.deletion_id !== "string"
   ) {
     throw new ArtifactCorrupt("artifact deletion marker is invalid");
@@ -426,6 +574,13 @@ export async function openRepository(
 ): Promise<string> {
   const owner = normalizedOwner(ownerValue);
   const artifactId = normalizedId(idValue);
+  if (ctx.onHome) {
+    const repo = join(ctx.artifactsDir, owner, artifactId);
+    const listed = await ctx.onHome.list(join(repo, ".git"), 1);
+    if (listed === null) throw homeUnavailable(ctx.onHome);
+    if (listed.length === 0) throw new ArtifactNotFound("artifact not found");
+    return repo;
+  }
   const root = await ownerRoot(ctx, owner);
   const marker = await readMarker(
     join(root, deletionReceiptName(artifactId)),

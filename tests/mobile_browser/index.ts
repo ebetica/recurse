@@ -81,6 +81,9 @@ import { tests as durable } from "./test_durable";
 import { tests as thinking } from "./test_thinking";
 import { tests as liveTools } from "./test_live_tools";
 import { tests as artifactCheck } from "./test_artifact_check";
+import { tests as permissionSets } from "./test_permission_sets";
+import { tests as environments } from "./test_environments";
+import { tests as shareLinks } from "./test_share_links";
 
 export const groups: Array<[string, BrowserTest[]]> = [
   ["sidebar", [...sidebar, ...unreadSidebar]],
@@ -113,6 +116,9 @@ export const groups: Array<[string, BrowserTest[]]> = [
   ["settings-updates", settingsUpdates],
   ["settings-subpages", settingsSubpages],
   ["mcp-settings", mcpSettings],
+  ["permission-sets", permissionSets],
+  ["environments", environments],
+  ["share-links", shareLinks],
   ["composer", [...composer, ...composerEffort]],
   ["safety", safety],
   ["new-agent-focus", [...newAgentFocus, ...agentNavigation]],

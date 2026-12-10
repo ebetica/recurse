@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DurableHost } from "../../src/agents/durable/host";
@@ -23,6 +23,7 @@ describe("durableModels", () => {
       else process.env[key] = saved[key];
   });
 
+  // Regression: #4052 reading sign-ins recreated a deleted auth.json
   test("ignores stray provider keys in the server environment", async () => {
     const dir = mkdtempSync(join(root, "agent-"));
     writeFileSync(join(dir, "auth.json"), "{}");
@@ -32,6 +33,9 @@ describe("durableModels", () => {
     expect(await models.getAuth("anthropic")).toBeUndefined();
     expect(await models.getAuth("openai")).toBeUndefined();
     expect(await models.getAuth("openai-codex")).toBeUndefined();
+    rmSync(join(dir, "auth.json"));
+    expect(await models.getAuth("anthropic")).toBeUndefined();
+    expect(existsSync(join(dir, "auth.json"))).toBe(false);
   });
 
   test("each provider resolves only its own stored credential", async () => {
@@ -163,7 +167,7 @@ describe("durableModels", () => {
 type Rec = Record<string, unknown>;
 
 const rows = async (host: DurableHost, cid: string) =>
-  ((await host.view(cid, { limit: 50 })).blocks as Rec[]).map((b) => [
+  (await host.view(cid, { limit: 50 })).blocks.map((b) => [
     b.role,
     b.kind === "tool_call" ? `${String(b.name)}:${String(b.result)}` : b.text,
   ]);

@@ -7,6 +7,7 @@ import {
   realpathSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +17,7 @@ import {
   managedDependencyRoot,
   prepareManagedDependencies,
 } from "../../src/local_dependencies";
+import { statePaths } from "../../src/state_paths";
 import { retire, sweep } from "../../src/utils/trash";
 import { reapOne, rootFromEnv } from "../../tools/worktree";
 
@@ -258,4 +260,19 @@ test("ordinary projects and unmarked directories are not redirected", async () =
     "missing or unmarked",
   );
   expect(existsSync(join(path, "node_modules"))).toBe(false);
+});
+
+// Regression: #4025 a symlinked data dir put dependencies outside the instance temp folder
+test("a symlinked data dir keeps dependencies in its instance temp folder", async () => {
+  const { root, checkout } = await fixture();
+  const link = `${root}-link`;
+  symlinkSync(root, link);
+  roots.push(link);
+  const path = checkout("linked");
+  expect(dependencyPaths(link, path).root).toBe(
+    join(
+      statePaths({ CHAT_DATA_DIR: link }, root).AGENT_RUNTIME_INSTANCE_DIR,
+      "dependencies",
+    ),
+  );
 });

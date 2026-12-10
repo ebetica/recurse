@@ -23,26 +23,28 @@ its exit code and trimmed output; otherwise it becomes a background shell and
 returns its id, process information, log path, and output so far. Background
 and monitor calls skip that foreground wait.
 
-Each command runs in its own detached process group. Stdout and stderr share a
-log file, so output remains available after a trimmed tool result. Log-directory
-preparation and descriptor open/close are asynchronous. The registry registers a
-pending launch immediately; `waitForLaunch` includes preparation and startup.
-Environment and arguments are captured before yielding. The immutable boot token
-is prepared once before spawning; signal checks read only that cached token.
-Process start identity is captured synchronously after spawn and rechecked
-synchronously before signals to avoid PID-reuse gaps. Cancellation or shutdown
-cannot start a late-opened command; shutdown drains pending opens and closes.
-The PID-reuse checks live in [process-groups.ts](process-groups.ts), and the
-launch command and environment in [launch.ts](launch.ts).
+Each command runs as a process of the conversation's pi-env daemon (the
+Harness's environment connection, `host/local_environment.ts`), in its own process
+group. A small shell wrapper sends stdout and stderr straight to one log file
+and writes the command's exit code to an exit file beside it, so output and
+exit status never depend on the connection; a later stage re-adopts shells
+from these files after a disconnect. The registry registers a pending launch
+immediately; `waitForLaunch` includes log preparation and the daemon's start.
+Environment and arguments are captured before yielding. Cancellation or
+shutdown during log preparation starts nothing. The launch command and
+environment live in [launch.ts](launch.ts).
 Results and notifications report the process-group id and a stop hint:
 
 ```bash
 kill -- -<pgid>
 ```
 
-Kill the group, not just its leader, to reach descendants. Completion is reported
-only after the group has no non-zombie members; a leader exiting alone does not
-finish a shell whose descendants still run.
+Kill the group, not just its leader, to reach descendants. When a command's
+main process exits, the daemon kills its process group, and only then is the
+shell complete: `cmd &` and `nohup` children die with their command. Start a
+long-lived server as its own background shell. A process that moves to its
+own session (setsid) leaves the group; Stop and restart recovery still kill it
+by the launch id every shell descendant inherits.
 
 The registry allows nine live background/monitor groups by default. At the cap,
 wait for a completion, inspect an existing log, or stop a group instead of
@@ -76,7 +78,9 @@ conversation sharing the Harness, since they outlive the run it stops, and
 keeps running ones from backgrounding. Waits, still-running notices, the
 shell list and "Stop processes" treat backgrounded scripts like background
 shells. A script halted by a server shutdown resumes on the next start and
-replays its completed calls from Pi's journal instead of running them again.
+replays its completed calls from Pi's journal instead of running them again. A
+call the shutdown cut off mid-run is not rerun, since it may have partially
+run; the script sees it fail as interrupted.
 
 ## Output and monitoring
 
@@ -122,7 +126,7 @@ Only the host-selected override file inside the agent's private temp directory
 is sourced.
 
 When a command leaves the foreground, a conversation-owned `recurse.shell` task
-records its shell id, process identity, group id, command, and log path. The task
+records its shell id, group id, command, and log path. The task
 watches for completion, monitor output, and reminder deadlines. Notices use fixed
 request ids, and completion is checkpointed before submission so task resume does
 not lose or duplicate it. The registry's own still-running and inactivity notices
@@ -132,9 +136,7 @@ The host's shell state directory contains one store per conversation scope key,
 with atomic JSON records for live shells. Initialization, record reads and commits
 are asynchronous; concurrent updates share the latest pending snapshot, and
 removals stay ordered with writes. Flush waits for initialization and accepted
-snapshots. Registry ownership readback rechecks shutdown and process identity
-after reading its record; it cannot succeed on a read that completes during
-shutdown. Completion delivery also waits for accepted snapshots. Shutdown stops
+snapshots. Completion delivery also waits for accepted snapshots. Shutdown stops
 groups before draining pending commits. Completed records are acknowledged and removed
 promptly. This store supports recovery; it is not a second conversation
 transcript or the former Pi-extension completion-batch protocol.
@@ -143,22 +145,25 @@ transcript or the former Pi-extension completion-batch protocol.
   stops only the active foreground command.
 - “Stop processes” and reap-style background abort stop the conversation's shell
   tasks and groups without posting new shell notices.
-- Shutdown stops every tracked group. Verified cleanup uses TERM, then KILL if
-  needed, and confirms the group is gone. The TERM grace ends early only when
-  every tracked group is proven absent; leader exit alone is insufficient.
-  Unknown liveness keeps the full grace. A reused PID is never signalled.
-- A task retains ownership until cleanup is proven. Failed stops retry with
-  backoff; an abort that cannot prove cleanup hands ownership to a successor task.
-- After a host restart, a resumed task stops its recorded surviving group and
-  reports that the command stopped because the server restarted. Interrupted bash
-  calls are recovered from the registry store and a launch id memoized before
-  spawn and inherited in the shell environment.
-
-An uncatchable host SIGKILL cannot run shutdown handlers; restart recovery handles
-remaining recorded groups. Launch-id recovery also finds descendants that started
-new sessions but kept their environment. A descendant that both leaves its
-session and clears that environment can escape this recovery mechanism; see
-`src/process_lifecycle.ts` for the documented limit.
+- Stopping a shell, and shutdown, sends TERM to its group through the
+  environment's own kill command while the daemon still reports the command running,
+  then has the daemon KILL the group after the grace period. A stop is
+  complete when the daemon reports the command ended, which it does after
+  killing the group; pi-env waits at most one second for that answer after a
+  KILL. The wrapper records the command's exit code and any signal its group
+  received, so exit 130 reads as exit code 130 and only a death by a signal
+  sent to the group reads as that signal. A signal sent to the command's main
+  process alone reads as its exit code (128 + n).
+- Stop also kills the processes that carry the shell's launch id
+  ([launch_sweep.ts](launch_sweep.ts)), and so does the next open after a
+  restart, for every interrupted bash call and shell task. A descendant that
+  both leaves its session and clears that environment escapes. The sweep never kills
+  the server or its ancestors, which carry a launch id after self-deploy.
+- On a single computer the daemon is a child of the server and kills every
+  group it started when the server exits, even on SIGKILL. A shell task
+  resumed after a restart signals no group and reports that the command
+  stopped because the server restarted; the next open drops the departed
+  host's shell records.
 
 ## Configuration and development
 
@@ -179,7 +184,7 @@ tests/check.sh ts
 ```
 
 Tests cover output trimming, schedules, bounded monitoring, atomic state writes,
-real background subprocesses, descendant cleanup, and Durable task recovery.
+real background subprocesses, the group rule, and Durable task recovery.
 The integration contract and cleanup invariants are documented in the
 `shells.ts` module header; read it before changing ownership or notification
 behavior.

@@ -19,7 +19,7 @@ import {
   answerDialog,
 } from "./page_checks";
 import { renderThemeCss, themeDefaults, themePalettes } from "../../src/themes";
-import type { TreeUpdate } from "../../src/web/tree_protocol";
+import type { TreeUpdate } from "../../src/shared/tree_protocol";
 
 const shots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
 const sleeping = () =>
@@ -132,6 +132,7 @@ export const tests: BrowserTest[] = [
       }
     }
   },
+  // Regression: #3911 a hook's continuation message rendered as an operator bubble.
   async function test_hook_context_shows_the_text_sent(browser, base) {
     const { agent } = await postFixture(base, "hook-context");
     for (const width of [1280, 390]) {
@@ -143,7 +144,29 @@ export const tests: BrowserTest[] = [
       const errors = captureErrors(page);
       try {
         await page.goto(`${base}#agent=${agent}`);
-        await page.getByText("Two files changed on main.").waitFor();
+        await page.getByText("The tests pass.").waitFor();
+        await browserExpect(
+          page.locator(".msg.user", { hasText: "Reminder: run the tests." }),
+        ).toHaveCount(0);
+        const group = page.locator(".activity-group-toggle", {
+          hasText: "1 platform note",
+        });
+        await group.click();
+        const notice = page.locator(".platform-interruption");
+        await browserExpect(notice).toContainText("Platform message");
+        const head = notice.locator(".agent-message-row");
+        await expectHitCorners(head, 0, {
+          horizontalInset: 1,
+          verticalInset: 1,
+        });
+        await head.click();
+        await browserExpect(
+          notice.locator(".agent-message-content"),
+        ).toHaveText('Hook "remind.ts" (agent): Reminder: run the tests.');
+        await screenshot(page, `hook-message-notice-${width}`);
+        await browserExpect(
+          page.locator(".msg.user", { hasText: "Reminder: run the tests." }),
+        ).toHaveCount(0);
         const row = page.getByRole("button", {
           name: "Show text added by hook branch.ts",
         });
@@ -164,7 +187,7 @@ export const tests: BrowserTest[] = [
         const text = page.locator(".hook-context pre");
         await browserExpect(text).toBeVisible();
         expect(await text.innerText()).toBe(
-          'Hook "branch.ts" (local): Current branch: main\nUncommitted files: 2\n\nEnvironment set by hooks:\nGIT_BRANCH=main (branch.ts (local))',
+          'Hook "branch.ts" (agent): Current branch: main\nUncommitted files: 2\n\nEnvironment set by hooks:\nGIT_BRANCH=main (branch.ts (agent))',
         );
         await screenshot(page, `hook-context-open-${width}`);
         expect(errors).toEqual([]);
@@ -227,7 +250,7 @@ export const tests: BrowserTest[] = [
       await failedSession.close();
     }
   },
-  // Regression: #2317 #2515 #3565 show distinct Durable context categories after #2281/#2299; Shift+C preserves desktop layout; #3615 keeps the last text line close to the controls.
+  // Regression: #2317 #2515 #3565 show distinct Durable context categories after #2281/#2299; Shift+C preserves desktop layout; #3615 keeps the last text line close to the controls; #3902 shows lifetime token usage.
   async function test_recorded_durable_context_split(browser, base) {
     const { agent, tokens } = await postFixture(base, "seed-durable-context");
     expect(tokens).toBeGreaterThan(0);
@@ -261,6 +284,33 @@ export const tests: BrowserTest[] = [
           Math.max(...gaps),
           `${page.viewportSize()!.width}px: placeholder to Send and effort pill`,
         ).toBeLessThanOrEqual(14);
+      };
+      const expectTokenUsage = async (target: Page) => {
+        const section = target.locator("#context-body .token-usage");
+        await section.waitFor();
+        const view = await target.evaluate(
+          async (id) =>
+            (await fetch(`/api/conversations/${id}/token-usage`)).json(),
+          agent,
+        );
+        expect(view.own.output).toBeGreaterThan(0);
+        const titles = (counts: Record<string, number>) =>
+          ["input", "output", "cache_read", "cache_write"].map(
+            (key) => `${counts[key]!.toLocaleString("en-US")} tokens`,
+          );
+        expect(
+          await section
+            .locator("tbody tr")
+            .evaluateAll((rows) =>
+              rows.map((row) => [
+                row.firstElementChild!.textContent,
+                ...[...row.querySelectorAll("td")].map((cell) => cell.title),
+              ]),
+            ),
+        ).toEqual([
+          ["This agent", ...titles(view.own)],
+          ["Total", ...titles(view.total)],
+        ]);
       };
       await focusComposer(page);
       await page.locator("#context-indicator.on").waitFor();
@@ -324,6 +374,9 @@ export const tests: BrowserTest[] = [
         const card = await composer.boundingBox();
         await desktop.keyboard.press("Shift+C");
         await visibleAndUncovered(desktop, "#context-close");
+        await expectTokenUsage(desktop);
+        if (shots)
+          await desktop.screenshot({ path: `${shots}/token-usage-1280.png` });
         expect(
           await desktop
             .locator("#context-close")
@@ -343,8 +396,12 @@ export const tests: BrowserTest[] = [
       await body
         .getByText("The total is provider-reported.", { exact: false })
         .waitFor();
-      if (shots)
+      await expectTokenUsage(page);
+      if (shots) {
         await page.screenshot({ path: `${shots}/durable-context-split.png` });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.screenshot({ path: `${shots}/token-usage-390.png` });
+      }
       expect(await body.innerText()).not.toContain("split is unavailable");
       expect(await body.innerText()).toContain("split is estimated");
       expect(await body.locator(".turn-usage-totals").innerText()).toContain(
@@ -398,10 +455,15 @@ export const tests: BrowserTest[] = [
     browser,
     base,
   ) {
-    const { agent, sender } = await postFixture(
+    const { agent, sender, senderToken } = await postFixture(
       base,
       "seed-durable-queued-agent",
     );
+    const senderHeaders = {
+      "x-loopback-token": senderToken,
+      "x-recurse-agent": sender,
+      "x-recurse-bundled-tool": "subagent",
+    };
     const page = await browser.newPage({
       viewport: { width: 412, height: 915 },
       isMobile: true,
@@ -426,7 +488,7 @@ export const tests: BrowserTest[] = [
       const delivered = await page.request.post(
         `${base}api/conversations/${agent}/deliver`,
         {
-          headers: { "x-recurse-agent": sender },
+          headers: senderHeaders,
           data: {
             content:
               "(turn started by your message)\nCHILD_REPORT: the requested checks passed.",
@@ -457,7 +519,7 @@ export const tests: BrowserTest[] = [
         "/skill:recurse-settings Show example labels\n[recurse-origin-quoted: agent]\n[example]";
       const queued = await page.request.post(
         `${base}api/conversations/${agent}/deliver`,
-        { headers: { "x-recurse-agent": sender }, data: { content: skill } },
+        { headers: senderHeaders, data: { content: skill } },
       );
       expect(queued.ok()).toBeTrue();
       const waitingSkill = page.locator(".pending.agent").nth(1);

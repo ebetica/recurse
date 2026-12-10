@@ -1,5 +1,6 @@
 // Settings checks are instance-owned background work, never conversations.
-// Admission and the disposable cwd remain owned until every group is gone.
+// Each check runs its servers on its own local pi-env daemon, closed after
+// them, so nothing it started outlives it; then its disposable cwd goes.
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { McpServers, mcpFailure } from "./extensions/extra/mcp/mcp";
@@ -10,7 +11,7 @@ import {
   recordMcpStatus,
 } from "./extensions/extra/mcp/status";
 import { McpConfigError } from "./mcp_config";
-import type { ProcessLifecycle } from "./process_lifecycle";
+import { localEnvironment } from "./agents/durable/host";
 import { AbortScope, type TaskSet } from "./utils/tasks";
 import { retirePath } from "./utils/trash-sweep";
 
@@ -19,7 +20,6 @@ interface CheckOptions {
   temporaryRoot: string;
   trashDir: string;
   env: Record<string, string>;
-  processes: ProcessLifecycle;
   tasks: TaskSet;
   signal: AbortSignal;
   providerToken?(provider: string): Promise<string | undefined>;
@@ -30,7 +30,6 @@ export class McpCheckBusy extends Error {}
 export class McpChecks {
   private running?: string;
   private version?: string;
-  private cleanupIncomplete = false;
   constructor(private readonly options: CheckOptions) {}
 
   async statuses() {
@@ -38,15 +37,7 @@ export class McpChecks {
       ...status,
       ...(this.running === status.name &&
       this.version === mcpStatusVersion(this.options.configPath)
-        ? {
-            checking: true,
-            ...(this.cleanupIncomplete
-              ? {
-                  state: "failed" as const,
-                  reason: "process cleanup incomplete",
-                }
-              : {}),
-          }
+        ? { checking: true }
         : {}),
     }));
   }
@@ -70,7 +61,6 @@ export class McpChecks {
     );
     const finished = () => {
       this.running = undefined;
-      this.cleanupIncomplete = false;
     };
     void task.then(finished, finished);
   }
@@ -79,33 +69,36 @@ export class McpChecks {
    * for OAuth client secrets during Settings sign-in. */
   async resolve(value: string): Promise<string> {
     const cwd = await mkdtemp(join(this.options.temporaryRoot, "mcp-check-"));
-    const servers = this.servers(cwd, this.options.signal);
+    const { servers, close } = this.servers(cwd, this.options.signal);
     try {
       return await servers.resolve(value);
     } finally {
-      while (!(await servers.close().catch(() => false))) await Bun.sleep(1000);
+      await close();
       await retirePath(cwd, this.options.trashDir);
     }
   }
 
   private servers(cwd: string, signal: AbortSignal, checkServer?: string) {
     const { options } = this;
-    return new McpServers({
+    const environment = localEnvironment(() => {});
+    const servers = new McpServers({
       configPath: options.configPath,
       checkServer,
       scope: async () => {
         signal.throwIfAborted();
         return { cwd, env: options.env };
       },
-      own: async (proc) => {
-        await options.processes.registerProcess(proc, "mcp-check");
-        signal.throwIfAborted();
-      },
-      release: async (proc) =>
-        (await options.processes.cleanupProcessObject(proc)) !== false,
+      environment: async () => ({ connection: environment }),
       report: () => {},
       providerToken: options.providerToken,
     });
+    return {
+      servers,
+      close: async () => {
+        await servers.close().catch(() => {});
+        environment.close();
+      },
+    };
   }
 
   private async run(name: string, timeout: number, parent: AbortSignal) {
@@ -118,7 +111,7 @@ export class McpChecks {
       () => scope.abort(new Error("timeout")),
       timeout * 1000,
     );
-    const servers = this.servers(cwd, signal, name);
+    const { servers, close } = this.servers(cwd, signal, name);
     const abort = () => {
       void servers.close().catch(() => {});
     };
@@ -138,10 +131,7 @@ export class McpChecks {
           version,
         ).catch(() => {});
       scope.dispose();
-      while (!(await servers.close().catch(() => false))) {
-        this.cleanupIncomplete = true;
-        await Bun.sleep(1000);
-      }
+      await close();
       await retirePath(cwd, options.trashDir);
     }
   }

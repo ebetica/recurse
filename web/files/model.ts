@@ -19,13 +19,16 @@ export interface SessionFile {
   source_path?: string;
   /** Absolute path of a publication shown live from disk. */
   path?: string;
+  /** The environment a live publication was published from, when not this one. */
+  machine?: string;
   image_url?: string;
   /** Bytes outside the file store, such as an Explorer file. */
   download_url?: string;
   /** Audio or video bytes served inline, such as an Explorer file. */
   media_url?: string;
-  size: number;
-  media_type: string;
+  /** Absent for path files; legacy manifests stored a boolean. */
+  size?: number | boolean;
+  media_type?: string;
   preview?: "image" | "text" | "audio" | "video" | "pdf" | "document" | "none";
   unavailable?: "copied" | "missing";
   /** Upload or publication time in epoch seconds. */

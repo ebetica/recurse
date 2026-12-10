@@ -212,7 +212,11 @@ export class MuseAuth {
   }
 
   /** Whether the Muse subscription route is signed in, without its key. */
-  async authStatus(): Promise<Dict> {
+  async authStatus(): Promise<{
+    configured: boolean;
+    type?: string;
+    label?: string;
+  }> {
     if (await this.storedKey())
       return {
         configured: true,

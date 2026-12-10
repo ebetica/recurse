@@ -2,7 +2,7 @@
  * A Durable Harness with the shell extension and a faux model. The newest
  * "RUN <json>" among trailing user messages (one boundary can place several)
  * calls bash, "WAIT" calls wait, "HOLD" awaits release(), other input gets
- * text. Shells stop through process_lifecycle's stopGroup.
+ * text.
  */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,17 +26,6 @@ import {
   type ShellsOptions,
 } from "../../../../../src/extensions/core/shells/shells.ts";
 import type { ShellConfig } from "../../../../../src/extensions/core/shells/registry.ts";
-import { ProcessLifecycle } from "../../../../../src/process_lifecycle.ts";
-
-const lifecycle = new ProcessLifecycle({
-  registry: {} as never,
-  shellStateDir: "/nonexistent",
-  termGraceMs: 500,
-  killGraceMs: 500,
-});
-
-export const stopGroup: ShellsOptions["stopGroup"] = (group) =>
-  lifecycle.stopGroup(group);
 
 export function text(content: unknown): string {
   return typeof content === "string"
@@ -112,7 +101,6 @@ export async function openShellHarness(
     }),
     stateDir:
       options.stateDir ?? mkdtempSync(join(tmpdir(), "pi-bg-shell-state-")),
-    stopGroup: options.stopGroup ?? stopGroup,
     monitor: options.monitor ?? { debounceMs: 50, cooldownMs: 0 },
     report: (error) => reports.push(error),
   });

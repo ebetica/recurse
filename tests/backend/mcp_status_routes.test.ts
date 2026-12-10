@@ -3,8 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpServers } from "../../src/extensions/extra/mcp/mcp";
-import { ProcessLifecycle } from "../../src/process_lifecycle";
-import { ShellRegistry } from "../../src/pi_bg_shell";
+import { localEnvironment } from "../../src/agents/durable/host/local_environment";
 import { registerMcpServerRoutes } from "../../src/web/settings";
 import { buildAuthApp } from "./http_auth_app";
 
@@ -30,22 +29,12 @@ test("authenticated MCP status reports real failures without leaking secrets", a
       },
     }),
   );
-  const lifecycle = new ProcessLifecycle({
-    registry: new ShellRegistry({
-      enabled: true,
-      stateDir: root,
-      processStartedMs: Date.now(),
-    }),
-    shellStateDir: root,
-  });
+  const environment = localEnvironment(() => {});
   const transitions: [string, string, string | undefined][] = [];
   const servers = new McpServers({
     configPath: join(root, "mcp.json"),
     scope: async () => ({ cwd: root, env: { PATH: process.env.PATH ?? "" } }),
-    own: async (proc) =>
-      void (await lifecycle.registerProcess(proc, "mcp", "status-test")),
-    release: async (proc) =>
-      (await lifecycle.cleanupProcessObject(proc)) !== false,
+    environment: async () => ({ connection: environment }),
     report: () => {},
     status: (server, state, reason) => {
       transitions.push([server, state, reason]);
@@ -138,6 +127,7 @@ test("authenticated MCP status reports real failures without leaking secrets", a
     }
   } finally {
     await servers.close();
+    environment.close();
     await app.running.close();
     await rm(root, { recursive: true, force: true });
   }

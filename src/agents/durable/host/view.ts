@@ -1,5 +1,6 @@
 // Unopened history uses Pi's storage and document reader, without a Harness.
 // Read-only handles live for one page; missing or older stores open normally.
+import type { ViewPage } from "../../../shared/conversation_view";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -31,7 +32,7 @@ export async function storageView(
   cid: string,
   options: PageOptions,
   files: PublishedFiles,
-): Promise<Record<string, unknown> | null> {
+): Promise<ViewPage | null> {
   const started = performance.now();
   const conv = host.deps.load(cid);
   if (conv === null || !host.owns(conv) || host.deleting(cid))

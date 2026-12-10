@@ -255,14 +255,56 @@ test("Take over and release store inspectable notes once; only a release wakes t
     expect(
       JSON.stringify(activeRequest.context.messages).split(note).length - 1,
     ).toBe(2);
-    await create.setTakenOver("boss", true);
-    const parentNote =
-      "User has taken control of Boss (boss); do not message it.";
-    await until(async () =>
-      JSON.stringify(await durable.view("boss")).includes(parentNote),
+    await expect(create.setTakenOver("boss", true)).rejects.toThrow(
+      "only a subagent can be taken over",
     );
-    expect(JSON.stringify(await durable.view("held"))).not.toContain(
-      parentNote,
+    await expect(
+      create.create({
+        cid: "loner",
+        title: "Loner",
+        model: "recurse-test/scripted",
+        takenOver: true,
+      }),
+    ).rejects.toThrow("only a subagent can be taken over");
+    expect(conversations.load("loner")).toBeNull();
+    expect(conversations.load("boss")!.taken_over).toBeFalsy();
+    const running = w.holdNextRequest({
+      name: "read",
+      args: { path: join(w.root, "data/config/model-providers.json") },
+    });
+    try {
+      await delivery.deliver("held", "Keep going", { origin: "operator" });
+      await running.started;
+      expect(durable.metadata("held").status).toBe("running");
+      expect(w.instance.reads.readConversationMetadata("held")!.muted).toBe(
+        true,
+      );
+      const blocksBefore = ((await durable.view("held")).blocks as Json[])
+        .length;
+      expect(await w.instance.tree.requestReparent("held", null)).toMatchObject(
+        { ok: true, moved: true },
+      );
+      const live = w.instance.reads.readConversationMetadata("held")!;
+      expect([live.parent, live.taken_over, live.muted]).toEqual([
+        null,
+        false,
+        false,
+      ]);
+      const moved = conversations.load("held")!;
+      expect([moved.parent, moved.taken_over, moved.muted]).toEqual([
+        null,
+        false,
+        false,
+      ]);
+      expect(((await durable.view("held")).blocks as Json[]).length).toBe(
+        blocksBefore,
+      );
+    } finally {
+      running.release();
+    }
+    await until(() => durable.metadata("held").status === "idle");
+    expect(w.instance.reads.readConversationMetadata("held")!.muted).toBe(
+      false,
     );
   } finally {
     try {
@@ -276,7 +318,7 @@ test("Take over and release store inspectable notes once; only a release wakes t
   }
 });
 
-test("take-over HTTP route returns a retryable refusal while the lifecycle is held", async () => {
+test("take-over HTTP route refuses while the lifecycle is held and for a top-level agent", async () => {
   const t = setup();
   await t.world.conversations.save({ ...BASE, id: "g" });
   const lifecycle = new TreeLifecycle({
@@ -303,6 +345,20 @@ test("take-over HTTP route returns a retryable refusal while the lifecycle is he
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
       detail: "Take-over change is busy. Try again shortly.",
+    });
+    expect(t.world.conversations.load("g")!.taken_over).toBeFalsy();
+    lifecycle.release();
+    const topLevel = await fetch(
+      `http://127.0.0.1:${app.running.port}/api/conversations/g/take-over`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ taken_over: true }),
+      },
+    );
+    expect(topLevel.status).toBe(409);
+    expect(await topLevel.json()).toEqual({
+      detail: "only a subagent can be taken over",
     });
     expect(t.world.conversations.load("g")!.taken_over).toBeFalsy();
   } finally {

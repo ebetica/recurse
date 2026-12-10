@@ -1,21 +1,14 @@
 /** MCP reads/checks/sign-in live only while Settings is visible. */
+import type { McpServerStatus } from "../../src/shared/api/index.js";
 import { settingsClient, settingsDirectUrl, settingsLabel } from "./target.js";
 import { copyText } from "../tool_details.js";
 import { pasteSignInForm } from "./paste-sign-in.js";
 
-interface ServerStatus {
-  name: string;
-  state: "connected" | "failed" | "needs-sign-in" | "disabled" | "not-used";
-  checkedAt: number | null;
-  signedIn?: boolean;
-  toolCount?: number;
-  reason?: string;
-  checking?: boolean;
-}
+type ServerStatus = McpServerStatus;
 
 export function buildMcpStatus(body: HTMLElement): () => void {
   body.dataset.themeProtected = "service-sign-in";
-  const { api, jpost } = settingsClient();
+  const { call } = settingsClient();
   const list = document.createElement("div");
   list.className = "mcp-status group";
   list.setAttribute("aria-label", "MCP server status");
@@ -113,7 +106,7 @@ export function buildMcpStatus(body: HTMLElement): () => void {
       button.onclick = () =>
         act("check", "Couldn't check this server.", () => {});
       const act = async (
-        path: string,
+        path: "check" | "sign-in" | "sign-out" | "finish-sign-in",
         failure: string,
         done: (body: { url?: string; redirectUrl?: string }) => void,
         extra: { url?: string } = {},
@@ -122,10 +115,14 @@ export function buildMcpStatus(body: HTMLElement): () => void {
         say("");
         render();
         try {
-          const response = await jpost(`/api/settings/mcp-servers/${path}`, {
-            name: server.name,
-            ...extra,
-          });
+          const name = server.name;
+          const response = await (path === "finish-sign-in"
+            ? call("POST /api/settings/mcp-servers/finish-sign-in", {
+                body: { name, url: extra.url ?? "" },
+              })
+            : call(`POST /api/settings/mcp-servers/${path}`, {
+                body: { name },
+              }));
           const body = (await response.json()) as {
             detail?: string;
             url?: string;
@@ -196,9 +193,9 @@ export function buildMcpStatus(body: HTMLElement): () => void {
     if (!active()) return;
     const current = ++revision;
     try {
-      const response = await api("/api/settings/mcp-servers/status");
+      const response = await call("GET /api/settings/mcp-servers/status");
       if (!response.ok) throw new Error("Couldn't load MCP server status.");
-      const data = (await response.json()) as { servers: ServerStatus[] };
+      const data = await response.json();
       if (current !== revision || !active()) return;
       servers = data.servers;
       render();

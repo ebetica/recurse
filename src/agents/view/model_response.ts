@@ -1,8 +1,9 @@
 // Bounded provider response metadata copied from Pi, never inferred.
+import type { ModelResponse } from "../../shared/conversation_view";
 import type { JsonObject } from "./session_entries";
 
-export function modelResponse(message: JsonObject): JsonObject {
-  const result: JsonObject = {};
+export function modelResponse(message: JsonObject): ModelResponse {
+  const result: Record<string, string | number> = {};
   for (const key of [
     "model",
     "provider",

@@ -32,6 +32,8 @@ export interface ShellRecord {
   ownerId?: string;
   // Process-group leader pid; absent if spawn never returned.
   pid: number | undefined;
+  /** The remote environment it runs on; its pid and pgid are that environment's. */
+  machine?: string;
   /** Process-group id (equals pid, since we spawn detached leaders). */
   pgid: number | undefined;
   /** The command string, verbatim. */
@@ -50,10 +52,6 @@ export interface ShellRecord {
   exitCode?: number | null;
   /** Killing signal name when known (e.g. "SIGKILL"). */
   signal?: string | null;
-  // Spawn /proc start token; absent means destructive recovery fails closed.
-  identity?: string;
-  // Boot token: never signal old boots; absent legacy tokens use start time.
-  bootId?: string;
   // Terminal notice removed only after its batch is acknowledged.
   completion?: CompletionRecord;
   /** Recurse delivery that already owns this terminal result. */

@@ -5,7 +5,7 @@ import { askToConfirm } from "./confirm-dialog.js";
 import { hasCommentSends } from "./artifacts/comment-outbox.js";
 import { treeOf } from "./backends/tree.js";
 import { backendFor } from "./backends/backend.js";
-import { LEGACY_EFFORT_MAX_LEVEL } from "../src/effort_levels.js";
+import { LEGACY_EFFORT_MAX_LEVEL } from "../src/shared/effort_levels.js";
 import {
   conversationId,
   parseConversationId,
@@ -13,6 +13,7 @@ import {
 import { currentUiOwnerId, state, DRAFT, LAST_AGENT_KEY } from "./state.js";
 import { sharedTrees } from "./shared-trees.js";
 import { $, inputEl, sendEl } from "./dom.js";
+import { can } from "./access.js";
 import { newClientMessageId } from "./composer/send.js";
 import { modelStep } from "./model-step/index.js";
 import {
@@ -37,14 +38,14 @@ import {
   setPendingSavedRecovery,
 } from "./composer/index.js";
 
+import { selectAgent, renderSidebar } from "./sidebar.js";
+import { refreshUpBtn } from "./agent-controls.js";
 import {
-  selectAgent,
-  renderSidebar,
   syncHistoryToSelection,
   asHistoryCorrection,
-  refreshUpBtn,
-  renameConversation,
-} from "./sidebar.js";
+  bootAgentLink,
+} from "./agent-history.js";
+import { renameConversation } from "./sidebar/index.js";
 import { renderDraft, renderColdOutbox } from "./conversation/chrome.js";
 import { poll, waitForInitialAuthoritativeRead } from "./polling/index.js";
 import {
@@ -150,6 +151,8 @@ interface SendJob {
   effort?: string | null;
   level?: number | null;
   tags?: string[];
+  permissions?: string;
+  machine?: string;
   attachmentDraft?: string | null;
   muted?: boolean;
   messageId?: string;
@@ -212,6 +215,8 @@ export function preserveUnsentForLogin(): boolean {
           effort: state.draft.effort,
           level: state.draft.level,
           tags: state.draft.tags,
+          permissions: state.draft.permissions,
+          machine: state.draft.machine,
           attachmentDraft: state.draft.attachmentDraft,
           muted: state.draft.muted,
         }
@@ -231,6 +236,8 @@ export function preserveUnsentForLogin(): boolean {
       effort: job.effort,
       level: job.level,
       tags: job.tags,
+      permissions: job.permissions,
+      machine: job.machine,
       attachmentDraft: job.attachmentDraft,
       muted: job.muted,
       waitForIndex: job.waitFor ? jobs.indexOf(job.waitFor as SendJob) : -1,
@@ -280,6 +287,8 @@ function restoreAfterLogin(): void {
       effort: saved.effort,
       level: typeof saved.level === "number" ? saved.level : null,
       tags: saved.tags,
+      permissions: saved.permissions,
+      machine: saved.machine,
       attachmentDraft: saved.attachmentDraft,
       muted: saved.muted,
       convIdReady: creatorLease?.convIdReady,
@@ -310,6 +319,8 @@ function restoreAfterLogin(): void {
       effort: typeof saved.effort === "string" ? saved.effort : undefined,
       level: typeof saved.level === "number" ? saved.level : null,
       tags: saved.tags,
+      permissions: saved.permissions,
+      machine: saved.machine,
       attachmentDraft:
         typeof saved.attachmentDraft === "string"
           ? saved.attachmentDraft
@@ -479,6 +490,8 @@ function setComposerCommandStatus(
 }
 
 function composerCommandAvailable(name: string, convId: string): boolean {
+  // Guests send only messages; commands act as the operator (web/access.ts).
+  if (!can("operate")) return false;
   // Invariant: Side conversations and revive stay on the home backend.
   if (
     parseConversationId(convId).label &&
@@ -520,11 +533,23 @@ async function runComposerCommand(
         return;
       }
     } else {
-      const r = await backendFor(convId).jpost(
-        `/api/conversations/${convId}/${endpoint}`,
-        name === "btw" ? { question } : {},
-        { availability: "core", timeoutMs: 0 },
-      );
+      const backend = backendFor(convId);
+      const params = { cid: parseConversationId(convId).cid };
+      const health = { availability: "core", timeoutMs: 0 } as const;
+      const r =
+        endpoint === "side"
+          ? await backend.call(
+              "POST /api/conversations/{cid}/side",
+              { params, body: { question } },
+              health,
+            )
+          : await backend.call(
+              endpoint === "clear"
+                ? "POST /api/conversations/{cid}/clear"
+                : "POST /api/conversations/{cid}/compact",
+              { params },
+              health,
+            );
       if (!r.ok) {
         setComposerCommandStatus(
           key,
@@ -674,10 +699,12 @@ export function sendBtw(): void {
   submitComposerCommand("btw", state.selectedId, inputEl.value.trim());
 }
 
-configureSendMenu(
-  () => composerCommandError("btw", state.selectedId, inputEl.value.trim()),
-  sendBtw,
-);
+if (can("operate"))
+  configureSendMenu(
+    () => composerCommandError("btw", state.selectedId, inputEl.value.trim()),
+    sendBtw,
+  );
+else $("#send-menu")!.remove();
 
 export function send(): void {
   if (pendingSavedRecovery) return;
@@ -763,6 +790,8 @@ export function send(): void {
         effort: d.effort,
         level: d.level,
         tags: d.tags,
+        permissions: d.permissions,
+        machine: d.machine,
         attachmentDraft: d.attachmentDraft,
         muted: d.muted,
         convIdReady,
@@ -952,12 +981,10 @@ async function runJobAttempt(job: SendJob): Promise<void> {
         job.level != null &&
         job.level > LEGACY_EFFORT_MAX_LEVEL
       ) {
-        const ladder = await backend.api(
-          "/api/settings/effort-levels",
+        const ladder = await backend.call(
+          "GET /api/settings/effort-levels",
           {},
-          {
-            availability: "core",
-          },
+          { availability: "core" },
         );
         if (!ladder.ok) refused = ladder;
         else if (!(await ladder.json()).levels?.[job.level]) {
@@ -980,10 +1007,11 @@ async function runJobAttempt(job: SendJob): Promise<void> {
       // the server could commit before our retry creates a duplicate.
       const cr =
         refused ??
-        (await backend.jpost("/api/conversations", body, {
-          availability: "core",
-          timeoutMs: 0,
-        }));
+        (await backend.call(
+          "POST /api/conversations",
+          { body },
+          { availability: "core", timeoutMs: 0 },
+        ));
       if (cr.status === 401) {
         job.inFlight = false;
         job.failed = true;
@@ -1181,8 +1209,7 @@ function restoreOutbox(): void {
     }
     if (!state.selectedId && jobs.some((job) => job.persisted)) {
       const requested =
-        new URLSearchParams(location.hash.slice(1)).get("agent") ||
-        localStorage.getItem(LAST_AGENT_KEY);
+        bootAgentLink().id || localStorage.getItem(LAST_AGENT_KEY);
       const target = jobs.find(
         (job) => job.persisted && job.convId === requested,
       )?.convId;
@@ -1271,6 +1298,13 @@ export function startNewAgent(backendLabel = "", tags?: string[]): void {
 const newTop = $<HTMLButtonElement>("#new-top")!;
 newTop.hidden = sharedTrees !== null;
 newTop.onclick = () => startNewAgent();
+if (!can("operate")) newTop.remove();
+if (!can("message"))
+  queueMicrotask(() => {
+    // Guests can't send yet. Other modules read the composer's controls
+    // while loading, so it goes once they have.
+    $("#composer")!.remove();
+  });
 
 sendEl.onclick = (event: MouseEvent) => {
   // Invariant: A long-press only peeked at the tip; it must neither send nor

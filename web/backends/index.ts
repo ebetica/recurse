@@ -10,6 +10,7 @@ export {
 export {
   lastSeen,
   treeCanConfirmAbsence,
+  treeFor,
   treeOf,
   type ApplyTree,
   type TreeRead,

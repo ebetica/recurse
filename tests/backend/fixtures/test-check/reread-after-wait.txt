@@ -1,0 +1,32 @@
+async function share(page) {
+  await page
+    .locator("#share-link-status", { hasText: "Link copied" })
+    .waitFor();
+  expect(await page.locator("#share-link-status").isVisible()).toBeTrue();
+  await page.locator(".marker").waitFor();
+  expect(await page.locator(".marker").count()).toBe(1);
+  await browserExpect(page.locator("#status")).toContainText("Saved");
+  expect(await page.locator("#status").textContent()).toContain("Saved");
+  await page.waitForFunction("!document.querySelector('.menu .action')");
+  expect(await page.locator(".menu .action").count()).toBe(0);
+  await page.locator(".row").first().waitFor();
+  expect(await page.locator(".row").count()).toBe(1);
+  await page.locator(".row").waitFor();
+  expect(await page.locator(".row").count()).toBe(2);
+  await page.locator(".source").waitFor();
+  expect(await page.locator(".source").textContent()).toBe("body");
+  await page.locator(".group").waitFor({ state: "attached" });
+  expect(await page.locator(".group").isVisible()).toBeFalse();
+  await page.locator(".row", { hasText: "a" }).waitFor();
+  expect(await page.locator(".row", { hasText: "b" }).count()).toBe(1);
+  await page.waitForFunction("!document.querySelector('.msg.user.accepted')");
+  expect(await page.locator(".msg.user").count()).toBe(1);
+}
+async function absent(page) {
+  await page.locator(".entry").waitFor({ state: "detached" });
+  expect(await page.locator(".entry").count()).toBe(1);
+  await page.locator(".entry").waitFor();
+  expect(await page.locator(".entry").count()).toBe(0);
+  await page.locator(".entry").waitFor({ state: "detached" });
+  expect(await page.locator(".entry").count()).toBe(0);
+}

@@ -1,11 +1,16 @@
-// Host-shared search child with per-bundle native connections. Native crashes
-// reject outstanding work; the next request rebuilds connections lazily. Close
-// fences admissions, drains finders, and stops the owned process group. Core
-// dumps are off: a dumping child stays alive (IPC open) until its core is written.
+// One search child per environment via pi-env `openProcess` (this install's Bun),
+// spoken to in JSON lines; the daemon owns its group. Native crashes reject
+// outstanding work and connections reopen lazily; close drains, then stops it.
+// Core dumps are off. Without an environment it runs on a local daemon of its own.
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import type {
+  Connection as Environment,
+  RemoteProcess,
+} from "@earendil-works/pi-env";
+import { jsonLine, jsonLineReader } from "../json-lines/index.ts";
 import { abortable, Cancelled } from "../../../utils/tasks.ts";
 import { slowSpan } from "../../../observability/slow-span";
-import type { OwnedProcess } from "../../../process_lifecycle.ts";
 import type { FffDefinition, FffFlags } from "./fff_tools.ts";
 import type {
   SearchMessage,
@@ -14,7 +19,9 @@ import type {
   SearchValue,
 } from "./fff_thread.worker.ts";
 
-type Child = ReturnType<typeof Bun.spawn>;
+/** How long a closed child may take to exit before it is killed. */
+const STOP_GRACE_MS = 2_000;
+type Child = RemoteProcess & { ended?: true };
 type Update = Parameters<FffDefinition["execute"]>[3];
 type Waiting = PromiseWithResolvers<SearchValue> & {
   cleanup(): void;
@@ -35,8 +42,8 @@ export interface FileNameSearch {
   paths: string[];
 }
 type Ownership = {
-  own(proc: OwnedProcess): Promise<void>;
-  release(proc: OwnedProcess): Promise<boolean>;
+  /** The environment the child runs on. */
+  environment(): Promise<Environment>;
   log(fields: Record<string, unknown>): void;
 };
 
@@ -58,13 +65,15 @@ export class FffWorker {
   private nextId = 0;
   private nextConnection = 0;
   private shutdown: Promise<void> | undefined;
+  private ownEnvironment: Environment | undefined;
 
   constructor(
     private readonly env: NodeJS.ProcessEnv = process.env,
     private readonly ownership?: Ownership,
   ) {}
 
-  private exited(child: Child, code: number | null, signal: string | null) {
+  private exited(child: Child, code: number | null, error?: unknown) {
+    child.ended = true;
     if (this.child !== child) return;
     const pending = this.waiting.size;
     this.child = undefined;
@@ -75,23 +84,18 @@ export class FffWorker {
     }
     this.waiting.clear();
     if (!this.shutdown) {
-      const fields = { pid: child.pid, code, signal, pending };
+      const fields = {
+        pid: child.pid,
+        code,
+        ...(error === undefined ? {} : { error: String(error) }),
+        pending,
+      };
       if (this.ownership) this.ownership.log(fields);
       else console.warn("file_search_crashed", fields);
-      void this.ownership
-        ?.release(child)
-        .catch((error: unknown) =>
-          this.ownership?.log({ pid: child.pid, cleanupError: String(error) }),
-        );
     }
   }
 
   private start(): Promise<Child> {
-    if (
-      this.child &&
-      (this.child.exitCode !== null || this.child.signalCode !== null)
-    )
-      this.exited(this.child, this.child.exitCode, this.child.signalCode);
     if (!this.starting) {
       const starting = this.spawn();
       this.starting = starting;
@@ -102,36 +106,51 @@ export class FffWorker {
     return this.starting;
   }
 
+  private async environment(): Promise<Environment> {
+    if (this.ownership) return this.ownership.environment();
+    const { Connection, localDaemon } = await import("@earendil-works/pi-env");
+    return (this.ownEnvironment ??= new Connection({
+      command: [localDaemon()],
+    }));
+  }
+
   private async spawn(): Promise<Child> {
-    const child: Child = slowSpan("file_search_spawn", undefined, () =>
-      Bun.spawn(
-        [
+    const environment = await this.environment();
+    const { openProcess } = await import("@earendil-works/pi-env");
+    // Replies carry it, so stray output from native code cannot break one.
+    const prefix = `${randomUUID()} `;
+    const child: Child = await slowSpan("file_search_spawn", undefined, () =>
+      openProcess(environment, {
+        cwd: "/",
+        argv: [
           "/bin/sh",
           "-c",
           'ulimit -c 0 && exec "$0" "$@"',
           process.execPath,
           fileURLToPath(new URL("./fff_thread.worker.ts", import.meta.url)),
+          prefix,
         ],
-        {
-          env: { ...this.env, PI_FFF_MULTIGREP: "0" },
-          detached: true,
-          stdin: "ignore",
-          stdout: "ignore",
-          stderr: "inherit",
-          ipc: (reply: SearchReply) => this.reply(reply),
-          onExit: (_proc, code) => {
-            this.exited(child, code, child.signalCode);
-          },
-        },
-      ),
+        env: Object.fromEntries(
+          Object.entries({
+            ...this.env,
+            PI_FFF_MULTIGREP: "0",
+          }).filter(
+            (entry): entry is [string, string] => entry[1] !== undefined,
+          ),
+        ),
+        inheritEnv: false,
+        onStdout: jsonLineReader(
+          (reply) => this.reply(reply as SearchReply),
+          prefix,
+        ),
+        onStderr: (bytes) => void process.stderr.write(bytes),
+      }),
     );
     this.child = child;
-    try {
-      await this.ownership?.own(child);
-    } catch (error) {
-      await this.kill(child);
-      throw error;
-    }
+    child.exited.then(
+      (code) => this.exited(child, code),
+      (error: unknown) => this.exited(child, null, error),
+    );
     return child;
   }
 
@@ -156,11 +175,9 @@ export class FffWorker {
   }
 
   private abort(id: number) {
-    try {
-      this.child?.send({ op: "abort", id } satisfies SearchMessage);
-    } catch {
-      // Invariant: Exit already rejects outstanding calls.
-    }
+    // Invariant: Exit already rejects outstanding calls; a write to an
+    // ended child is dropped.
+    this.child?.write(jsonLine({ op: "abort", id } satisfies SearchMessage));
   }
 
   private send(
@@ -169,11 +186,7 @@ export class FffWorker {
     signal?: AbortSignal,
     onUpdate?: Update,
   ): Promise<SearchValue> {
-    if (
-      this.child !== child ||
-      child.exitCode !== null ||
-      child.signalCode !== null
-    )
+    if (this.child !== child || child.ended)
       return Promise.reject(new Error("File search crashed; retry"));
     if (signal?.aborted) return Promise.reject(new Error("Operation aborted"));
     const id = this.nextId++;
@@ -187,13 +200,7 @@ export class FffWorker {
     const cleanup = () => signal?.removeEventListener("abort", abort);
     this.waiting.set(id, { ...waiter, cleanup, onUpdate });
     signal?.addEventListener("abort", abort, { once: true });
-    try {
-      child.send({ ...request, id } satisfies SearchMessage);
-    } catch {
-      this.waiting.delete(id);
-      cleanup();
-      waiter.reject(new Error("File search crashed; retry"));
-    }
+    child.write(jsonLine({ ...request, id } satisfies SearchMessage));
     return waiter.promise;
   }
 
@@ -327,43 +334,37 @@ export class FffWorker {
     }
   }
 
+  /** Close stdin so the child exits on its own; kill it after a grace. */
   private async stop(child: Child) {
-    if (this.ownership) {
-      if (!(await this.ownership.release(child)))
-        throw new Error("File search process group survived shutdown");
-    } else {
-      await this.kill(child);
-    }
-  }
-
-  private async kill(child: Child) {
-    if (child.exitCode === null && child.signalCode === null) {
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
-    }
-    await child.exited;
+    child.closeStdin();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      child.exited.catch(() => {}),
+      new Promise((done) => (timer = setTimeout(done, STOP_GRACE_MS))),
+    ]);
+    clearTimeout(timer);
+    child.close();
+    await child.exited.catch(() => {});
   }
 
   close(): Promise<void> {
     return (this.shutdown ??= (async () => {
       if (!this.starting) {
         this.connections.clear();
+        this.ownEnvironment?.close();
         return;
       }
-      const child = await this.starting;
       try {
-        if (
-          this.child === child &&
-          child.exitCode === null &&
-          child.signalCode === null
-        )
-          await this.send(child, { op: "shutdown" });
+        const child = await this.starting;
+        try {
+          if (this.child === child && !child.ended)
+            await this.send(child, { op: "shutdown" });
+        } finally {
+          this.connections.clear();
+          await this.stop(child);
+        }
       } finally {
-        this.connections.clear();
-        await this.stop(child);
+        this.ownEnvironment?.close();
       }
     })());
   }

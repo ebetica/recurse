@@ -1,5 +1,6 @@
 // Home-only name and icon editor sheet, applied to the shell after reload.
-import { api, apiJson, jpost } from "../api.js";
+import { api, call } from "../api.js";
+import type { ApiBody } from "../../src/shared/api/index.js";
 import { settingsDetail } from "./layout.js";
 
 export function buildBrandingSection(body: HTMLElement): void {
@@ -28,6 +29,7 @@ export function buildBrandingSection(body: HTMLElement): void {
     loading ? "Checking…" : name.value,
   );
   type Branding = { name: string; detail?: string };
+  type Body = ApiBody<"POST /api/settings/branding">;
   const show = (response: Response, value: Branding, saved = false) => {
     if (!response.ok)
       throw new Error(value.detail || "Couldn't save name and icon.");
@@ -41,6 +43,8 @@ export function buildBrandingSection(body: HTMLElement): void {
     >("input,button"))
       control.disabled = disabled;
   };
+  const save = (body: Body) =>
+    run(() => call("POST /api/settings/branding", { body }));
   const run = async (work: () => Promise<Response>) => {
     setDisabled(true);
     msg.textContent = "";
@@ -57,12 +61,12 @@ export function buildBrandingSection(body: HTMLElement): void {
   // a finished Save or Reset can be replaced by it. The load has a deadline,
   // so a stalled response unlocks the form with an error.
   setDisabled(true);
-  void apiJson<Branding>(
-    "/api/settings/branding",
+  void call(
+    "GET /api/settings/branding",
     {},
     { availability: "optional", timeoutMs: 10_000 },
   )
-    .then(({ response, data }) => show(response, data))
+    .then(async (response) => show(response, await response.json()))
     .catch(() => {
       msg.textContent = "Couldn't load name and icon.";
     })
@@ -74,14 +78,10 @@ export function buildBrandingSection(body: HTMLElement): void {
   form.onsubmit = (event) => {
     event.preventDefault();
     const value = name.value;
-    void run(() => jpost("/api/settings/branding", { name: value }));
+    void save({ name: value });
   };
-  resetName.onclick = () => {
-    void run(() => jpost("/api/settings/branding", { name: null }));
-  };
-  resetIcon.onclick = () => {
-    void run(() => jpost("/api/settings/branding", { icon: null }));
-  };
+  resetName.onclick = () => void save({ name: null });
+  resetIcon.onclick = () => void save({ icon: null });
   icon.onchange = () => {
     const file = icon.files?.[0];
     if (!file) return;

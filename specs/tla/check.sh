@@ -2,7 +2,7 @@
 # Runs the pinned everystate devDependency on the rows of cases.txt; all checker
 # output stays in scratch.
 # Usage: specs/tla/check.sh [all|trace|<case>|<group>], where a group is store
-# or a model folder (conversation, tree, shell, relay, viewport) and runs that
+# or a model folder (conversation, tree, shell, relay, viewport, permissions) and runs that
 # spec's model cases; <group>-trace cases conform recorded test traces.
 set -euo pipefail
 

@@ -6,8 +6,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { ConnectedBackends } from "../backends/connected";
 import { SYNC_KINDS, stable, type SyncItem } from "../backends/settings_sync";
 import { requireBackendOperator } from "./backends";
-import { jsonDictBody } from "./request";
-import { HttpError, jsonResponse, type Router, type Exchange } from "./router";
+import { apiBody } from "./request";
+import { HttpError, type Router, type Exchange } from "./router";
 
 export function registerSettingsSyncRoutes(
   router: Router,
@@ -44,7 +44,7 @@ export function registerSettingsSyncRoutes(
       throw new HttpError(502, "Backend unreachable or response unavailable");
     }
   };
-  router.get("/api/backends/{label}/settings-sync", async (ex) => {
+  router.api("GET /api/backends/{label}/settings-sync", async (ex) => {
     requireBackendOperator(ex);
     const signal = AbortSignal.timeout(20_000);
     const models = await call(ex, signal, "/api/models");
@@ -109,11 +109,11 @@ export function registerSettingsSyncRoutes(
         items,
       }),
     ).toString("base64url");
-    return jsonResponse({ items, preview, signature: sign(preview) });
+    return { items, preview, signature: sign(preview) };
   });
-  router.post("/api/backends/{label}/settings-sync", async (ex) => {
+  router.api("POST /api/backends/{label}/settings-sync", async (ex) => {
     requireBackendOperator(ex);
-    const body = await jsonDictBody(ex);
+    const body = await apiBody(ex);
     if (
       typeof body.preview !== "string" ||
       body.preview.length > 128 * 1024 ||
@@ -161,6 +161,6 @@ export function registerSettingsSyncRoutes(
       }
       results.push({ item: item.item, status });
     }
-    return jsonResponse({ results });
+    return { results };
   });
 }

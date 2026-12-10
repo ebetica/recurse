@@ -14,7 +14,8 @@ import {
   type JsonObject,
 } from "./redaction";
 import { bashReadTarget } from "./shaping";
-export type ToolStat = Record<string, number | string>;
+import type { ToolStat } from "../shared/conversation_view";
+export type { ToolStat };
 
 const TOOL_STAT_KINDS: Record<string, string> = {
   read: "read",

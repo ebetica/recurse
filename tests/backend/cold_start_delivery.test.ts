@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import { Database } from "bun:sqlite";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -89,6 +90,7 @@ test("remote delivery retries startup admission without duplicating the message"
       home!.connectedBackends.list().some((row) => row.state === "connected"),
     );
     await publishLoopbackToken(worlds[0]!.env.CHAT_DATA_DIR!, servers[0]!.port);
+    await ensureAgentToken(worlds[0]!.env.CHAT_DATA_DIR!, sender);
     const send = async (target: string, content: string) => {
       const child = Bun.spawn(
         [

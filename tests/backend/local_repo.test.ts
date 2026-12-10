@@ -335,6 +335,8 @@ test("clone identity respects user settings and records the GitHub account once"
         const commit = await captureFixture(
           [
             "git",
+            "-c",
+            "user.useConfigOnly=true",
             "-C",
             repoDir,
             "commit",

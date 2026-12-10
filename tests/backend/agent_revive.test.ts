@@ -417,6 +417,7 @@ test("a reaped agent loses its files and revives passive with history and takes 
     instance.durable.setSafetyReviewOff = (async (
       ...args: Parameters<typeof setter>
     ) => {
+      if (args[0] !== cid) return setter.apply(instance.durable, args);
       instance.durable.setSafetyReviewOff = setter;
       committing.resolve();
       await release.promise;
@@ -465,6 +466,8 @@ test("a reaped agent loses its files and revives passive with history and takes 
     await until(idle);
     const before = asked.length;
     reviver.note = (...args: unknown[]) => {
+      if (String((args[1] as { id: unknown }).id) !== cid)
+        return note.apply(reviver, args);
       reviver.note = note;
       expect(
         instance.conversations.writeSafety(cid, true, rev / 1000)!.rev,

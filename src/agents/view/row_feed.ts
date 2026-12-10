@@ -2,7 +2,7 @@
 // Backfill adds history without a live revision; changes to held rows still count.
 
 import type { Block } from "./entry_rows";
-import { textHash } from "./text_hash";
+import { textHash } from "../../shared/text_hash";
 
 interface TextMark {
   readonly length: number;

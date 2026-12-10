@@ -1,6 +1,7 @@
 // Held /view row threads: per-conversation holder maps, Clear/epoch and newer
 // readiness guards, and tail/older fetch folds into the presented thread.
 import { backendFor } from "./backends/backend.js";
+import { apiPath } from "../src/shared/api/index.js";
 import { scrollEl } from "./dom.js";
 import { state } from "./state.js";
 import {
@@ -39,6 +40,8 @@ export let renderedConvId: string | null = null;
 export let renderedLogGeneration = 0;
 export let topCursor = 0;
 export const rowReadStatus = new Map<string, string>();
+/** The server's message when a conversation's saved data cannot be opened. */
+export const rowReadFailure = new Map<string, string>();
 const rowReadVersion = new Map<string, symbol>();
 export const rowThreadOlder = new Map<string, boolean>();
 const liveTails = new Map<string, { owner: string; turn: string }>();
@@ -77,6 +80,7 @@ function pruneRowCaches(except?: string): void {
       rowThreads,
       rowThreadOlder,
       rowReadStatus,
+      rowReadFailure,
       rowReadVersion,
       rowThreadEpoch,
       rowThreadCleared,
@@ -146,7 +150,12 @@ export function applyFocusedEventPage(
     return false;
   }
   if (!fold.state) return false;
-  rememberRowThread(id, fold.state, fold.reset, page.older === true);
+  rememberRowThread(
+    id,
+    fold.state,
+    fold.reset || !previous?.rows.length,
+    page.older === true,
+  );
   invalidatePublishedFiles(id, page, previous, fold.changed);
   const conv = state.currentConv;
   if (
@@ -158,15 +167,19 @@ export function applyFocusedEventPage(
   return status === "ready";
 }
 
+// Invariant: `fresh` (a reset, or a page folded onto a thread holding no rows,
+// such as a view that grew from empty without a reset) means the page's rows
+// are the whole held thread, so its `older` describes them. Other pages'
+// `older` describes only their own window and never changes the held flag.
 function rememberRowThread(
   id: string,
   thread: RowThread,
-  reset: boolean,
+  fresh: boolean,
   older: boolean,
 ): void {
   rowThreads.set(id, thread);
   rowFileUpdates.noteRowsRead(id);
-  if (reset) rowThreadOlder.set(id, older);
+  if (fresh) rowThreadOlder.set(id, older);
 }
 
 // Confirmed Clear drops exactly this thread, including unavailable retries.
@@ -198,6 +211,7 @@ export function dropRowThread(id: string): void {
     rowThreadOlder.delete(id);
   }
   rowReadStatus.delete(id);
+  rowReadFailure.delete(id);
   rowReadVersion.delete(id);
   cancelRevealTimer(id);
   rowThreadEpoch.set(id, ++rowThreadDropSerial);
@@ -267,19 +281,36 @@ async function readRowThread(id: string): Promise<boolean> {
   // never-reused serial; a missing entry never matches.
   const epoch = rowThreadEpoch.get(id);
   const read = async (): Promise<ViewPage | null> => {
-    const query = held
-      ? `since=${held.revision}&instance=${encodeURIComponent(held.instanceId)}&limit=100&text_deltas=true`
-      : "limit=100";
     try {
       const response = await backendFor(id).api(
-        `/api/conversations/${id}/view?${query}`,
+        apiPath("GET /api/conversations/{cid}/view", {
+          params: { cid: id },
+          query: held
+            ? {
+                since: String(held.revision),
+                instance: held.instanceId,
+                limit: "100",
+                text_deltas: "true",
+              }
+            : { limit: "100" },
+        }),
       );
-      if (!response.ok) return null;
+      if (!response.ok) {
+        const detail = (
+          (await response.json().catch(() => null)) as {
+            detail?: { code?: unknown; message?: unknown };
+          } | null
+        )?.detail;
+        if (typeof detail?.message === "string" && detail.code)
+          failure = detail.message;
+        return null;
+      }
       return (await response.json()) as ViewPage;
     } catch {
       return null;
     }
   };
+  let failure: string | undefined;
   const page = await read();
   // Invariant: A confirmed Clear dropped this thread while the read was in
   // flight: the response describes pre-Clear history and must not repopulate
@@ -304,7 +335,10 @@ async function readRowThread(id: string): Promise<boolean> {
   rowReadStatus.set(id, status);
   rowReadVersion.set(id, Symbol());
   pruneRowCaches(id);
-  if (!page) return priorStatus !== status;
+  const failed = rowReadFailure.get(id) !== failure;
+  if (failure) rowReadFailure.set(id, failure);
+  else rowReadFailure.delete(id);
+  if (!page) return failed || priorStatus !== status;
   const fold = foldRowThread(previous, page);
   if (fold.gap) {
     if (!fold.state || held?.revision === -1) return false;
@@ -313,7 +347,12 @@ async function readRowThread(id: string): Promise<boolean> {
   }
   const thread = fold.state;
   if (!thread) return priorStatus !== status;
-  rememberRowThread(id, thread, fold.reset, page.older === true);
+  rememberRowThread(
+    id,
+    thread,
+    fold.reset || !previous?.rows.length,
+    page.older === true,
+  );
   invalidatePublishedFiles(id, page, previous, fold.changed);
   return fold.changed || priorStatus !== status;
 }
@@ -363,7 +402,10 @@ export async function loadOlderRows(
   const epoch = rowThreadEpoch.get(conv.id);
   try {
     const r = await backendFor(conv.id).api(
-      `/api/conversations/${conv.id}/view?before=${encodeURIComponent(anchor)}&limit=100`,
+      apiPath("GET /api/conversations/{cid}/view", {
+        params: { cid: conv.id },
+        query: { before: anchor, limit: "100" },
+      }),
     );
     if (!r.ok) return;
     const page = (await r.json()) as ViewPage;

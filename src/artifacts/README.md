@@ -26,9 +26,9 @@ and metadata cache) · [formats.ts](store/formats.ts) (entry selection and media
 [commit_hook.ts](store/commit_hook.ts) (hook installation and migration) ·
 [page/](page/index.ts) (isolated app builds and head insertion) · [check.ts](check.ts) (checks built
 apps in a browser) · [preview.ts](preview.ts) · [theme.ts](theme.ts) ·
-[key_relay.ts](key_relay.ts) · [app_state_script.ts](app_state_script.ts) (app API) ·
+[key_relay.ts](../shared/artifacts/key_relay.ts) · [app_state_script.ts](app_state_script.ts) (app API) ·
 [../artifact_app_state.ts](../artifact_app_state.ts) (saved state and its pinned storage) ·
-[working_path.ts](working_path.ts) (portable paths) ·
+[working_path.ts](../shared/artifacts/working_path.ts) (portable paths) ·
 [../extensions/core/environment/artifact.ts](../extensions/core/environment/artifact.ts)
 (the native agent tool) · [../../web/artifacts/](../../web/artifacts/) (the pane)
 
@@ -53,7 +53,7 @@ credentials and the parent DOM; it also leaves browser storage unavailable.
 The publish check runs the page offline. Ordinary HTML files stay offline. Unclaimed non-editor keys
 relay only from the focused, mounted frame into the pane/window keymap; editors,
 modified browser keys, composition and page-handled events stay native.
-The relay embeds [../keyboard_target.ts](../keyboard_target.ts)'s shared text-entry
+The relay embeds [../keyboard_target.ts](../shared/keyboard_target.ts)'s shared text-entry
 and native Enter/Space activation predicates; non-text controls retain pane keys.
 
 All Git work is bounded and asynchronous. Visible changes update one revision
@@ -109,6 +109,21 @@ counts for repository admission, hook checks, metadata/cache waits, directory
 scans, file reads and each Git command category. Nested phases overlap rather
 than adding to request duration. Cache waits identify the originating timing id;
 failures report an error class and safe reason, never document contents or paths.
+
+### On a remote default environment
+
+With a remote [default environment](../environments/README.md#the-default-environment)
+("home"), repositories live in home's `artifact_repos/`. The server runs their
+Git there with fixed argv, bounded output and a 15 s deadline, and caches trees
+and blobs by object id ([git.ts](store/git.ts)). Agents commit there and the
+post-commit hook publishes with home's own install, so publication never needs
+the server. Publishing and restoring from the server, saved app state and
+deletion also run there: deletion writes its receipt on home and renames the
+repository into home's `servers/<server>/.trash`, as reap's prune does with an
+empty Artifact folder ([deletion.ts](store/deletion.ts)); the minute sweep there
+drains it. Every file call to
+home has a 15 s deadline; while home is not connected, Artifact routes answer
+503 and the tool fails.
 
 ### Saved app state
 

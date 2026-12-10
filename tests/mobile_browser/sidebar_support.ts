@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserContext, Locator, Page } from "playwright";
@@ -9,6 +10,7 @@ export async function tagWithSubagent(
   id: string,
   tag: string,
 ) {
+  await ensureAgentToken(join(server.data, "data"), server.agent);
   const proc = Bun.spawn(
     [
       process.execPath,

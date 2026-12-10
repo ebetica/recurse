@@ -4,6 +4,7 @@
 import { state } from "./state.js";
 import { $, inputEl } from "./dom.js";
 import { backendFor, resolveUrl } from "./backends/backend.js";
+import { apiPath } from "../src/shared/api/index.js";
 import {
   conversationId,
   parseConversationId,
@@ -22,6 +23,7 @@ import { setComposerSendState } from "./composer/index.js";
 import { conversationUiState } from "./conversation-ui-state/store.js";
 import { previewTargetFor } from "./image-preview.js";
 import { setDrawingUploadCapture } from "./image-preview/drawing.js";
+import { queueUpload, uploadBusy } from "./upload-queue.js";
 
 // files.js registers the Files pane at import: a static import here would
 // evaluate it (via composer.ts) before diff.js and flip the pane rail
@@ -43,6 +45,11 @@ interface RecoverableAttachment extends ReadyAttachment {
 
 type UploadStatus = "uploading" | "failed" | "ready";
 
+/** The server's per-file upload cap (MAX_FILE_BYTES): 1 GiB. */
+const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
+/** Files up to the server's in-memory form cap keep the multipart format older backends accept. */
+const FORM_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+
 interface StagedAttachment {
   url: string | null;
   isImage: boolean;
@@ -54,6 +61,12 @@ interface StagedAttachment {
   status: UploadStatus;
   attempt: number;
   discarded: boolean;
+  /** Fraction of bytes sent while uploading, when the browser reports it. */
+  progress: number | null;
+  /** Aborts the upload in flight. */
+  cancel: (() => void) | null;
+  /** Queued behind other uploads or waiting out a busy server. */
+  waiting: boolean;
 }
 
 interface AttachmentOwnerState {
@@ -77,40 +90,33 @@ function revokePreview(entry: StagedAttachment): void {
 
 function createDraftToken(ownerId: string, backendLabel = ""): Promise<string> {
   const backend = backendFor(conversationId(backendLabel, "draft"));
-  return backend
-    .api("/api/attachment-drafts", { method: "POST" })
-    .then(async (response) => {
-      if (!response.ok) throw new Error("attachment draft failed");
-      const token = ((await response.json()) as { id?: string }).id;
-      if (!token) throw new Error("attachment draft missing id");
-      const id = conversationId(backend.label, token);
-      const ownerState = attachmentStates.get(ownerId);
-      if (ownerState) ownerState.draftToken = id;
-      else releaseDraftToken(id);
-      return id;
-    });
+  return backend.call("POST /api/attachment-drafts").then(async (response) => {
+    if (!response.ok) throw new Error("attachment draft failed");
+    const token: string | undefined = (await response.json()).id;
+    if (!token) throw new Error("attachment draft missing id");
+    const id = conversationId(backend.label, token);
+    const ownerState = attachmentStates.get(ownerId);
+    if (ownerState) ownerState.draftToken = id;
+    else releaseDraftToken(id);
+    return id;
+  });
 }
 
 function releaseDraftToken(token: string): void {
   void backendFor(token)
-    .api(
-      `/api/attachment-drafts/${encodeURIComponent(parseConversationId(token).cid)}`,
-      {
-        method: "DELETE",
-      },
-    )
+    .call("DELETE /api/attachment-drafts/{token}", {
+      params: { token: parseConversationId(token).cid },
+    })
     .catch(() => {});
 }
 
 function releaseAttachmentUrl(url: string, owner: AttachmentOwner): void {
   const aid = attachmentIdFromUrl(url);
   if (!aid) return;
-  const query = new URLSearchParams([
-    [owner.kind, parseConversationId(owner.id).cid],
-  ]);
   void ownerBackend(owner)
-    .api(`/api/attachments/${encodeURIComponent(aid)}?${query}`, {
-      method: "DELETE",
+    .call("DELETE /api/attachments/{name}", {
+      params: { name: aid },
+      query: { [owner.kind]: parseConversationId(owner.id).cid },
     })
     .then(() => {
       if (owner.kind === "owner") invalidateOwnedFiles(owner.id);
@@ -122,6 +128,8 @@ function discard(entry: StagedAttachment): void {
   if (entry.discarded) return;
   entry.discarded = true;
   entry.attempt++;
+  entry.cancel?.();
+  entry.cancel = null;
   revokePreview(entry);
   if (entry.url && entry.resolvedOwner)
     releaseAttachmentUrl(entry.url, entry.resolvedOwner);
@@ -222,6 +230,25 @@ function renderAttachments(): void {
       name.textContent = entry.filename || "file";
       chip.appendChild(name);
     }
+    if (entry.status === "uploading" && entry.waiting) {
+      const label = document.createElement("span");
+      label.className = "upload-waiting";
+      label.setAttribute("role", "status");
+      label.textContent = "Waiting…";
+      label.title = `Waiting to upload ${entry.filename}`;
+      chip.appendChild(label);
+    } else if (entry.status === "uploading" && entry.progress !== null) {
+      const bar = document.createElement("div");
+      bar.className = "upload-progress";
+      bar.setAttribute("role", "progressbar");
+      bar.setAttribute("aria-label", `Uploading ${entry.filename}`);
+      const percent = Math.round(entry.progress * 100);
+      bar.setAttribute("aria-valuenow", String(percent));
+      const fill = document.createElement("div");
+      fill.style.width = `${percent}%`;
+      bar.appendChild(fill);
+      chip.appendChild(bar);
+    }
     if (entry.status === "failed") {
       const retry = document.createElement("button");
       retry.type = "button";
@@ -303,6 +330,9 @@ export function restoreStagedAttachments(
       status: "ready",
       attempt: 0,
       discarded: false,
+      progress: null,
+      cancel: null,
+      waiting: false,
     });
     if (item.owner.kind === "draft") ownerState.draftToken = item.owner.id;
     grouped.set(id, ownerState);
@@ -343,6 +373,46 @@ export function setAttachmentInputBlocked(blocked: boolean): void {
   refreshAttachmentSendState();
 }
 
+// XMLHttpRequest, not fetch: only it reports upload progress. Rejects on a
+// non-2xx answer, a network failure or cancellation.
+function sendWithProgress(
+  url: string,
+  body: Blob | FormData,
+  entry: StagedAttachment,
+  changed: () => void,
+  recheck: () => Promise<unknown>,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url);
+    xhr.responseType = "json";
+    if (!(body instanceof FormData))
+      xhr.setRequestHeader("content-type", "application/octet-stream");
+    let shown = 0;
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable || !event.total) return;
+      entry.progress = event.loaded / event.total;
+      if (entry.progress - shown < 0.01 && entry.progress < 1) return;
+      shown = entry.progress;
+      changed();
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(xhr.response);
+      // Invariant: An expired session or revoked remote key is reported
+      // through the API client, which owns the expiry reload and health.
+      if (xhr.status === 401 || xhr.status === 424)
+        void recheck().catch(() => {});
+      if (xhr.status === 429)
+        return reject(uploadBusy(xhr.getResponseHeader("retry-after")));
+      reject(new Error("upload failed"));
+    };
+    xhr.onerror = () => reject(new Error("upload failed"));
+    xhr.onabort = () => reject(new Error("upload cancelled"));
+    entry.cancel = () => xhr.abort();
+    xhr.send(body);
+  });
+}
+
 async function uploadEntry(
   ownerId: string,
   entry: StagedAttachment,
@@ -364,19 +434,42 @@ async function uploadEntry(
     owner = entry.resolvedOwner || (await entry.resolveOwner());
     if (entry.discarded || attempt !== entry.attempt) return;
     entry.resolvedOwner = owner;
-    const body = new FormData();
-    body.append("file", entry.file);
-    body.append(owner.kind, parseConversationId(owner.id).cid);
-    const response = await ownerBackend(owner).api("/api/attachments", {
-      method: "POST",
-      body,
+    const cid = parseConversationId(owner.id).cid;
+    // The query owner lets request auth scope a guest's upload.
+    let url = apiPath("POST /api/attachments", {
+      query: { [owner.kind]: cid },
     });
-    if (!response.ok) throw new Error("upload failed");
-    uploaded = (await response.json()) as {
-      url: string;
-      is_image?: boolean;
-      filename?: string;
-    };
+    let body: Blob | FormData = entry.file;
+    if (entry.file.size <= FORM_UPLOAD_MAX_BYTES) {
+      body = new FormData();
+      body.append("file", entry.file);
+      body.append(owner.kind, cid);
+    } else {
+      url = apiPath("POST /api/attachments", {
+        query: { [owner.kind]: cid, filename: entry.file.name || "file" },
+      });
+    }
+    entry.progress = 0;
+    rerenderEntry(ownerId, entry);
+    const target = owner;
+    uploaded = (await queueUpload(
+      () => {
+        if (entry.discarded || attempt !== entry.attempt)
+          return Promise.reject(new Error("upload cancelled"));
+        return sendWithProgress(
+          ownerBackend(target).url(url),
+          body,
+          entry,
+          () => rerenderEntry(ownerId, entry),
+          () => ownerBackend(target).api("/api/status"),
+        );
+      },
+      (waiting) => {
+        if (entry.waiting === waiting) return;
+        entry.waiting = waiting;
+        rerenderEntry(ownerId, entry);
+      },
+    )) as { url: string; is_image?: boolean; filename?: string };
     if (entry.discarded || attempt !== entry.attempt) {
       releaseAttachmentUrl(uploaded.url, owner);
       return;
@@ -394,6 +487,9 @@ async function uploadEntry(
   } catch {
     if (!entry.discarded && attempt === entry.attempt) entry.status = "failed";
   } finally {
+    entry.progress = null;
+    entry.cancel = null;
+    entry.waiting = false;
     rerenderEntry(ownerId, entry);
   }
 }
@@ -431,8 +527,13 @@ function addFiles(files: FileList | File[] | null): boolean {
     ownerState = { entries: [], draftToken: null };
     if (!attachmentStates.set(ownerId, ownerState)) return false;
   }
+  const tooLarge: string[] = [];
   for (const file of files) {
     if (!file) continue;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      tooLarge.push(file.name || "file");
+      continue;
+    }
     const isImage = !!(file.type && file.type.startsWith("image/"));
     const entry: StagedAttachment = {
       url: null,
@@ -448,12 +549,17 @@ function addFiles(files: FileList | File[] | null): boolean {
       status: "failed",
       attempt: 0,
       discarded: false,
+      progress: null,
+      cancel: null,
+      waiting: false,
     };
     ownerState.entries.push(entry);
     void uploadEntry(ownerId, entry);
   }
+  if (tooLarge.length)
+    attachmentError = `Not attached: ${tooLarge.join(", ")} ${tooLarge.length === 1 ? "is" : "are"} larger than 1 GB, the largest file you can attach.`;
   rerenderOwner(ownerId);
-  return true;
+  return tooLarge.length < files.length;
 }
 
 // Returns this owner's send-safe snapshot, then clears without release: these

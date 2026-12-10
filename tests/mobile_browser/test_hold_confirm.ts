@@ -434,6 +434,16 @@ export const tests: BrowserTest[] = [
       return route.fulfill({ json: { taken_over: true } });
     });
     await gotoRoot(page, base);
+    await page.waitForFunction(
+      () =>
+        [
+          ...(globalThis as any).document.querySelectorAll(
+            "#pane-menu-panels > [data-pane], #pane-menu > #share-link-btn:not([hidden]), #pane-menu > .on",
+          ),
+        ]
+          .map((item: any) => item.dataset.pane ?? item.id)
+          .join() === "explorer,tips,share-link-btn,takeover-btn,trash-btn",
+    );
     const cdp = await context.newCDPSession(page);
     const slide = async (selector: string, hot = true, cancel = false) => {
       const button = (await page.locator("#pane-fab").boundingBox())!;
@@ -535,7 +545,6 @@ export const tests: BrowserTest[] = [
     await tap("#pane-fab");
     await tap("#trash-btn");
     await page.locator("#trash-btn.armed").waitFor();
-    expect(await page.locator("#trash-btn.armed").count()).toBe(1);
     expect(deletes).toBe(0);
     const deletion = page.waitForResponse(
       (response) =>

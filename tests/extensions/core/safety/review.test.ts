@@ -9,7 +9,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -21,7 +20,6 @@ import {
   reviewAction,
   safetyReviewSessionId,
 } from "../../../../src/extensions/core/safety/review.ts";
-import { ownedProcessSnapshot } from "../../../../src/extensions/core/safety/process-snapshot.ts";
 import { ReviewHistory } from "../../../../src/extensions/core/safety/review-history.ts";
 
 const verdictText = (v: { decision: "allow" | "deny"; reason: string }) =>
@@ -38,174 +36,6 @@ function contextText(context: { messages: UserMessage[] }): string {
     )
     .join("");
 }
-
-// test-check-allow: T9 Fail-closed verdicts and bounded owned-process evidence.
-test("owned process context is explicit and bounded when unavailable", async () => {
-  const context = await ownedProcessSnapshot(undefined);
-  expect(context).toContain("Process snapshot: unavailable");
-  expect(context.length).toBeLessThanOrEqual(32 * 1024);
-});
-
-test("owned process context fails closed on oversized registry", async () => {
-  const root = mkdtempSync(join(tmpdir(), "pi-safety-snapshot-"));
-  try {
-    const context = await ownedProcessSnapshot(
-      Array.from({ length: 101 }, () => ({
-        pid: 999_999,
-        pgid: 999_999,
-        identity: "missing",
-      })),
-    );
-    expect(context).toContain("shell registry could not be read safely");
-    expect(context).not.toContain("pid=");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("leaderless records carry caution without including unrelated processes", async () => {
-  if (process.platform !== "linux") return;
-  const unrelated = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-  await new Promise<void>((resolve, reject) => {
-    unrelated.once("spawn", () => resolve());
-    unrelated.once("error", reject);
-  });
-  const root = mkdtempSync(join(tmpdir(), "pi-safety-leaderless-"));
-  try {
-    {
-      const context = await ownedProcessSnapshot([
-        { pid: 2_000_000, pgid: 2_000_000, identity: "gone" },
-      ]);
-      expect(context).toContain(
-        "group=2000000 leader exited; PGID reuse cannot be excluded",
-      );
-      expect(context).not.toContain(`pid=${unrelated.pid}`);
-    }
-  } finally {
-    try {
-      process.kill(-unrelated.pid!, "SIGKILL");
-    } catch {}
-    await new Promise<void>((resolve) =>
-      unrelated.once("exit", () => resolve()),
-    );
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a reused leader PGID is excluded from owned context", async () => {
-  if (process.platform !== "linux") return;
-  const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-  await new Promise<void>((resolve, reject) => {
-    child.once("spawn", () => resolve());
-    child.once("error", reject);
-  });
-  const root = mkdtempSync(join(tmpdir(), "pi-safety-reused-pgid-"));
-  try {
-    const context = await ownedProcessSnapshot([
-      {
-        pid: child.pid!,
-        pgid: child.pid!,
-        identity: "not-the-current-start-token",
-      },
-    ]);
-    expect(context).toContain(`group=${child.pid} PGID reused; not owned`);
-    expect(context).not.toContain(`pid=${child.pid}`);
-  } finally {
-    try {
-      process.kill(-child.pid!, "SIGKILL");
-    } catch {}
-    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("reused-only records stop before the bounded member scan", async () => {
-  if (process.platform !== "linux") return;
-  const children = [
-    spawn("sleep", ["30"], { detached: true, stdio: "ignore" }),
-    spawn("sleep", ["30"], { detached: true, stdio: "ignore" }),
-  ];
-  await Promise.all(
-    children.map(
-      (child) =>
-        new Promise<void>((resolve, reject) => {
-          child.once("spawn", () => resolve());
-          child.once("error", reject);
-        }),
-    ),
-  );
-  const root = mkdtempSync(join(tmpdir(), "pi-safety-reused-only-"));
-  try {
-    const context = await ownedProcessSnapshot([
-      ...children.map((child) => ({
-        pid: child.pid!,
-        pgid: child.pid!,
-        identity: "not-the-current-start-token",
-      })),
-      ...Array.from({ length: 98 }, () => ({
-        pid: 0,
-        pgid: 0,
-        identity: "x".repeat(900),
-      })),
-    ]);
-    for (const child of children) {
-      expect(context).toContain(`group=${child.pid} PGID reused; not owned`);
-      expect(context).not.toContain(`pid=${child.pid}`);
-    }
-    expect(context).toContain("registry records truncated");
-    expect(context.split("\n")).toHaveLength(4);
-    expect(context.length).toBeLessThanOrEqual(32 * 1024);
-  } finally {
-    for (const child of children) {
-      try {
-        process.kill(-child.pid!, "SIGKILL");
-      } catch {}
-    }
-    await Promise.all(
-      children.map(
-        (child) =>
-          new Promise<void>((resolve) => child.once("exit", () => resolve())),
-      ),
-    );
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-// Regression: #3063 owned-process review context performs no blocking I/O.
-test("owned process context reports an actual detached group without blocking I/O", async () => {
-  if (process.platform !== "linux") return;
-  const root = mkdtempSync(join(tmpdir(), "pi-safety-live-snapshot-"));
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "--preload",
-      join(process.cwd(), "tests/dev/blocking_trace_preload.ts"),
-      join(import.meta.dir, "fixtures/owned-process-snapshot.ts"),
-    ],
-    {
-      env: { ...process.env, RECURSE_BLOCKING_TRACE: join(root, "trace.json") },
-      stdout: "pipe",
-      stderr: "pipe",
-    },
-  );
-  try {
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    expect(code, stderr).toBe(0);
-    const result = JSON.parse(stdout);
-    expect(result.blocking).toEqual([]);
-    expect(result.snapshot).toContain(`pid=${result.pid}`);
-    expect(result.snapshot).toContain(`pgid=${result.pid}`);
-    expect(result.snapshot).toContain(`sid=${result.pid}`);
-  } finally {
-    child.kill();
-    await child.exited;
-    rmSync(root, { recursive: true, force: true });
-  }
-});
 
 describe("parseSafetyVerdict", () => {
   // test-check-allow: T9 Fail-closed verdicts and bounded owned-process evidence.

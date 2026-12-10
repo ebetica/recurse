@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Config } from "../../src/config";
-import { EFFORT_LEVELS } from "../../src/effort_levels";
+import { EFFORT_LEVELS } from "../../src/shared/effort_levels";
 import { TEST_PI_MODELS, seedPiModelList } from "./pi_model_list_fixture";
 
 const roots: string[] = [];

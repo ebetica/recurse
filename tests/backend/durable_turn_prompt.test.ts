@@ -63,7 +63,7 @@ test("turn-prompt serves the stored parent input and reply over Durable IDs", as
     await until(() => received !== undefined);
     await until(idle(host));
     const view = await host.view("c1", {});
-    const rows = view.blocks as Record<string, unknown>[];
+    const rows = view.blocks;
     const input = rows.find((row) => row.role === "user")!;
     const reply = rows.find((row) => row.role === "assistant")!;
     expect(received).toBeDefined();

@@ -52,19 +52,23 @@ import {
   reviewerConfigurationCategory,
   type TrustedModelPolicyState,
 } from "./model-policy.ts";
+import { EnvironmentsDoc } from "../environments/index.ts";
 import { expandToolCallPaths } from "./path-expansion.ts";
 import {
   allowedByPathScope,
   loadTrustedPathScope,
+  piToolPath,
   protectedFileTarget,
   type TrustedPathScope,
 } from "./path-scope.ts";
 import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import {
   HOOK_ENVIRONMENT_KEY,
   keepCheckedEnvironment,
 } from "../checked_environment/index.ts";
 import { plainEnvironmentOverrides } from "./environment-state.ts";
+import { withCurrentToolNames } from "../../../permissions";
 import {
   isReadOnlyBashCommand,
   safeEnvironmentOverrides,
@@ -77,10 +81,12 @@ import {
   type SafetyReviewAttempt,
   type SafetyVerdict,
 } from "./review.ts";
-import { ownedProcessSnapshot, type ProcessRoot } from "./process-snapshot.ts";
+import { ownedShellContext, type OwnedShell } from "./shell-context.ts";
 import {
   buildReviewTranscript,
+  formatCopyProposedAction,
   formatPathOnlyProposedAction,
+  type CopyEnd,
   formatProposedAction,
 } from "./transcript.ts";
 
@@ -261,7 +267,7 @@ async function readOnlyShellEnvironment(
   callId: string,
 ): Promise<boolean> {
   const file = await plainEnvironmentOverrides(agent.env);
-  const hooks = agent.hookEnvironment;
+  const hooks = agent.hookEnvironment?.local;
   return (
     file !== undefined &&
     safeEnvironmentOverrides([
@@ -283,10 +289,15 @@ type DurableSafetyAgent = {
   env: NodeJS.ProcessEnv;
   /** Names in `env` the conversation's env tool overrides. */
   overrides: readonly string[];
-  /** What hooks set for bash commands, ahead of env.sh. */
-  hookEnvironment?: { text: string; names: string[]; shown: string[] };
+  /** What hooks set for bash commands, ahead of env.sh, by environment label. */
+  hookEnvironment?: Record<
+    string,
+    { text: string; names: string[]; shown: string[] }
+  >;
   /** The working directory the conversation's tools run in. */
   cwd: string;
+  /** The environment the conversation's tools run on, when it is not local. */
+  environment?: string;
   conversation: Conversation;
   /** Stop the current run without withdrawing queued input. */
   stopRun(): void;
@@ -312,7 +323,8 @@ type SafetyOptions = {
   trusted(): SafetyTrusted;
   /** Settings policy for the stored acting identity, never tool env. */
   modelPolicy?(acting: { provider: string; id: string }): Promise<string>;
-  shells(): readonly ProcessRoot[] | undefined;
+  /** This agent's shells from the shell registry; undefined if none exists. */
+  shells(): readonly OwnedShell[] | undefined;
   /** Resolve the conversation of a hook; a throw blocks the call. */
   agent(api: HookApi, context: Context): Promise<DurableSafetyAgent>;
   /** Whether conversation `id`'s record requests OFF under revision `rev`. */
@@ -419,7 +431,12 @@ function reviewRows(view: ContextView): ReviewRow[] {
       rows.push(
         message === undefined
           ? { type: "compaction", id, parentId }
-          : { type: "message", id, parentId, message },
+          : {
+              type: "message",
+              id,
+              parentId,
+              message: withCurrentToolNames(message),
+            },
       );
       parentId = id;
     });
@@ -603,9 +620,21 @@ export function createDurableSafety(host: SafetyOptions): Extension {
     const sessionId =
       (await api.snapshot(ProviderDoc, api.conversationId, context))
         ?.sessionId ?? `conversation-${api.conversationId}`;
+    const environment =
+      typeof args.environment === "string"
+        ? args.environment
+        : agent.environment;
+    const remoteCwd =
+      environment === undefined || environment === "local"
+        ? undefined
+        : ((await api.snapshot(EnvironmentsDoc, api.conversationId, context))
+            ?.cwds[environment] ?? "its agent folder");
     const ctx = reviewContext(
       reviewModels,
-      agent.cwd,
+      // The reviewer's header names the call's environment and its cwd there.
+      remoteCwd === undefined
+        ? agent.cwd
+        : `${remoteCwd} in environment ${environment} (local cwd: ${agent.cwd})\nEnvironment of this call: ${environment}`,
       active as ExtensionContext["model"],
       context.abortSignal,
       sessionId,
@@ -614,27 +643,63 @@ export function createDurableSafety(host: SafetyOptions): Extension {
     const reviewer = await pickReviewer(
       ctx,
       run.modelPolicy,
-      pathTool ? "summary" : "reviewer",
+      pathTool || name === "copy" ? "summary" : "reviewer",
       reviewModels,
     );
-    const action = pathTool
-      ? formatPathOnlyProposedAction(
-          pathTool,
-          args,
-          protectedFileTarget(host.configDir, agent.cwd, args.path),
-        )
-      : formatProposedAction(
-          name,
-          args,
-          nested && isMcpTool(name)
-            ? {
-                calledBy: { tool: "codemode", toolCallId: nested.parentCallId },
-                mcpServer: nested.mcpServer,
-              }
-            : name === "bash" && agent.hookEnvironment
-              ? { environmentSetByHooks: agent.hookEnvironment.shown }
-              : undefined,
-        );
+    const copyEnd = (path: unknown, named: unknown): CopyEnd => {
+      const on = typeof named === "string" ? named : (environment ?? "local");
+      if (on !== "local" || typeof path !== "string")
+        return { path, environment: on };
+      return {
+        path: resolve(agent.cwd, piToolPath(path) ?? path),
+        environment: on,
+        protectedConfig: protectedFileTarget(
+          host.configDir,
+          agent.cwd,
+          path,
+          host.trusted().dataDir,
+        ),
+      };
+    };
+    const action =
+      name === "copy"
+        ? formatCopyProposedAction(
+            copyEnd(args.from, args.fromEnvironment),
+            copyEnd(args.to, args.toEnvironment),
+          )
+        : pathTool
+          ? formatPathOnlyProposedAction(
+              pathTool,
+              args,
+              environment === undefined || environment === "local"
+                ? protectedFileTarget(
+                    host.configDir,
+                    agent.cwd,
+                    args.path,
+                    host.trusted().dataDir,
+                  )
+                : undefined,
+              environment,
+            )
+          : formatProposedAction(
+              name,
+              args,
+              nested && isMcpTool(name)
+                ? {
+                    calledBy: {
+                      tool: "codemode",
+                      toolCallId: nested.parentCallId,
+                    },
+                    mcpServer: nested.mcpServer,
+                  }
+                : name === "bash" &&
+                    agent.hookEnvironment?.[environment ?? "local"]
+                  ? {
+                      environmentSetByHooks:
+                        agent.hookEnvironment[environment ?? "local"]!.shown,
+                    }
+                  : undefined,
+            );
 
     const rows = reviewRows(await agent.conversation.context(context));
     let transcript = "";
@@ -705,7 +770,7 @@ export function createDurableSafety(host: SafetyOptions): Extension {
           dataDir: host.trusted().dataDir,
           configDir: host.configDir,
           statsRoot: host.trusted().statsRoot,
-          processSnapshot: await ownedProcessSnapshot(host.shells()),
+          processSnapshot: ownedShellContext(host.shells()),
           actingAgent: { id: agent.id, title: agent.title },
         },
       );
@@ -815,12 +880,24 @@ export function createDurableSafety(host: SafetyOptions): Extension {
     const resumedDenial = run.denied.has(denialKey);
     if (run.open && !resumedDenial) return { block: BREAKER_OPEN };
     const args = { ...call.arguments };
-    await expandToolCallPaths(call.name, args, agent.env);
+    // Invariant: A call on another environment is always reviewed: local path
+    // and environment checks say nothing about that environment's files.
+    const environment =
+      typeof args.environment === "string"
+        ? args.environment
+        : agent.environment;
+    const remote =
+      (environment !== undefined && environment !== "local") ||
+      call.name === "copy";
+    if (!remote) await expandToolCallPaths(call.name, args, agent.env);
     const changed = Object.keys(args).some(
       (field) => args[field] !== call.arguments[field],
     );
+    // Only the hook lines of the environment this bash call runs on.
     const hookText =
-      call.name === "bash" ? agent.hookEnvironment?.text : undefined;
+      call.name === "bash"
+        ? agent.hookEnvironment?.[environment ?? "local"]?.text
+        : undefined;
     const allow = (operatorFailure?: ReviewFailureDetail) => {
       // Invariant: The shell runs only the hook lines kept here for this
       // call, none when there were none, never ones set after this check.
@@ -842,7 +919,9 @@ export function createDurableSafety(host: SafetyOptions): Extension {
     if (mcp && !nested) return { block: DIRECT_MCP_CALL_MESSAGE };
     const settingsView =
       call.name === "recurse_settings" &&
-      (args.action === "levels" || args.action === "themes");
+      (args.action === "levels" ||
+        args.action === "themes" ||
+        args.action === "list_environments");
     if (settingsView || (!mcp && !REVIEWED_TOOLS.has(call.name)))
       return allow();
     if (run.config.error) return { block: invalidConfigMessage() };
@@ -856,9 +935,13 @@ export function createDurableSafety(host: SafetyOptions): Extension {
     )
       return allow();
     if (context.abortSignal?.aborted) return { block: CANCELLED };
-    if (allowedByPathScope(call.name, args, agent.cwd, run.pathScope))
+    if (
+      !remote &&
+      allowedByPathScope(call.name, args, agent.cwd, run.pathScope)
+    )
       return allow();
     if (
+      !remote &&
       call.name === "bash" &&
       typeof args.command === "string" &&
       isReadOnlyBashCommand(args.command) &&

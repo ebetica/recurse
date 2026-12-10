@@ -2,7 +2,7 @@
 // and message bubbles.
 import { enrich } from "./thread-render/reply-html.js";
 import { html, nothing, type TemplateResult } from "lit";
-import { SERVER_COMPACTION_MARKER } from "../src/extensions/core/context/server-compaction.js";
+import { SERVER_COMPACTION_MARKER } from "../src/shared/server_compaction_marker.js";
 import { keyed } from "lit/directives/keyed.js";
 import { resendText } from "./composer/index.js";
 import { refusedNoteT } from "./thread-render/refused.js";
@@ -520,6 +520,7 @@ function assistantAttachments(
               : "agent-attachment"}
             href=${view.href}
             data-file-path=${view.path}
+            data-file-environment=${view.machine}
             data-file-owner=${cid}
             title=${view.path}
             aria-label=${`Open ${view.name}`}

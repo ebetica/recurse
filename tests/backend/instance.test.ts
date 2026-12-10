@@ -224,6 +224,10 @@ test("native Artifact actions expose editable paths through codemode", async () 
   writeFileSync(source, "# Initial report\n");
   let result = "";
   const code = `
+const missing = await tools.artifact({action:"create",title:"Missing",from_file:${JSON.stringify(join(root, "target", "missing.md"))}}).catch(error => "refused: " + error.message);
+text(missing);
+const empty = JSON.parse(await tools.artifact({action:"create",title:"Empty"}));
+text(await tools.artifact({action:"delete",id:empty.id}));
 const created = JSON.parse(await tools.artifact({action:"create",title:"Report",from_file:${JSON.stringify(source)}}));
 text(created);
 const listed = JSON.parse(await tools.artifact({action:"list"}));
@@ -236,7 +240,7 @@ text(await tools.read({path:created.path+"/index.md"}));
 text(await tools.write({path:created.path+"/index.md",content:"# Revised report\\n"}));
 text(await tools.bash({command:'git -C "'+created.path+'" add --all && git -C "'+created.path+'" commit -m "Revise report"'}));
 text(await tools.artifact({action:"rename",id:created.id,title:"Revised report"}));
-text(await tools.env({action:"set",name:"ARTIFACT_SCRIPT",value:"present"}));
+text(await tools.env_vars({action:"set",name:"ARTIFACT_SCRIPT",value:"present"}));
 text(await tools.bash({command:'printf "%s" "$ARTIFACT_SCRIPT"'}));
 text(await tools.recurse_settings({action:"themes"}));
 text(await tools.publish({paths:[${JSON.stringify(source)}]}));
@@ -267,6 +271,8 @@ text(await tools.publish({paths:[${JSON.stringify(source)}]}));
   const rows = (await artifacts.listArtifacts(artifactContext, cid)).artifacts;
   expect(rows).toHaveLength(1);
   expect(rows[0]!.title).toBe("Revised report");
+  expect(result).toContain("refused: file not found: ");
+  expect(result).toContain("Deleted Artifact");
   const path = `$CHAT_DATA_DIR/artifact_repos/${cid}/${rows[0]!.id}`;
   expect(result).toContain(path);
   expect(result).toContain("Initial report");
@@ -368,7 +374,7 @@ test("settings and Artifacts have native schemas and remain discoverable and cal
     },
   );
   await opened.conversation.waitForIdle(BACKGROUND_CONTEXT);
-  expect(initial).toContain("searchTools");
+  expect(initial).toContain("api(");
   expect(initial).toContain("<name>recurse-settings</name>");
   expect(initial).toContain(RECURSE_SETTINGS_SKILL);
   expect((await instance.agentTools.skillsFor(cid))?.[0]).toContainEqual(
@@ -394,7 +400,7 @@ test("settings and Artifacts have native schemas and remain discoverable and cal
   expect(result).toContain("default_level");
   expect(result).toContain("system");
   const capture = await instance.durable.prompt(cid);
-  expect(JSON.stringify(capture.request)).toContain("describeTool");
+  expect(JSON.stringify(capture.request)).toContain("api(");
 });
 
 // Regression: #3677 Skill commands display only authored text; #3164 Pi's skill locations reach requests.
@@ -802,8 +808,8 @@ test("Durable delivery persists only unique operator admission times", async () 
   const send = (origin: string, messageId: string) =>
     instance.delivery.deliver(cid, "Input", { origin, messageId });
   expect(await send("operator", "first")).toBeString();
-  const first =
-    instance.conversations.metadataSnapshot(cid)!.operator_message_at;
+  const first = instance.conversations.metadataSnapshot(cid)!
+    .operator_message_at as number;
   expect(first).toBeNumber();
   expect(
     instance.treeView.serve().find((row) => row.id === cid)!

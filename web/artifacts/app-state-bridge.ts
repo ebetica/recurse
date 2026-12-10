@@ -8,7 +8,7 @@ import {
   APP_STATE_MAX_BYTES,
   APP_STATE_RECONNECT,
   APP_STATE_TOO_LARGE,
-} from "../../src/artifact_app_state_protocol.js";
+} from "../../src/shared/artifacts/index.js";
 import { backendFor } from "../backends/index.js";
 import { artifactAppStatePath } from "./model.js";
 

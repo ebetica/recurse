@@ -108,7 +108,9 @@ export const tests: BrowserTest[] = [
         page.locator(".artifact-copy-status", { hasText: "Link copied" }),
       ).toBeInViewport();
       const copied = await page.evaluate(() => navigator.clipboard.readText());
-      expect(copied).toBe(`${base}#agent=${agent}&artifact=${id}`);
+      expect(copied).toBe(
+        `${base}#agent=${agent}&artifact=${id}&view=artifact`,
+      );
       const recipient = await browser.newContext(options);
       const linked = await recipient.newPage();
       const listGate = Promise.withResolvers<void>();
@@ -186,6 +188,81 @@ export const tests: BrowserTest[] = [
         await inScroller(doc.locator("h1"));
       }
       expect(context.pages().length).toBe(1);
+      expect(errors).toEqual([]);
+      await context.close();
+    }
+  },
+  async function test_artifact_only_link(browser, base) {
+    const { agent, id } = await postFixture(base, "seed-artifact-sections", {
+      markdown:
+        "# Only view\n\n[Open second](#artifact=$ARTIFACT&section=second)\n\n" +
+        "Line.\n\n".repeat(40) +
+        "## Second\n\nEnd.\n",
+    });
+    for (const width of [1280, 412]) {
+      const phone = width === 412;
+      const context = await browser.newContext({
+        viewport: { width, height: 844 },
+        isMobile: phone,
+        hasTouch: phone,
+      });
+      const page = await context.newPage();
+      const errors = captureErrors(page);
+      await page.goto(`${base}#agent=${agent}&artifact=${id}&view=artifact`);
+      const doc = page.locator('.pane-body[data-pane="report"] .report-doc');
+      await browserExpect(doc.locator("h1")).toHaveText("Only view");
+      for (const hidden of ["#sidebar", "#composer", "#messages"])
+        await browserExpect(page.locator(hidden)).toBeHidden();
+      await browserExpect(
+        page.getByRole("button", { name: "All artifacts" }),
+      ).toBeHidden();
+      expect(
+        await page
+          .locator('.pane-col[data-pane="report"] .pane-powerbar')
+          .evaluate((bar) => bar.getBoundingClientRect().top),
+      ).toBe(0);
+      await doc.getByRole("link", { name: "Open second", exact: true }).click();
+      await browserExpect(doc.locator("h2")).toBeInViewport();
+      expect(page.url()).toContain("view=artifact");
+      await browserExpect(page.locator("#sidebar")).toBeHidden();
+      const openApp = page.getByRole("button", {
+        name: "Open app",
+        exact: true,
+      });
+      if (phone) {
+        await doc.locator("h1").scrollIntoViewIfNeeded();
+        await browserExpect(page.locator("body")).not.toHaveClass(
+          /\bpane-chrome-hidden\b/,
+        );
+      }
+      if (process.env.ARTIFACT_LINK_SHOTS)
+        await page.screenshot({
+          path: `${process.env.ARTIFACT_LINK_SHOTS}/artifact-only-${width}.png`,
+        });
+      await expectHitCorners(openApp, 44, {
+        scroll: false,
+        horizontalInset: 12,
+        verticalInset: 4,
+      });
+      await openApp.click();
+      await browserExpect(openApp).toHaveCount(0);
+      expect(page.url()).not.toContain("view=artifact");
+      await browserExpect(doc.locator("h1")).toHaveText("Only view");
+      await browserExpect(
+        page.getByRole("button", { name: "Close Artifacts" }),
+      ).toBeVisible();
+      if (!phone) await browserExpect(page.locator("#composer")).toBeVisible();
+      const full = await context.newPage();
+      await full.goto(`${base}#agent=${agent}&artifact=${id}`);
+      await browserExpect(
+        full.locator(".report-doc h1", { hasText: "Only view" }),
+      ).toBeVisible();
+      await browserExpect(full.locator("body")).not.toHaveClass(
+        /\bartifact-only\b/,
+      );
+      await browserExpect(
+        full.getByRole("button", { name: "Open app" }),
+      ).toHaveCount(0);
       expect(errors).toEqual([]);
       await context.close();
     }

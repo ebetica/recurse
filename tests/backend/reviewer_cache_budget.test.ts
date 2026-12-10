@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -10,7 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { createFauxCore } from "@earendil-works/pi-ai/providers/faux";
 import { buildApp } from "../../src/web/app";
-import { EFFORT_LEVELS } from "../../src/effort_levels";
+import { EFFORT_LEVELS } from "../../src/shared/effort_levels";
 import {
   ACTING_REQUEST_CAP,
   REVIEWS,
@@ -63,7 +64,16 @@ describe.skipIf(process.platform !== "linux")("live check budget", () => {
           method: body === undefined ? "GET" : "POST",
           headers: {
             "content-type": "application/json",
-            ...(sender ? { "x-recurse-agent": sender } : {}),
+            ...(sender
+              ? {
+                  "x-loopback-token": await ensureAgentToken(
+                    env.CHAT_DATA_DIR!,
+                    sender,
+                  ),
+                  "x-recurse-bundled-tool": "subagent",
+                  "x-recurse-agent": sender,
+                }
+              : {}),
           },
           body: body === undefined ? undefined : JSON.stringify(body),
         });
@@ -164,10 +174,8 @@ describe.skipIf(process.platform !== "linux")("live check budget", () => {
         });
         await pending.started;
         await api(
-          `conversations/${cid}/deliver`,
-          {
-            content: "Queued successor must never reach the provider.",
-          },
+          `v1/agents/${cid}/messages`,
+          { text: "Queued successor must never reach the provider." },
           cid,
         );
         expect((await api(`conversations/${cid}`)).pending).toHaveLength(1);

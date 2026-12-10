@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import type { Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   LOGIN,
@@ -133,13 +133,14 @@ export const tests: BrowserTest[] = [
     });
     const page = await context.newPage();
     try {
-      const token = JSON.parse(
-        await readFile(join(data, "data", "server.json"), "utf8"),
-      ).token;
+      const agentToken = await ensureAgentToken(
+        join(data, "data"),
+        rootAgentId(),
+      );
       const requestRemote = async (label: string, url: string) => {
         const requested = await context.request.post(base + "api/backends", {
           headers: {
-            "x-loopback-token": token,
+            "x-loopback-token": agentToken,
             "x-recurse-agent": rootAgentId(),
             "x-recurse-bundled-tool": "subagent",
           },
@@ -334,6 +335,8 @@ export const tests: BrowserTest[] = [
           () => {
             const read = browser.fetch;
             browser.fetch = (input: unknown, init: any) => {
+              if (!String(input).endsWith("/api/backends"))
+                return read(input, init);
               browser.fetch = read;
               const headers = new browser.Headers(init?.headers);
               headers.set("x-test-read", "refresh");
@@ -813,7 +816,7 @@ export const tests: BrowserTest[] = [
         base + "api/relay/messages",
         {
           headers: {
-            "x-loopback-token": token,
+            "x-loopback-token": agentToken,
             "x-recurse-agent": rootAgentId(),
             "x-recurse-bundled-tool": "subagent",
           },
@@ -885,7 +888,7 @@ export const tests: BrowserTest[] = [
             base + "api/relay/messages",
             {
               headers: {
-                "x-loopback-token": token,
+                "x-loopback-token": agentToken,
                 "x-recurse-agent": rootAgentId(),
                 "x-recurse-bundled-tool": "subagent",
               },

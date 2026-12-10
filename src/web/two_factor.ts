@@ -4,33 +4,35 @@
 import { sessionFingerprint } from "../auth/session";
 import { requireBackendOperator } from "./backends";
 import { secureCookie, sessionCookieHeader, type LoginDeps } from "./login";
-import { jsonDictBody } from "./request";
+import type { ApiReply } from "../shared/api/index";
+import { apiBody } from "./request";
 import {
-  clientIp,
+  throttleKey,
   requireCurrentSession,
   sessionCookie,
   LOGIN_PASSWORD_MAX_CHARS,
 } from "./request_auth";
-import { HttpError, jsonResponse, type Router } from "./router";
+import { HttpError, jsonResponse, sendReply, type Router } from "./router";
 
 export function registerTwoFactorRoutes(router: Router, deps: LoginDeps): void {
   const { operator, throttle } = deps;
-  const path = "/api/settings/two-factor";
-  router.get(path, async (ex) => {
+  router.api("GET /api/settings/two-factor", async (ex) => {
     requireBackendOperator(ex);
-    return jsonResponse({ enabled: await operator.twoFactorEnabled() }, 200, {
-      "cache-control": "no-store",
-    });
+    return sendReply(
+      ex,
+      { enabled: await operator.twoFactorEnabled() },
+      (data) => jsonResponse(data, 200, { "cache-control": "no-store" }),
+    );
   });
-  router.post(path, async (ex) => {
+  router.api("POST /api/settings/two-factor", async (ex) => {
     requireBackendOperator(ex);
-    const body = await jsonDictBody(ex);
+    const body = await apiBody(ex);
     if (
       typeof body.action !== "string" ||
       !["setup", "enable", "disable"].includes(body.action)
     )
       throw new HttpError(422, "invalid action");
-    const ip = clientIp(ex.request.headers, ex.client);
+    const ip = throttleKey(ex);
     const change = async () => {
       await requireCurrentSession(ex, operator);
       const wait = throttle.retryAfter(ip);
@@ -43,7 +45,7 @@ export function registerTwoFactorRoutes(router: Router, deps: LoginDeps): void {
       if (password.length > LOGIN_PASSWORD_MAX_CHARS || code.length > 64)
         throw new HttpError(422, "Password or code is too long");
       const binding = sessionFingerprint(sessionCookie(ex) ?? "operator")!;
-      let result: object | null = null;
+      let result: ApiReply<"POST /api/settings/two-factor"> | null = null;
       if (body.action === "setup")
         result = await operator.beginTwoFactor(password, binding);
       else if (body.action === "enable") {
@@ -59,9 +61,9 @@ export function registerTwoFactorRoutes(router: Router, deps: LoginDeps): void {
         );
       }
       throttle.recordSuccess(ip);
-      const response = jsonResponse(result, 200, {
-        "cache-control": "no-store",
-      });
+      const response = sendReply(ex, result, (data) =>
+        jsonResponse(data, 200, { "cache-control": "no-store" }),
+      );
       if (body.action !== "setup")
         response.headers.set(
           "set-cookie",

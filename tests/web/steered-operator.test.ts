@@ -9,7 +9,10 @@ import {
 import type { ViewBlock } from "../../web/row-thread-state/view-blocks";
 
 test("recorded Coordinator steering stays inside the operator run until its final reply", () => {
-  const blocks = turnGroupBlocks(rowsToTurns(recorded as ViewBlock[]), null);
+  const blocks = turnGroupBlocks(
+    rowsToTurns(recorded as unknown as ViewBlock[]),
+    null,
+  );
   expect(blocks).toHaveLength(2);
   const operator = blocks[0];
   expect(operator.operatorAnchored).toBeTrue();

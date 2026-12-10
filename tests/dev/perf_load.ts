@@ -514,6 +514,7 @@ async function startServer(
     port: Number(env.PORT),
     owned: (pid, exited) => (owned = { pid, exited }),
     signal: stopping.signal,
+    untilReady: false,
     bunArgs: flags["cpu-prof"]
       ? [
           "--cpu-prof",

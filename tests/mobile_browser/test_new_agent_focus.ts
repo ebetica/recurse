@@ -4,7 +4,8 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Response } from "playwright";
 import { runBrowserTests, type BrowserTest } from "./harness";
-import { gotoRoot, startNewAgent } from "./app_page";
+import { gotoRoot, openSettingsPanel, startNewAgent } from "./app_page";
+import { closeDetails, openDetail } from "./settings_support";
 
 export const tests: BrowserTest[] = [
   // Regression: #3799 the new agent moves from Inbox to Active when its run starts after the row first appears; #2744 the sent message may paint after its new row is current. (also #2480 j moves the cursor without opening another conversation.; #2480 the displayed agent's trash cannot confirm another cursor's delete.; #2480 a vanished armed cursor must not confirm deletion of the displayed agent.; #3797 a vanished open agent leaves Delete disarmed.)
@@ -662,6 +663,83 @@ export const tests: BrowserTest[] = [
     expect(bounded.open.at(-1)).toBe("remote/saved-500");
     expect(bounded.collapsed).toBeNull();
     await page.close();
+  },
+  // Feature: #4030 Settings chooses how many subagent levels the sidebar opens automatically.
+  async function test_open_levels_setting_controls_automatic_folds(
+    browser,
+    base,
+  ) {
+    const setup = await browser.newContext();
+    const create = async (parent: string | null) => {
+      const response = await setup.request.post(`${base}api/conversations`, {
+        data: { parent },
+      });
+      return (await response.json()).id as string;
+    };
+    const parent = await create(null);
+    const child = await create(parent);
+    const grandchild = await create(child);
+    const other = await create(null);
+    const otherChild = await create(other);
+    const takenOver = await create(otherChild);
+    const third = await create(null);
+    const thirdChild = await create(third);
+    expect(
+      (
+        await setup.request.post(
+          `${base}api/conversations/${takenOver}/take-over`,
+          { data: { taken_over: true } },
+        )
+      ).ok(),
+    ).toBe(true);
+    await setup.close();
+    for (const width of [1280, 412]) {
+      const context = await browser.newContext({
+        viewport: { width, height: 800 },
+      });
+      await context.addInitScript(() =>
+        (globalThis as any).localStorage.removeItem(
+          "recurse.sidebarOpenLevels",
+        ),
+      );
+      const page = await context.newPage();
+      const row = (id: string) => page.locator(`.agent[data-id="${id}"]`);
+      const shown = async (visible: string[], hidden: string[]) => {
+        for (const id of visible) await browserExpect(row(id)).toHaveCount(1);
+        for (const id of hidden) await browserExpect(row(id)).toHaveCount(0);
+      };
+      await page.goto(`${base}#agent=${child}`);
+      await page
+        .locator(`.agent[data-id="${child}"][aria-current="page"]`)
+        .waitFor();
+      await shown(
+        [parent, child, other, third],
+        [grandchild, otherChild, takenOver, thirdChild],
+      );
+      await openSettingsPanel(page);
+      await page
+        .getByRole("button", { name: "Appearance", exact: true })
+        .click();
+      await openDetail(page, /^Sidebar/);
+      const levels = page.getByRole("combobox", {
+        name: "Subagent levels shown automatically",
+      });
+      await browserExpect(levels).toHaveValue("0");
+      const directory = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
+      await levels.scrollIntoViewIfNeeded();
+      if (directory)
+        await page.screenshot({
+          path: `${directory}/open-levels-${width}.png`,
+        });
+      await levels.selectOption("1");
+      await shown([grandchild, otherChild, takenOver], [thirdChild]);
+      await levels.selectOption("2");
+      await shown([thirdChild], []);
+      await levels.selectOption("0");
+      await shown([parent, child], [grandchild, otherChild, thirdChild]);
+      await closeDetails(page);
+      await context.close();
+    }
   },
 ];
 if (import.meta.main) {

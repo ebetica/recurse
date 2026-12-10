@@ -1,0 +1,20 @@
+function restoreBootSelection(): void {
+  if (lastAgentRestored) return;
+  if (
+    remoteBootPending(
+      readAgentLink(location.hash).id ||
+        (sharedTrees === null ? rememberedAgent() : null),
+    )
+  )
+    return;
+  const boot = resolveBootSelection(
+    readAgentLink(location.hash),
+    sharedTrees === null ? rememberedAgent() : null,
+    visibleAgent,
+    fallback,
+  );
+}
+export function startPolling(when: () => boolean): void {
+  const link = readAgentLink(location.hash);
+  previewDesktopPanes(link.present ? link.id : rememberedAgent());
+}

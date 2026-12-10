@@ -55,7 +55,7 @@ export async function remoteSettings(world: RemoteWorld) {
   };
   await openSettingsPanel(page);
   const settingsNav = page.locator("#settings-nav button");
-  await browserExpect(settingsNav).toHaveCount(6);
+  await browserExpect(settingsNav).toHaveCount(7);
   await switchToRemote(await localUpdates.next());
   await page.locator("#settings-backend").selectOption("");
   await (await localUpdates.next()).fulfill(localStatus(true));
@@ -156,6 +156,6 @@ export async function remoteSettings(world: RemoteWorld) {
     await browserExpect(message).toBeVisible();
   }
   await page.locator("#settings-backend").selectOption("");
-  await browserExpect(settingsNav).toHaveCount(6);
+  await browserExpect(settingsNav).toHaveCount(7);
   await page.locator("#settings-close").click();
 }

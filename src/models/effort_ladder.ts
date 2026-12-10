@@ -12,7 +12,7 @@ import {
   EFFORT_MIN_LEVEL,
   OPTIONAL_EFFORT_LEVELS,
   isEffortLevel,
-} from "../effort_levels";
+} from "../shared/effort_levels";
 import { pyCompactJson } from "../utils/python-json";
 import type { ModelCatalog } from "./catalog";
 import { validModelScopeKey } from "./model_id";

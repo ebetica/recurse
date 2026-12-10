@@ -424,7 +424,7 @@ test("consecutive Durable reviews preserve the actual Codex cache identity and w
     expect(JSON.stringify(capture)).not.toContain(token);
     const cached = async () =>
       (
-        (await host.view("c1", { limit: 500 })).blocks as {
+        (await host.view("c1", { limit: 500 })).blocks as unknown as {
           safety_usage?: { groups: { cacheRead: number }[] };
         }[]
       ).reduce(

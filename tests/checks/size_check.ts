@@ -1,6 +1,7 @@
 /** Source size gate and shared ledger policy for source and Markdown sweeps. */
 import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { repoFiles } from "./repo_files.ts";
 
 const SOURCE =
   /\.(?:[cm]?[jt]sx?|py|sh|bash|html?|css|scss|sass|less|vue|svelte|c|h|cc|cpp|hpp|rs|go|java|rb)$/i;
@@ -59,11 +60,7 @@ export function sweepProblem(
 
 /** Keep vendored, built, patch, fixture and lock files out of the source gate. */
 export function sourceSizes(): { errors: string[]; warnings: string[] } {
-  const listed = Bun.spawnSync([
-    "git",
-    "ls-files",
-    "-z",
-    "--",
+  const listed = repoFiles(
     ".",
     ":(glob,exclude)" + ["play", "ground"].join("") + "/**",
     ":(glob,exclude)web/vendor/**",
@@ -71,12 +68,11 @@ export function sourceSizes(): { errors: string[]; warnings: string[] } {
     ":(glob,exclude)scripts/patches/**",
     ":(glob,exclude)**/fixtures/**",
     ":(glob,exclude)**/*.lock",
-  ]);
-  if (listed.exitCode !== 0) throw new Error(listed.stderr.toString());
+  );
   const ledger = readSweepLedger();
   const errors: string[] = [];
   const warnings: string[] = [];
-  for (const file of listed.stdout.toString().split("\0").filter(Boolean)) {
+  for (const file of listed) {
     if (lstatSync(file).isSymbolicLink()) continue;
     const text = readFileSync(file, "utf8");
     if (!SOURCE.test(file) && !text.startsWith("#!")) continue;

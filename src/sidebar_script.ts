@@ -13,8 +13,8 @@ import {
   runRetryingTimeout,
   type RowSource,
   type ScriptResult,
-} from "./sidebar_script/index.ts";
-import { MAX_SCRIPT_BYTES } from "./sidebar_script/engine/index.ts";
+} from "./shared/sidebar_script/index.ts";
+import { MAX_SCRIPT_BYTES } from "./shared/sidebar_script/engine/index.ts";
 
 export const DEFAULT_SCRIPT = join(
   import.meta.dir,
@@ -29,7 +29,7 @@ interface ScriptVersion {
   by: string;
   script: string | null;
 }
-export interface TreeSource extends RowSource {
+interface TreeSource extends RowSource {
   parent?: string | null;
   side_of?: string | null;
 }

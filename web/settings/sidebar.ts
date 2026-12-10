@@ -1,7 +1,8 @@
-// Sidebar editor sheet: read-only script, diff, undo, reset and saved versions.
+// Sidebar sheet: subagent levels shown automatically, then the read-only
+// script with diff, undo, reset and saved versions, each in its own card.
 // Agents write scripts; the operator reviews and reverts them here.
 import { html, nothing, render } from "lit";
-import { apiJson } from "../api.js";
+import { call } from "../api.js";
 import { state as app } from "../state.js";
 import { settingsDetail } from "./layout.js";
 import {
@@ -12,7 +13,11 @@ import {
   takeDiffRequest,
   type ScriptState,
 } from "../sidebar/script.js";
-
+import {
+  MAX_OPEN_LEVELS,
+  openLevels,
+  setOpenLevels,
+} from "../sidebar/index.js";
 const who = (by: string) =>
   by === "operator" ? "You" : app.nodes[by]?.title || by;
 const when = (at: number) =>
@@ -22,12 +27,39 @@ const when = (at: number) =>
   });
 
 export function buildSidebarSection(body: HTMLElement): void {
+  const levels = document.createElement("div");
+  levels.className = "sidebar-card";
+  render(
+    html`<div class="group">
+        <label class="item"
+          ><span>Subagent levels shown automatically</span>
+          <select
+            id="sidebar-open-levels"
+            @change=${(event: Event) =>
+              setOpenLevels(Number((event.target as HTMLSelectElement).value))}
+          >
+            ${Array.from(
+              { length: MAX_OPEN_LEVELS + 1 },
+              (_, n) =>
+                html`<option value=${n} ?selected=${n === openLevels()}>
+                  ${n}
+                </option>`,
+            )}
+          </select></label
+        >
+      </div>
+      <p class="hint">0 shows only top-level agents. On this device only.</p>`,
+    levels,
+  );
   const label = document.createElement("p");
   label.className = "hint";
   label.textContent = "Experimental";
   let diff = takeDiffRequest();
   const editor = document.createElement("div");
-  body.append(label, editor);
+  const script = document.createElement("div");
+  script.className = "sidebar-card";
+  script.append(label, editor);
+  body.append(levels, script);
   const detail = settingsDetail(body, "Sidebar", () => {
     const settings = scriptState();
     return settings
@@ -136,10 +168,10 @@ ${lines
   };
   draw();
   if (diff) queueMicrotask(() => detail.open());
-  void apiJson<ScriptState>("/api/sidebar/script")
-    .then(({ response, data }) => {
+  void call("GET /api/sidebar/script")
+    .then(async (response) => {
       if (!response.ok) throw new Error();
-      setScriptState(data);
+      setScriptState(await response.json());
     })
     .catch(() => (message = "Couldn't load the sidebar script."))
     .finally(draw);

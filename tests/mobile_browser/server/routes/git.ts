@@ -140,15 +140,15 @@ exec ${Bun.$.escape(realGit)} "$@"
         "remote",
         "add",
         "origin",
-        "https://github.com/evolutionaryscale/evolutionaryscale",
+        "https://github.com/example-lab/models",
       );
       const answer = [
-        "Merged chanzuckerberg/agentic-cli-hooks#155 and chanzuckerberg/biohub-ai-infra#610.",
-        "hooks #155; Hooks #155; hooks PR #155; **hooks** #155; hooks **#155**; hooks **PR #155**; hooks [#155]; biohub-ai-infra #610; biohub-ai-infra: #610; biohub-ai-infra (#610).",
-        "[evolutionaryscale](https://github.com/chanzuckerberg/biohub-ai-infra) (**PR #610**) is related.",
-        "#12 is local; evolutionaryscale #13 is too. See also #14. Fixed in #15.",
+        "Merged example-org/hooks-repo#155 and example-org/infra-repo#610.",
+        "hooks #155; Hooks #155; hooks PR #155; **hooks** #155; hooks **#155**; hooks **PR #155**; hooks [#155]; infra-repo #610; infra-repo: #610; infra-repo (#610).",
+        "[models](https://github.com/example-org/infra-repo) (**PR #610**) is related.",
+        "#12 is local; models #13 is too. See also #14. Fixed in #15.",
         "Fixes #16. merged #17. Closes #18.",
-        "[Full PR link](https://github.com/chanzuckerberg/agentic-cli-hooks/pull/156)",
+        "[Full PR link](https://github.com/example-org/hooks-repo/pull/156)",
       ].join("\n\n");
       for (const [cid, cwd] of [
         ["cross-repo-checkout", checkout],

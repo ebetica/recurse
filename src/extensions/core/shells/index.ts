@@ -4,9 +4,7 @@ export {
   createShells,
   stopConversationShells,
   recoverInterruptedCommands,
-  groupOf,
   SHELL_TASK,
-  type ShellGroup,
 } from "./shells.ts";
 export { RegistryStore } from "./persist.ts";
 export {

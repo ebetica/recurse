@@ -111,7 +111,7 @@ export function managedTools(
     name: "recurse-managed-tools",
     tools: [
       defineTool({
-        name: "env",
+        name: "env_vars",
         description:
           "Environment overrides affect later tools and persist across turns/restarts. Results hide values. Unset removes overrides, not ambient defaults. Protected: RECURSE_*, PI_*, CHAT_DATA_DIR. Limits: 16,384 chars/value, 64 KiB total; multiline allowed.",
         parameters: Type.Object({

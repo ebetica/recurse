@@ -17,7 +17,6 @@ import {
   TOKEN_FILE_MAX_BYTES,
 } from "../../src/auth/service";
 import {
-  clientIp,
   cookieValues,
   csrfOk,
   urlsplitNetloc,
@@ -175,23 +174,6 @@ describe("request_auth tables", () => {
       { value: "[v7.abc]" },
       { error: "ValueError" },
       { value: "é.example" },
-    ]);
-    expect(
-      of("client_ip").map((row) =>
-        clientIp(
-          headersOf(row.headers),
-          row.peer === null ? null : { host: row.peer },
-        ),
-      ),
-    ).toEqual([
-      "9.9.9.9",
-      "9.9.9.9",
-      "5.6.7.8",
-      "5.6.7.8",
-      "10.0.0.1",
-      "5.6.7.8",
-      "10.0.0.1",
-      "unknown",
     ]);
     expect(
       of("cookie").map((row) => Object.fromEntries(cookieValues(row.header))),

@@ -213,7 +213,7 @@ export const tests: BrowserTest[] = [
       }
     }
   },
-  // Regression: #3563 #3565 #3566 #3569 the bar stays joined, empty details stay closed, prose does not resize the panel, desktop controls stay visible, and only an active turn marks the card.
+  // Regression: #3563 #3565 #3566 #3569 the bar stays joined, empty details stay closed, prose does not resize the panel, desktop controls stay visible, and only an active turn marks the card; #4074 a live thinking read after the reply ended cleared the summary and reset its scroll position.
   async function test_thinking_and_waiting_stay_in_composer(browser, base) {
     const screenshots = process.env.STATUS_BAR_SCREENSHOTS;
     const phoneWidth = screenshots ? 412 : 390;
@@ -458,9 +458,21 @@ export const tests: BrowserTest[] = [
           await page.keyboard.press("Home");
         }
         await browserExpect.poll(async () => (await scroll()).top).toBe(0);
+        const ended = page.waitForResponse(
+          (response) =>
+            response.url().includes("live_row=") && response.status() === 404,
+        );
+        await page.route(
+          /\/thinking\?offset=-1&live_row=/,
+          (route) => route.fulfill({ status: 404, json: {} }),
+          { times: 1 },
+        );
+        await ended;
+        await browserExpect(summary).toContainText(
+          "records that crossed the boundary",
+        );
         await release("thinking-tail");
-        await browserExpect(summary).toContainText("all records are present.");
-        expect(await summary.textContent()).toMatch(
+        await browserExpect(summary).toHaveText(
           /^I will check the source[\s\S]+all records are present\.$/,
         );
         expect((await scroll()).top).toBe(0);
@@ -586,7 +598,7 @@ export const tests: BrowserTest[] = [
       }
     }
   },
-  // Regression: #2343 runtime precedes long commands; #2411 latest shell output waits for the initial activity checks. (also Feature #2335 expanded tools need full commands and latest streamed output.)
+  // Regression: #2343 runtime precedes long commands; #2411 latest shell output waits for the initial activity checks; #4039 the finished secret-output row is checked after its final result renders. (also Feature #2335 expanded tools need full commands and latest streamed output.)
   async function test_expanded_live_tools_show_latest_safe_output(
     browser,
     base,
@@ -695,8 +707,10 @@ export const tests: BrowserTest[] = [
           }
           await writeFile(outputGate, "ready");
           if (finishGate) {
-            const expectRedactedRow = async () => {
-              await browserExpect(row).not.toContainText("sk-example123456789");
+            const expectRedactedRow = async (scope: Locator) => {
+              await browserExpect(scope).not.toContainText(
+                "sk-example123456789",
+              );
               await browserExpect(toggle).not.toHaveAccessibleName(
                 /sk-example123456789/,
               );
@@ -705,10 +719,11 @@ export const tests: BrowserTest[] = [
               ).toHaveAttribute("title", "Command withheld");
             };
             await browserExpect(output).toHaveText("Output withheld");
-            await expectRedactedRow();
+            await expectRedactedRow(row);
             await writeFile(finishGate, "ready");
             await browserExpect.poll(() => withheldCommand(true)).toBe(true);
-            await expectRedactedRow();
+            await browserExpect(output).not.toHaveText("Output withheld");
+            await expectRedactedRow(row.locator(".turn-tool-head"));
           } else {
             const latest = `latest-${foreground}`;
             await browserExpect(output).toContainText(latest);

@@ -2,6 +2,13 @@
 // Derive collections from state paths and a validated lifetime key; no-follow final paths
 // and recheck after async reads. Binding/claim callbacks fail closed.
 
+import type {
+  FilePage,
+  FilePreview,
+  FileRecord,
+  ServedFile,
+  TextSnippet,
+} from "./shared/session_files";
 import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { constants } from "node:fs";
@@ -15,6 +22,7 @@ import {
   type StatePaths,
 } from "./state_paths";
 import * as base from "./agents/runtime/attachments/base";
+import { homeBlob, openHomeBlob } from "./agents/runtime/attachments";
 import { lstatAt, openAt, readdirAt } from "./utils/dir_fd";
 import {
   assistantText,
@@ -26,24 +34,7 @@ import {
 } from "./agents/view/session_entries";
 
 type Entry = Record<string, unknown>;
-type FileRecord = Record<string, string | number | boolean>;
-type FileListEntry = Record<string, string | number | boolean | string[]>;
-export interface FilePage {
-  files: FileListEntry[];
-  cursor: string | null;
-  generation: number;
-  stale: boolean;
-  done: boolean;
-  capped: boolean;
-  records: number;
-  bytes: 0;
-}
-export interface TextSnippet {
-  kind: "text";
-  text: string;
-  truncated: boolean;
-  bytes: number;
-}
+export type { FilePage, TextSnippet };
 export interface CollectionSnapshot {
   readonly collection: string;
   readonly owner: string;
@@ -697,6 +688,21 @@ async function openBlob(
     manifest.blob !== `${id}.blob`
   )
     return null;
+  let remote: ReturnType<typeof homeBlob>;
+  try {
+    remote = homeBlob(opened.snapshot.collection, `${id}.blob`);
+  } catch {
+    return null;
+  }
+  // Callers that read bytes hash them all before using any (downloadText).
+  if (remote)
+    return openHomeBlob(
+      remote.home,
+      remote.path,
+      manifest,
+      maxBytes,
+      false,
+    ).catch(() => null);
   let handle: FileHandle | null = null;
   try {
     handle = await openAt(opened.directory.fd, `${id}.blob`, READ_FLAGS);
@@ -786,7 +792,7 @@ async function acceptedPage(
  * Browser-rendered media or document kind; parsing uses download bytes
  * off-thread.
  */
-function mediaPreview(name: string, size: number): string | null {
+function mediaPreview(name: string, size: number): FilePreview | null {
   if (/\.(docx|xlsx|xls|ods|csv|tsv|pptx|ipynb|html?)$/i.test(name))
     return "document";
   if (extension(name) === "pdf") return "pdf";
@@ -904,7 +910,7 @@ export async function listPage(
   let nextCursor: string | null = null;
   const currentGeneration = piThreadGeneration(sessionId);
   const stale = generation !== null && generation !== currentGeneration;
-  const files: FileListEntry[] = [];
+  const files: ServedFile[] = [];
   let capped = false;
   if (!stale) {
     const opened = await openCollection(snapshot, context);
@@ -938,6 +944,10 @@ export async function listPage(
                     name: safeName(info.name),
                     path: info.path as string,
                     created_at: Number(info.created_at),
+                    ...(typeof info.machine === "string" &&
+                    /^[a-z0-9][a-z0-9-]{0,63}$/u.test(info.machine)
+                      ? { machine: info.machine }
+                      : {}),
                   }
                 : publishedRecord(itemId, item, info);
           if (!("id" in record)) continue;

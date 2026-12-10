@@ -1,6 +1,14 @@
 // Changes-pane HTTP routes read the conversation's linked PRs and Git changes.
 // Summary and candidate deadlines include working-directory resolution.
 
+import type {
+  DiffCandidates,
+  DiffState,
+  DiffUnavailable,
+  FileDiff,
+  PullRequestDiff,
+  PullRequestFileDiff,
+} from "../shared/diff_types";
 import { linkedPrList } from "../agents";
 import { pyTruthy } from "../agents/runtime";
 import { pyStrip } from "../auth";
@@ -14,7 +22,7 @@ import {
   unavailableDiff,
 } from "../workdir_git";
 import { dictBody, queryStr } from "./conversation_request";
-import { HttpError, jsonResponse, type Router } from "./router";
+import { HttpError, type Router } from "./router";
 
 type Rec = Record<string, unknown>;
 
@@ -44,22 +52,34 @@ export interface ConversationChangesRoutesDeps {
       source: string,
       signal?: AbortSignal,
       includeUntracked?: boolean,
-    ): Promise<unknown>;
+    ): Promise<DiffState>;
     diffFile(
       cwd: string,
       path: string,
       base: string | null,
       includeContents: boolean,
       snapshot?: string | null,
-    ): Promise<unknown>;
+    ): Promise<FileDiff | DiffUnavailable>;
     pullRequestDiff(
       url: string,
       path: string | null,
       queue: string,
-    ): Promise<unknown>;
-    diffCandidates(cwd: string, signal?: AbortSignal): Promise<unknown>;
+    ): Promise<PullRequestDiff | PullRequestFileDiff | DiffUnavailable>;
+    diffCandidates(cwd: string, signal?: AbortSignal): Promise<DiffCandidates>;
   };
+  /** Git on the conversation's other environment (null if local; 503 if unreachable). */
+  readonly remote?: (cid: string, signal: AbortSignal) => RemoteChanges | null;
 }
+
+interface RemoteChanges {
+  readonly git: Omit<ConversationChangesRoutesDeps["git"], "pullRequestDiff">;
+  /** The agent's folder there; null when unknown. */
+  cwd(): Promise<string | null>;
+  /** Whether a call there went unanswered. */
+  unavailable(): boolean;
+}
+
+const UNREACHABLE = "the agent's environment is not answering";
 
 export function registerConversationChangesRoutes(
   router: Router,
@@ -70,7 +90,19 @@ export function registerConversationChangesRoutes(
   const diffScope = async (
     conv: Rec,
     signal?: AbortSignal,
+    remote: RemoteChanges | null = null,
   ): Promise<[string, string, string | null]> => {
+    if (remote) {
+      const there = await remote.cwd();
+      if (there === null) throw new HttpError(503, UNREACHABLE);
+      const [cwd, source] = await remote.git.resolveDiffCwd(
+        there,
+        null,
+        signal,
+      );
+      if (remote.unavailable()) throw new HttpError(503, UNREACHABLE);
+      return [cwd, source, cleanBaseRef(conv.diff_base_ref)];
+    }
     let stored: string;
     try {
       stored = store.effectiveWorkdir(conv);
@@ -92,7 +124,7 @@ export function registerConversationChangesRoutes(
     return conv!;
   };
 
-  router.get("/api/conversations/{cid}/prs", async (ex) => {
+  router.api("GET /api/conversations/{cid}/prs", async (ex) => {
     const conv = loadOr404(ex.params.cid!);
     const cid = String(conv.id);
     const prs = linkedPrList(conv, store.subtree(cid));
@@ -103,20 +135,18 @@ export function registerConversationChangesRoutes(
         ...prs.slice(0, 5).map((pr) => pr.agent?.id ?? cid),
       ]))
         deps.prs.refresh(id, "changes_pane_open");
-    return jsonResponse({ prs });
+    return { prs };
   });
 
-  router.get(
-    "/api/conversations/{cid}/diff",
+  router.api(
+    "GET /api/conversations/{cid}/diff",
     async (ex) => {
       const conv = loadOr404(ex.params.cid!);
       const pr = queryStr(ex, "pr");
       if (pr !== null) {
         if (!prIdentity(pr))
           throw new HttpError(422, "invalid pull request URL");
-        return jsonResponse(
-          await deps.git.pullRequestDiff(pr, null, ex.params.cid!),
-        );
+        return await deps.git.pullRequestDiff(pr, null, ex.params.cid!);
       }
       const base = queryStr(ex, "base");
       if (base !== null && cleanBaseRef(base) === null)
@@ -124,27 +154,30 @@ export function registerConversationChangesRoutes(
       // The request also waits for Durable to resolve the cwd, before Git.
       const deadline = AbortSignal.timeout(DIFF_REQUEST_TIMEOUT_MS);
       const signal = anyAbortSignal([ex.request.signal, deadline]);
+      const remote = deps.remote?.(String(conv.id), signal) ?? null;
+      const git = remote?.git ?? deps.git;
       let scope: Awaited<ReturnType<typeof diffScope>> | undefined;
       try {
-        scope = await abortable(diffScope(conv, signal), signal);
+        scope = await abortable(diffScope(conv, signal, remote), signal);
         const [cwd, source, stored] = scope;
-        return jsonResponse(
-          await abortable(
-            deps.git.worktreeDiff(
-              cwd,
-              base ?? stored,
-              source,
-              signal,
-              queryStr(ex, "untracked") !== "0",
-            ),
+        const result = await abortable(
+          git.worktreeDiff(
+            cwd,
+            base ?? stored,
+            source,
             signal,
+            queryStr(ex, "untracked") !== "0",
           ),
+          signal,
         );
-      } catch {
+        if (remote?.unavailable()) throw new HttpError(503, UNREACHABLE);
+        return result;
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        if (remote && (signal.aborted || remote.unavailable()))
+          throw new HttpError(503, UNREACHABLE);
         if (deadline.aborted) timingDetail("diff_result", "deadline");
-        return jsonResponse(
-          unavailableDiff("diff-failed", scope?.[0], scope?.[1]),
-        );
+        return unavailableDiff("diff-failed", scope?.[0], scope?.[1]);
       }
     },
     {
@@ -157,7 +190,7 @@ export function registerConversationChangesRoutes(
     },
   );
 
-  router.add(["PATCH"], "/api/conversations/{cid}/diff/base", async (ex) => {
+  router.api("PATCH /api/conversations/{cid}/diff/base", async (ex) => {
     const cid = ex.params.cid!;
     const body = await dictBody(ex);
     const conv = loadOr404(cid);
@@ -171,11 +204,14 @@ export function registerConversationChangesRoutes(
       conv.diff_base_ref = ref;
     }
     await store.save(conv);
-    return jsonResponse({ id: cid, diff_base_ref: conv.diff_base_ref ?? null });
+    return {
+      id: cid,
+      diff_base_ref: (conv.diff_base_ref as string | undefined) ?? null,
+    };
   });
 
-  router.get(
-    "/api/conversations/{cid}/diff/files",
+  router.api(
+    "GET /api/conversations/{cid}/diff/files",
     async (ex) => {
       const conv = loadOr404(ex.params.cid!);
       const path = queryStr(ex, "path");
@@ -184,17 +220,30 @@ export function registerConversationChangesRoutes(
       if (pr !== null) {
         if (!prIdentity(pr))
           throw new HttpError(422, "invalid pull request URL");
-        return jsonResponse(
-          await deps.git.pullRequestDiff(pr, path, ex.params.cid!),
-        );
+        return await deps.git.pullRequestDiff(pr, path, ex.params.cid!);
       }
       const base = queryStr(ex, "base");
       if (base !== null && cleanBaseRef(base) === null)
         throw new HttpError(422, "invalid base ref");
-      const [cwd, , stored] = await diffScope(conv);
+      const signal = anyAbortSignal([
+        ex.request.signal,
+        AbortSignal.timeout(DIFF_REQUEST_TIMEOUT_MS),
+      ]);
+      const remote = deps.remote?.(String(conv.id), signal) ?? null;
+      // A remote place stops at the deadline; local Git keeps its own limits.
+      const bound = <T>(work: Promise<T>) =>
+        remote ? abortable(work, signal) : work;
+      const [cwd, , stored] = await bound(
+        diffScope(conv, remote ? signal : undefined, remote),
+      ).catch((error: unknown) => {
+        if (remote && !(error instanceof HttpError))
+          throw new HttpError(503, UNREACHABLE);
+        throw error;
+      });
+      let result: FileDiff | PullRequestFileDiff | DiffUnavailable;
       try {
-        return jsonResponse(
-          await deps.git.diffFile(
+        result = await bound(
+          (remote?.git ?? deps.git).diffFile(
             cwd,
             path,
             base ?? stored,
@@ -203,8 +252,11 @@ export function registerConversationChangesRoutes(
           ),
         );
       } catch {
-        return jsonResponse({ available: false, reason: "diff-failed", path });
+        if (remote && signal.aborted) throw new HttpError(503, UNREACHABLE);
+        result = { available: false, reason: "diff-failed", path };
       }
+      if (remote?.unavailable()) throw new HttpError(503, UNREACHABLE);
+      return result;
     },
     {
       query: {
@@ -218,28 +270,33 @@ export function registerConversationChangesRoutes(
     },
   );
 
-  router.get(
-    "/api/conversations/{cid}/diff/candidates",
+  router.api(
+    "GET /api/conversations/{cid}/diff/candidates",
     async (ex) => {
       const conv = loadOr404(ex.params.cid!);
       const signal = anyAbortSignal([
         ex.request.signal,
         AbortSignal.timeout(CANDIDATE_REQUEST_TIMEOUT_MS),
       ]);
-      const scope = await abortable(diffScope(conv, signal), signal).catch(
-        (error: unknown) => {
-          if (!signal.aborted) throw error;
-          return null;
-        },
-      );
+      const remote = deps.remote?.(String(conv.id), signal) ?? null;
+      const scope = await abortable(
+        diffScope(conv, signal, remote),
+        signal,
+      ).catch((error: unknown) => {
+        if (!signal.aborted) throw error;
+        return null;
+      });
       if (scope) {
         try {
-          return jsonResponse(
-            await abortable(deps.git.diffCandidates(scope[0], signal), signal),
+          return await abortable(
+            (remote?.git ?? deps.git).diffCandidates(scope[0], signal),
+            signal,
           );
         } catch {}
       }
-      return jsonResponse({ branches: [], commits: [], tags: [] });
+      if (remote && (signal.aborted || remote.unavailable()))
+        throw new HttpError(503, UNREACHABLE);
+      return { branches: [], commits: [], tags: [] };
     },
     { longRunning: true },
   );

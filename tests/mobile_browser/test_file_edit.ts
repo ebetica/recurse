@@ -342,7 +342,7 @@ export const tests: BrowserTest[] = [
       await page.close();
     }
   },
-  // Regression: #3571 phone Back and Close must not discard unsaved Explorer edits silently. (also #3804 the discard question is an app dialog that defaults to Keep editing.)
+  // Regression: #3571 phone Back and Close must not discard unsaved Explorer edits silently. (also #3804 the discard question is an app dialog that defaults to Keep editing; #4055 an app update must not reload them away.)
   async function test_explorer_confirms_before_discarding_file_edits(
     browser,
     base,
@@ -429,6 +429,19 @@ export const tests: BrowserTest[] = [
           await tap(editor);
         } else await edit.click();
         await editor.fill(draft);
+        if (!mobile) {
+          await page.route(`${base}api/version`, (route) =>
+            route.fulfill({
+              json: { version: "browser-e2e-next" },
+              headers: { "Cache-Control": "no-store" },
+            }),
+          );
+          await page.evaluate("dispatchEvent(new Event('focus'))");
+          await page.waitForFunction(
+            "document.querySelector('#update-status.on')?.textContent?.includes('save, send or clear unsent work first')",
+          );
+          await browserExpect(editor).toHaveValue(draft);
+        }
         await close();
         await answer("Keep editing");
         if (mobile) await page.waitForFunction("history.state?.phonePane");

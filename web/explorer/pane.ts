@@ -4,14 +4,14 @@ import { openFileTab, registerPane } from "../panes.js";
 import { guardLeaveComments } from "../comments.js";
 import { EXPLORER_ICON } from "../icons.js";
 import { requestUiStatus } from "../ui-events.js";
-import type { ExplorerPreview } from "../../src/web/explorer_io.js";
+import type { ExplorerPreview } from "../../src/shared/explorer_types.js";
 import {
   browserCache,
   leaveBrowser,
   navigateBrowser,
   renderBrowser,
 } from "./browser.js";
-import { read } from "./io.js";
+import { endpoint, read } from "./io.js";
 import { guardViewerClose } from "./viewer.js";
 import "./tab.js";
 
@@ -34,11 +34,19 @@ registerPane({
 });
 
 /** Open a file path from a reply in the shared viewer, at any location. */
-async function openFilePath(cid: string, path: string): Promise<void> {
+async function openFilePath(
+  cid: string,
+  path: string,
+  environment = "",
+): Promise<void> {
   try {
     const preview = await read<ExplorerPreview>(
       cid,
-      `/api/conversations/${encodeURIComponent(cid)}/tree/file?${new URLSearchParams({ path })}`,
+      endpoint(
+        cid,
+        "GET /api/conversations/{cid}/tree/file",
+        environment ? { path, machine: environment } : { path },
+      ),
       AbortSignal.timeout(30_000),
     );
     if (!preview.path) throw new Error("This path is a folder.");
@@ -75,5 +83,5 @@ document.addEventListener("click", (event) => {
   )
     return;
   event.preventDefault();
-  void openFilePath(cid, link.dataset.filePath!);
+  void openFilePath(cid, link.dataset.filePath!, link.dataset.fileEnvironment);
 });

@@ -20,7 +20,7 @@ import {
   artifactRelativePath,
   isMarkdownPath,
 } from "./model.js";
-import { artifactWorkingPath } from "../../src/artifacts/working_path.js";
+import { artifactWorkingPath } from "../../src/shared/artifacts/index.js";
 import {
   commentRendering,
   discardCurrent,

@@ -1,6 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -8,6 +14,8 @@ import {
   type Context as ModelContext,
 } from "@earendil-works/pi-ai";
 import { fauxHost, idle, until } from "./fixtures/durable_host/host.ts";
+import { CURRENT_SQLITE_SCHEMA_VERSION } from "@earendil-works/pi-durable/storage/sqlite";
+import { WARNING } from "../../src/observability/runtime_logging.ts";
 
 const root = mkdtempSync(join(tmpdir(), "durable-store-upgrade-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -60,7 +68,7 @@ test("a Pi 1.3.0 store migrates on open, and repeated interrupted attempts stop 
     });
     expect(await crashed.exited).toBe(70);
   }
-  expect(schemaVersion(path)).toBe(2);
+  expect(schemaVersion(path)).toBe(CURRENT_SQLITE_SCHEMA_VERSION);
   const requests: ModelContext[] = [];
   faux.setResponses([
     (request: ModelContext) => {
@@ -108,4 +116,67 @@ test("a Pi 1.3.0 store migrates on open, and repeated interrupted attempts stop 
     )!.text,
   ).toBe("Answer after the crashes.");
   await host.close();
+}, 60_000);
+
+// Regression: #4070 a store whose submissions index was damaged never opened after Pi's migration failed with SQLITE_CORRUPT_INDEX.
+test("a Pi 1.3.0 store with a damaged index is reindexed once, then migrates and opens with its history", async () => {
+  const dir = mkdtempSync(join(root, "c-"));
+  const { host } = fauxHost(dir);
+  const logged: {
+    event: string;
+    fields: Record<string, unknown>;
+    level?: number;
+  }[] = [];
+  host.deps.log = (event, fields, level) =>
+    logged.push({ event, fields, level });
+  const path = host.storagePath("c1");
+  mkdirSync(dirname(path), { recursive: true });
+  const db = new Database(path);
+  db.exec(
+    readFileSync(
+      join(import.meta.dir, "fixtures/pi_1_3_store/session.sql"),
+      "utf8",
+    ),
+  );
+  db.exec(
+    "CREATE TABLE empty_rows (conversation_id, request_id); CREATE INDEX empty_index ON empty_rows (conversation_id, request_id);",
+  );
+  db.close();
+  const bytes = new Uint8Array(readFileSync(path));
+  const rootPage = (index: string, table: string) => {
+    const prefix = `index${index}${table}`;
+    return Buffer.from(bytes).lastIndexOf(prefix) + prefix.length;
+  };
+  const damaged = rootPage("submissions_by_request", "submissions");
+  const empty = rootPage("empty_index", "empty_rows");
+  [bytes[damaged], bytes[empty]] = [bytes[empty]!, bytes[damaged]!];
+  writeFileSync(path, bytes);
+  const check = new Database(path, { readonly: true });
+  expect(
+    (
+      check.query("PRAGMA integrity_check").all() as {
+        integrity_check: string;
+      }[]
+    ).map((row) => row.integrity_check),
+  ).toContain("row 1 missing from index submissions_by_request");
+  check.close();
+  expect(schemaVersion(path)).toBe(1);
+
+  const rows = (await host.view("c1", { limit: 50 })).blocks as {
+    text: string;
+  }[];
+
+  expect(rows.map((row) => row.text)).toContain("Remembered PI13-CODEWORD.");
+  expect(
+    logged
+      .filter((entry) => entry.event.startsWith("durable_store_reindexed"))
+      .map(({ fields, level }) => [fields.cid, level]),
+  ).toEqual([["c1", WARNING]]);
+  await host.close();
+  expect(schemaVersion(path)).toBe(CURRENT_SQLITE_SCHEMA_VERSION);
+  const repaired = new Database(path, { readonly: true });
+  expect(repaired.query("PRAGMA integrity_check").all()).toEqual([
+    { integrity_check: "ok" },
+  ]);
+  repaired.close();
 }, 60_000);

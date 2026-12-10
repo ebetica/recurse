@@ -1,3 +1,4 @@
+import "./fixtures/isolated_home";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

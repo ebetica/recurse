@@ -21,7 +21,7 @@ reload action uses the same unsent-work guard as automatic updates.
   [selection comments](selection-comments.ts), which quote native selections into the composer.
 - Navigation: [sidebar](sidebar/README.md), [agent finder](agent-finder/),
   [deep links](deep-link.ts), [pane finder](pane-finder.ts) and [keys](keymap.ts).
-  The [shared script contracts](../src/sidebar_script/README.md) validate
+  The [shared script contracts](../src/shared/sidebar_script/README.md) validate
   [custom](sidebar/script.ts) and [built-in](sidebar/default_sidebar.js) sections.
 - Panes: [lifecycle](panes.ts) and [helpers](panes/README.md), [desktop windows](dock/README.md),
   [Artifacts](artifacts/README.md), [Files](files/README.md), [Explorer](explorer/README.md),
@@ -44,6 +44,14 @@ For [Changes](diff.ts), Default compares the working tree to the merge base and
 HEAD shows local edits (both report the 500-name cap and fold the untracked list
 above 20); [typed refs](../src/workdir_git_work.ts) show committed work and PRs
 add tracked local edits to GitHub's diff, without untracked names in either view.
+
+## Share-link guests
+
+[access.ts](access.ts) reads who is using the page from the shell. Each module
+that owns an operator-only control removes it for a guest where it binds, so
+guests never see Settings, New agent, agent actions, model pickers or comment
+controls, and boot calls no route a guest is refused. Explorer and Changes stay
+read-only. A guest whose link stops working sees the link-ended page.
 
 ## Navigation and keys
 

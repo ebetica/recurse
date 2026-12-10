@@ -2,6 +2,9 @@
 // Failed refresh keeps the old row. Rebuild swaps whole maps, preserving
 // refreshes/discards racing its awaits. Prompt digests capture the same
 // inputs at request time.
+import type { Tags } from "../shared/agent_metadata/tags";
+import type { TreeRow as StoredTreeRow } from "../shared/tree_protocol";
+import { storedPermissions } from "../permissions";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -9,7 +12,7 @@ import {
   type ConversationRecord,
   type ConversationStore,
 } from "./storage";
-import { liveTags } from "../agent_metadata/index";
+import { liveTags } from "../shared/agent_metadata/index";
 import {
   type RuntimeLogger,
   WARNING,
@@ -17,7 +20,7 @@ import {
 } from "../observability/runtime_logging";
 
 type Conv = ConversationRecord;
-export type TreeRow = Readonly<Record<string, unknown>>;
+export type TreeRow = Readonly<StoredTreeRow>;
 
 const PERSISTED_AGENT_STATUSES: ReadonlySet<string> = new Set([
   "idle",
@@ -251,10 +254,11 @@ function buildRow(
     statusReason
   )
     preview = codePoints(statusReason, 90).replaceAll("\n", " ");
+  // Spec: The stored fields cast here are written by this server's store.
   return {
-    id: conv.id,
-    parent: conv.parent ?? null,
-    title: pyTruthy(conv.title) ? conv.title : "New agent",
+    id: conv.id as string,
+    parent: (conv.parent ?? null) as string | null,
+    title: (pyTruthy(conv.title) ? conv.title : "New agent") as string,
     status,
     status_reason: statusReason,
     error: isDict(last) && !!last.error,
@@ -262,12 +266,14 @@ function buildRow(
     effort: typeof conv.level === "number" ? conv.level : null,
     workdir: typeof conv.workdir === "string" ? conv.workdir : null,
     ...(typeof conv.cwd === "string" && { cwd: conv.cwd }),
+    ...(typeof conv.machine === "string" &&
+      conv.machine !== "local" && { machine: conv.machine }),
     ...(typeof conv.branch === "string" && { branch: conv.branch }),
     prs: Array.isArray(conv.prs)
       ? conv.prs.filter(isDict).map((pr) => ({
-          number: pr.number,
-          state: pr.state,
-          checks: pr.checks ?? null,
+          number: pr.number as number,
+          state: pr.state as string,
+          checks: (pr.checks ?? null) as string | null,
           merged: pr.state === "merged",
         }))
       : [],
@@ -286,16 +292,19 @@ function buildRow(
     pinned: pyTruthy(conv.taken_over),
     replied_at: typeof conv.replied_at === "number" ? conv.replied_at : null,
     unread: conv.unread === true,
-    tags: conv.tags ?? {},
+    tags: (conv.tags ?? {}) as Tags,
     restart_parked: pyTruthy(conv.restart_parked) && status === "interrupted",
     reap_deferred: pyTruthy(conv.reap_deferred),
-    reap_deferred_reason: conv.reap_deferred_reason ?? null,
+    reap_deferred_reason: (conv.reap_deferred_reason ?? null) as string | null,
     safety_off: o.safetyOff,
     safety_off_active: o.safetyOffActive,
     safety_rev: typeof conv.safety_rev === "number" ? conv.safety_rev : null,
     skill_context: o.skill,
     ...(typeof conv.side_of === "string" && { side_of: conv.side_of }),
-    ...(conv.promoting === true && { promoting: true }),
+    ...(isDict(conv.permissions) && {
+      permissions: rowPermissions(conv.permissions),
+    }),
+    ...(conv.promoting === true && { promoting: true as const }),
     ...(typeof conv.promotion_error === "string" && {
       promotion_error: conv.promotion_error,
     }),
@@ -656,4 +665,10 @@ export class TreeView {
     this.parent.clear();
     this.takenOver.clear();
   }
+}
+
+/** The set's name and narrowing lines, for the header chip. */
+function rowPermissions(value: unknown): { name: string; narrowed: string[] } {
+  const stored = storedPermissions(value);
+  return { name: stored.name, narrowed: stored.narrowed ?? [] };
 }

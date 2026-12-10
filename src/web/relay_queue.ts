@@ -4,7 +4,7 @@
 // load. Writes are serialized and atomic; the file holds no credentials.
 import { randomBytes } from "node:crypto";
 import { open, readFile, rename, unlink } from "node:fs/promises";
-import { keyedLabel } from "../backends/label";
+import { keyedLabel } from "../shared/backend_label";
 import type { RelayRequest } from "./relay_inbox";
 import { modelStep } from "../utils";
 

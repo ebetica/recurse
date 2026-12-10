@@ -1,7 +1,7 @@
 // Core CLI help and external Pi skills for every agent.
 import { join } from "node:path";
 import type { Config } from "../config";
-import { EFFORT_LEVELS, isEffortLevel } from "../effort_levels";
+import { EFFORT_LEVELS, isEffortLevel } from "../shared/effort_levels";
 import { findGit, gitMissing } from "../git_available";
 import { skillHelp, type SkillContext } from "../skill_context";
 const CORE_TOOLS = ["subagent", "worktree"] as const;
@@ -165,7 +165,13 @@ export class AgentTools {
       for (const line of desc.split("\n")) out.push(line ? `  ${line}` : "");
       out.push("");
     };
-    item("$RECURSE_SRC/tools/subagent.ts …", this.help.get("subagent")!);
+    item(
+      "$RECURSE_SRC/tools/subagent.ts …",
+      withPermissionsLine(
+        this.help.get("subagent")!,
+        this.config.permissions.promptNames(),
+      ),
+    );
     out.push(
       "Name agents in short kebab-case; put task details in the prompt.",
     );
@@ -185,7 +191,7 @@ export class AgentTools {
       item("$RECURSE_SRC/tools/worktree.ts", this.help.get("worktree")!);
     out.push("");
     out.push(
-      "bun $RECURSE_SRC/tools/hooks.ts list|run — local TypeScript hooks: $CHAT_DATA_DIR/hooks/agents/<id>/*.ts.",
+      "bun $RECURSE_SRC/tools/hooks.ts list|run — agent TypeScript hooks: $CHAT_DATA_DIR/hooks/agents/<id>/*.ts.",
       "  Hooks run on events like tool calls (which they can block or change), model requests and run ends; see --help.",
       "",
     );
@@ -198,4 +204,20 @@ export class AgentTools {
     out.push("Read `$RECURSE_SRC/AGENTS.md` before working on Recurse itself.");
     return out.join("\n").replace(/\s+$/u, "");
   }
+}
+
+/**
+ * Add the one --permissions line to the create entry, only when the instance
+ * defines sets of its own; otherwise the help is returned unchanged.
+ */
+function withPermissionsLine(help: string, names: readonly string[]): string {
+  if (!names.length) return help;
+  const lines = help.split("\n");
+  const next = lines.findIndex((line, index) => index > 0 && !/^\s/.test(line));
+  lines.splice(
+    next < 0 ? lines.length : next,
+    0,
+    `    --permissions <name>: pick a permission set (${names.join(", ")}); prefer these to writing your own with --permissions-json.`,
+  );
+  return lines.join("\n");
 }

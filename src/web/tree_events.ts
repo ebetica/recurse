@@ -1,7 +1,9 @@
-// Browser tag/unread streams share one follower per awake remote label;
-// the last subscriber aborts it. Admission is capped at 32 tree streams.
-// Five-minute expiry releases abandoned proxy connections whose downstream
-// disconnect never reached this server.
+// Tag/unread streams share one follower per awake remote label; the last
+// subscriber aborts it. 32 streams at most, plus 32 share-link guest streams
+// (no remotes, link rechecked per frame, expire within a minute). Five-minute
+// expiry releases abandoned proxy connections whose disconnect never arrived.
+import { watch, type FSWatcher } from "node:fs";
+import { basename, dirname } from "node:path";
 import type { TreeView } from "../agents/tree_view";
 import type { ConnectedBackends } from "../backends/connected";
 import {
@@ -10,7 +12,9 @@ import {
   logEvent,
   type RuntimeLogger,
 } from "../observability/runtime_logging";
+import { readTheme } from "../themes";
 import { conversationEvents } from "./conversation_events";
+import { guestOf, guestStreamMs } from "./request";
 import { HttpError, type Router } from "./router";
 
 export function registerTreeEvents(
@@ -19,8 +23,32 @@ export function registerTreeEvents(
   backends: ConnectedBackends,
   requireReady: () => void,
   log: RuntimeLogger,
+  themesFile: string,
 ): void {
+  // A `theme` event sends the theme version when it changed since the stream's
+  // last one; one directory watch sees any writer, such as the settings tool.
+  const themeListeners = new Set<() => void>();
+  let themeWatch: FSWatcher | undefined;
+  const watchTheme = (notify: () => void) => {
+    themeListeners.add(notify);
+    try {
+      themeWatch ??= watch(dirname(themesFile), (_, name) => {
+        if (name === basename(themesFile))
+          for (const listener of themeListeners) listener();
+      }).on("error", () => {
+        themeWatch?.close();
+        themeWatch = undefined;
+      });
+    } catch {}
+    return () => {
+      themeListeners.delete(notify);
+      if (themeListeners.size) return;
+      themeWatch?.close();
+      themeWatch = undefined;
+    };
+  };
   const subscribers = new Set<object>();
+  const guestSubscribers = new Set<object>();
   const shared = new Map<
     string,
     { listeners: Set<() => void>; stop: () => void }
@@ -149,53 +177,63 @@ export function registerTreeEvents(
       }
     };
   };
-  router.get(
-    "/api/tree/events",
+  router.raw(
+    "GET /api/tree/events",
     (ex) => {
       requireReady();
-      if (subscribers.size >= 32)
+      const guest = guestOf(ex);
+      const admitted = guest ? guestSubscribers : subscribers;
+      if (admitted.size >= 32)
         throw new HttpError(429, "Too many tree event streams", {
           "retry-after": "30",
         });
-      const requested = ex.url.searchParams.getAll("backend");
+      const requested = guest ? [] : ex.url.searchParams.getAll("backend");
       const labels = backends
         .connectedLabels()
         .filter((l) => requested.includes(l));
       const dirty = new Set(["", ...labels]);
       let revision = 0;
+      let theme = "";
       return conversationEvents(
         null,
         async () => {
+          if (guest && !(await guest.recheck(null)))
+            throw new HttpError(401, "share link no longer valid");
           const awake = new Set(["", ...backends.awakeLabels()]);
           const labels = [...dirty].filter((label) => awake.has(label));
           dirty.clear();
-          return [
-            200,
-            new TextEncoder().encode(
-              `id: ${++revision}\nevent: changed\ndata: ${JSON.stringify(labels)}\n\n`,
-            ),
-          ];
+          const version = (await readTheme(themesFile)).version;
+          let frames = "";
+          if (version !== theme) {
+            theme = version;
+            frames += `id: ${++revision}\nevent: theme\ndata: ${JSON.stringify(version)}\n\n`;
+          }
+          if (labels.length || !frames)
+            frames += `id: ${++revision}\nevent: changed\ndata: ${JSON.stringify(labels)}\n\n`;
+          return [200, new TextEncoder().encode(frames)];
         },
         (wake) => {
           const subscriber = {};
-          subscribers.add(subscriber);
+          admitted.add(subscriber);
           const notify = (label: string) => {
             dirty.add(label);
             wake();
           };
           const unsubscribe = tree.subscribe(() => notify(""));
+          const unwatch = watchTheme(wake);
           const remotes = labels.map((label) =>
             subscribeRemote(label, ex.request.url, () => notify(label)),
           );
           return () => {
-            subscribers.delete(subscriber);
+            admitted.delete(subscriber);
             unsubscribe();
+            unwatch();
             for (const stop of remotes) stop();
           };
         },
         ex.request.signal,
         0,
-        300_000,
+        guest ? guestStreamMs(guest) : 300_000,
       );
     },
     { longRunning: true },

@@ -447,7 +447,6 @@ async function test_background_shells_inline_details_and_scoped(
     await page.locator('.agent[data-id="main"]').click();
     const idleChip = page.locator('.shell-chip[data-agent-id="main"]');
     await idleChip.waitFor();
-    expect(await idleChip.isVisible()).toBeTrue();
     const idleWork = idleChip.locator(
       "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' working ')]",
     );
@@ -718,7 +717,6 @@ async function test_background_completion_renders_as_platform_message(
     .first();
   const notice = noticeBoundary.locator(".agent-message.platform-interruption");
   await notice.waitFor();
-  expect(await notice.count()).toBe(1);
   expect(await notice.locator(".lead").innerText()).toBe("Platform message");
   expect(await notice.locator(".sub").innerText()).toBe("system activity");
   expect(await notice.locator(".agent-message-body").count()).toBe(0);
@@ -737,7 +735,6 @@ async function test_background_completion_renders_as_platform_message(
     .nth(1)
     .locator(".agent-message.platform-interruption");
   await on.waitFor();
-  expect(await on.count()).toBe(1);
   await on.locator(".agent-message-row").click();
   expect((await on.locator(".agent-message-content").innerText()).trim()).toBe(
     noticeOnlyCompletion,

@@ -2,6 +2,7 @@
 // The scope hashes DATA_DIR; startup keeps live scratch until deletion.
 // RECURSE_TEMP_IN_DATA_DIR=1 survives container loss; TMPDIR stays local.
 // Startup migrates uploads before orphan sweeps; collection flock is async.
+import { homeBlob } from "./attachments";
 import { randomUUID } from "node:crypto";
 import {
   chmod,
@@ -20,6 +21,7 @@ import {
   agentTempLeaf,
   type StatePaths,
 } from "../../state_paths";
+import { INSTANCE_TEMP_KEEP } from "../../local_dependencies";
 import * as runtimeLogging from "../../observability/runtime_logging";
 import * as startupMetrics from "../../observability/startup_metrics";
 import { slowSpan } from "../../observability/slow-span";
@@ -33,6 +35,7 @@ import type { CropOperation } from "./attachments/crop";
 import * as publish from "./attachments/publish";
 import * as store from "./attachments/store";
 
+const KEEP: ReadonlySet<string> = new Set(Object.values(INSTANCE_TEMP_KEEP));
 const TEMP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 
 class TempValueError extends Error {
@@ -303,21 +306,46 @@ export class AgentTemp implements DraftDirs {
   }
 
   // Resolve one live conversation and store an upload; fails closed after reap.
+  // `held` wraps only resolving and committing, never the byte transfer.
   async addConversationUpload(
     cid: string,
-    data: Uint8Array,
+    data: publish.UploadSource,
     filename: string,
-    options: { now?: number; crop?: CropOperation } = {},
+    options: {
+      now?: number;
+      crop?: CropOperation;
+      held?: <T>(work: () => Promise<T>) => Promise<T>;
+    } = {},
   ): Promise<Manifest> {
-    const conv = this.deps.conversations.load(cid);
-    if (!conv || !this.deps.hasCollection(conv))
-      throw new TempKeyError("attachment owner not found");
-    const collection = await this.admitUploadsDir(cid, String(conv.tmp_key));
-    return publish.addUpload(collection, cid, data, filename, {
+    const held = options.held ?? ((work) => work());
+    const collection = await held(async () => {
+      const conv = this.deps.conversations.load(cid);
+      if (!conv || !this.deps.hasCollection(conv))
+        throw new TempKeyError("attachment owner not found");
+      return this.admitUploadsDir(cid, String(conv.tmp_key));
+    });
+    const publishOptions = {
       ...(this.deps.ids === undefined ? {} : { ids: this.deps.ids }),
       ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.crop === undefined ? {} : { crop: options.crop }),
-    });
+    };
+    const staged = await publish.stageUpload(
+      collection,
+      cid,
+      data,
+      filename,
+      publishOptions,
+    );
+    try {
+      return await held(async () => {
+        const conv = this.deps.conversations.load(cid);
+        if (!conv || !this.deps.hasCollection(conv))
+          throw new TempKeyError("attachment owner not found");
+        return publish.commitUpload(staged, cid, publishOptions);
+      });
+    } finally {
+      await publish.discardUpload(staged);
+    }
   }
 
   /** Cancel a crop under the same owner admission fence as uploads. */
@@ -460,6 +488,14 @@ export class AgentTemp implements DraftDirs {
     try {
       if (!(await store.collectionIdentityMatches(collection, owner)))
         return [false, "file collection replaced during retirement"];
+      try {
+        const remote = homeBlob(collection, "");
+        if (remote && !(await remote.home.remove(remote.path, true)))
+          return [false, "uploads in the default environment were not removed"];
+      } catch (error) {
+        if (error instanceof AttachmentError) return [false, error.message];
+        throw error;
+      }
       let verified: boolean;
       try {
         verified = await this.renameTempKeyVerified(tempKey);
@@ -521,9 +557,7 @@ export class AgentTemp implements DraftDirs {
     if (names === null) return [0, 0];
     startupMetrics.count("temp_entries_scanned", names.length);
     const paths = names
-      .filter(
-        (name) => name !== this.paths.AGENT_TEMP_TRASH_NAME && !live.has(name),
-      )
+      .filter((name) => !KEEP.has(name) && !live.has(name))
       .map((name) => join(scope, name));
     return [names.length, await retireAll(paths, trashDir)];
   }

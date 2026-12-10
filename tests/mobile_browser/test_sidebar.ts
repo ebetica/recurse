@@ -24,7 +24,7 @@ import {
 } from "./sidebar_support";
 
 export const tests: BrowserTest[] = [
-  // Feature: #3707 phone swipes use script order and keep deletion deliberate.
+  // Feature: #3707 phone swipes use script order and keep deletion deliberate. (also Regression #3970 going back to the list before the first tree read selected the first row, which stayed shown in the folded Archive)
   async function test_sidebar_swipe_actions(browser) {
     for (const width of [390, 412]) {
       const server = await startServer();
@@ -47,8 +47,18 @@ export const tests: BrowserTest[] = [
         const button = (name: string) =>
           tray.getByRole("button", { name, exact: true });
         const unread = fresh.locator(".agent-unread");
+        let releaseTree = () => {};
+        const treeHeld = new Promise<void>(
+          (resolve) => (releaseTree = resolve),
+        );
+        await page.route("**/api/tree", async (route) => {
+          await treeHeld;
+          await route.continue();
+        });
+        await page.clock.install();
         await gotoRoot(page, base);
         await showAgentList(page);
+        releaseTree();
         const touch = await context.newCDPSession(page);
         const drag = async (
           side: "left" | "right",
@@ -67,6 +77,7 @@ export const tests: BrowserTest[] = [
                 ? 115
                 : 78;
           const dx = side === "left" ? -distance : distance;
+          await page.clock.pauseAt(await page.evaluate(() => Date.now() + 50));
           await touch.send("Input.dispatchTouchEvent", {
             type: "touchStart",
             touchPoints: [{ x, y }],
@@ -100,6 +111,7 @@ export const tests: BrowserTest[] = [
             type: "touchEnd",
             touchPoints: [],
           });
+          await page.clock.resume();
         };
         const expectActions = async (names: string[]) => {
           await browserExpect(tray.getByRole("button")).toHaveCount(
@@ -749,7 +761,6 @@ export const tests: BrowserTest[] = [
     await page
       .locator("#share-link-status", { hasText: "Link copied" })
       .waitFor();
-    expect(await page.locator("#share-link-status").isVisible()).toBeTrue();
     await page.locator("#share-link-status").waitFor({ state: "hidden" });
     await page.evaluate(() =>
       (globalThis as any).navigator.clipboard.writeText("not a share link"),
@@ -1172,6 +1183,11 @@ async function customScript(
   await grandchild.waitFor();
   await grandchild.click();
   expect(await sectionOf(page, ids.grandchild)).toBe("Has PR");
+  for (const id of [ids.child, ids.grandchild]) {
+    await page.keyboard.press("g");
+    await page.keyboard.press("a");
+    await browserExpect(page).toHaveURL(new RegExp(`#agent=${id}$`));
+  }
   const notice = page.locator("#sidebar-script-notice");
   await notice.getByText("Changed by Fresh idle").waitFor();
   await notice.getByRole("button", { name: "Diff" }).click();

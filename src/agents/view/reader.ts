@@ -2,6 +2,12 @@
 // Caller supplies owner-filtered attachments/config and reply policy.
 // Preserve serialization budgets and reject unsafe byte offsets.
 
+import type { ThinkingText } from "../../shared/inspector_types";
+import type {
+  ViewEnvelope,
+  ViewPage,
+  ViewRow,
+} from "../../shared/conversation_view";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
@@ -48,7 +54,7 @@ export interface ViewInputs {
   readonly sessionFile: string | null;
   readonly sessionCwd: string;
   readonly live: readonly JsonObject[];
-  readonly envelope: Readonly<JsonObject>;
+  readonly envelope: Readonly<ViewEnvelope>;
   readonly files: Record<string, JsonObject[]>;
   readonly maxSessionBytes: number;
   readonly unbound?: boolean;
@@ -192,7 +198,7 @@ export class ViewCache {
   }
 }
 
-export function unavailable(status = "unavailable"): JsonObject {
+export function unavailable(status = "unavailable"): ViewPage {
   return {
     status,
     instance_id: null,
@@ -841,7 +847,7 @@ const THINKING_READ_MAX_CHARS = 8000;
 export async function thinkingText(
   sessionFile: string,
   offset: number | boolean,
-): Promise<JsonObject | null> {
+): Promise<ThinkingText | null> {
   if (
     typeof offset !== "boolean" &&
     (!Number.isSafeInteger(offset) || offset < 0)
@@ -883,10 +889,7 @@ export async function thinkingText(
   }
 }
 
-function servedBlock(
-  block: Block,
-  files: readonly JsonObject[] = [],
-): JsonObject {
+function servedBlock(block: Block, files: readonly JsonObject[] = []): ViewRow {
   // Invariant: truncateToolDetail returns a result that fits unchanged, reading
   // only a bounded prefix of a long one.
   const result =
@@ -1010,7 +1013,7 @@ export function window(
     instance?: string | null;
     textDeltas?: boolean;
   } = { caughtUp: false },
-): JsonObject {
+): ViewPage {
   const { rows } = view;
   if (!options.liveSynced) rows.syncLive(inputs.live, options.caughtUp);
   rows.attachFiles(inputs.files);
@@ -1082,11 +1085,11 @@ function pythonString(value: unknown): string {
 }
 
 /** One compact SSE frame; live work reconnects sooner than idle pages. */
-export function sseFrame(kind: string, page: JsonObject): Uint8Array {
+export function sseFrame(kind: string, page: ViewPage): Uint8Array {
   const retry =
     page.active_run ||
     (Array.isArray(page.blocks) &&
-      page.blocks.some((block: JsonObject) => block?.live === true))
+      page.blocks.some((block) => block?.live === true))
       ? 500
       : SSE_RETRY_MS;
   const payload = pythonJson(page, true);

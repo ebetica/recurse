@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -12,7 +13,7 @@ import type { Static } from "typebox";
 import { Value } from "typebox/value";
 import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
 import { buildApp, WebLogSink } from "../../src/web/app";
-import { apiSchema } from "../../src/web/api_v1/schema";
+import { apiSchema } from "../../src/shared/api_v1_schema";
 import { held, until } from "./fixtures/durable_host/host";
 import { seedPiModelList } from "./pi_model_list_fixture";
 import { appWorld } from "./web_app_support";
@@ -64,14 +65,21 @@ test("send v1 message through the fake provider", async () => {
       await Bun.file(join(env.CHAT_DATA_DIR!, "server.json")).json()
     ).token as string;
     const headers = {
-      "x-loopback-token": token,
+      "x-loopback-token": await ensureAgentToken(env.CHAT_DATA_DIR!, sender),
       "x-recurse-agent": sender,
       "content-type": "application/json",
     };
     const post = (body: unknown, from = sender) =>
       fetch(`${running.url}/api/v1/agents/${target}/messages`, {
         method: "POST",
-        headers: { ...headers, "x-recurse-agent": from },
+        headers:
+          from === sender
+            ? headers
+            : {
+                ...headers,
+                "x-loopback-token": token,
+                "x-recurse-agent": from,
+              },
         body: JSON.stringify(body),
       });
     for (const from of ["missing-agent", ""]) {
@@ -81,7 +89,7 @@ test("send v1 message through the fake provider", async () => {
       );
       expect(denied.status).toBe(403);
       expect(await denied.json()).toMatchObject({
-        detail: "sender agent is unavailable",
+        detail: "agent calls must use the agent's own token",
       });
     }
     expect(faux.state.callCount).toBe(0);

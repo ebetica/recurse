@@ -2,20 +2,9 @@
 // status. POST /api/settings/update/check checks now instead of waiting until due;
 // POST /api/settings/update installs. Closing the footer cancels its requests
 // and polling, not background work.
-import { api } from "../api.js";
+import { call } from "../api.js";
+import type { UpdateStatus } from "../../src/shared/api/index.js";
 import { settingsClient, settingsLabel } from "./target.js";
-
-interface UpdateStatus {
-  release: { version: string; commit: string | null };
-  skipped: string | null;
-  checking: boolean;
-  channel: string | null;
-  installed: string | null;
-  available: string | null;
-  checked_at: number | null;
-  error: string | null;
-  update: { state: string; detail: string | null } | null;
-}
 
 /** Older servers can serve this bundle before restarting into the update. */
 const IN_PROGRESS = ["updating", "building", "waiting", "restarting"];
@@ -24,12 +13,10 @@ const IN_PROGRESS = ["updating", "building", "waiting", "restarting"];
 async function showRelease(element: HTMLElement, label: string): Promise<void> {
   element.hidden = true;
   try {
-    const response = await settingsClient().api("/api/version", {
-      cache: "no-store",
+    const response = await settingsClient().call("GET /api/version", {
+      init: { cache: "no-store" },
     });
-    const { release } = (await response.json()) as {
-      release?: { version?: string; commit?: string | null };
-    };
+    const { release } = await response.json();
     if (settingsLabel() !== label || !response.ok || !release?.version) return;
     element.textContent = `Recurse ${release.version}${
       release.commit ? ` (${release.commit})` : ""
@@ -165,9 +152,11 @@ function followUpdates(
     if (status.checking || updating) void follow();
   };
   const read = async () => {
-    const response = await api("/api/settings/update", { signal });
+    const response = await call("GET /api/settings/update", {
+      init: { signal },
+    });
     if (!response.ok) throw new Error(String(response.status));
-    return (await response.json()) as UpdateStatus;
+    return response.json();
   };
   // Invariant: Keep polling through the restart's outage; the reload into the
   // new version replaces this page, and closing Settings stops it.
@@ -203,10 +192,12 @@ function followUpdates(
     button.setAttribute("aria-disabled", "true");
     if (checking) say("Checking for updates…", false);
     try {
-      const path = checking
-        ? "/api/settings/update/check"
-        : "/api/settings/update";
-      const response = await api(path, { method: "POST", signal });
+      const response = await call(
+        checking
+          ? "POST /api/settings/update/check"
+          : "POST /api/settings/update",
+        { init: { signal } },
+      );
       if (!response.ok) {
         const { detail } = (await response.json().catch(() => ({}))) as {
           detail?: string;
@@ -220,7 +211,7 @@ function followUpdates(
           true,
         );
       } else {
-        const status = (await response.json()) as UpdateStatus;
+        const status = await response.json();
         if (!signal.aborted) show(status);
         return;
       }

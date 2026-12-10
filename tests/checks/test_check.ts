@@ -5,12 +5,19 @@
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import ts from "typescript";
 import type { Violation } from "./comment_check";
+import { repoFiles } from "./repo_files.ts";
 
 type Caps = Record<string, Record<string, number>>;
 const capsPath = "tests/checks/test_check_caps.json";
 
 const bare = (node: ts.Expression): ts.Expression =>
   ts.isParenthesizedExpression(node) ? bare(node.expression) : node;
+const unwrapped = (node: ts.Expression): ts.Expression =>
+  ts.isParenthesizedExpression(node) ||
+  ts.isAsExpression(node) ||
+  ts.isSatisfiesExpression(node)
+    ? unwrapped(node.expression)
+    : node;
 const bareType = (node: ts.TypeNode): ts.TypeNode =>
   ts.isParenthesizedTypeNode(node) ? bareType(node.type) : node;
 
@@ -542,6 +549,32 @@ export function checkTests(file: string, text: string): Violation[] {
       ts.isNumericLiteral(node.initializer)
     )
       add(pos, "T6", "explicit browser timeout");
+    const replaced =
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(node.left) &&
+      unwrapped(node.right);
+    if (
+      replaced &&
+      (ts.isArrowFunction(replaced) || ts.isFunctionExpression(replaced)) &&
+      ts.isBlock(replaced.body)
+    ) {
+      const target = code(node.left as ts.Expression);
+      for (const statement of replaced.body.statements) {
+        const restore =
+          ts.isExpressionStatement(statement) && bare(statement.expression);
+        if (
+          restore &&
+          ts.isBinaryExpression(restore) &&
+          restore.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          code(restore.left) === target
+        ) {
+          add(pos, "T6", "replacement restores itself on any first call");
+          break;
+        }
+        if (!ts.isVariableStatement(statement)) break;
+      }
+    }
     if (
       ts.isAsExpression(node) &&
       /as unknown as (?:Document|Window|Element|HTML\w*Element)$/.test(
@@ -569,6 +602,9 @@ export function checkTests(file: string, text: string): Violation[] {
     )
       add(pos, "T7", "hard-coded real-provider model");
   }
+  if (isScript && file.startsWith("tests/mobile_browser/"))
+    for (const at of rereadsAfterWait(nodes, source))
+      add(at, "T6", "re-reads a state it just waited for");
   let offset = 0;
   for (const row of text.split("\n")) {
     if (/\/__modal\/|\/home\/[^/\s]+\/|\/Users\/|\/tmp\/recurse/.test(row))
@@ -584,6 +620,198 @@ export function checkTests(file: string, text: string): Violation[] {
     offset += row.length + 1;
   }
   return findings;
+}
+
+const LOCATOR_STEP = /^(?:locator|getBy\w+|first|last|nth)$/;
+const REREAD = new Set(["isVisible", "count", "textContent"]);
+
+/** A locator chain's root name and selectors, e.g. "page #a .b", with
+ * (`full`) and without (`base`) filter options such as hasText. */
+function locatorKey(
+  node: ts.Expression,
+): { base: string; full: string } | undefined {
+  const base: string[] = [];
+  const full: string[] = [];
+  let at = bare(node);
+  while (true) {
+    if (ts.isIdentifier(at))
+      return {
+        base: [at.text, ...base.reverse()].join(" "),
+        full: [at.text, ...full.reverse()].join(" "),
+      };
+    if (ts.isPropertyAccessExpression(at)) {
+      at = bare(at.expression);
+      continue;
+    }
+    if (
+      !ts.isCallExpression(at) ||
+      !ts.isPropertyAccessExpression(at.expression) ||
+      !LOCATOR_STEP.test(at.expression.name.text)
+    )
+      return undefined;
+    const step = at.expression.name.text;
+    const [first, ...options] = /^(?:first|last|nth)$/.test(step)
+      ? [`.${step}(${at.arguments.map((arg) => arg.getText()).join()})`]
+      : at.arguments.map((arg) =>
+          ts.isStringLiteralLike(arg) ? arg.text : arg.getText(),
+        );
+    if (first !== undefined) {
+      base.push(first);
+      full.push([first, ...options].join(","));
+    }
+    at = bare(at.expression.expression);
+  }
+}
+
+/** What a `waitFor`, `waitForFunction` or `browserExpect` statement waited on:
+ * a locator key (and whether it named text), or the waited function source. */
+function waitedOn(
+  statement: ts.Statement,
+  source: ts.SourceFile,
+):
+  | {
+      key?: { base: string; full: string };
+      text?: boolean;
+      visible?: boolean;
+      absent?: boolean;
+      source?: string;
+    }
+  | undefined {
+  if (!ts.isExpressionStatement(statement)) return undefined;
+  const awaited = bare(statement.expression);
+  if (!ts.isAwaitExpression(awaited)) return undefined;
+  const call = bare(awaited.expression);
+  if (
+    !ts.isCallExpression(call) ||
+    !ts.isPropertyAccessExpression(call.expression)
+  )
+    return undefined;
+  const method = call.expression.name.text;
+  const target = call.expression.expression;
+  if (method === "waitFor") {
+    const key = locatorKey(target);
+    const state = call.arguments[0]?.getText(source) ?? "";
+    return key
+      ? {
+          key,
+          text: /\bhasText\b/.test(target.getText(source)),
+          visible: !/\bstate:\s*["'](?:attached|detached|hidden)/.test(state),
+          absent: /\bstate:\s*["'](?:detached|hidden)/.test(state),
+        }
+      : undefined;
+  }
+  if (method === "waitForFunction")
+    return { source: call.arguments.map((arg) => arg.getText(source)).join() };
+  let inner: ts.Expression = target;
+  while (ts.isPropertyAccessExpression(inner)) inner = inner.expression;
+  if (
+    !ts.isCallExpression(inner) ||
+    !ts.isIdentifier(inner.expression) ||
+    inner.expression.text !== "browserExpect" ||
+    !inner.arguments[0]
+  )
+    return undefined;
+  const key = locatorKey(inner.arguments[0]);
+  return key
+    ? {
+        key,
+        text:
+          /^to(?:Contain|Have)Text$/.test(method) ||
+          /\bhasText\b/.test(inner.arguments[0].getText(source)),
+        visible: method === "toBeVisible",
+        absent: method === "toBeHidden",
+      }
+    : undefined;
+}
+
+/** Whether `expect(read)` restates a wait: visibility, existence (a count of
+ * 0 or 1, or more than 0), or text the wait already named. */
+function restates(
+  read: ts.CallExpression,
+  waited: { text?: boolean; visible?: boolean; absent?: boolean },
+): boolean {
+  const method = (read.expression as ts.PropertyAccessExpression).name.text;
+  let at: ts.Node = read;
+  while (
+    !ts.isSourceFile(at) &&
+    !(
+      ts.isCallExpression(at) &&
+      ts.isIdentifier(at.expression) &&
+      at.expression.text === "expect"
+    )
+  )
+    at = at.parent;
+  const matcher = at.parent;
+  if (!matcher) return false;
+  if (!ts.isPropertyAccessExpression(matcher)) return false;
+  const call = matcher.parent;
+  const [expected] = ts.isCallExpression(call) ? call.arguments : [];
+  if (method === "isVisible")
+    return (
+      !!waited.visible &&
+      (matcher.name.text === "toBeTrue" ||
+        (matcher.name.text === "toBe" &&
+          expected?.kind === ts.SyntaxKind.TrueKeyword))
+    );
+  if (method === "textContent")
+    return (
+      !!waited.text && /^to(?:Be|Equal|Contain|Match)$/.test(matcher.name.text)
+    );
+  const value =
+    expected && ts.isNumericLiteral(expected) ? Number(expected.text) : -1;
+  return (
+    (matcher.name.text === "toBe" && value === 0 && waited.absent !== false) ||
+    (waited.absent !== true &&
+      ((matcher.name.text === "toBe" && value === 1) ||
+        (matcher.name.text === "toBeGreaterThan" && value === 0)))
+  );
+}
+
+/** Positions of `isVisible()`/`count()`/`textContent()` assertions right after
+ * a wait on the same locator that restate it (#3968): the waited state may
+ * already have passed, so the second read flakes. A `waitForFunction` matches
+ * by selector text in its source, so that case is a heuristic. */
+function rereadsAfterWait(nodes: ts.Node[], source: ts.SourceFile): number[] {
+  const found: number[] = [];
+  for (const node of nodes) {
+    if (!ts.isBlock(node) && !ts.isSourceFile(node)) continue;
+    node.statements.forEach((statement, index) => {
+      const next = node.statements[index + 1];
+      const waited = next && waitedOn(statement, source);
+      if (!waited) return;
+      const visit = (child: ts.Node, inExpect: boolean) => {
+        if (
+          inExpect &&
+          ts.isCallExpression(child) &&
+          ts.isPropertyAccessExpression(child.expression) &&
+          REREAD.has(child.expression.name.text)
+        ) {
+          const key = locatorKey(child.expression.expression);
+          const selectors = key?.full.split(" ").slice(1) ?? [];
+          const same =
+            key !== undefined &&
+            (waited.key?.full === key.full ||
+              waited.key?.base === key.full ||
+              (waited.source !== undefined &&
+                selectors.length > 0 &&
+                selectors.every((selector) =>
+                  new RegExp(
+                    `${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.#[:-])`,
+                  ).test(waited.source!),
+                )));
+          if (same && restates(child, waited))
+            found.push(child.getStart(source));
+        }
+        const opens =
+          ts.isCallExpression(child) &&
+          ts.isIdentifier(child.expression) &&
+          child.expression.text === "expect";
+        ts.forEachChild(child, (grand) => visit(grand, inExpect || opens));
+      };
+      visit(next!, false);
+    });
+  }
+  return found;
 }
 
 function testTitle(node: ts.Node, source: ts.SourceFile): string | undefined {
@@ -823,14 +1051,11 @@ if (import.meta.main) {
       if (await proc.exited) throw new Error(error);
       return output;
     };
-    const files = (await git("ls-files", "-z", "--", "tests/"))
-      .split("\0")
-      .filter(Boolean);
+    const files = repoFiles("tests/");
     const raw: Violation[] = [];
     for (const file of files) {
       if (
         /^tests\/(?:checks|dev)\//.test(file) ||
-        !existsSync(file) ||
         lstatSync(file).isSymbolicLink() ||
         !/\.(?:[cm]?[jt]sx?|json|txt)$/.test(file)
       )

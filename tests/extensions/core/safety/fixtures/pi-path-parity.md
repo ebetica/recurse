@@ -8,9 +8,9 @@ normalized.
 
 durable.test.ts launches the cases with private temporary directories and
 stripped CHAT*, RECURSE* and PI\* variables. The fixture passes its trusted values,
-config directory, conversation identity and shell roots explicitly to safety.
-An unavailable shell view reproduces the recorded "shell registry could not be
-read safely" response without inspecting host processes. The parent never
+config directory, conversation identity and shell list explicitly to safety.
+An absent shell registry reproduces the recorded "shell registry could not be
+read safely" response. The parent never
 changes its environment and removes the root only after the child exits.
 
 ## Re-recording the environment-dependent policy line

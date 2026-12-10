@@ -1,5 +1,6 @@
 // The composer's context control and shortcut open usage for the selected conversation.
 import { backendFor } from "./backends/backend.js";
+import { parseConversationId } from "./backends/conversation-id/index.js";
 import { backgroundWork } from "./background-work.js";
 import { $, el } from "./dom.js";
 import { conversationContextTokens } from "./context/tokens.js";
@@ -13,6 +14,7 @@ import {
   safeContextDetail,
 } from "./context/view-model.js";
 import { formatContextTokens } from "./context/tokens.js";
+import { tokenUsageSection, type TokenUsageView } from "./token-usage.js";
 import type { ContextUsageDetail, Conversation } from "./types.js";
 
 const indicator = $<HTMLButtonElement>("#context-indicator");
@@ -109,9 +111,9 @@ async function fetchContextDetail(
   id: string,
   signal: AbortSignal,
 ): Promise<ContextUsageDetail> {
-  const response = await backendFor(id).api(
-    `/api/conversations/${encodeURIComponent(id)}/context-usage`,
-    { signal },
+  const response = await backendFor(id).call(
+    "GET /api/conversations/{cid}/context-usage",
+    { params: { cid: parseConversationId(id).cid }, init: { signal } },
     { availability: "optional", timeoutMs: 10_000 },
   );
   if (!response.ok) throw new Error("context detail unavailable");
@@ -120,6 +122,24 @@ async function fetchContextDetail(
   );
   if (!value) throw new Error("invalid context detail");
   return value;
+}
+
+async function fetchTokenUsage(id: string): Promise<TokenUsageView | null> {
+  const response = await backendFor(id).call(
+    "GET /api/conversations/{cid}/token-usage",
+    { params: { cid: parseConversationId(id).cid } },
+    { availability: "optional", timeoutMs: 10_000 },
+  );
+  return response.ok ? ((await response.json()) as TokenUsageView) : null;
+}
+
+// Totals collate live subagents' records on each open, never on replies.
+async function showTokenUsage(id: string): Promise<void> {
+  const view = await fetchTokenUsage(id).catch(() => null);
+  if (!view || openedFor !== id || !body) return;
+  body.querySelector(".token-usage")?.remove();
+  const section = tokenUsageSection(view);
+  if (section) body.append(section);
 }
 
 function warmContextDetail(context: SelectedContext): void {
@@ -169,6 +189,7 @@ function legend(): HTMLElement {
 
 function renderDetail(detail: ContextUsageDetail): void {
   if (!body) return;
+  const usage = body.querySelector(".token-usage");
   body.replaceChildren();
   const bar = el("div", "turn-usage-bar");
   bar.setAttribute("role", "img");
@@ -198,6 +219,7 @@ function renderDetail(detail: ContextUsageDetail): void {
         : "The total is provider-reported. The estimated System, User prompts, Messages, Tool calls, and Tool outputs split is unavailable.",
     ),
   );
+  if (usage) body.append(usage);
 }
 
 export async function openContextViewer(): Promise<void> {
@@ -213,6 +235,7 @@ export async function openContextViewer(): Promise<void> {
   body.replaceChildren(el("p", "context-loading", "Loading context details…"));
   closeButton?.focus();
   const context = selected;
+  void showTokenUsage(context.id);
   const warmed = cached?.key === context.key ? cached.detail : null;
   if (warmed) {
     renderDetail(warmed);

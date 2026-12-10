@@ -1,3 +1,4 @@
+import type { ViewPage } from "../../src/shared/conversation_view";
 import { commitWrites } from "@earendil-works/pi-durable/testing";
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -21,7 +22,6 @@ import { fauxHost, held, idle, until } from "./fixtures/durable_host/host";
 import recorded from "./fixtures/durable_compaction/queued-summary.json";
 
 const READY = "Summary ready, applying at the next step";
-type Rec = Record<string, unknown>;
 const rows = recorded.map((row) => ({
   id: row.id * 1000,
   conversationId: 1,
@@ -29,10 +29,9 @@ const rows = recorded.map((row) => ({
   ...("head" in row ? { head: row.head! * 1000 } : {}),
   model: [{ role: "user", content: row.text, timestamp: row.timestamp }],
 })) as unknown as EntryRecord[];
-const texts = (page: Rec) =>
-  ((page.blocks ?? []) as Rec[]).map((row) => row.text);
+const texts = (page: ViewPage) => page.blocks.map((row) => row.text);
 
-async function capture(phase: string, page: Rec) {
+async function capture(phase: string, page: ViewPage) {
   const dir = process.env.RECURSE_NOTICE_EVIDENCE_DIR;
   if (dir)
     await Bun.write(
@@ -128,9 +127,7 @@ test("queued recorded compaction summary stays visible through input admission u
       instance: String(queued.instance_id),
       limit: 100,
     });
-    const readyId = String(
-      (queued.blocks as Rec[]).find((row) => row.text === READY)!.id,
-    );
+    const readyId = String(queued.blocks.find((row) => row.text === READY)!.id);
     expect(updates.removed as string[]).toContain(readyId);
     await capture("applied", { ...applied, removed: updates.removed });
     expect(texts(applied)).not.toContain(READY);

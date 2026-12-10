@@ -15,6 +15,10 @@ import { ServiceAuth } from "../../src/auth/service";
 import { OperatorAuth } from "../../src/auth/session";
 import { logger } from "../../src/observability/runtime_logging";
 import { composeApp, startServer, type RunningServer } from "../../src/server";
+import {
+  diskSpace,
+  type DiskSpace,
+} from "../../src/agents/runtime/attachments/upload_admission";
 import { registerFileRoutes, type FilesRoutesDeps } from "../../src/web/files";
 import { publishLoopbackToken, requestAuth } from "../../src/web/request_auth";
 import { HttpError, Router } from "../../src/web/router";
@@ -33,6 +37,7 @@ export interface RoutesApp {
   readonly router: Router;
   readonly root: string;
   readonly state: { ready: boolean };
+  readonly space: { reading: DiskSpace | null };
   readonly delivered: [string, string][];
   readonly nodes: Map<string, HarnessNode>;
   readonly artifacts: artifacts.ArtifactContext;
@@ -62,6 +67,7 @@ export async function buildRoutesApp(
   const paths = layout(root);
   await mkdir(paths.DATA_DIR, { recursive: true });
   const state = { ready: true };
+  const space: { reading: DiskSpace | null } = { reading: null };
   const nodes = new Map<string, HarnessNode>();
   const node = (cid: string): HarnessNode => {
     const made: HarnessNode = {
@@ -172,6 +178,7 @@ export async function buildRoutesApp(
     },
     nodes: { existing: (cid) => nodes.get(cid) ?? null },
     artifacts: artifactCtx,
+    uploadSpace: async () => space.reading ?? diskSpace(paths.DATA_DIR),
     mutateExternalStorage: (work) => work(),
     fenced: (work) => fenced(work),
     removeArtifact: (owner, id, expected) =>
@@ -220,6 +227,7 @@ export async function buildRoutesApp(
     router,
     root,
     state,
+    space,
     delivered,
     nodes,
     artifacts: artifactCtx,

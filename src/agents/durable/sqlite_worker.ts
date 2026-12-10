@@ -475,7 +475,9 @@ function withoutMigrationWrites(
   });
 }
 
-/** Open file-backed Durable storage at `path` whose SQL runs on `worker`. */
+/** Open Durable storage at `path` on `worker`. A writable open failing with
+ * SQLITE_CORRUPT_INDEX calls `reindexing`, runs REINDEX (rebuilds indexes, no
+ * row changes) and opens once more; other or repeated failures throw as is. */
 export async function openWorkerSqliteStorage(
   worker: SqliteWorker,
   path: string,
@@ -484,6 +486,42 @@ export async function openWorkerSqliteStorage(
   readOnly = false,
   nativeReadOnly = readOnly,
   diagnosticCid?: string,
+  reindexing?: (error: Error) => void,
+): Promise<SqliteStorage> {
+  const attempt = (reindex: boolean) =>
+    openStorageOnce(
+      worker,
+      path,
+      refused,
+      onCosts,
+      readOnly,
+      nativeReadOnly,
+      diagnosticCid,
+      reindex,
+    );
+  try {
+    return await attempt(false);
+  } catch (error) {
+    if (
+      readOnly ||
+      !reindexing ||
+      (error as { code?: unknown }).code !== "SQLITE_CORRUPT_INDEX"
+    )
+      throw error;
+    reindexing(error as Error);
+    return attempt(true);
+  }
+}
+
+async function openStorageOnce(
+  worker: SqliteWorker,
+  path: string,
+  refused: ((code: string) => void) | undefined,
+  onCosts: ((costs: SqliteOpenCosts) => void) | undefined,
+  readOnly: boolean,
+  nativeReadOnly: boolean,
+  diagnosticCid: string | undefined,
+  reindex: boolean,
 ): Promise<SqliteStorage> {
   const costs = onCosts
     ? {
@@ -503,6 +541,13 @@ export async function openWorkerSqliteStorage(
     nativeReadOnly,
   );
   try {
+    if (reindex)
+      try {
+        await database.exec("REINDEX");
+      } catch (error) {
+        await database.close();
+        throw error;
+      }
     const open = () =>
       SqliteStorage.open(
         readOnly ? withoutMigrationWrites(database) : database,

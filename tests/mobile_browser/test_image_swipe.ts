@@ -81,7 +81,7 @@ export const tests: BrowserTest[] = [
           .click();
         const pane = page.locator(".pane-col.file-tab:visible");
         const image = pane.locator(".files-image");
-        await image.evaluate((image: any) => image.decode());
+        await pane.locator(".image-zoom-viewport[data-image-zoom]").waitFor();
         for (const fullscreen of [false, true]) {
           if (fullscreen) {
             await pane.locator(".pane-body").focus();
@@ -285,7 +285,7 @@ export const tests: BrowserTest[] = [
       await viewer.locator(".files-detail").getAttribute("aria-label"),
     ).toBe(firstName);
     const image = viewer.locator(".files-image");
-    await image.evaluate((image: any) => image.decode());
+    await viewer.locator(".image-zoom-viewport[data-image-zoom]").waitFor();
     const fitted = (await image.boundingBox())!;
     const pointer = {
       x: fitted.x + fitted.width * 0.6,
@@ -350,7 +350,7 @@ export const tests: BrowserTest[] = [
         "aria-label",
         name!,
       );
-      await image.evaluate((image: any) => image.decode());
+      await viewer.locator(".image-zoom-viewport[data-image-zoom]").waitFor();
       expect((await image.boundingBox())!.width).toBeCloseTo(fitted.width, 0);
     }
     await page.clock.resume();
@@ -390,9 +390,7 @@ export const tests: BrowserTest[] = [
     await page.clock.resume();
     await page.locator('.dv-tab[data-dock-panel="chat"]').click();
     await page.locator("#messages .agent-attachment-preview").first().click();
-    await viewer
-      .locator(".files-image")
-      .evaluate((image: any) => image.decode());
+    await viewer.locator(".image-zoom-viewport[data-image-zoom]").waitFor();
     const box = (await viewer.locator(".image-zoom-viewport").boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.keyboard.down("Control");
@@ -795,18 +793,14 @@ export const tests: BrowserTest[] = [
     await page.keyboard.press("Escape");
     await viewer.waitFor({ state: "detached" });
     await images.nth(1).tap();
-    await viewer
-      .locator(".files-image")
-      .evaluate((image: any) => image.decode());
+    await viewer.locator(".image-zoom-viewport[data-image-zoom]").waitFor();
     const outside = (await viewer
       .locator(".image-zoom-viewport")
       .boundingBox())!;
     await page.touchscreen.tap(outside.x + 2, outside.y + 2);
     await viewer.waitFor({ state: "detached" });
     await images.nth(1).tap();
-    await viewer
-      .locator(".files-image")
-      .evaluate((image: any) => image.decode());
+    await viewer.locator(".image-zoom-viewport[data-image-zoom]").waitFor();
     const sendBox = (await frame.boundingBox())!;
     const sendFrom = {
       x: sendBox.x + sendBox.width / 2,

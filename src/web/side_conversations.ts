@@ -4,7 +4,7 @@
 // Promotion to a subagent only starts its durable job (202) or says why not.
 import { jsonDictBody } from "./request";
 import { agentMarked } from "./request_auth";
-import { HttpError, jsonResponse, type Router } from "./router";
+import { HttpError, jsonResponse, sendReply, type Router } from "./router";
 
 type Rec = Record<string, unknown>;
 
@@ -29,7 +29,7 @@ interface SideRoutesDeps {
 }
 
 export function registerSideRoutes(router: Router, deps: SideRoutesDeps) {
-  router.post("/api/conversations/{cid}/side", async (ex) => {
+  router.api("POST /api/conversations/{cid}/side", async (ex) => {
     const body = await jsonDictBody(ex);
     deps.requireActionReady();
     const parent = ex.params.cid!;
@@ -83,10 +83,12 @@ export function registerSideRoutes(router: Router, deps: SideRoutesDeps) {
         );
     const text = question.trim();
     const message = text ? await deps.deliver(cid, text) : null;
-    return jsonResponse({ id: cid, message_id: message }, 201);
+    return sendReply(ex, { id: cid, message_id: message }, (data) =>
+      jsonResponse(data, 201),
+    );
   });
 
-  router.post("/api/conversations/{cid}/promote", async (ex) => {
+  router.api("POST /api/conversations/{cid}/promote", async (ex) => {
     // Invariant: Only the operator grants a side conversation full tools.
     if (agentMarked(ex))
       throw new HttpError(
@@ -108,6 +110,8 @@ export function registerSideRoutes(router: Router, deps: SideRoutesDeps) {
       throw new HttpError(409, "this conversation cannot be promoted");
     const refused = await deps.promote(cid);
     if (refused !== null) throw new HttpError(409, refused);
-    return jsonResponse({ id: cid, promoting: true }, 202);
+    return sendReply(ex, { id: cid, promoting: true }, (data) =>
+      jsonResponse(data, 202),
+    );
   });
 }

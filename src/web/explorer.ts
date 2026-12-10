@@ -1,7 +1,8 @@
-// Operator-only working-folder reads and file views/saves at any path, via a
-// descriptor-pinned Worker with bounded pages; search returns fff's page as is.
-// Homes forward operator reads via the backend proxy (API revision 8+). Saves
-// stay out of the conversation; Markdown/prompt-resource saves show a warning.
+// Folder reads and file views/saves via a pinned Worker with bounded pages
+// (explorer_remote.ts for other environments): the operator's at any path, a
+// guest's only inside the agent's folder. Search returns fff's page as is.
+// Homes forward via the backend proxy (API 8+). Markdown saves warn.
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { inlineMediaType } from "../agents/runtime/attachments";
@@ -12,12 +13,25 @@ import {
   ExplorerIO,
   type ExplorerScope,
 } from "./explorer_io";
+import type { RemoteExplorer } from "./explorer_remote";
 import { agentMarked, isOperator } from "./request_auth";
-import { HttpError, jsonResponse, type Exchange, type Router } from "./router";
+import { guestOf } from "./request";
+import {
+  HttpError,
+  jsonResponse,
+  sendReply,
+  type Exchange,
+  type Router,
+} from "./router";
 import { rangedResponse } from "./static";
 
 interface ExplorerRoutesDeps {
-  cwd(cid: string): Promise<string | null>;
+  /** The folder to start from on `environment` (default: the agent's own). */
+  cwd(cid: string, environment?: string): Promise<string | null>;
+  /** Reads on another environment (default: the agent's); null when local. */
+  remote?(cid: string, environment?: string): RemoteExplorer | null;
+  /** Why a guest may not change this agent's files now, or null. */
+  guestWriteRefusal?(cid: string): string | null;
   search(
     cid: string,
     cwd: string,
@@ -40,7 +54,7 @@ function locate(root: string, path: string): { root: string; path: string } {
   if (!path || path.includes("\0")) return { root, path };
   const target =
     path === "~" || path.startsWith("~/")
-      ? resolve(homedir(), path.slice(2))
+      ? resolve(process.env.HOME || homedir(), path.slice(2))
       : resolve(root, path);
   const inside = relative(root, target);
   if (inside !== ".." && !inside.startsWith("../") && !isAbsolute(inside))
@@ -79,37 +93,110 @@ export function registerExplorerRoutes(
   const scope = async (
     ex: Exchange,
     anywhere = false,
+    write = false,
   ): Promise<ExplorerScope> => {
+    if (guestOf(ex)) return await guestScope(ex, write);
     if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
       throw new HttpError(403, "only the operator can browse files");
     const owner = ex.params.cid!;
-    const root = await deps.cwd(owner);
+    const root = await deps.cwd(owner, environmentOf(ex));
     if (!root) throw new HttpError(404, "conversation not found");
     const path = typeof ex.query.path === "string" ? ex.query.path : "";
     if (path.length > 4096) throw new HttpError(422, "file path is too long");
+    if (path.includes("\0")) throw new HttpError(422, "invalid file path");
+    if (
+      (path === "~" || path.startsWith("~/")) &&
+      deps.remote?.(owner, environmentOf(ex))
+    )
+      throw new HttpError(422, "home paths open only on the server");
     return {
       owner,
       ...(anywhere ? locate(root, path) : { root, path }),
     };
   };
-  const pathQuery = { path: { type: "str" as const } };
-  router.get(
-    "/api/conversations/{cid}/tree",
+  // Invariant: a guest stays inside the agent's folder (no home, absolute, `..`,
+  // `.git` or symlinked-out paths, resolved where the agent works); saves follow
+  // guest-message refusals. Locally a guest-safe agent can't swap a symlink
+  // before the Worker's open; elsewhere any process sharing that OS user can.
+  const guestScope = async (
+    ex: Exchange,
+    write: boolean,
+  ): Promise<ExplorerScope> => {
+    const owner = ex.params.cid!;
+    const path = typeof ex.query.path === "string" ? ex.query.path : "";
+    const parts = path.split("/");
+    if (
+      ex.query.machine ||
+      path.length > 4096 ||
+      path.includes("\0") ||
+      path.startsWith("/") ||
+      parts.some((part) => part === ".." || part === ".git" || part === "~")
+    )
+      throw new HttpError(404, "file not found");
+    if (write) {
+      const refusal = deps.guestWriteRefusal
+        ? deps.guestWriteRefusal(owner)
+        : "saving is unavailable";
+      if (refusal !== null) throw new HttpError(403, refusal);
+    }
+    const root = await deps.cwd(owner);
+    if (!root) throw new HttpError(404, "conversation not found");
+    const remote = deps.remote?.(owner) ?? null;
+    const real = (at: string) =>
+      remote ? remote.realpath(at) : realpath(at).catch(() => null);
+    const top = await real(root);
+    if (top === null) throw new HttpError(404, "file not found");
+    let probe = resolve(root, path);
+    for (;;) {
+      const found = await real(probe);
+      if (found !== null) {
+        const inside = relative(top, found);
+        if (inside === ".." || inside.startsWith("../") || isAbsolute(inside))
+          throw new HttpError(404, "file not found");
+        break;
+      }
+      if (probe === root || dirname(probe) === probe) break;
+      probe = dirname(probe);
+    }
+    return { owner, root, path };
+  };
+  const pathQuery = {
+    path: { type: "str" as const },
+    machine: { type: "str" as const },
+  };
+  /** A publication opens on the environment it was published from. */
+  const environmentOf = (ex: Exchange): string | undefined => {
+    const environment = ex.query.machine;
+    if (typeof environment !== "string" || !environment) return undefined;
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/u.test(environment))
+      throw new HttpError(422, "invalid environment");
+    return environment;
+  };
+  const pinned = <T extends object>(ex: Exchange, preview: T) => {
+    const environment = environmentOf(ex);
+    return environment ? { ...preview, machine: environment } : preview;
+  };
+  const safe = (data: unknown) => jsonResponse(data, 200, SAFE_HEADERS);
+  router.api(
+    "GET /api/conversations/{cid}/tree",
     async (ex) => {
       const folder = await scope(ex);
       const cursor =
         typeof ex.query.cursor === "string" ? ex.query.cursor : undefined;
-      return jsonResponse(
-        await io.call("list", { ...folder, cursor }, ex.request.signal),
-        200,
-        SAFE_HEADERS,
+      const remote = deps.remote?.(folder.owner, environmentOf(ex));
+      return sendReply(
+        ex,
+        remote
+          ? await remote.list({ ...folder, cursor })
+          : await io.call("list", { ...folder, cursor }, ex.request.signal),
+        safe,
       );
     },
     { query: { ...pathQuery, cursor: { type: "str" } } },
   );
 
-  router.get(
-    "/api/conversations/{cid}/tree/file",
+  router.api(
+    "GET /api/conversations/{cid}/tree/file",
     async (ex) => {
       const folder = await scope(ex, true);
       const offset = Number(ex.query.offset ?? 0);
@@ -117,14 +204,24 @@ export function registerExplorerRoutes(
         throw new HttpError(422, "invalid file offset");
       const version =
         typeof ex.query.version === "string" ? ex.query.version : undefined;
-      return jsonResponse(
-        await io.call(
-          "preview",
-          { ...folder, offset, version },
-          ex.request.signal,
+      const remote = deps.remote?.(folder.owner, environmentOf(ex));
+      if (remote)
+        return sendReply(
+          ex,
+          pinned(ex, await remote.preview({ ...folder, offset })),
+          safe,
+        );
+      return sendReply(
+        ex,
+        pinned(
+          ex,
+          await io.call(
+            "preview",
+            { ...folder, offset, version },
+            ex.request.signal,
+          ),
         ),
-        200,
-        SAFE_HEADERS,
+        safe,
       );
     },
     {
@@ -136,10 +233,11 @@ export function registerExplorerRoutes(
     },
   );
 
-  router.put(
-    "/api/conversations/{cid}/tree/file",
+  router.api(
+    "PUT /api/conversations/{cid}/tree/file",
     async (ex) => {
-      const file = await scope(ex, true);
+      const file = await scope(ex, true, true);
+      const remote = deps.remote?.(file.owner, environmentOf(ex));
       const version =
         typeof ex.query.version === "string" && ex.query.version
           ? ex.query.version
@@ -152,7 +250,23 @@ export function registerExplorerRoutes(
       )
         throw new HttpError(422, "reopen the file before saving");
       const text = await bodyText(ex);
-      return jsonResponse(
+      if (remote)
+        return sendReply(
+          ex,
+          pinned(
+            ex,
+            await remote.save({
+              ...file,
+              text,
+              version,
+              canonicalPath,
+              overwrite: ex.query.overwrite === true,
+            }),
+          ),
+          safe,
+        );
+      return sendReply(
+        ex,
         await io.call(
           "save",
           {
@@ -164,8 +278,7 @@ export function registerExplorerRoutes(
           },
           ex.request.signal,
         ),
-        200,
-        SAFE_HEADERS,
+        safe,
       );
     },
     {
@@ -178,14 +291,15 @@ export function registerExplorerRoutes(
     },
   );
 
-  router.get(
-    "/api/conversations/{cid}/tree/search",
+  router.api(
+    "GET /api/conversations/{cid}/tree/search",
     async (ex) => {
       const folder = await scope(ex);
       const query = typeof ex.query.q === "string" ? ex.query.q.trim() : "";
       if (query.length > 128) throw new HttpError(422, "search is too long");
-      await io.call("admit", folder, ex.request.signal);
-      if (!query) return jsonResponse({ results: [] }, 200, SAFE_HEADERS);
+      const remote = deps.remote?.(folder.owner, environmentOf(ex));
+      if (!remote) await io.call("admit", folder, ex.request.signal);
+      if (!query) return sendReply(ex, { results: [] }, safe);
       if (searches.size >= 16 && !searches.has(folder.owner))
         throw new HttpError(429, "too many file searches; try again shortly");
       searches.get(folder.owner)?.abort();
@@ -195,15 +309,19 @@ export function registerExplorerRoutes(
       ex.request.signal.addEventListener("abort", abort, { once: true });
       if (ex.request.signal.aborted) controller.abort();
       try {
-        const found = await deps.search(
-          folder.owner,
-          folder.root,
-          query,
-          controller.signal,
-        );
+        const found = remote
+          ? {
+              paths: await remote.search(folder.root, query, controller.signal),
+            }
+          : await deps.search(
+              folder.owner,
+              folder.root,
+              query,
+              controller.signal,
+            );
         if (controller.signal.aborted)
           throw new HttpError(499, "request cancelled");
-        return jsonResponse({ results: found.paths }, 200, SAFE_HEADERS);
+        return sendReply(ex, { results: found.paths }, safe);
       } catch (error) {
         if (controller.signal.aborted)
           throw new HttpError(499, "request cancelled");
@@ -215,12 +333,11 @@ export function registerExplorerRoutes(
           searches.delete(folder.owner);
       }
     },
-    { query: { q: { type: "str" } } },
+    { query: { q: { type: "str" }, ...pathQuery } },
   );
 
-  router.add(
-    ["GET", "HEAD"],
-    "/api/conversations/{cid}/tree/raw",
+  router.download(
+    "GET /api/conversations/{cid}/tree/raw",
     async (ex) => {
       const folder = await scope(ex, true);
       // Invariant: `media=1` serves only allowlisted audio and video inline,
@@ -233,30 +350,56 @@ export function registerExplorerRoutes(
         (ex.query.media !== "1" || !/^(?:audio|video)\//.test(media ?? ""))
       )
         throw new HttpError(415, "only audio and video files can play here");
-      const opened = await io.call("download", folder, ex.request.signal);
+      const remote = deps.remote?.(folder.owner, environmentOf(ex));
+      const opened = remote
+        ? await remote.download(folder)
+        : await io.call("download", folder, ex.request.signal);
       let closing: Promise<void> | undefined;
-      const handle = {
-        async read(
-          buffer: Uint8Array,
-          offset: number,
-          length: number,
-          position: number,
-        ) {
-          const bytes = await io.call("read", {
-            owner: folder.owner,
-            token: opened.token,
-            offset: position,
-            length,
-          });
-          buffer.set(bytes, offset);
-          return { bytesRead: bytes.length };
-        },
-        close() {
-          return (closing ??= io
-            .call("release", { owner: folder.owner, token: opened.token })
-            .then(() => undefined));
-        },
-      };
+      const handle = remote
+        ? {
+            async read(
+              buffer: Uint8Array,
+              offset: number,
+              length: number,
+              position: number,
+            ) {
+              const bytes = await remote.read(
+                folder.owner,
+                opened.token,
+                position,
+                length,
+              );
+              buffer.set(bytes, offset);
+              return { bytesRead: bytes.length };
+            },
+            close() {
+              return (closing ??= remote
+                .release(folder.owner, opened.token)
+                .catch(() => undefined));
+            },
+          }
+        : {
+            async read(
+              buffer: Uint8Array,
+              offset: number,
+              length: number,
+              position: number,
+            ) {
+              const bytes = await io.call("read", {
+                owner: folder.owner,
+                token: opened.token,
+                offset: position,
+                length,
+              });
+              buffer.set(bytes, offset);
+              return { bytesRead: bytes.length };
+            },
+            close() {
+              return (closing ??= io
+                .call("release", { owner: folder.owner, token: opened.token })
+                .then(() => undefined));
+            },
+          };
       return rangedResponse(
         ex.request,
         { handle, size: opened.size },

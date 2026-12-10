@@ -1,14 +1,22 @@
 // Lifecycle/message/view routes over owner services; focused reads never wait for Git.
-// Gate views before existence checks; focused SSE follows durable commits.
+// Gate views (and narrowed callers' reach) before existence checks; focused SSE follows durable commits.
 // Skills revalidate list and context together; a context change invalidates both.
 // Relayed text is always agent input; audit its forwarding key separately.
 
+import type {
+  ThinkingText,
+  TokenUsage,
+  TurnPrompt,
+} from "../shared/inspector_types";
+import type { FilePage, TextSnippet } from "../shared/session_files";
+import type { ConversationRead } from "../shared/conversation_read";
+import type { ViewPage } from "../shared/conversation_view";
 import { validBackendKeyName } from "../auth/backend_keys";
-import { keyedLabel } from "../backends/label";
-import { pyStrip, SERVICE_MESSAGE_MAX_CHARS } from "../auth";
-import { EFFORT_LEVEL_RANGE, isEffortLevel } from "../effort_levels";
+import { keyedLabel } from "../shared/backend_label";
+import { pyStrip, SERVICE_MESSAGE_MAX_CHARS, type ApiKey } from "../auth";
+import { EFFORT_LEVEL_RANGE, isEffortLevel } from "../shared/effort_levels";
 import { cleanTitleOrder, stripPendingKeys } from "../agents/storage";
-import type { Tags } from "../agent_metadata/index";
+import type { Tags } from "../shared/agent_metadata/index";
 import { TreeLifecycleBusy } from "../agents/lifecycle";
 import { AttachmentError } from "../agents/runtime/attachments/base";
 import { pyTruthy } from "../agents/runtime";
@@ -35,12 +43,63 @@ import {
   queryStr,
 } from "./conversation_request";
 import { createLiveSteerCheck, createMessageSender } from "./deliver_message";
-import { agentMarked, authMethod, isOperator } from "./request_auth";
-import { HttpError, jsonResponse, type Exchange, type Router } from "./router";
+import {
+  agentMarked,
+  authMethod,
+  callerAgent,
+  isOperator,
+} from "./request_auth";
+import { guestOf, guestStreamMs } from "./request";
+import {
+  readableBy,
+  requireActReach,
+  requireMessagesAll,
+  spawnPermissions,
+  traceDelete,
+  traceMove,
+} from "./permission_checks";
+import type { PermissionRecord, PermissionSets } from "../permissions";
+import type { ApiReply, QueuedAction } from "../shared/api/index";
+import type { MoveResult } from "../agents/agent_tree";
+import {
+  HttpError,
+  jsonResponse,
+  sendReply,
+  type ApiResult,
+  type Exchange,
+  type Router,
+} from "./router";
 const SWITCH_TRACE_RE = /^[0-9a-f]{16,64}$/;
 /** config._TEMP_ID_RE. */
 export const TEMP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 type Rec = Record<string, unknown>;
+type SpawnKey = Pick<ApiKey, "id" | "name" | "scope">;
+export type AdmitSpawn = (
+  ex: Exchange,
+  body: Rec,
+  key?: SpawnKey | null,
+) => Promise<{ id: string; permissions: string; narrowed: string[] | null }>;
+
+// Spec: the store and live overlay always set these keys (#4019); naming each
+// one makes the compiler check ConversationRead's required fields here.
+function conversationRead(record: Rec): ConversationRead {
+  return {
+    ...record,
+    id: record.id as string,
+    github_repo_url: record.github_repo_url as string | null,
+    muted: record.muted as boolean,
+    pinned: record.pinned as boolean,
+    safety_off: record.safety_off as boolean,
+    safety_off_active: record.safety_off_active as boolean,
+    status: record.status as string,
+    restart_parked: record.restart_parked as boolean,
+    msg_count: record.msg_count as number,
+    shells: record.shells as Rec,
+    pending_actions: record.pending_actions as string[],
+    message_log_generation: record.message_log_generation as number,
+    active_run: record.active_run as string | null,
+  };
+}
 type Status<T> = readonly [number, T];
 
 export interface ConversationsRoutesDeps {
@@ -50,6 +109,10 @@ export interface ConversationsRoutesDeps {
   readonly log: RuntimeLogger;
   /** Monotonic milliseconds. */
   monotonicMs(): number;
+  /** Whether an environment with this label exists (the local one included). */
+  environmentExists?(label: string): boolean;
+  /** Where an agent without a parent or environment runs; absent: the local one. */
+  defaultEnvironment?(): string;
   readonly store: {
     convRowExists(cid: string): boolean;
     load(
@@ -93,7 +156,7 @@ export interface ConversationsRoutesDeps {
         instance: string | null;
         textDeltas: boolean;
       },
-    ): Promise<unknown>;
+    ): Promise<ViewPage>;
     readViewEvents(
       cid: string,
       lastEventId: string | null,
@@ -104,20 +167,21 @@ export interface ConversationsRoutesDeps {
       cursor: string | null,
       limit: unknown,
       generation: number | null,
-    ): Promise<Status<unknown>>;
+    ): Promise<Status<FilePage | null>>;
     composeFilePreview(
       cid: string,
       storage: string,
       attachmentId: string,
       offset: number | null,
-    ): Promise<Status<unknown>>;
-    readTurnPrompt(cid: string, offset: number): Promise<unknown>;
+    ): Promise<Status<TextSnippet | null>>;
+    readTurnPrompt(cid: string, offset: number): Promise<TurnPrompt | null>;
     readThinkingText(
       cid: string,
       offset: number,
       liveRow?: string,
-    ): Promise<unknown>;
+    ): Promise<ThinkingText | null>;
     readContextUsage(cid: string): Promise<unknown>;
+    readTokenUsage(cid: string): TokenUsage | null;
     readBasePrompt(
       cid: string,
       includeSafetyReview?: boolean,
@@ -140,6 +204,9 @@ export interface ConversationsRoutesDeps {
       tags?: Tags;
       muted: boolean;
       operatorSelectedModel?: boolean;
+      permissions?: PermissionRecord;
+      /** Absent: the parent's environment, else the local one. */
+      environment?: string;
     }): Promise<Rec>;
     setTakenOver(cid: string, takenOver: boolean): Promise<Rec>;
   };
@@ -156,7 +223,7 @@ export interface ConversationsRoutesDeps {
       cid: string,
       parent: string | null,
       options: { by: string | null },
-    ): Promise<Rec>;
+    ): Promise<MoveResult>;
     requestStop(
       cid: string,
       options: { expectedRun: string | null },
@@ -174,8 +241,8 @@ export interface ConversationsRoutesDeps {
     ): Promise<Rec | null>;
   };
   readonly compaction: {
-    requestCompact(cid: string): Promise<unknown>;
-    requestClear(cid: string): Promise<unknown>;
+    requestCompact(cid: string): Promise<QueuedAction | null>;
+    requestClear(cid: string): Promise<QueuedAction | null>;
   };
   readonly nodes: {
     existing(cid: string): { inboxMessages(): readonly Rec[] } | null;
@@ -184,7 +251,10 @@ export interface ConversationsRoutesDeps {
       setSafety(off: boolean, onNoticed: () => void): Promise<unknown[]>;
       /** A safety reply's current state; null once deleted. */
       safetyState(): Rec | null;
-      renameTitle(title: string, order: string): Rec | null;
+      renameTitle(
+        title: string,
+        order: string,
+      ): { title: string; superseded: boolean; pending: boolean } | null;
       /** The live PiAgent's status, or null without one. */
       piStatus(): string | null;
     };
@@ -198,8 +268,8 @@ export interface ConversationsRoutesDeps {
     /** The conversation's model-step trace, while steps are recorded. */
     traceInstance?(cid: string): string | undefined;
     stop(cid: string): Promise<boolean>;
-    clear(cid: string): Promise<Rec | null>;
-    compact(cid: string): Promise<Rec | null>;
+    clear(cid: string): Promise<QueuedAction | null>;
+    compact(cid: string): Promise<QueuedAction | null>;
     toolDetails?(
       cid: string,
       artifactId: string,
@@ -213,6 +283,7 @@ export interface ConversationsRoutesDeps {
     resolveEffortLevel(level: number): [string, string];
     isFileProviderModel(model: string): boolean;
     readonly piBgShellEnabled: boolean;
+    readonly permissions: PermissionSets;
   };
   readonly agentTools: {
     skillsFor(cid: string): Promise<[unknown[], string] | null>;
@@ -229,7 +300,10 @@ export interface ConversationsRoutesDeps {
 export function registerConversationRoutes(
   router: Router,
   deps: ConversationsRoutesDeps,
-): ReturnType<typeof createMessageSender> {
+): {
+  sendMessage: ReturnType<typeof createMessageSender>;
+  admitSpawn: AdmitSpawn;
+} {
   const { store } = deps;
   const githubRepos = new Map<
     string,
@@ -297,13 +371,35 @@ export function registerConversationRoutes(
   const agentHeader = (ex: Exchange): string | null => {
     if (typeof ex.state.backend_agent === "string")
       return ex.state.backend_agent;
-    const by = header(ex, "x-recurse-agent");
-    return by !== null && TEMP_ID_RE.test(by) ? by : null;
+    return callerAgent(ex);
   };
 
-  router.post(
-    "/api/conversations",
+  // Compatibility: older tools send `machine`; moved to `environment` here only.
+  const checkEnvironment = (body: Record<string, unknown>): void => {
+    if (body.machine !== undefined) {
+      if (body.environment !== undefined)
+        throw new HttpError(422, "pass environment, not also machine");
+      body.environment = body.machine;
+      delete body.machine;
+    }
+    const environment = body.environment;
+    if (
+      environment !== undefined &&
+      (typeof environment !== "string" ||
+        !(deps.environmentExists?.(environment) ?? environment === "local"))
+    )
+      throw new HttpError(422, `unknown environment: ${String(environment)}`);
+  };
+
+  router.api(
+    "POST /api/conversations",
     async (ex) => {
+      // Invariant: agents create through /spawn, where their set narrows the child's.
+      if (callerAgent(ex) !== null)
+        throw new HttpError(
+          403,
+          "agents create agents with tools/subagent.ts create",
+        );
       const body = (await dictBody(ex, false)) ?? {};
       const operatorSelectedModel = operatorSelectedFileModel(ex, body.model);
       if (["fork_of", "sibling_of", "context"].some((key) => key in body))
@@ -325,7 +421,7 @@ export function registerConversationRoutes(
           const node = deps.nodes.existing(String(recovered.id));
           const inbox = node !== null ? node.inboxMessages() : [];
           recovered.pending = inbox.map((message) => stripPendingKeys(message));
-          return jsonResponse(recovered);
+          return recovered as ApiReply<"POST /api/conversations">;
         }
       }
       const parent = body.parent ?? null;
@@ -334,19 +430,26 @@ export function registerConversationRoutes(
       const level = body.level ?? null;
       if (level !== null && !isEffortLevel(level))
         throw new HttpError(422, `level must be ${EFFORT_LEVEL_RANGE}`);
+      checkEnvironment(body);
+      const permissions = await operatorPermissions(
+        deps.config.permissions,
+        body.permissions,
+      );
       try {
-        return jsonResponse(
-          await deps.create.create({
-            parent: parent as string | null,
-            model: (body.model ?? null) as string | null,
-            effort: (body.effort ?? null) as string | null,
-            level,
-            attachmentDraft: (draft ?? null) as string | null,
-            tags,
-            muted,
-            operatorSelectedModel,
+        return (await deps.create.create({
+          ...(permissions && { permissions }),
+          parent: parent as string | null,
+          model: (body.model ?? null) as string | null,
+          effort: (body.effort ?? null) as string | null,
+          level,
+          attachmentDraft: (draft ?? null) as string | null,
+          tags,
+          muted,
+          operatorSelectedModel,
+          ...(typeof body.environment === "string" && {
+            environment: body.environment,
           }),
-        );
+        })) as ApiReply<"POST /api/conversations">;
       } catch (error) {
         if (error instanceof TreeLifecycleBusy)
           throw new HttpError(
@@ -361,8 +464,15 @@ export function registerConversationRoutes(
     { longRunning: true },
   );
 
-  router.post("/api/conversations/spawn", async (ex) => {
-    const body = (await dictBody(ex, false)) ?? {};
+  // Validate one spawn body, narrow its set and park its intent. An API key's
+  // root bounds the set, its name stamps the first prompt and its scope is
+  // re-checked under the create lease; only `apiKey` sets the body's api_key.
+  const admitSpawn = async (
+    ex: Exchange,
+    body: Record<string, unknown>,
+    apiKey: SpawnKey | null = null,
+  ) => {
+    delete body.api_key;
     const operatorSelectedModel = operatorSelectedFileModel(ex, body.model);
     delete body.operator_selected_model;
     if (operatorSelectedModel) body.operator_selected_model = true;
@@ -375,6 +485,10 @@ export function registerConversationRoutes(
       (typeof parent !== "string" || !TEMP_ID_RE.test(parent))
     )
       throw new HttpError(422, "parent must be an agent id");
+    if (parent !== null)
+      requireActReach(ex, parent, (id) =>
+        store.load(id, { withPending: false }),
+      );
     const prompt = body.prompt ?? null;
     if (prompt !== null && typeof prompt !== "string")
       throw new HttpError(422, "prompt must be text");
@@ -388,12 +502,27 @@ export function registerConversationRoutes(
 
     if (body.taken_over !== undefined && typeof body.taken_over !== "boolean")
       throw new HttpError(422, "taken_over must be a boolean");
+    checkEnvironment(body);
+    const granted = await spawnPermissions(
+      ex,
+      body,
+      deps.config.permissions,
+      (id) => store.load(id, { withPending: false }),
+      deps.defaultEnvironment?.() ?? "local",
+      apiKey?.scope.agents ?? null,
+    );
     body.remote_sender = ex.state.backend_agent ?? null;
+    if (apiKey) body.api_key = apiKey;
     const item = deps.tree.parkSpawnIntent(cid, body);
     deps.lifecycle.launchMaintenanceJob(`spawn-record-${cid}`, () =>
       deps.tree.recordSpawnIntent(item),
     );
-    return jsonResponse({ ok: true, id: cid, queued: true });
+    return { id: cid, ...granted };
+  };
+
+  router.post("/api/conversations/spawn", async (ex) => {
+    const granted = await admitSpawn(ex, (await dictBody(ex, false)) ?? {});
+    return jsonResponse({ ok: true, queued: true, ...granted });
   });
 
   router.get("/api/conversations/{cid}/spawn-outcome", async (ex) => {
@@ -413,8 +542,8 @@ export function registerConversationRoutes(
     });
   });
 
-  router.get(
-    "/api/conversations/{cid}",
+  router.api(
+    "GET /api/conversations/{cid}",
     async (ex) => {
       const cid = ex.params.cid!;
       const focused = ex.query.focused === true;
@@ -465,9 +594,15 @@ export function registerConversationRoutes(
         });
       };
       const storageStarted = deps.monotonicMs();
+      const readable = readableBy(ex, (id) =>
+        store.load(id, { withPending: false }),
+      );
       let conv: Rec | null;
       try {
-        conv = await deps.reads.readConversationMetadata(cid);
+        conv =
+          readable && !readable(cid)
+            ? null
+            : await deps.reads.readConversationMetadata(cid);
       } catch (error) {
         finish("failure");
         throw error;
@@ -526,7 +661,10 @@ export function registerConversationRoutes(
         extra["x-recurse-switch-trace"] = traceId;
         finish(200, storageMs, shellMs);
       }
-      return conditionalJson(ex.request, record, { extraHeaders: extra });
+      const reply = conversationRead(record);
+      return sendReply(ex, reply, (data) =>
+        conditionalJson(ex.request, data, { extraHeaders: extra }),
+      );
     },
     {
       query: {
@@ -553,20 +691,20 @@ export function registerConversationRoutes(
     [artifact.input, artifact.latest_update, artifact.result].filter(
       (event) => event != null,
     );
-  router.get(
-    "/api/conversations/{cid}/tool-details/{artifact_id}",
+  router.api(
+    "GET /api/conversations/{cid}/tool-details/{artifact_id}",
     async (ex) =>
-      jsonResponse(
+      sendReply(
+        ex,
         await readToolDetail(
           ex,
           isOperator(ex, { allowBackendKey: true }) && !agentMarked(ex),
         ),
-        200,
-        noStore,
+        (data) => jsonResponse(data, 200, noStore),
       ),
   );
-  router.get(
-    "/api/conversations/{cid}/tool-details/{artifact_id}/raw",
+  router.raw(
+    "GET /api/conversations/{cid}/tool-details/{artifact_id}/raw",
     async (ex) => {
       const artifact = await readToolDetail(ex);
       return new Response(
@@ -584,8 +722,8 @@ export function registerConversationRoutes(
     },
   );
 
-  router.get(
-    "/api/conversations/{cid}/skills",
+  router.api(
+    "GET /api/conversations/{cid}/skills",
     async (ex) => {
       let result: [unknown[], string] | null;
       try {
@@ -595,47 +733,51 @@ export function registerConversationRoutes(
       }
       if (result === null) throw new HttpError(404);
       const [skills, context] = result;
-      return conditionalJson(
-        ex.request,
-        { skills, context },
-        {
+      return sendReply(ex, { skills, context }, (data) =>
+        conditionalJson(ex.request, data, {
           extraHeaders: { "x-recurse-skill-context": context },
-        },
+        }),
       );
     },
     { longRunning: true },
   );
 
-  router.get("/api/conversations/{cid}/context-usage", async (ex) => {
+  router.api("GET /api/conversations/{cid}/context-usage", async (ex) => {
     const view = await deps.reads.readContextUsage(ex.params.cid!);
     if (view == null) throw new HttpError(404);
-    return conditionalJson(ex.request, view);
+    return sendReply(ex, view, (data) => conditionalJson(ex.request, data));
   });
 
-  router.get("/api/conversations/{cid}/prompt", async (ex) => {
+  router.api("GET /api/conversations/{cid}/token-usage", async (ex) => {
+    const view = deps.reads.readTokenUsage(ex.params.cid!);
+    if (view == null) throw new HttpError(404);
+    return view;
+  });
+
+  router.api("GET /api/conversations/{cid}/prompt", async (ex) => {
     const view = await deps.reads.readBasePrompt(
       ex.params.cid!,
       isOperator(ex, { allowBackendKey: true }) && !agentMarked(ex),
     );
     if (view == null) throw new HttpError(404);
-    return jsonResponse(view);
+    return view;
   });
 
-  router.get(
-    "/api/conversations/{cid}/turn-prompt",
+  router.api(
+    "GET /api/conversations/{cid}/turn-prompt",
     async (ex) => {
       const view = await deps.reads.readTurnPrompt(
         ex.params.cid!,
         ex.query.offset as number,
       );
       if (view == null) throw new HttpError(404);
-      return jsonResponse(view, 200, noStore);
+      return sendReply(ex, view, (data) => jsonResponse(data, 200, noStore));
     },
     { query: { offset: { type: "int", required: true } } },
   );
 
-  router.get(
-    "/api/conversations/{cid}/thinking",
+  router.api(
+    "GET /api/conversations/{cid}/thinking",
     async (ex) => {
       const view = await deps.reads.readThinkingText(
         ex.params.cid!,
@@ -643,7 +785,7 @@ export function registerConversationRoutes(
         typeof ex.query.live_row === "string" ? ex.query.live_row : undefined,
       );
       if (view == null) throw new HttpError(404);
-      return jsonResponse(view, 200, noStore);
+      return sendReply(ex, view, (data) => jsonResponse(data, 200, noStore));
     },
     {
       query: {
@@ -653,7 +795,7 @@ export function registerConversationRoutes(
     },
   );
 
-  router.post("/api/conversations/{cid}/model", async (ex) => {
+  router.api("POST /api/conversations/{cid}/model", async (ex) => {
     // Invariant: Record the next model/effort choice; the next admitted message
     // consumes it and a running turn keeps its launched model.
     const cid = ex.params.cid!;
@@ -693,17 +835,17 @@ export function registerConversationRoutes(
       operatorSelectedModel,
     );
     if (applied === null) throw new HttpError(409, "unknown model");
-    return jsonResponse({
+    return {
       id: cid,
       model: applied.model,
       effort: applied.effort,
       level: applied.level,
       pending_model: applied.pending_model,
       backend: conv.backend,
-    });
+    };
   });
 
-  router.post("/api/conversations/{cid}/safety", async (ex) => {
+  router.api("POST /api/conversations/{cid}/safety", async (ex) => {
     // Invariant: Durable commits the per-action review state before queuing its
     // notice; the next tool call follows the operator's setting. Refused until
     // startup has migrated the records it rewrites.
@@ -737,15 +879,16 @@ export function registerConversationRoutes(
         ? deps.nodes.node(cid).safetyState()
         : null;
       if (!current) throw new HttpError(409, (error as Error).message);
-      return jsonResponse(
+      return sendReply(
+        ex,
         { error: (error as Error).message, ...safety(current) },
-        409,
+        (data) => jsonResponse(data, 409),
       );
     }
-    return jsonResponse(safety(conv));
+    return safety(conv);
   });
 
-  router.post("/api/conversations/{cid}/rename", async (ex) => {
+  router.api("POST /api/conversations/{cid}/rename", async (ex) => {
     const cid = ex.params.cid!;
     const body = await dictBody(ex);
     if (!store.convRowExists(cid)) throw new HttpError(404);
@@ -757,10 +900,10 @@ export function registerConversationRoutes(
       if (!store.convRowExists(cid)) throw new HttpError(404);
       throw new HttpError(422, "title required");
     }
-    return jsonResponse({ id: cid, ...applied });
+    return { id: cid, ...applied };
   });
 
-  router.post("/api/conversations/{cid}/take-over", async (ex) => {
+  router.api("POST /api/conversations/{cid}/take-over", async (ex) => {
     if (agentMarked(ex))
       throw new HttpError(403, "only the operator can change Take over");
     const cid = ex.params.cid!;
@@ -779,12 +922,14 @@ export function registerConversationRoutes(
         );
       if (errorName(error) === "KeyError")
         throw new HttpError(404, "conversation not found");
+      if (isValueError(error))
+        throw new HttpError(409, (error as Error).message);
       throw error;
     }
-    return jsonResponse({ id: cid, taken_over: pyTruthy(conv.taken_over) });
+    return { id: cid, taken_over: pyTruthy(conv.taken_over) };
   });
 
-  router.post("/api/conversations/{cid}/unread", async (ex) => {
+  router.api("POST /api/conversations/{cid}/unread", async (ex) => {
     if (!isOperator(ex, { allowBackendKey: true }) || agentMarked(ex))
       throw new HttpError(403, "only the operator can change unread state");
     deps.requireActionReady();
@@ -793,32 +938,40 @@ export function registerConversationRoutes(
       throw new HttpError(422, "unread must be a boolean");
     if (!(await store.setUnread(ex.params.cid!, unread)))
       throw new HttpError(404);
-    return jsonResponse({ unread });
+    return { unread };
   });
 
-  router.post("/api/conversations/{cid}/compact", async (ex) =>
-    jsonResponse(await compactConversation(deps, ex.params.cid!)),
-  );
+  const actLoad = (id: string) => store.load(id, { withPending: false });
+  router.api("POST /api/conversations/{cid}/compact", async (ex) => {
+    requireActReach(ex, ex.params.cid!, actLoad);
+    return await compactConversation(deps, ex.params.cid!);
+  });
 
-  router.post("/api/conversations/{cid}/clear", async (ex) => {
+  router.api("POST /api/conversations/{cid}/clear", async (ex) => {
     const cid = ex.params.cid!;
+    requireActReach(ex, cid, actLoad);
     const conv = store.metadataSnapshot(cid, ["backend"]);
     if (conv === null) throw new HttpError(404);
     const applied = deps.durable?.owns(conv)
       ? await deps.durable.clear(cid)
       : await deps.compaction.requestClear(cid);
     if (applied == null) throw new HttpError(404);
-    return jsonResponse(applied);
+    return applied;
   });
 
-  router.post("/api/conversations/{cid}/reparent", async (ex) => {
+  router.api("POST /api/conversations/{cid}/reparent", async (ex) => {
     const cid = ex.params.cid!;
     const body = await dictBody(ex);
+    requireMessagesAll(
+      ex,
+      (id) => store.load(id, { withPending: false }),
+      "moving agents",
+    );
     if (!store.convRowExists(cid)) throw new HttpError(404);
     const parent = body.parent;
     if (parent !== null && (typeof parent !== "string" || !parent))
       throw new HttpError(422, "parent must be an agent id or null");
-    let result: Rec;
+    let result: MoveResult;
     try {
       result = await deps.tree.requestReparent(cid, parent, {
         by: agentHeader(ex),
@@ -828,16 +981,19 @@ export function registerConversationRoutes(
         throw new HttpError(503, "Agent move is busy. Try again shortly.");
       throw error;
     }
-    if (!pyTruthy(result.ok))
-      throw new HttpError(
-        409,
-        "error" in result ? (result.error ?? undefined) : "invalid move",
+    if (!result.ok) throw new HttpError(409, result.error ?? undefined);
+    if (result.moved === true)
+      traceMove(
+        ex,
+        (id) => store.load(id, { withPending: false }),
+        cid,
+        parent as string | null,
       );
-    return jsonResponse(result);
+    return result;
   });
 
-  router.get(
-    "/api/conversations/{cid}/view",
+  router.api(
+    "GET /api/conversations/{cid}/view",
     async (ex) => {
       // Invariant: One immutable window over resident Pi history. Before the
       // startup replay a missing record reads as loading (503), never as
@@ -845,15 +1001,19 @@ export function registerConversationRoutes(
       deps.requireActionReady();
       const cid = ex.params.cid!;
       if (!store.convRowExists(cid)) throw new HttpError(404);
-      const window = await deps.reads.readViewWindow(cid, {
-        after: queryStr(ex, "after"),
-        before: queryStr(ex, "before"),
-        limit: ex.query.limit as number,
-        since: (ex.query.since ?? null) as number | null,
-        instance: queryStr(ex, "instance"),
-        textDeltas: ex.query.text_deltas === true,
-      });
-      return conditionalJson(ex.request, window);
+      const window = await deps.reads
+        .readViewWindow(cid, {
+          after: queryStr(ex, "after"),
+          before: queryStr(ex, "before"),
+          limit: ex.query.limit as number,
+          since: (ex.query.since ?? null) as number | null,
+          instance: queryStr(ex, "instance"),
+          textDeltas: ex.query.text_deltas === true,
+        })
+        .catch((error) => {
+          throw damagedStore(error) ?? error;
+        });
+      return sendReply(ex, window, (data) => conditionalJson(ex.request, data));
     },
     {
       query: {
@@ -867,8 +1027,8 @@ export function registerConversationRoutes(
     },
   );
 
-  router.get(
-    "/api/conversations/{cid}/events",
+  router.raw(
+    "GET /api/conversations/{cid}/events",
     async (ex) => {
       deps.requireActionReady();
       const cid = ex.params.cid!;
@@ -876,10 +1036,16 @@ export function registerConversationRoutes(
       if (conv === null) throw new HttpError(404);
       const durable = deps.durable;
       let acknowledgeClose: (() => void) | undefined;
+      // Invariant: a guest never marks the agent viewed or holds back the
+      // operator's notifications, and its stream ends with its link.
+      const guest = guestOf(ex);
+      const viewing = ex.query.viewing === true && guest === null;
       return conversationEvents(
         header(ex, "last-event-id"),
         async (cursor) => {
-          if (ex.query.viewing === true && acknowledgeClose === undefined) {
+          if (guest && !(await guest.recheck(cid)))
+            throw new HttpError(401, "share link no longer valid");
+          if (viewing && acknowledgeClose === undefined) {
             acknowledgeClose = await store.markViewed(cid);
             modelStep(
               "ConversationRun",
@@ -896,10 +1062,9 @@ export function registerConversationRoutes(
         durable?.owns(conv) && durable.subscribeView
           ? (wake) => {
               const unsubscribe = durable.subscribeView!(cid, wake);
-              const stopViewing =
-                ex.query.viewing === true
-                  ? deps.notifications?.addViewer(cid)
-                  : undefined;
+              const stopViewing = viewing
+                ? deps.notifications?.addViewer(cid)
+                : undefined;
               return () => {
                 stopViewing?.();
                 unsubscribe();
@@ -923,6 +1088,8 @@ export function registerConversationRoutes(
             }
           : null,
         ex.request.signal,
+        150,
+        guest ? guestStreamMs(guest) : 0,
       );
     },
     {
@@ -934,8 +1101,8 @@ export function registerConversationRoutes(
     },
   );
 
-  router.get(
-    "/api/conversations/{cid}/files",
+  router.api(
+    "GET /api/conversations/{cid}/files",
     async (ex) => {
       const [status, value] = await deps.reads.composeFilePage(
         ex.params.cid!,
@@ -947,7 +1114,7 @@ export function registerConversationRoutes(
         if (status === 400) throw new HttpError(400, "bad files cursor");
         throw new HttpError(status);
       }
-      return jsonResponse(value, 200, noStore);
+      return sendReply(ex, value, (data) => jsonResponse(data, 200, noStore));
     },
     {
       query: {
@@ -958,8 +1125,8 @@ export function registerConversationRoutes(
     },
   );
 
-  router.get(
-    "/api/conversations/{cid}/files/{storage}/{attachment_id}/preview",
+  router.api(
+    "GET /api/conversations/{cid}/files/{storage}/{attachment_id}/preview",
     async (ex) => {
       const [status, value] = await deps.reads.composeFilePreview(
         ex.params.cid!,
@@ -972,18 +1139,23 @@ export function registerConversationRoutes(
           throw new HttpError(404, "text preview not available");
         throw new HttpError(status);
       }
-      return jsonResponse(value, 200, {
-        "cache-control": "private, no-store",
-        "x-content-type-options": "nosniff",
-        "content-security-policy": "default-src 'none'; sandbox",
-      });
+      return sendReply(ex, value, (data) =>
+        jsonResponse(data, 200, {
+          "cache-control": "private, no-store",
+          "x-content-type-options": "nosniff",
+          "content-security-policy": "default-src 'none'; sandbox",
+        }),
+      );
     },
     { query: { offset: { type: "int" } } },
   );
 
-  router.delete("/api/conversations/{cid}", async (ex) => {
+  router.api("DELETE /api/conversations/{cid}", async (ex) => {
     // Invariant: Asynchronous intent: record durably and return before any
-    // retire. An agent-requested delete carries its requester.
+    // retire. An agent-requested delete carries its requester; deleting acts
+    // on the agent, so it needs the same reach as a message.
+    requireActReach(ex, ex.params.cid!, actLoad);
+    traceDelete(ex, ex.params.cid!, actLoad);
     let state: Rec;
     try {
       state = await deps.reap.requestReap(ex.params.cid!, agentHeader(ex));
@@ -993,10 +1165,10 @@ export function registerConversationRoutes(
       if (errorName(error) === "KeyError") throw new HttpError(404);
       throw error;
     }
-    return jsonResponse(state, 202);
+    return sendReply(ex, state, (data) => jsonResponse(data, 202));
   });
 
-  router.post("/api/conversations/{cid}/deliver", async (ex) => {
+  router.api("POST /api/conversations/{cid}/deliver", async (ex) => {
     const cid = ex.params.cid!;
     const body = await dictBody(ex);
     let relayed: { sender: string; title: string | null } | null = null;
@@ -1051,32 +1223,39 @@ export function registerConversationRoutes(
           422,
           "interrupt needs a message; stop with run_id instead",
         );
-      return deps.deliverStop(cid, body);
+      requireActReach(ex, cid, actLoad);
+      return (await deps.deliverStop(
+        cid,
+        body,
+      )) as ApiResult<"POST /api/conversations/{cid}/deliver">;
     }
     const sent = await sendMessage(cid, body, ex, relayed);
     if (relayed && typeof ex.state.backend_key_id === "string")
       modelStep("RemoteRelay", "Accept", ex.state.backend_key_id, {
         params: { m: body.client_message_id },
       });
-    return jsonResponse(sent);
+    return sent;
   });
 
-  router.delete("/api/conversations/{cid}/messages/{mid}", async (ex) => {
+  router.api("DELETE /api/conversations/{cid}/messages/{mid}", async (ex) => {
     const cid = ex.params.cid!;
     if (!store.convRowExists(cid)) throw new HttpError(404);
     if (!(await deps.delivery.cancelInboxMessageAsync(cid, ex.params.mid!)))
       throw new HttpError(404, "message not queued");
-    return jsonResponse({ ok: true });
+    return { ok: true };
   });
 
-  router.post("/api/conversations/{cid}/messages/{mid}/retry", async (ex) => {
-    const cid = ex.params.cid!;
-    if (!store.convRowExists(cid)) throw new HttpError(404);
-    if (!(await deps.delivery.retryInboxMessage(cid, ex.params.mid!)))
-      throw new HttpError(404, "message not retryable");
-    return jsonResponse({ ok: true });
-  });
-  return sendMessage;
+  router.api(
+    "POST /api/conversations/{cid}/messages/{mid}/retry",
+    async (ex) => {
+      const cid = ex.params.cid!;
+      if (!store.convRowExists(cid)) throw new HttpError(404);
+      if (!(await deps.delivery.retryInboxMessage(cid, ex.params.mid!)))
+        throw new HttpError(404, "message not retryable");
+      return { ok: true };
+    },
+  );
+  return { sendMessage, admitSpawn };
 }
 
 /** Python float(text) accepts this spelling. */
@@ -1088,4 +1267,32 @@ function pyFloatText(text: string): boolean {
       trimmed,
     )
   );
+}
+
+/** The named set the operator picked for a new agent; null for the default. */
+async function operatorPermissions(
+  sets: PermissionSets,
+  name: unknown,
+): Promise<PermissionRecord | null> {
+  if (name === undefined || name === null) return null;
+  if (typeof name !== "string" || !name)
+    throw new HttpError(422, "permissions must name a permission set");
+  await sets.refresh();
+  try {
+    return sets.resolve({ name });
+  } catch (error) {
+    if (isValueError(error)) throw new HttpError(422, (error as Error).message);
+    throw error;
+  }
+}
+
+/** A store SQLite reports as damaged cannot be read by retrying: name it. */
+function damagedStore(error: unknown): HttpError | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code !== "string" || !/^SQLITE_(CORRUPT|NOTADB)/.test(code))
+    return null;
+  return new HttpError(500, {
+    code,
+    message: `This conversation's saved data couldn't be opened (${code}).`,
+  });
 }

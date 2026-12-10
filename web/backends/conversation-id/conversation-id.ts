@@ -1,6 +1,6 @@
 // Qualified conversation ids without backend discovery or request health.
 // Home ids stay unqualified; remote ids carry a backend label and local id.
-import { validBackendLabel } from "../../../src/backends/label/index.js";
+import { validBackendLabel } from "../../../src/shared/backend_label/index.js";
 
 export function parseConversationId(id: string): {
   label: string;

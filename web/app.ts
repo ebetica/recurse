@@ -7,6 +7,7 @@ import { installPhonePaneHistory, phoneListEntry } from "./phone-nav.js";
 import * as threadState from "./row-thread-state.js";
 import { rowThreads } from "./row-thread-state/index.js";
 import { startBackendDiscovery } from "./backends/discovery/index.js";
+import { can } from "./access.js";
 import { backends } from "./backends/backend.js";
 import { treeOf } from "./backends/tree.js";
 import { keepSubagentsOpen } from "./sidebar/agent-folds.js";
@@ -26,7 +27,14 @@ import {
   restoreAgentFocus,
   restoringMovedListControl,
 } from "./sidebar/focus.js";
-import { configureSidebarActions } from "./sidebar/index.js";
+import {
+  cancelRename,
+  commitRename,
+  configureSidebarActions,
+  isRenaming,
+  startRename,
+  visibleRows,
+} from "./sidebar/index.js";
 import { configureArtifactRendering } from "./artifacts/artifact-state.js";
 import { commentOutbox } from "./artifacts/index.js";
 import { renderContent } from "./artifacts/content-view.js";
@@ -47,7 +55,6 @@ configureSidePane(poll);
 configureSidebarActions({
   refreshTree: poll,
   startDraft: startNewAgent,
-  renderActiveAgentRow: activeAgentRowT,
   openAgent: selectAgent,
 });
 $("#panes")!.addEventListener("keydown", (event) => {
@@ -85,7 +92,7 @@ import { scrollThreadForReader } from "./thread-scroll/index.js";
 import {
   isNativeActivationKey,
   isTextEditorTarget,
-} from "../src/keyboard_target.js";
+} from "../src/shared/keyboard_target.js";
 import {
   insertTextAtSelection,
   isDialogTarget,
@@ -112,22 +119,19 @@ import {
   type KeyTarget,
 } from "./keymap.js";
 import {
-  activeAgentRowT,
   renderSidebar,
-  visibleRows,
   moveCursor,
+  openLastAgent,
   selectAgent,
   treeAscendOrCollapse,
   treeExpandIfCollapsed,
+} from "./sidebar.js";
+import {
   armDelete,
   disarmDelete,
   killSelected,
   refreshUpBtn,
-  startRename,
-  cancelRename,
-  commitRename,
-  isRenaming,
-} from "./sidebar.js";
+} from "./agent-controls.js";
 import {
   agentSurfaceOpen,
   closeAgentSurface,
@@ -220,7 +224,7 @@ import {
 import { openPullRequestFinder } from "./diff.js";
 import { configureSidePane, relaySideKey } from "./side-pane.js";
 import * as files from "./files.js";
-import { explorerSearchOwnsKey } from "./explorer/index.js";
+import { explorerSearchOwnsKey, hasUnsaved } from "./explorer/index.js";
 import {
   closeSelectionCommentFromKeyboard,
   handleCommentShortcut,
@@ -526,11 +530,28 @@ async function toggleCursorTakeover(): Promise<void> {
     missing: "No agent selected to take over",
     busy: "A take-over change is already in progress",
     failed: "Take-over change failed",
+    "top-level": "Only a subagent can be taken over",
   };
   flashKeyStatus(messages[result.reason]);
 }
 
+// Keys for controls a guest doesn't have (web/access.ts) do nothing.
+const OPERATOR_COMMANDS: ReadonlySet<KeyCommand> = new Set<KeyCommand>([
+  "compose",
+  "comment",
+  "new-agent",
+  "arm-delete",
+  "delete",
+  "rename",
+  "commit-rename",
+  "take-over",
+  "choose-effort",
+  "interrupt",
+  "unavailable-stop",
+]);
+
 function execute(command: KeyCommand | null): void {
+  if (command && OPERATOR_COMMANDS.has(command) && !can("operate")) return;
   if (command?.startsWith("window-")) {
     if (!runWindowCommand(command.slice(7) as WindowCommand))
       setKeyState(initialKeymapState());
@@ -576,6 +597,9 @@ function execute(command: KeyCommand | null): void {
       break;
     case "find-agent":
       openAgentFinderNavigate();
+      break;
+    case "last-agent":
+      openLastAgent();
       break;
     case "new-agent":
       $<HTMLButtonElement>("#new-top")?.click();
@@ -1179,6 +1203,7 @@ paintKeyState();
 window.addEventListener("recurse:update-ready", (event: Event) => {
   if (
     hasUnsentComposerWork() ||
+    hasUnsaved() ||
     pendingCommentCount() > 0 ||
     stopPublicationPending()
   )
@@ -1187,6 +1212,7 @@ window.addEventListener("recurse:update-ready", (event: Event) => {
 window.addEventListener("recurse:auth-expired", (event: Event) => {
   if (
     hasUnsentComposerWork() ||
+    hasUnsaved() ||
     pendingCommentCount() > 0 ||
     stopPublicationPending()
   )
@@ -1202,5 +1228,4 @@ const initialAuthoritativeRead = waitForInitialAuthoritativeRead();
 startConnectionMonitoring(poll, initialAuthoritativeRead);
 void poll();
 startPolling(() => !embedded || frameElement?.checkVisibility?.() !== false);
-setInterval(renderSidebar, 30000);
 refreshUpBtn();

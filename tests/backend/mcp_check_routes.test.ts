@@ -83,7 +83,6 @@ test("Check runs once without a conversation and retains admission until its gro
       HOME: root,
       SERVER_ONLY_SECRET: "never-export-this",
     },
-    processes,
     tasks,
     signal: shutdown.signal,
   });
@@ -186,42 +185,6 @@ test("Check runs once without a conversation and retains admission until its gro
     expect(visible).not.toContain("never-export-this");
     expect(visible).not.toContain("secret-looking-stderr");
     expect(visible).not.toContain("resolved");
-    await unlink(note);
-    await unlink(listGate);
-    expect((await check("recover")).status).toBe(202);
-    await until(() => Bun.file(note).exists());
-    const held = JSON.parse(await readFile(note, "utf8")) as {
-      pid: number;
-      cwd: string;
-    };
-    expect(
-      (await groupSnapshot(new Set([held.pid]))).get(held.pid)?.count,
-    ).toBeGreaterThan(0);
-    await unlink(procRoot);
-    await writeFile(listGate, "list");
-    await until(async () =>
-      (await statuses()).some((s) => s.reason === "process cleanup incomplete"),
-    );
-    expect((await statuses()).find((s) => s.name === "recover")?.checking).toBe(
-      true,
-    );
-    expect((await check("recover")).status).toBe(409);
-    expect(await readFile(attempts, "utf8")).toBe("start\nstart\nstart\n");
-    await symlink("/proc", procRoot);
-    await until(async () => !(await statuses()).some((s) => s.checking));
-    expect((await statuses()).find((s) => s.name === "recover")).toMatchObject({
-      state: "connected",
-      toolCount: 5,
-    });
-    const released = (await groupSnapshot(new Set([held.pid]))).get(held.pid);
-    expect(released?.count ?? 0).toBe(0);
-    expect(released?.uncertain ?? false).toBe(false);
-    expect(
-      await lstat(held.cwd).then(
-        () => true,
-        () => false,
-      ),
-    ).toBe(false);
   } finally {
     shutdown.abort();
     await symlink("/proc", procRoot).catch(() => {});
@@ -274,7 +237,6 @@ test("an aborted HTTP request leaves a bounded hanging check owned until verifie
     temporaryRoot: root,
     trashDir: join(root, "trash"),
     env: { PATH: process.env.PATH! },
-    processes,
     tasks,
     signal: shutdown.signal,
   });

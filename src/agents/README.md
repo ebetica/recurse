@@ -12,7 +12,9 @@ conversation views through [view/README.md](view/README.md).
 [agent_tree.ts](agent_tree.ts) owns tree operations;
 [runtime/agent_node.ts](runtime/agent_node.ts) owns one agent's admission and
 controls; [runtime/context_usage.ts](runtime/context_usage.ts) projects retained
-usage for the tree and API; [storage/](storage/README.md) owns agent and
+usage for the tree and API; [storage/token_usage.ts](storage/token_usage.ts) keeps each
+agent's lifetime token counts and folds deleted subagents into their parent;
+[storage/](storage/README.md) owns agent and
 conversation records;
 [reconciler.ts](reconciler.ts) retries deferred work;
 [reap_history.ts](reap_history.ts) retains deleted history; and
@@ -34,7 +36,7 @@ recreation until retirement completes. Generated tool
 instructions check repository paths asynchronously at request boundaries.
 [The tree view](tree_view.ts) composes detached metadata and live state when
 records or runtime state change. Sidebar reads reuse the
-[shared Agent projection](../agent_metadata/README.md) and cached tree rows;
+[shared Agent projection](../shared/agent_metadata/README.md) and cached tree rows;
 prompt digests capture the same inputs at the request boundary.
 The tree projection notifies visible browsers when admitted tags change. Tag
 mutations publish that in-memory change before awaiting their durable flush;

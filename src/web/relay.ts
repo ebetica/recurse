@@ -2,6 +2,7 @@
 // Link-derived senders and one retry-stable id preserve provenance and dedup.
 // Only named local agents read outcomes; bounded waits detach on disconnect.
 // Revoked connections stop polls; sleeping instances queue sends to homes.
+import { requireMessagesAll } from "./permission_checks";
 import type { ConnectedBackends } from "../backends/connected";
 import { slowSpan } from "../observability/slow-span";
 import type { HomeCallbacks } from "../backends/home_callbacks";
@@ -54,7 +55,10 @@ function maskWindowErrors(window: unknown): unknown {
 export function registerRelayRoutes(
   router: Router,
   backends: ConnectedBackends,
-  agents: { title(cid: string): string | undefined },
+  agents: {
+    title(cid: string): string | undefined;
+    load?(cid: string): Record<string, unknown> | null;
+  },
   spawn: (name: string, work: (signal: AbortSignal) => Promise<void>) => void,
   delivery: SupervisorDelivery,
   callbacks?: HomeCallbacks,
@@ -260,6 +264,8 @@ export function registerRelayRoutes(
     "/api/relay/transcript/{label}/{cid}",
     async (ex) => {
       caller(ex);
+      if (agents.load)
+        requireMessagesAll(ex, agents.load, "reading remote agents");
       const { label, cid } = ex.params;
       if (
         !/^[A-Za-z0-9._-]{1,32}$/.test(label!) ||
@@ -302,6 +308,8 @@ export function registerRelayRoutes(
   );
   router.post("/api/relay/messages", async (ex) => {
     const owner = caller(ex);
+    if (agents.load)
+      requireMessagesAll(ex, agents.load, "messaging remote agents");
     const body = await jsonDictBody(ex);
     const target =
       typeof body.target === "string" &&

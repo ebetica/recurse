@@ -1,13 +1,18 @@
-// Detached shell groups with foreground/background/monitor notices. Timer and
-// async failures are guarded, logged and fail open without crashing Pi or
-// wedging turns. modelStep("ShellHandoff", ...) records each shell's steps of
-// specs/tla/shell/ShellHandoff.tla.
+// Shell commands as pi-env daemon processes with foreground/background/monitor
+// notices; the daemon kills a command's group when its main process exits.
+// Timer and async failures fail open. modelStep("ShellHandoff", ...) records
+// each shell's steps of specs/tla/shell/ShellHandoff.tla.
 
-import { type ChildProcess, spawn } from "node:child_process";
-import { slowSpan } from "../../../observability/slow-span";
+import { constants } from "node:os";
+import {
+  Connection,
+  localDaemon,
+  openProcess,
+  type RemoteProcess,
+} from "@earendil-works/pi-env";
 import { modelStep } from "../../../utils";
 import fs from "node:fs";
-import fsPromises, { type FileHandle } from "node:fs/promises";
+import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_WAIT_SCHEDULE_SECONDS } from "./backoff.ts";
@@ -28,15 +33,6 @@ import {
   type BackgroundReminderShell,
 } from "./status.ts";
 import { bashLaunch, trustedEnvironmentFile } from "./launch.ts";
-import {
-  getBootId,
-  ownedGroupHasMembers,
-  prepareBootId,
-  processGroupExists,
-  processGroupSnapshotAsync,
-  procStartTime,
-  signalGroup,
-} from "./process-groups.ts";
 import { clampLineLimit, trimOutput } from "./trim.ts";
 
 type ShellMode = "foreground" | "background" | "monitor";
@@ -64,8 +60,12 @@ export interface ShellConfig {
   logDir: string;
   /** Shell binary. */
   shell: string;
-  /** Build shell args from the command string. */
-  shellArgs: (command: string) => string[];
+  /** Shell args for a command; `remote` keeps the server's env out. */
+  shellArgs: (
+    command: string,
+    env: NodeJS.ProcessEnv,
+    remote: boolean,
+  ) => string[];
   /** Tail window for "last log line" sampling (bytes). */
   tailWindowBytes: number;
   /** Max bytes read per monitor flush (bounds work under a flooding writer). */
@@ -123,8 +123,22 @@ export interface Notifier {
   error?(message: string): void;
 }
 
+export interface ShellEnvironment {
+  /** A remote environment; output streams back into the shell's local log. */
+  label: string;
+  connection: Connection;
+  /** Added to the environment's own environment. */
+  env: Record<string, string>;
+}
+
+// Signals the wrapper records, so the exit status names what the group got.
+const TRAPS =
+  'sig=; for s in HUP INT QUIT TERM USR1 USR2 ALRM PIPE; do trap "sig=$s" "$s"; done;';
+
 export interface Shell {
   id: string;
+  /** The remote environment it runs on; absent on the registry's own environment. */
+  environment?: ShellEnvironment;
   command: string;
   /** Whether the run dropped anti-patterns before spawn (see rewrite.ts). */
   hygieneDropped: boolean;
@@ -141,10 +155,8 @@ export interface Shell {
   exitCode: number | null;
   /** Killing signal name when terminated by a signal, else null. */
   signal: NodeJS.Signals | null;
-  /** Process-identity token captured at spawn (stat field 22 start time). */
-  identity: string | undefined;
-  // Spawn boot token; refuse kills from a previous generation.
-  bootId: string | undefined;
+  /** The wrapper's exit file: the command's exit code once it ends. */
+  exitPath: string;
   /** Why a launch failed before spawn, when the error is actionable. */
   launchError?: ShellLaunchError;
   /** Native spawn failure, retained for an actionable tool result. */
@@ -153,14 +165,11 @@ export interface Shell {
   notifyOnComplete: boolean;
   /** Max output lines frozen into this shell's completion (clamped 1..2000). */
   lineLimit: number;
-  child: ChildProcess | undefined;
-  fd: number | undefined;
+  /** The daemon process; its group is gone once `exited` settles. */
+  process: RemoteProcess | undefined;
   // timers / streaming state
   monitorTimer: ReturnType<typeof setTimeout> | undefined;
   ownershipTimer: ReturnType<typeof setInterval> | undefined;
-  pendingExit:
-    | { code: number | null; signal: NodeJS.Signals | null }
-    | undefined;
   monitorPending: string;
   monitorPos: number;
   completed: boolean;
@@ -210,10 +219,10 @@ export class ShellRegistry {
   private readonly outputReaders = new WeakMap<Shell, number>();
   private readonly initialized: Promise<void>;
   private readonly launches = new WeakMap<Shell, Promise<void>>();
-  private readonly descriptors = new WeakMap<
-    Shell,
-    { handle: FileHandle; close?: Promise<void> }
-  >();
+  /** Settles once each launched shell has finished its exit handling. */
+  private readonly exits = new WeakMap<Shell, Promise<void>>();
+  // The environment shells run on; a registry without one owns a local daemon.
+  private readonly connection: Connection;
   private readonly recentCommands: string[] = [];
   /** Every run() call; orders launches. */
   private totalRuns = 0;
@@ -228,8 +237,6 @@ export class ShellRegistry {
   private shutdownPromise: Promise<void> | undefined;
   private completionSequence = 0;
   private readonly exitWaiters = new Map<Shell, Set<() => void>>();
-  private groupPollTimer: ReturnType<typeof setTimeout> | undefined;
-  private groupPollEpoch = 0;
 
   constructor(
     notifier: Notifier,
@@ -240,8 +247,11 @@ export class ShellRegistry {
       environment?: () => Record<string, string>;
       /** Background scripts that share the live cap. */
       scripts?: () => number;
+      connection?: Connection;
     } = {},
   ) {
+    this.connection =
+      inputs.connection ?? new Connection({ command: [localDaemon()] });
     this.cfg = { ...DEFAULT_CONFIG, ...cfg };
     this.notifier = notifier;
     this.environmentFile = trustedEnvironmentFile(
@@ -310,7 +320,7 @@ export class ShellRegistry {
     modelStep("ShellHandoff", "Flush", shell.id);
   }
 
-  // Retry missing records or transient /proc identity failures.
+  // Retry missing records.
   private refreshOwnershipRecord(shell: Shell): void {
     if (
       shell.completed ||
@@ -318,64 +328,25 @@ export class ShellRegistry {
       this.pendingPersists.has(shell.id)
     )
       return;
-    let identityChanged = false;
-    if (shell.identity === undefined && shell.pid !== undefined) {
-      try {
-        const identity = procStartTime(shell.pid);
-        if (identity !== undefined) {
-          shell.identity = identity;
-          identityChanged = true;
-        }
-      } catch {}
-    }
     const heartbeatDue =
       Date.now() - shell.lastOwnershipPersistAt >=
       this.cfg.ownershipHeartbeatMs;
-    if (!shell.recordPersisted || identityChanged || heartbeatDue) {
+    if (!shell.recordPersisted || heartbeatDue) {
       this.persist(shell);
       modelStep("ShellHandoff", "Snapshot", shell.id);
     }
   }
 
-  // Stop launches without durable ownership rather than let them escape
-  // untracked. Guard signals with identity/group snapshots.
-  async discardUnowned(shell: Shell): Promise<boolean> {
+  // Stop a launch whose shell task could not be recorded rather than let it
+  // run untracked.
+  async discardUnowned(shell: Shell): Promise<void> {
     shell.notifyOnComplete = false;
     this.clearTimers(shell);
-    // Invariant: Before handoff the exact unreaped ChildProcess owns its group
-    // even if /proc capture failed; that failure must not orphan it.
-    const child = shell.child;
-    const pgid = shell.pgid;
-    const signalFreshGroup = (sig: NodeJS.Signals) => {
-      if (!child || child.pid !== pgid || pgid === undefined || pgid <= 1)
-        return;
-      try {
-        process.kill(-pgid, sig);
-      } catch {}
-    };
-    // Invariant: Kill before awaiting to close teardown races. SIGKILL avoids
-    // identity-less leaders exiting during TERM grace while children linger.
-    signalFreshGroup("SIGKILL");
-    await new Promise((resolve) => setTimeout(resolve, this.cfg.killGraceMs));
-    if (processGroupExists(shell)) {
-      // Invariant: Retain ownership for exit retries; never claim cleanup while
-      // an uninterruptible member survives.
-      await this.closeFd(shell);
-      return false;
-    }
-    // Invariant: Mark terminal before removal so late exit callbacks cannot
-    // recreate records.
-    this.markCompleted(shell);
-    shell.status = "killed";
-    shell.endedAt ??= Date.now();
-    shell.pendingExit = undefined;
-    this.clearTimers(shell);
-    await this.closeFd(shell);
+    shell.process?.close();
+    await this.exits.get(shell);
     await this.removePersist(shell.id);
-    this.liveShells.delete(shell.id);
     this.shells.delete(shell.id);
     await this.pruneStore();
-    return true;
   }
 
   /** Drop a shell's on-disk record (no-op without a store / when frozen). */
@@ -503,19 +474,10 @@ export class ShellRegistry {
     const shells: BackgroundReminderShell[] = [];
     for (const shell of this.runningDetached()) {
       if (excludeId !== undefined && shell.id === excludeId) continue;
-      // Invariant: Exit events can race backgrounding; omit children already
-      // reporting exit.
-      if (
-        shell.child?.exitCode !== null &&
-        shell.child?.exitCode !== undefined &&
-        !shell.pendingExit
-      )
-        continue;
-      if (!processGroupExists(shell)) continue;
       shells.push({
         id: shell.id,
         command: shell.command,
-        status: shell.pendingExit ? "stopping" : "running",
+        status: "running",
         startedAt: shell.startedAt,
         launchSequence: shell.launchSequence,
       });
@@ -575,6 +537,7 @@ export class ShellRegistry {
     cwd: string,
     lineLimit?: number,
     toolCallId?: string,
+    environment?: ShellEnvironment,
   ): Shell {
     this.totalRuns++;
     // Invariant: Persist the executed hygiene-rewritten command; the caller
@@ -582,9 +545,10 @@ export class ShellRegistry {
     const hygiene = rewriteCommand(command);
     command = hygiene.command;
     const id = shortId();
-    const logPath = join(this.cfg.logDir, `${slug(command)}-${id}.log`);
+    const base = join(this.cfg.logDir, `${slug(command)}-${id}`);
     const shell: Shell = {
       id,
+      ...(environment ? { environment: environment } : {}),
       command,
       hygieneDropped: hygiene.dropped,
       mode,
@@ -594,19 +558,16 @@ export class ShellRegistry {
       launchSequence: this.totalRuns,
       backgroundedAt: Date.now(),
       endedAt: undefined,
-      logPath,
+      logPath: `${base}.log`,
+      exitPath: `${base}.exit`,
       status: "running",
       exitCode: null,
       signal: null,
-      identity: undefined,
-      bootId: undefined,
       notifyOnComplete: mode !== "foreground",
       lineLimit: clampLineLimit(lineLimit, this.cfg.lineLimit),
-      child: undefined,
-      fd: undefined,
+      process: undefined,
       monitorTimer: undefined,
       ownershipTimer: undefined,
-      pendingExit: undefined,
       monitorPending: "",
       monitorPos: 0,
       completed: false,
@@ -637,14 +598,16 @@ export class ShellRegistry {
     let env: NodeJS.ProcessEnv;
     let args: string[];
     try {
-      env = { ...this.inputs.environment?.() };
+      env = { ...(environment?.env ?? this.inputs.environment?.()) };
       // Invariant: Capture call-scoped arguments before asynchronous log setup.
       args = bashLaunch(
         command,
         env,
-        this.environmentFile,
+        // The override file is on the server's disk.
+        environment ? undefined : this.environmentFile,
         toolCallId,
-        this.cfg.shellArgs,
+        (text, launchEnv) =>
+          this.cfg.shellArgs(text, launchEnv, environment !== undefined),
       );
     } catch (error) {
       this.failLaunch(shell, error);
@@ -674,58 +637,103 @@ export class ShellRegistry {
     env: NodeJS.ProcessEnv,
   ): Promise<void> {
     await this.initialized;
-    await prepareBootId();
     if (this.frozen || this.disposed || shell.completed) {
       this.abortShell(shell);
       return;
     }
+    let proc: RemoteProcess;
+    let written = Promise.resolve();
+    let status = "";
+    const decoder = new TextDecoder();
     try {
-      const handle = await fsPromises.open(shell.logPath, "a");
-      this.descriptors.set(shell, { handle });
-      shell.fd = handle.fd;
-    } catch (error) {
-      this.failLaunch(shell, error);
-      return;
-    }
-    if (this.frozen || this.disposed || shell.completed) {
-      this.abortShell(shell);
-      await this.closeFd(shell);
-      return;
-    }
-    let child: ChildProcess;
-    try {
-      child = slowSpan("shell_spawn", undefined, () =>
-        spawn(this.cfg.shell, args, {
-          cwd,
-          detached: true,
-          stdio: ["ignore", shell.fd!, shell.fd!],
-          env,
-        }),
+      await fsPromises.appendFile(shell.logPath, "");
+      // Invariant: Shutdown or cancellation during log setup starts nothing.
+      if (this.frozen || this.disposed || shell.completed) {
+        this.abortShell(shell);
+        return;
+      }
+      // Invariant: The wrapper logs output and records the exit code in files,
+      // never through this connection. It catches group signals: it records
+      // which arrived and outlives a TERM, whose group kill on wrapper exit
+      // would skip the grace.
+      const defined = Object.fromEntries(
+        Object.entries(env).filter(
+          (entry): entry is [string, string] => entry[1] !== undefined,
+        ),
       );
+      // On a remote environment, output streams back into the local log and the
+      // exit line comes on stderr; the log files stay on this server.
+      proc = shell.environment
+        ? await openProcess(shell.environment.connection, {
+            cwd,
+            argv: [
+              "/bin/sh",
+              "-c",
+              `${TRAPS} "$@" </dev/null 2>&1; code=$?; echo "$code $sig" >&2; exit "$code"`,
+              "sh",
+              this.cfg.shell,
+              ...args,
+            ],
+            env: defined,
+            inheritEnv: true,
+            onStdout: (bytes) => {
+              written = written.then(() =>
+                fsPromises.appendFile(shell.logPath, bytes).catch(() => {}),
+              );
+            },
+            onStderr: (bytes) => (status += decoder.decode(bytes)),
+          })
+        : await openProcess(this.connection, {
+            cwd,
+            argv: [
+              "/bin/sh",
+              "-c",
+              `${TRAPS} log=$1 exit=$2; shift 2; "$@" </dev/null >>"$log" 2>&1; code=$?; echo "$code $sig" >"$exit.tmp" && mv "$exit.tmp" "$exit"; exit "$code"`,
+              "sh",
+              shell.logPath,
+              shell.exitPath,
+              this.cfg.shell,
+              ...args,
+            ],
+            env: defined,
+            inheritEnv: false,
+            onStdout: () => {},
+            onStderr: () => {},
+          });
     } catch (error) {
-      await this.closeFd(shell);
       this.failLaunch(shell, error);
+      if (shell.notifyOnComplete) {
+        const message = `Shell \`${shell.id}\` failed to start: ${shell.launchErrorMessage}`;
+        this.notify(message, await this.queueCompletion(shell, message));
+      } else await this.persist(shell);
+      this.evict();
       return;
     }
-    shell.child = child;
-    shell.pid = child.pid;
-    shell.pgid = child.pid;
-    // Invariant: Capture identity while the leader is alive, then persist it.
-    try {
-      shell.identity =
-        child.pid !== undefined ? procStartTime(child.pid) : undefined;
-    } catch {
-      shell.identity = undefined;
+    shell.process = proc;
+    shell.pid = proc.pid;
+    shell.pgid = proc.pid;
+    this.exits.set(
+      shell,
+      proc.exited
+        .finally(async () => {
+          await written;
+          const line = /^\d+ [A-Z0-9]*$/m.exec(status)?.[0];
+          if (line !== undefined)
+            await fsPromises.writeFile(shell.exitPath, `${line}\n`);
+        })
+        .then(
+          (code) => this.finishExit(shell, code),
+          () => this.finishExit(shell, null),
+        )
+        .catch((error) => this.reportError(error)),
+    );
+    if (this.frozen || this.disposed || shell.completed) {
+      shell.notifyOnComplete = false;
+      proc.close();
+      return;
     }
-    shell.bootId = getBootId();
     this.persist(shell);
     modelStep("ShellHandoff", "Spawn", shell.id);
-    child.once("error", (err) =>
-      this.safe(() => this.onSpawnError(shell, err)),
-    );
-    child.once("exit", (code, signal) =>
-      this.safe(() => this.onExit(shell, code, signal)),
-    );
 
     if (shell.mode === "monitor") {
       this.startOwnershipHeartbeat(shell);
@@ -735,80 +743,32 @@ export class ShellRegistry {
     }
   }
 
-  private async onSpawnError(shell: Shell, err: unknown): Promise<void> {
+  // Reported after the daemon kills the group. The exit file holds the code
+  // and any signal the group got; the code is a signal death only when it is
+  // 128 plus that signal. Without the file a signal killed the wrapper and the
+  // daemon's 128 + n names it. A signal to the main process alone is a code.
+  private async finishExit(shell: Shell, code: number | null): Promise<void> {
     if (shell.completed) return;
-    shell.status = "error";
-    await this.closeFd(shell);
+    let recorded: { code: number; signal: string } | undefined;
+    try {
+      const text = await fsPromises.readFile(shell.exitPath, "utf8");
+      const match = /^(\d+) ([A-Z0-9]*)\n?$/.exec(text);
+      if (match) recorded = { code: Number(match[1]), signal: match[2]! };
+    } catch {}
     if (shell.completed) return;
-    shell.launchError = "spawn";
-    shell.launchErrorMessage = err instanceof Error ? err.message : String(err);
+    const status = recorded?.code ?? code ?? 128 + constants.signals.SIGKILL;
+    const named = Object.entries(constants.signals).find(
+      ([name, number]) =>
+        number === status - 128 &&
+        (recorded === undefined || `SIG${recorded.signal}` === name),
+    )?.[0] as NodeJS.Signals | undefined;
+    const signal = named ?? null;
     this.markCompleted(shell);
     shell.endedAt = Date.now();
-    this.clearTimers(shell);
-    this.liveShells.delete(shell.id);
-    this.reportError(err);
-    if (shell.notifyOnComplete) {
-      const message = `Shell \`${shell.id}\` failed to start: ${shell.launchErrorMessage}`;
-      const completion = await this.queueCompletion(shell, message);
-      this.notify(message, completion);
-    } else {
-      await this.persist(shell);
-    }
-    this.evict();
-  }
-
-  // Authoritative ChildProcess exit path, not PID polling vulnerable to reuse.
-  // completed makes all exit/kill races terminate exactly once.
-  private onExit(
-    shell: Shell,
-    code: number | null,
-    signal: NodeJS.Signals | null,
-  ): void {
-    if (shell.completed) return;
-    shell.pendingExit = { code, signal };
-    this.closeFd(shell);
-    // Invariant: No-descendant exit is O(1); surviving groups use a shared
-    // async identity scan, never per-shell /proc traversal.
-    if (!processGroupExists(shell)) this.safe(() => this.finishExit(shell));
-    else this.startGroupPoll();
-  }
-
-  private startGroupPoll(): void {
-    if (this.groupPollTimer) return;
-    const epoch = this.groupPollEpoch;
-    const timer = setTimeout(() => {
-      if (this.groupPollTimer === timer) this.groupPollTimer = undefined;
-      void processGroupSnapshotAsync().then((groups) =>
-        this.safe(() => {
-          if (epoch !== this.groupPollEpoch) return;
-          for (const shell of this.shells.values()) {
-            if (shell.pendingExit && !ownedGroupHasMembers(shell, groups))
-              this.safe(() => this.finishExit(shell));
-          }
-          if ([...this.shells.values()].some((shell) => shell.pendingExit))
-            this.startGroupPoll();
-        }),
-      );
-    }, 50);
-    timer.unref?.();
-    this.groupPollTimer = timer;
-  }
-
-  private async finishExit(shell: Shell): Promise<void> {
-    if (shell.completed) return;
-    await this.closeFd(shell);
-    if (shell.completed) return;
-    const { code, signal } = shell.pendingExit ?? {
-      code: shell.exitCode,
-      signal: shell.signal,
-    };
-    this.markCompleted(shell);
-    shell.endedAt = Date.now();
-    shell.exitCode = code;
+    shell.exitCode = signal ? null : status;
     shell.signal = signal;
     if (shell.status === "running") shell.status = signal ? "killed" : "exited";
     this.clearTimers(shell);
-    shell.pendingExit = undefined;
     this.liveShells.delete(shell.id);
 
     // The exit pin ends as Release, after notifying or storing the record.
@@ -821,7 +781,10 @@ export class ShellRegistry {
 
     if (shell.notifyOnComplete) {
       const out = await this.trimmedOutput(shell);
-      const message = formatShellCompletion(shell, out);
+      const message = formatShellCompletion(
+        { ...shell, remote: shell.environment !== undefined },
+        out,
+      );
       const queued = this.queueCompletion(shell, message);
       modelStep("ShellHandoff", "Format", shell.id);
       const completion = await queued;
@@ -856,6 +819,8 @@ export class ShellRegistry {
         try {
           // oxlint-disable-next-line no-restricted-properties -- known: main-thread shell log lifecycle filesystem operation
           fs.unlinkSync(s.logPath);
+          // oxlint-disable-next-line no-restricted-properties -- known: main-thread shell log lifecycle filesystem operation
+          fs.unlinkSync(s.exitPath);
         } catch {}
         over--;
       }
@@ -873,27 +838,14 @@ export class ShellRegistry {
     }
   }
 
-  // Wait for log preparation and Node's spawn or failure confirmation.
+  // Wait for log preparation and the daemon's start or failure.
   async waitForLaunch(shell: Shell, signal?: AbortSignal): Promise<void> {
     const abort = () => this.abortShell(shell);
     if (signal?.aborted) abort();
     else signal?.addEventListener("abort", abort, { once: true });
     try {
       await this.launches.get(shell);
-      const child = shell.child;
-      if (shell.status !== "running" || shell.pid !== undefined || !child)
-        return;
-      await new Promise<void>((resolve) => {
-        const settled = () => {
-          child.off("spawn", settled);
-          child.off("error", settled);
-          resolve();
-        };
-        child.once("spawn", settled);
-        child.once("error", settled);
-      });
     } finally {
-      if (shell.status === "error") await this.closeFd(shell);
       if (signal?.aborted) abort();
       signal?.removeEventListener("abort", abort);
     }
@@ -905,7 +857,7 @@ export class ShellRegistry {
    */
   async waitForExit(shell: Shell, ms: number): Promise<"exited" | "timeout"> {
     await this.waitForLaunch(shell);
-    if (shell.completed || shell.status !== "running" || !shell.child) {
+    if (shell.completed || shell.status !== "running" || !shell.process) {
       return Promise.resolve("exited");
     }
     // Invariant: Wake on the completion transition itself, never a poll.
@@ -967,6 +919,7 @@ export class ShellRegistry {
       pgid: shell.pgid,
       elapsedMs: Date.now() - shell.backgroundedAt,
       logPath: shell.logPath,
+      remote: shell.environment !== undefined,
       lastLine: last
         ? truncateForNotice(last, this.cfg.maxLineLen)
         : "(no output yet)",
@@ -1092,22 +1045,9 @@ export class ShellRegistry {
     }
   }
 
-  private stopGroupPoll(): void {
-    this.groupPollEpoch++;
-    if (this.groupPollTimer) clearTimeout(this.groupPollTimer);
-    this.groupPollTimer = undefined;
-  }
-
-  private closeFd(shell: Shell): Promise<void> {
-    const descriptor = this.descriptors.get(shell);
-    if (!descriptor) return Promise.resolve();
-    shell.fd = undefined;
-    return (descriptor.close ??= descriptor.handle.close().catch(() => {}));
-  }
-
   /** Cancel pending launches; abort only foreground processes. */
   abortShell(shell: Shell): void {
-    if (!shell.child) {
+    if (!shell.process) {
       shell.status = "error";
       shell.launchError = "spawn";
       shell.launchErrorMessage = "Command was canceled before launch.";
@@ -1119,10 +1059,58 @@ export class ShellRegistry {
     if (shell.mode !== "foreground") return;
     shell.notifyOnComplete = false;
     this.clearTimers(shell);
-    signalGroup(shell, "SIGKILL");
+    this.logRemoteStop(shell, "abort");
+    shell.process.close();
   }
 
-  /** Graceful shutdown: SIGTERM then SIGKILL every live group. */
+  /** Log how long a remote group took to exit after `how` was sent. */
+  private logRemoteStop(shell: Shell, how: "abort" | "term"): void {
+    const environment = shell.environment?.label;
+    const exited = this.exits.get(shell);
+    if (environment === undefined || !exited) return;
+    const sent = performance.now();
+    void exited.finally(() =>
+      console.error("remote_shell_stop", {
+        shell: shell.id,
+        environment,
+        how,
+        exitMs: Math.round(performance.now() - sent),
+      }),
+    );
+  }
+
+  // TERM the group via /bin/sh's builtin `kill -s TERM -- -pgid` (macOS
+  // /bin/kill rejects `--`), then the daemon KILLs it after the grace. pi-env
+  // waits 1 s for a KILL's answer, so a KILL survivor is not detected.
+  async stop(shell: Shell): Promise<void> {
+    const proc = shell.process;
+    const exited = this.exits.get(shell);
+    if (!proc || !exited) return;
+    let ended = false;
+    void exited.finally(() => (ended = true));
+    if (!shell.completed) this.logRemoteStop(shell, "term");
+    if (!shell.completed)
+      await (shell.environment?.connection ?? this.connection)
+        .request("exec", {
+          argv: ["/bin/sh", "-c", 'kill -s TERM -- "-$1"', "sh", `${proc.pid}`],
+          cwd: "/",
+          env: {},
+          inheritEnv: true,
+        })
+        .catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      exited,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, this.cfg.killGraceMs);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (!ended) proc.close();
+    await exited;
+  }
+
+  /** Graceful shutdown: TERM then KILL every live group. */
   shutdown(): Promise<void> {
     if (this.shutdownPromise) return this.shutdownPromise;
     // Invariant: Close the spawn race synchronously before the first await.
@@ -1134,36 +1122,15 @@ export class ShellRegistry {
   }
 
   private async shutdownImpl(): Promise<void> {
-    const ownedGroups = await processGroupSnapshotAsync({ verified: true });
-    const live = [...this.shells.values()].filter(
-      (s) =>
-        !s.completed &&
-        s.status === "running" &&
-        (!s.pendingExit || ownedGroupHasMembers(s, ownedGroups)),
-    );
-    for (const s of live) signalGroup(s, "SIGTERM");
-    const deadline = performance.now() + this.cfg.killGraceMs;
-    // Invariant: Only group absence ends grace early, never leader exit or an
-    // unreadable process table. The timer keeps escalation alive for survivors.
-    while (live.some(processGroupExists)) {
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) break;
-      await new Promise((r) => setTimeout(r, Math.min(50, remaining)));
-    }
-    for (const s of live) signalGroup(s, "SIGKILL");
-    const closes = [...this.shells.values()].map((shell) =>
-      this.closeFd(shell),
-    );
     for (const shell of this.shells.values()) this.clearTimers(shell);
-    this.stopGroupPoll();
     await Promise.allSettled([
       this.initialized,
       ...[...this.shells.values()].map((shell) => this.launches.get(shell)),
     ]);
-    await Promise.all([
-      ...closes,
-      ...[...this.shells.values()].map((shell) => this.closeFd(shell)),
-    ]);
+    await Promise.all(
+      [...this.shells.values()].map((shell) => this.stop(shell)),
+    );
+    if (!this.inputs.connection) this.connection.close();
     await this.store?.flush();
     this.disposed = true;
   }
@@ -1182,6 +1149,7 @@ function toRecord(s: Shell, ownerId: string | undefined): ShellRecord {
   return {
     id: s.id,
     ownerId,
+    ...(s.environment ? { machine: s.environment.label } : {}),
     pid: s.pid,
     pgid: s.pgid,
     command: s.command,
@@ -1192,8 +1160,6 @@ function toRecord(s: Shell, ownerId: string | undefined): ShellRecord {
     status,
     exitCode: s.exitCode,
     signal: s.signal,
-    identity: s.identity,
-    bootId: s.bootId,
     completion: s.completion,
     updatedAt: Date.now(),
   };

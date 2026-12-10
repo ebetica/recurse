@@ -171,7 +171,8 @@ function setup(spec: Json, overrides: Partial<ReapDeps> = {}) {
       cleanupAgentTemps: async (owners) =>
         void calls.push(["cleanup_temps", owners.map((o) => [...o])]),
       markTrashDrainDue: () => void calls.push(["drain_due"]),
-      addConversationUpload: async () => ({}),
+      addConversationUpload: async (_cid, _data, _name, options) =>
+        await options!.held!(async () => ({})),
       cancelConversationCrop: async () => {},
     },
     retireLegacySession: async (conv) => (legacy.push(String(conv.id)), false),

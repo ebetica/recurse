@@ -1,5 +1,5 @@
 /** Live theme overrides shared by the version probe and Settings. */
-import { apiJson } from "../api.js";
+import { call } from "../api.js";
 import { applyCustomThemeCss } from "./theme-css.js";
 
 /** Version polls must not undo an unsaved local preview. */
@@ -53,15 +53,12 @@ export async function refreshTheme(
   )
     return;
   const revision = themeRevision;
-  const { response, data } = await apiJson<{
-    css: string;
-    customCss?: string;
-    version: string;
-  }>(
-    "/api/settings/theme",
-    { cache: "no-store", signal },
+  const response = await call(
+    "GET /api/settings/theme",
+    { init: { cache: "no-store", signal } },
     { availability: "optional", timeoutMs: 8_000 },
   );
-  if (response.ok && !themePreviewActive && revision === themeRevision)
-    applyTheme(data);
+  if (!response.ok) return;
+  const data = await response.json();
+  if (!themePreviewActive && revision === themeRevision) applyTheme(data);
 }

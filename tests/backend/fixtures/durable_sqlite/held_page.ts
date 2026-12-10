@@ -7,7 +7,6 @@ export function holdStoragePage(host: DurableHost) {
   const views = new DurableViews();
   const page = views.page.bind(views);
   views.page = async (...args) => {
-    views.page = page;
     reached.resolve();
     await released.promise;
     return page(...args);

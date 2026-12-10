@@ -937,6 +937,7 @@ export const tests: BrowserTest[] = [
     expect(errors).toEqual([]);
     await context.close();
   },
+  // Regression: #4006 Deleting an Artifact while a list refresh is in flight left keyboard focus on nothing.
   async function test_artifact_delete_flow(browser, base) {
     const { context, page, errors } = await openPage(browser, {
       viewport: { width: 1280, height: 800 },
@@ -952,6 +953,10 @@ export const tests: BrowserTest[] = [
     let deleted = false;
     const deleteBodies: any[] = [];
     const pendingRoutes: any[] = [];
+    let holdList = false;
+    let releaseList = async () => {};
+    let listHeld = () => {};
+    const listWasHeld = new Promise<void>((resolve) => (listHeld = resolve));
     await page.route(`${base}api/artifacts**`, (route) => {
       const request = route.request();
       const url = request.url();
@@ -978,11 +983,16 @@ export const tests: BrowserTest[] = [
           contentType: "text/markdown; charset=utf-8",
         });
       if (url.includes("/versions")) return route.fulfill({ json: [] });
-      return route.fulfill({
-        json: deleted
-          ? [other]
-          : [{ ...ARTIFACT, version: currentVersion }, other],
-      });
+      const json = deleted
+        ? [other]
+        : [{ ...ARTIFACT, version: currentVersion }, other];
+      if (holdList && !url.includes("/revision")) {
+        holdList = false;
+        releaseList = () => route.fulfill({ json });
+        listHeld();
+        return;
+      }
+      return route.fulfill({ json });
     });
     await page.goto(`${base}#agent=${rootAgentId()}&artifact=${ARTIFACT.id}`);
     await page.locator(".agent").first().waitFor();
@@ -1010,6 +1020,13 @@ export const tests: BrowserTest[] = [
     expect(await page.locator(".artifact-delete-btn").isDisabled()).toBeTrue();
     expect(deleteBodies.at(-1).expected_version).toBe(nextVersion);
     expect(pendingRoutes.length).toBe(1);
+    holdList = true;
+    await page.evaluate(
+      ([event, agentId]) =>
+        window.dispatchEvent(new CustomEvent(event, { detail: { agentId } })),
+      ["recurse:artifacts-refresh", rootAgentId()],
+    );
+    await listWasHeld;
     deleted = true;
     await pendingRoutes[0].fulfill({
       json: {
@@ -1023,6 +1040,7 @@ export const tests: BrowserTest[] = [
         notification_pending: false,
       },
     });
+    await releaseList();
     await page.locator(".report-doc", { hasText: "Other body" }).waitFor();
     expect(await page.locator("#artifact-picker").inputValue()).toBe(other.id);
     expect(await page.locator("#artifact-picker").isDisabled()).toBeTrue();

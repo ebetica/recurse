@@ -15,6 +15,9 @@ Bounded models, not refinement. Controls restore failures.
   steer, Stop, reload), cache warming/idle compaction and unread dot.
 - [Agent tree](tree/README.md): the tree lifecycle lease (reservation, flock,
   deadlines) and the creates, moves and subtree deletions under it.
+- [Permission sets](permissions/README.md): sets that subagents can only
+  narrow, copied at creation, and the checks that admit tool calls, messages,
+  creates, edits, moves and revives.
 - [rotation_bug.ts](../../tests/dev/rotation_bug.ts): real rename with an open SQLite
   reader, the store trace check's negative control.
 - [check.sh](check.sh): pinned tools; runs every row of [cases.txt](cases.txt),
@@ -31,6 +34,7 @@ specs/tla/check.sh tree           # agent-tree cases and controls
 specs/tla/check.sh viewport       # scroll-hold design and its controls
 specs/tla/check.sh conversation   # conversation-run cases and controls
 specs/tla/check.sh relay          # remote-relay model; relay-* controls
+specs/tla/check.sh permissions    # permission-set model; permissions-* controls
 specs/tla/check.sh [store-|conversation-|tree-|shell-|relay-|viewport-]trace  # real tests conform
 ```
 

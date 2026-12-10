@@ -98,6 +98,7 @@ export class MessageSearch {
     private readonly syncOwned?: (
       target: SearchTarget,
     ) => Promise<SyncStats | undefined>,
+    private readonly synced?: (target: SearchTarget) => void,
   ) {}
 
   /** Queued queries and ripgrep cleanup take priority over startup reads. */
@@ -332,6 +333,7 @@ export class MessageSearch {
           batch.map(async ([, target]) => {
             try {
               await this.sync(target);
+              this.synced?.(target);
             } catch {
               this.log("search_sync_failed", { cid: target.cid }, WARNING);
             }

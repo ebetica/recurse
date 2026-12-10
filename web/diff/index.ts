@@ -6,6 +6,7 @@ export {
   pendingCount,
 } from "./comments.js";
 export {
+  type DiffFileQuery,
   LOCAL,
   clearPatches,
   collapseAllViews,

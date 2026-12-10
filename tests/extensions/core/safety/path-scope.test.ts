@@ -331,6 +331,22 @@ describe("file action path scope", () => {
     const hardLink = join(config, "mcp-hard-link.json");
     linkSync(target, hardLink);
     expect(allowed(hardLink)).toBe(false);
+    const data = join(base, "permissions-state");
+    mkdirSync(join(data, "config"), { recursive: true });
+    const permissions = join(data, "config", "permissions.json");
+    writeFileSync(permissions, "{}");
+    const linked = join(workspace, "permissions-link.json");
+    linkSync(permissions, linked);
+    const dataScope = await loadTrustedPathScope(
+      { ...env, CHAT_DATA_DIR: data } as NodeJS.ProcessEnv,
+      config,
+    );
+    expect(
+      allowedByPathScope("write", { path: linked }, workspace, dataScope),
+    ).toBe(false);
+    expect(
+      protectedFileTarget(config, workspace, "permissions-link.json", data),
+    ).toBe(permissions);
   });
 
   test("never fast-paths hook files: global ones, links into their directory, or agents' local ones", async () => {

@@ -59,7 +59,7 @@ export const tests: BrowserTest[] = [
       const longName =
         "training-loss-validation-results-with-a-long-filename.png";
       await page.locator("#file-input").setInputFiles(
-        ["image.png", longName].map((name) => ({
+        ["image.png", longName, "a.png", "b.png", "c.png"].map((name) => ({
           name,
           mimeType: "image/png",
           buffer: Buffer.from(png, "base64"),
@@ -69,11 +69,11 @@ export const tests: BrowserTest[] = [
         page.locator(
           "#attachments .attach-chip:not(.uploading):not(.failed) img",
         ),
-      ).toHaveCount(2);
+      ).toHaveCount(5);
       await page.locator("#input").fill("Here is the uploaded image.");
       await page.locator("#send").click();
       await page
-        .getByText("Acknowledged. Images: 2", { exact: true })
+        .getByText("Acknowledged. Images: 5", { exact: true })
         .waitFor();
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 900 });
@@ -645,7 +645,6 @@ export const tests: BrowserTest[] = [
             );
             expect(await images.count()).toBe(1);
             await browserExpect(images).toBeVisible();
-            expect(await images.isVisible()).toBeTrue();
             await images.evaluate((el: any) => el.decode());
             await browserExpect(
               images.locator("..").locator(".image-filename"),
@@ -753,5 +752,57 @@ export const tests: BrowserTest[] = [
     }
     expect(counts).toEqual([2, 2]);
     expect(imageCounts).toEqual([2, 2]);
+  },
+  async function test_large_upload_progress_cancel_and_cap(browser, base) {
+    const { demo } = await postFixture(base, "seed-live-pair");
+    const page = await browser.newPage();
+    try {
+      const isUpload = (url: string) =>
+        url.includes("/api/attachments?") && url.includes("filename=big.bin");
+      const failed = page.waitForEvent("requestfailed", (request) =>
+        isUpload(request.url()),
+      );
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Network.enable");
+      await cdp.send("Network.emulateNetworkConditions", {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: 256 * 1024,
+      });
+      await page.goto(`${base}#agent=${demo}`);
+      await page.locator("#input").waitFor();
+      await page.locator("#file-input").setInputFiles({
+        name: "big.bin",
+        mimeType: "application/octet-stream",
+        buffer: Buffer.alloc(26 * 1024 * 1024, 7),
+      });
+      const chip = page.locator("#attachments .attach-chip.uploading");
+      await browserExpect(
+        chip.getByRole("progressbar", { name: "Uploading big.bin" }),
+      ).toBeVisible();
+      await chip.getByRole("button", { name: "Remove big.bin" }).click();
+      await browserExpect(
+        page.locator("#attachments .attach-chip"),
+      ).toHaveCount(0);
+      expect(isUpload((await failed).url())).toBeTrue();
+      await page.evaluate(() => {
+        const file = new File(["x"], "huge.bin");
+        Object.defineProperty(file, "size", { value: 2 ** 30 + 1 });
+        const drop = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(drop, "dataTransfer", {
+          value: { files: [file], types: ["Files"] },
+        });
+        document.querySelector("#composer")!.dispatchEvent(drop);
+      });
+      await browserExpect(page.locator("#attachments [role=alert]")).toHaveText(
+        "Not attached: huge.bin is larger than 1 GB, the largest file you can attach.",
+      );
+      await browserExpect(
+        page.locator("#attachments .attach-chip"),
+      ).toHaveCount(0);
+    } finally {
+      await page.close();
+    }
   },
 ];

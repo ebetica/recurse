@@ -15,13 +15,13 @@ import {
 import { LiveDoc } from "@earendil-works/pi-durable";
 import type { DurableHost } from "../../../../src/agents/durable/host";
 import { McpServers } from "../../../../src/extensions/extra/mcp/mcp.ts";
+import { localEnvironment } from "../../../../src/agents/durable/host/local_environment.ts";
 import { mcpStatuses } from "../../../../src/extensions/extra/mcp/status.ts";
 import piTools from "../../../backend/fixtures/durable_host/pi-tools.json";
 import {
   fauxHost,
   held,
   idle,
-  lifecycle,
   until,
 } from "../../../backend/fixtures/durable_host/host.ts";
 
@@ -30,7 +30,9 @@ const FIXTURE = join(
   "../../../backend/fixtures/mcp_probe_server.mjs",
 );
 const roots: string[] = [];
+const environments: ReturnType<typeof localEnvironment>[] = [];
 afterAll(() => {
+  for (const environment of environments) environment.close();
   for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 type Rec = Record<string, any>;
@@ -122,6 +124,9 @@ async function ownGroup(marker: string) {
   const own = (await readFile("/proc/self/stat", "utf8")).split(") ")[1]!;
   expect([...groups]).toHaveLength(1);
   expect([...groups][0]).not.toBe(Number(own.split(" ")[2]));
+  const leader = await readFile(`/proc/${[...groups][0]}/stat`, "utf8");
+  const parent = leader.split(") ")[1]!.split(" ")[1];
+  expect(await readFile(`/proc/${parent}/cmdline`, "utf8")).toContain("pi-env");
 }
 
 async function latest(host: DurableHost, kind: string, callId?: string) {
@@ -153,7 +158,7 @@ describe("codemode on Durable", () => {
     );
     const { requests } = script(faux, [
       codemode(
-        "await tools.write({path:'created.txt',content:'original'}); await tools.edit({path:'created.txt',edits:[{oldText:'original',newText:'updated'}]}); text(await tools.env({action:'set',name:'PROMPT_TOOL_CHECK',value:'available'})); text(await tools.bash({command:'printf \"%s\" \"$PROMPT_TOOL_CHECK\"'})); text(await tools.publish({paths:['created.txt']})); text(await tools.artifact({action:'list'})); text(await tools.recurse_settings({action:'levels'})); text(await tools.find({pattern:'note.txt'})); text(await tools.grep({pattern:'unchanged',path:'note.txt'})); const note = await tools.read({path:'note.txt',offset:2,limit:1}); text({kind:typeof note,note}); image(await tools.read({path:'pixel.png'}));",
+        "await tools.write({path:'created.txt',content:'original'}); await tools.edit({path:'created.txt',edits:[{oldText:'original',newText:'updated'}]}); text(await tools.env_vars({action:'set',name:'PROMPT_TOOL_CHECK',value:'available'})); text(await tools.bash({command:'printf \"%s\" \"$PROMPT_TOOL_CHECK\"'})); text(await tools.publish({paths:['created.txt']})); text(await tools.artifact({action:'list'})); text(await tools.recurse_settings({action:'levels'})); text(await tools.find({pattern:'note.txt'})); text(await tools.grep({pattern:'unchanged',path:'note.txt'})); const note = await tools.read({path:'note.txt',offset:2,limit:1}); text({kind:typeof note,note}); image(await tools.read({path:'pixel.png'}));",
       ),
       fauxAssistantMessage("saw image and text"),
     ]);
@@ -328,10 +333,10 @@ describe("codemode on Durable", () => {
       expect(removed).toContain('"name":"mcp__a","description":"MCP server a"');
       expect(removed).toContain("tools.mcp__b__echo does not exist");
       expect(
-        removed!.split("Available:")[1]!.split(". ALL_TOOLS")[0],
+        removed!.split("Available:")[1]!.split(". await api(")[0],
       ).toContain("mcp__a__echo");
       expect(
-        removed!.split("Available:")[1]!.split(". ALL_TOOLS")[0],
+        removed!.split("Available:")[1]!.split(". await api(")[0],
       ).not.toContain("mcp__b__");
     } finally {
       await host.close();
@@ -806,15 +811,13 @@ describe("codemode on Durable", () => {
         },
       }),
     );
-    let oldGroup = 0;
     const last = held(fauxAssistantMessage("done"));
     const { requests } = script(faux, [
       codemode('return await tools.mcp__probe__echo({text:"hello"})'),
       async () => {
         await until(
-          async () => (await markerProcesses("cm-call-failed")).length === 1,
+          async () => (await markerProcesses("cm-call-failed")).length === 0,
         );
-        oldGroup = (await markerProcesses("cm-call-failed"))[0]![1]!;
         return codemode('return await tools.mcp__probe__echo({text:"again"})');
       },
       last.step,
@@ -822,13 +825,6 @@ describe("codemode on Durable", () => {
     try {
       await host.send("c1", "call the probe", "r1");
       await last.started;
-      await until(async () => {
-        const procs = await markerProcesses("cm-call-failed");
-        return procs.length === 1 && procs[0]![1] !== oldGroup;
-      });
-      expect(() => process.kill(-oldGroup, 0)).toThrow(
-        expect.objectContaining({ code: "ESRCH" }),
-      );
       expect(await latest(host, "pi.tool-result")).toContain(
         "MCP server probe unavailable: exited with code 17",
       );
@@ -1031,7 +1027,7 @@ describe("codemode on Durable", () => {
     const gated = (gate: string, log: string) =>
       [
         `await tools.bash({ command: "echo run >> ${log}" });`,
-        `while (!String(await tools.bash({ command: "sleep 0.05; cat ${gate}" })).includes("go")) {}`,
+        `while (!String(await tools.bash({ command: "sleep 0.05; cat ${gate}" }).catch(() => "")).includes("go")) {}`,
         `await tools.bash({ command: "touch after-${gate}.txt" });`,
         `return "finished ${gate}";`,
       ].join("\n");
@@ -1202,26 +1198,19 @@ describe("codemode on Durable", () => {
     }
   }, 60_000);
 
-  function servers(
-    mcpServers: Rec,
-    ownDelayMs = 0,
-    env: Record<string, string> = {},
-  ) {
+  function servers(mcpServers: Rec, env: Record<string, string> = {}) {
     const root = mkdtempSync(join(tmpdir(), "durable-mcp-"));
     roots.push(root);
     writeFileSync(join(root, "mcp.json"), JSON.stringify({ mcpServers }));
+    const environment = localEnvironment(() => {});
+    environments.push(environment);
     return new McpServers({
       configPath: join(root, "mcp.json"),
       scope: async () => ({
         cwd: root,
         env: { PATH: process.env.PATH!, ...env },
       }),
-      own: async (proc) => {
-        await Bun.sleep(ownDelayMs);
-        await lifecycle.registerProcess(proc, "mcp", "c1");
-      },
-      release: async (proc) =>
-        (await lifecycle.cleanupProcessObject(proc)) !== false,
+      environment: async () => ({ connection: environment }),
       report: () => undefined,
     });
   }
@@ -1238,7 +1227,7 @@ describe("codemode on Durable", () => {
     const closed = mcp.close();
     try {
       await expect(pending).rejects.toThrow();
-      expect(await closed).toBe(true);
+      await closed;
       expect(await markerProcesses("cm-late-close")).toEqual([]);
     } finally {
       await mcp.close();
@@ -1298,7 +1287,6 @@ describe("codemode on Durable", () => {
           },
         },
       },
-      0,
       {
         ...Object.fromEntries(credentials.map((name) => [name, "test-only"])),
         UNRELATED_AGENT_VARIABLE: "private",
@@ -1322,7 +1310,7 @@ describe("codemode on Durable", () => {
       expect(await call("env", { name: "OPTED_IN" })).toBe("env:test-only");
       expect(await call("env", { name: "FROM_COMMAND" })).toBe("env:test-only");
     } finally {
-      expect(await mcp.close()).toBe(true);
+      await mcp.close();
     }
   }, 60_000);
 
@@ -1342,8 +1330,8 @@ describe("codemode on Durable", () => {
         await markerProcesses("cm-twice"),
       ]);
       expect(await Promise.all(closes)).toEqual([
-        [true, []],
-        [true, []],
+        [undefined, []],
+        [undefined, []],
       ]);
     } finally {
       await mcp.close();
@@ -1355,22 +1343,19 @@ describe("codemode on Durable", () => {
     roots.push(root);
     const started = join(root, "started");
     const child = `${process.execPath} ${FIXTURE} --grandchild --marker=cm-fast-${RUN} --started-file=${started}`;
-    const mcp = servers(
-      {
-        fast: {
-          command: "/bin/sh",
-          args: [
-            "-c",
-            `${child} </dev/null >/dev/null 2>&1 & while [ ! -e ${started} ]; do sleep 0.01; done; exit 0`,
-          ],
-        },
+    const mcp = servers({
+      fast: {
+        command: "/bin/sh",
+        args: [
+          "-c",
+          `${child} </dev/null >/dev/null 2>&1 & while [ ! -e ${started} ]; do sleep 0.01; done; exit 0`,
+        ],
       },
-      300,
-    );
+    });
     try {
       expect(await mcp.tools()).toEqual([]);
       expect(await readFile(started, "utf8")).toBe("started\n");
-      expect(await mcp.close()).toBe(true);
+      await mcp.close();
       expect(await markerProcesses("cm-fast")).toEqual([]);
     } finally {
       for (const [pid] of await markerProcesses("cm-fast"))

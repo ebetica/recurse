@@ -15,7 +15,6 @@ import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createShells } from "../../src/extensions/core/shells/shells";
 import { rtkExtension } from "../../src/extensions/extra/rtk/rtk";
-import { stopGroup } from "../extensions/core/shells/fixtures/durable_harness";
 import {
   mkdir,
   mkdtemp,
@@ -120,7 +119,6 @@ export const tests: BrowserTest[] = [
     const shells = createShells({
       scope,
       stateDir: join(root, "shells"),
-      stopGroup,
     });
     registry.install(shells.extension);
     registry.install(rtkExtension(scope, Bun.which("rtk") ?? undefined, env));
@@ -204,6 +202,7 @@ export const tests: BrowserTest[] = [
       }
     } finally {
       await harness.close(context);
+      await shells.shutdown();
       await sandbox.close();
       await rm(root, { recursive: true, force: true });
     }

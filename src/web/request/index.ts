@@ -1,2 +1,9 @@
-export { authMethod } from "./auth-method";
-export { jsonDictBody, jsonObjectBody } from "./body";
+export {
+  apiKeyOf,
+  authMethod,
+  callerAgent,
+  guestOf,
+  guestStreamMs,
+  scopedSender,
+} from "./auth-method";
+export { apiBody, jsonDictBody, jsonObjectBody } from "./body";

@@ -520,6 +520,16 @@ async function editArtifactComment(
   await browserExpect(input).toHaveValue(original);
   await browserExpect(input).toBeFocused();
   await browserExpect(mark).toBeVisible();
+  await browserExpect(
+    popover.getByRole("textbox", { name: "Edit comment" }),
+  ).toBeVisible();
+  await browserExpect(
+    popover.getByText("Edit comment", { exact: true }),
+  ).toHaveClass("sr-only");
+  await shot(
+    page,
+    mobile ? "edit-comment-phone.png" : "edit-comment-desktop.png",
+  );
   if (mobile) {
     await expectHitCorners(save);
     await expectHitCorners(cancel);

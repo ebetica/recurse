@@ -4,6 +4,7 @@
 // Default/HEAD list untracked names; folded lists report their own cap.
 import { sendOperatorMessage } from "./conversation/operator-send.js";
 import { backendFor } from "./backends/backend.js";
+import { parseConversationId } from "./backends/conversation-id/index.js";
 import { html, render, nothing, type TemplateResult } from "lit";
 import {
   CHANGES_ICON,
@@ -57,6 +58,7 @@ import {
   viewsOf,
   type ChangedFile,
   type CurrentPr,
+  type DiffFileQuery,
   type DiffSummary,
   type DiffTarget,
 } from "./diff/index.js";
@@ -145,12 +147,12 @@ function entry(id: string): CacheEntry {
 
 const ownerOf = (key: string) => key.split("\n")[0]!;
 const isLocal = (key: string) => key.endsWith(LOCAL);
-function fileQuery(key: string): string {
-  if (isLocal(key)) return "&base=HEAD";
+function fileQuery(key: string): DiffFileQuery {
+  if (isLocal(key)) return { base: "HEAD" };
   const summary = entry(key).summary;
   return summary?.selectedWork && summary.baseSha
-    ? "&snapshot=" + summary.baseSha + ".." + summary.selectedWork.headSha
-    : prQuery(key, "&");
+    ? { snapshot: summary.baseSha + ".." + summary.selectedWork.headSha }
+    : prQuery(key);
 }
 
 // Fetch one agent independently. Repeated pane syncs are cache reads, not
@@ -170,8 +172,10 @@ function maybeFetch(
   const generation = ++e.generation;
   e.inflight = true;
   return backendFor(id)
-    .api("/api/conversations/" + id + "/diff" + prQuery(id, "?"), {
-      signal,
+    .call("GET /api/conversations/{cid}/diff", {
+      params: { cid: parseConversationId(id).cid },
+      query: prQuery(id),
+      init: { signal },
     })
     .then(async (r) => {
       if (e.generation !== generation) return;
@@ -237,7 +241,10 @@ function loadLocal(id: string): void {
   const e = entry(id);
   const generation = ++e.localGeneration;
   void backendFor(id)
-    .api("/api/conversations/" + id + "/diff?base=HEAD&untracked=0")
+    .call("GET /api/conversations/{cid}/diff", {
+      params: { cid: parseConversationId(id).cid },
+      query: { base: "HEAD", untracked: "0" },
+    })
     .then(async (r) => (r.ok ? ((await r.json()) as DiffSummary) : null))
     .catch(() => null)
     .then((s) => {
@@ -276,9 +283,9 @@ window.addEventListener(UI_REFRESH_EVENT, (event: Event) => {
   if (state.selectedId === id) scheduleFetch(id, true);
 });
 
-function prQuery(id: string, separator: string): string {
+function prQuery(id: string): { pr?: string } {
   const pr = entry(id).selectedPr;
-  return pr ? separator + "pr=" + encodeURIComponent(pr.url) : "";
+  return pr ? { pr: pr.url } : {};
 }
 
 // One read at a time; a change pushed during a read reads again. Opening the
@@ -289,17 +296,17 @@ function loadPullRequests(id: string, refresh = false): void {
   if (e.prInflight) return void (e.prAgain = true);
   e.prInflight = true;
   e.prAgain = false;
-  const query = e.prRefresh ? "?refresh=1" : "";
+  const query = e.prRefresh ? { refresh: "1" } : {};
   e.prRefresh = false;
   void backendFor(id)
-    .apiJson<{ prs: CurrentPr[] }>(
-      "/api/conversations/" + id + "/prs" + query,
-      {},
+    .call(
+      "GET /api/conversations/{cid}/prs",
+      { params: { cid: parseConversationId(id).cid }, query },
       { timeoutMs: 5000 },
     )
-    .then(({ response, data }) => {
+    .then(async (response) => {
       if (!response.ok) throw new Error("load failed");
-      e.prs = data.prs;
+      e.prs = (await response.json()).prs as CurrentPr[];
       if (e.selectedPr)
         e.selectedPr =
           e.prs.find((pr) => pr.url === e.selectedPr!.url) || e.selectedPr;
@@ -921,7 +928,10 @@ function paneOpened(id: string): void {
   const owner = cache.get(id)?.selectedPr?.agent?.id;
   if (owner)
     void backendFor(id)
-      .api("/api/conversations/" + owner + "/prs?refresh=1")
+      .call("GET /api/conversations/{cid}/prs", {
+        params: { cid: parseConversationId(owner).cid },
+        query: { refresh: "1" },
+      })
       .catch(() => null);
 }
 

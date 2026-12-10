@@ -1,3 +1,4 @@
+import { can } from "../access.js";
 import { jpost } from "../api.js";
 import type { StopIdGenerator } from "./id.js";
 
@@ -55,6 +56,8 @@ export function reportStopDiagnostic(
   event: StopDiagnosticEvent,
   fields: StopDiagnosticFields = {},
 ): void {
+  // Guests can't write the operator's server log.
+  if (!can("operate")) return;
   const now = Date.now();
   if (!windowStarted) windowStarted = now;
   if (!takeSlot(now)) return;

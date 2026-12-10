@@ -1,0 +1,369 @@
+// The server's environments: `machines.json` (0600, in the credential directory,
+// never synced or exported) holds this server's id and, per environment, its label,
+// address, pinned fingerprint and this server's secret; never the token. One
+// EnvironmentClient per environment stays open while the server runs.
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { validEnvironmentLabel } from "../shared/environment_label";
+import { atomicJson, readJson } from "../utils";
+import { EnvironmentClient } from "./client";
+import { HELLO_PATH, incompatibility, type Welcome } from "./protocol";
+import {
+  DialError,
+  orLegacyPath,
+  parseAddress,
+  probeEnvironment,
+} from "./ws_client";
+
+/** The server's own computer; never stored in `machines.json`. */
+export const LOCAL_ENVIRONMENT = "local";
+const ADD_WAIT_MS = 15_000;
+const FORGET_WAIT_MS = 10_000;
+const SWEEP_WAIT_MS = 10_000;
+
+interface Entry {
+  label: string;
+  /** The address without its `#sha256=` pin. */
+  address: string;
+  /** Uppercase hex SHA-256 of the pinned certificate, or null (CA-verified or loopback http). */
+  fingerprint: string | null;
+  /** This server's secret for the environment (hex, 256 bits). */
+  secret: string;
+}
+
+interface File {
+  server_id: string;
+  machines: Entry[];
+}
+
+interface EnvironmentRow {
+  label: string;
+  address: string;
+  fingerprint: string | null;
+  status: "connected" | "connecting" | "unreachable" | "incompatible";
+  reason?: string;
+  release?: string;
+}
+
+/** A refused change; `code` says why an add failed. Only `unreachable` may pass on retry. */
+export class EnvironmentError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: "unreachable" | "refused" | "invalid_request",
+  ) {
+    super(message);
+  }
+}
+
+const pinned = (entry: Entry) =>
+  entry.fingerprint === null
+    ? entry.address
+    : `${entry.address}#sha256=${entry.fingerprint}`;
+
+function valid(value: unknown): value is File {
+  const file = value as File | null;
+  return (
+    typeof file?.server_id === "string" &&
+    /^[a-f0-9]{16,64}$/u.test(file.server_id) &&
+    Array.isArray(file.machines) &&
+    file.machines.every(
+      (entry) =>
+        validEnvironmentLabel(entry?.label) &&
+        typeof entry.address === "string" &&
+        (entry.fingerprint === null ||
+          /^[0-9A-F]{64}$/u.test(entry.fingerprint)) &&
+        /^[a-f0-9]{64}$/u.test(entry.secret),
+    )
+  );
+}
+
+type ServerSide = {
+  /** Answers an agent's call forwarded by an environment. */
+  onRequest?: (request: Request, label: string) => Promise<Response>;
+  /** Every live agent id, or null while that list is incomplete. */
+  liveAgents?: () => string[] | null;
+  /** Ids of live agents placed on this environment. */
+  placed?: (label: string) => string[];
+  /** Live agents and folders for a worktree sweep; null while incomplete. */
+  worktreeMembership?: () => { id: string; workdir?: string }[] | null;
+  /** The default environment's tunnel opened. */
+  onHomeConnected?: () => void;
+};
+
+export class ConfiguredEnvironments {
+  readonly path: string;
+  #server: ServerSide;
+  #file: File;
+  #clients = new Map<string, EnvironmentClient>();
+  #queue: Promise<unknown> = Promise.resolve();
+  #listeners = new Set<() => void>();
+  /** Clients being added, checked on each state change. */
+  #watch = new Map<EnvironmentClient, () => void>();
+
+  private constructor(path: string, file: File, server: ServerSide) {
+    this.path = path;
+    this.#file = file;
+    this.#server = server;
+  }
+
+  /** Read (or create) `machines.json` in `directory` and dial every environment. */
+  static async load(
+    directory: string,
+    server: ServerSide = {},
+  ): Promise<ConfiguredEnvironments> {
+    const path = join(directory, "machines.json");
+    let file = await readJson(path, 256 * 1024);
+    if (file === null) {
+      if (await Bun.file(path).exists())
+        throw new Error(`${path} is unreadable: fix or remove it`);
+      file = { server_id: randomBytes(16).toString("hex"), machines: [] };
+      await atomicJson(path, file);
+    }
+    if (!valid(file)) throw new Error(`${path} is invalid: fix or remove it`);
+    const environments = new ConfiguredEnvironments(path, file, server);
+    for (const entry of file.machines) environments.#start(entry);
+    return environments;
+  }
+
+  get serverId(): string {
+    return this.#file.server_id;
+  }
+
+  /** Every environment label, the local environment first. */
+  labels(): string[] {
+    return [
+      LOCAL_ENVIRONMENT,
+      ...this.#file.machines.map((entry) => entry.label),
+    ];
+  }
+
+  has(label: string): boolean {
+    return label === LOCAL_ENVIRONMENT || this.#clients.has(label);
+  }
+
+  client(label: string): EnvironmentClient {
+    const client = this.#clients.get(label);
+    if (client === undefined)
+      throw new Error(`environment ${label} is not configured`);
+    return client;
+  }
+
+  /** Called after an environment is added or removed. */
+  onChange(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  list(): EnvironmentRow[] {
+    return this.#file.machines.map((entry) => {
+      const state = this.#clients.get(entry.label)!.state;
+      const row: EnvironmentRow = {
+        label: entry.label,
+        address: entry.address,
+        fingerprint: entry.fingerprint,
+        status:
+          state.state === "connected"
+            ? "connected"
+            : state.state === "connecting"
+              ? "connecting"
+              : state.reason.startsWith("update ")
+                ? "incompatible"
+                : "unreachable",
+      };
+      if (state.state === "connected") row.release = state.welcome.release;
+      else if (state.state !== "connecting") row.reason = state.reason;
+      return row;
+    });
+  }
+
+  /**
+   * Add an environment: check its `hello` and certificate, open the tunnel with
+   * the token, and store the entry only after the environment's first welcome.
+   */
+  add(label: string, address: string, token: string): Promise<EnvironmentRow> {
+    return this.#serialized(async () => {
+      if (!validEnvironmentLabel(label) || label === LOCAL_ENVIRONMENT)
+        throw new EnvironmentError(
+          "An environment label is 1-63 lowercase letters, digits or dashes, starts with a letter or digit, and is not local",
+          422,
+        );
+      if (this.#clients.has(label))
+        throw new EnvironmentError(`environment ${label} already exists`, 409);
+      let parsed: ReturnType<typeof parseAddress>;
+      try {
+        parsed = parseAddress(address);
+      } catch (error) {
+        throw new EnvironmentError((error as Error).message, 422);
+      }
+      let probe: Awaited<ReturnType<typeof probeEnvironment>>;
+      try {
+        probe = await orLegacyPath(HELLO_PATH, (path) =>
+          probeEnvironment(parsed, path),
+        );
+      } catch (error) {
+        throw new EnvironmentError(
+          (error as Error).message,
+          422,
+          error instanceof DialError && error.permanent
+            ? "invalid_request"
+            : "unreachable",
+        );
+      }
+      const problem = incompatibility(probe.hello as unknown as Welcome);
+      if (problem !== null)
+        throw new EnvironmentError(`update ${label}: ${problem}`, 422);
+      const url = new URL(address);
+      url.hash = "";
+      const entry: Entry = {
+        label,
+        address: url.href.replace(/\/$/u, ""),
+        fingerprint: probe.fingerprint,
+        secret: randomBytes(32).toString("hex"),
+      };
+      const client = this.#client(entry, token);
+      const opened = await new Promise<string | null>((resolve) => {
+        const timer = setTimeout(
+          () => resolve(`${label} did not answer within 15 s`),
+          ADD_WAIT_MS,
+        );
+        const check = () => {
+          const state = client.state;
+          if (state.state === "connected" || state.state === "refused") {
+            clearTimeout(timer);
+            resolve(state.state === "refused" ? state.reason : null);
+          }
+        };
+        this.#watch.set(client, check);
+        client.start();
+      });
+      this.#watch.delete(client);
+      if (opened !== null) {
+        // A slow environment may have paired this secret: ask it to forget, or
+        // the next add would be refused for a secret nobody kept.
+        if (client.state.state !== "refused") await this.#forget(client);
+        client.close();
+        throw new EnvironmentError(
+          opened,
+          422,
+          client.state.state === "refused" ? "refused" : "unreachable",
+        );
+      }
+      await atomicJson(this.path, {
+        ...this.#file,
+        machines: [...this.#file.machines, entry],
+      });
+      this.#file = { ...this.#file, machines: [...this.#file.machines, entry] };
+      this.#clients.set(label, client);
+      this.#changed();
+      return this.list().find((row) => row.label === label)!;
+    });
+  }
+
+  /**
+   * Forget this server there and delete the entry, even when unreachable;
+   * `forgotten` says whether it heard, `agents` who is still placed on it.
+   */
+  remove(
+    label: string,
+  ): Promise<{ label: string; forgotten: boolean; agents: string[] }> {
+    return this.#serialized(async () => {
+      const client = this.#clients.get(label);
+      if (client === undefined)
+        throw new EnvironmentError(
+          `environment ${label} is not configured`,
+          404,
+        );
+      const forgotten = await this.#forget(client);
+      client.close();
+      const environments = this.#file.machines.filter(
+        (entry) => entry.label !== label,
+      );
+      await atomicJson(this.path, { ...this.#file, machines: environments });
+      this.#file = { ...this.#file, machines: environments };
+      this.#clients.delete(label);
+      this.#changed();
+      return { label, forgotten, agents: this.#server.placed?.(label) ?? [] };
+    });
+  }
+
+  /**
+   * Reaping an agent: each environment stops its commands and retires its folder.
+   * An environment that misses it does so when its next tunnel opens.
+   */
+  reap(agent: string): void {
+    for (const client of this.#clients.values())
+      void client.reap(agent).catch(() => {});
+  }
+
+  /** The default environment's label when it is one of these. */
+  home: string | null = null;
+
+  /** Have each connected environment retire worktrees no live agent holds;
+   * skipped while membership is incomplete. Others sweep when they connect. */
+  sweepWorktrees(): void {
+    const conversations = this.#server.worktreeMembership?.();
+    if (!conversations) return;
+    for (const client of this.#clients.values())
+      this.#sweep(client, conversations);
+  }
+
+  #sweep(
+    client: EnvironmentClient,
+    conversations: { id: string; workdir?: string }[],
+  ): void {
+    if (client.state.state !== "connected") return;
+    void client
+      .sweepWorktrees(conversations, AbortSignal.timeout(SWEEP_WAIT_MS))
+      .catch(() => {});
+  }
+
+  close(): void {
+    for (const client of this.#clients.values()) client.close();
+    this.#clients.clear();
+  }
+
+  #client(entry: Entry, token?: string): EnvironmentClient {
+    const client: EnvironmentClient = new EnvironmentClient({
+      label: entry.label,
+      address: pinned(entry),
+      ...(token === undefined ? {} : { token }),
+      serverId: this.#file.server_id,
+      serverSecret: entry.secret,
+      onState: () => this.#watch.get(client)?.(),
+      onRequest: this.#server.onRequest,
+      onConnected: () => {
+        const live = this.#server.liveAgents?.();
+        if (live) void client.keepOnly(live).catch(() => {});
+        const conversations = this.#server.worktreeMembership?.();
+        if (conversations) this.#sweep(client, conversations);
+        if (entry.label === this.home) this.#server.onHomeConnected?.();
+      },
+    });
+    return client;
+  }
+
+  /** Ask the environment to forget this server; false when it did not answer in time. */
+  #forget(client: EnvironmentClient): Promise<boolean> {
+    return client.forget(AbortSignal.timeout(FORGET_WAIT_MS)).then(
+      () => true,
+      () => false,
+    );
+  }
+
+  #start(entry: Entry): void {
+    const client = this.#client(entry);
+    this.#clients.set(entry.label, client);
+    client.start();
+  }
+
+  #changed(): void {
+    for (const listener of this.#listeners) listener();
+  }
+
+  #serialized<T>(work: () => Promise<T>): Promise<T> {
+    const task = this.#queue.then(work);
+    this.#queue = task.catch(() => {});
+    return task;
+  }
+}

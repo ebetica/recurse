@@ -13,6 +13,10 @@ interface FffOptions {
   cwd: string;
   flags: FffFlags;
   owner?: string;
+  /** Wraps streamed search output so the host can mask a credential. */
+  streamMask?: (
+    emit: (text: string) => void,
+  ) => Promise<(chunk: string) => void>;
 }
 
 export async function createFff(options: FffOptions) {
@@ -21,6 +25,7 @@ export async function createFff(options: FffOptions) {
     options.cwd,
     options.flags,
     options.owner,
+    options.streamMask,
   );
   return { ...bundle, extensions: [bundle.extension] };
 }
@@ -30,13 +35,16 @@ export async function createFffExtension(
   cwd: string,
   flags: FffFlags = {},
   owner?: string,
+  streamMask?: (
+    emit: (text: string) => void,
+  ) => Promise<(chunk: string) => void>,
 ) {
   const bundle = await worker.open(cwd, flags, owner);
   return {
     ...bundle,
     extension: defineExtension({
       name: "recurse-search",
-      tools: bundle.definitions.map(adaptPiTool),
+      tools: bundle.definitions.map((tool) => adaptPiTool(tool, streamMask)),
       hooks: [
         hook(ToolTask, {
           afterTool(call, result) {

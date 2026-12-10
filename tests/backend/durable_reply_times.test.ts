@@ -40,9 +40,9 @@ test("a reply's model time is its finish minus its request start", async () => {
       context,
     ))!.finished[String(start)]!;
     console.log("reply model time ms", finish - start);
-    const row = (
-      (await host.view("c1")).blocks as Record<string, unknown>[]
-    ).find((block) => block.role === "assistant" && block.kind === "text")!;
+    const row = (await host.view("c1")).blocks.find(
+      (block) => block.role === "assistant" && block.kind === "text",
+    )!;
     expect(row.text).toBe("slow answer");
     expect(row.model_time_ms).toBe(finish - start);
   } finally {
@@ -58,7 +58,7 @@ function revisions(path: string): number {
         `SELECT count(*) AS count FROM document_revisions
          WHERE document_id IN (SELECT id FROM documents WHERE kind = ?)`,
       )
-      .get(JSON.stringify("recurse.reply-times"))!.count;
+      .get("recurse.reply-times")!.count;
   } finally {
     db.close();
   }

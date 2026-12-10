@@ -26,7 +26,7 @@ interface ListSkillsOptions {
 /** Supply Pi's Agent Skills search locations without replacing its parser. */
 export async function skillPathsForWorkdir(
   cwd: string,
-  home = homedir(),
+  home = process.env.HOME || homedir(),
 ): Promise<string[]> {
   const paths = [join(home, ".agents", "skills")];
   let dir = resolve(cwd);

@@ -4,7 +4,7 @@
 import { askToConfirm } from "../confirm-dialog.js";
 import { backendFor } from "../backends/backend.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
-import { artifactWorkingPath } from "../../src/artifacts/working_path.js";
+import { artifactWorkingPath } from "../../src/shared/artifacts/index.js";
 import { html, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { imageCommentHint } from "../image-preview/index.js";
@@ -693,15 +693,13 @@ export async function deleteSelected(pane: ArtifactEl): Promise<void> {
     rs.deleting = false;
     setNotice(pane, `Deleted “${info.title}”`, false);
     void pane.showArtifact();
-    const picker =
-      panePowerbar(pane).querySelector<HTMLSelectElement>("#artifact-picker");
-    const target =
-      picker && !picker.disabled
-        ? picker
-        : pane
-            .closest<HTMLElement>(".pane-col")
-            ?.querySelector<HTMLElement>(".pane-title");
-    target?.focus();
+    // Invariant: Focus the pane title, never a powerbar control. Loading the
+    // next Artifact makes the controls inert, and a late list reply can
+    // disable the picker, so either would leave keyboard focus on nothing.
+    pane
+      .closest<HTMLElement>(".pane-col")
+      ?.querySelector<HTMLElement>(".pane-title")
+      ?.focus();
   } catch (err) {
     if (currentRequest()) {
       setNotice(

@@ -5,6 +5,7 @@ import {
   appendFile,
   mkdir,
   mkdtemp,
+  open,
   rm,
   symlink,
   truncate,
@@ -27,6 +28,7 @@ import {
   SOURCE_PUBLICATION,
   inlineRasterMediaType,
 } from "../../src/agents/runtime/attachments/base";
+import { fullHashCount } from "../../src/agents/runtime/attachments/preview";
 import { listPage } from "../../src/session_files";
 import {
   THUMBNAIL_QUEUE,
@@ -135,7 +137,7 @@ describe("http_files corpus", () => {
     );
     expect(download.status).toBe(200);
     expect(download.headers["content-disposition"]).toBe(
-      'attachment; filename="index.html"',
+      `attachment; filename="recurse-report.html"; filename*=UTF-8''recurse-report.html`,
     );
     const page = await get(`/api/artifacts/${artifact}/page?agent=owner-a`);
     expect(page.status).toBe(200);
@@ -1036,4 +1038,197 @@ test("every file route refuses an unauthenticated caller", async () => {
     await locked.running.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+describe("streamed uploads", () => {
+  const MiB = 1024 * 1024;
+  const base = () => `http://127.0.0.1:${app.running.port}`;
+  const collection = () => app.temp.uploadsDir("20260925-owner-b");
+  const staged = async () => {
+    const names = readdirSync(collection()).filter((name) =>
+      name.endsWith(".part"),
+    );
+    return names.length ? Bun.file(join(collection(), names[0]!)).size : -1;
+  };
+
+  test("a 64 MiB upload reaches disk while the request is still arriving", async () => {
+    const chunk = new Uint8Array(MiB);
+    const digest = createHash("sha256");
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+      },
+    });
+    const send = (count: number, from: number) => {
+      for (let n = 0; n < count; n++) {
+        const part = chunk.map((_, i) => (from + n + i) & 0xff);
+        digest.update(part);
+        controller.enqueue(part);
+      }
+    };
+    const response = fetch(
+      `${base()}/api/attachments?owner=owner-b&filename=big.bin`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body,
+        duplex: "half",
+      } as RequestInit,
+    );
+    send(40, 0);
+    while ((await staged()) < 40 * MiB) await Bun.sleep(20);
+    send(24, 40);
+    controller.close();
+    const result = await response;
+    expect(result.status).toBe(200);
+    const { id, filename } = (await result.json()) as {
+      id: string;
+      filename: string;
+    };
+    expect(filename).toBe("big.bin");
+    expect(await staged()).toBe(-1);
+    const download = await fetch(
+      `${base()}/api/conversations/owner-b/attachments/${id}`,
+    );
+    expect(download.status).toBe(200);
+    expect(
+      createHash("sha256")
+        .update(new Uint8Array(await download.arrayBuffer()))
+        .digest("hex"),
+    ).toBe(digest.digest("hex"));
+  }, 120_000);
+
+  test("an upload declared past 1 GiB is refused 413 and leaves no file", async () => {
+    const before = readdirSync(collection()).sort();
+    const raw = await exchange(
+      app.running.port,
+      requestBytes({
+        method: "POST",
+        path: "/api/attachments?owner=owner-b&filename=huge.bin",
+        headers: [
+          ["Content-Type", "application/octet-stream"],
+          ["Content-Length", String(1024 * MiB + 2 * MiB)],
+        ],
+        body: { text: "x" },
+      }),
+    );
+    expect(normalise(raw, "POST").status).toBe(413);
+    expect(readdirSync(collection()).sort()).toEqual(before);
+  });
+});
+
+describe("upload admission", () => {
+  const MiB = 1024 * 1024;
+  const GiB = 1024 * MiB;
+  const base = () => `http://127.0.0.1:${app.running.port}`;
+  const collection = () => app.temp.uploadsDir("20260925-owner-b");
+  const parts = () =>
+    readdirSync(collection()).filter((name) => name.endsWith(".part"));
+  const hungUpload = (signal?: AbortSignal) => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+      },
+    });
+    const response = fetch(
+      `${base()}/api/attachments?owner=owner-b&filename=slow.bin`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body,
+        duplex: "half",
+        signal,
+      } as RequestInit,
+    );
+    return { controller, response };
+  };
+  const small = () =>
+    fetch(`${base()}/api/attachments?owner=owner-b&filename=small.txt`, {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: "hello",
+    });
+
+  test("an upload declared past the free-disk floor is refused 507 and leaves no file", async () => {
+    const before = readdirSync(collection()).sort();
+    app.space.reading = { available: 2 * GiB + MiB, total: 10 * GiB };
+    try {
+      const raw = await exchange(
+        app.running.port,
+        requestBytes({
+          method: "POST",
+          path: "/api/attachments?owner=owner-b&filename=big.bin",
+          headers: [
+            ["Content-Type", "application/octet-stream"],
+            ["Content-Length", String(2 * MiB)],
+          ],
+          body: { text: "x".repeat(2 * MiB) },
+        }),
+      );
+      const response = normalise(raw, "POST");
+      expect(response.status).toBe(507);
+      expect(JSON.stringify(response.body)).toContain("free disk space");
+    } finally {
+      app.space.reading = null;
+    }
+    expect(readdirSync(collection()).sort()).toEqual(before);
+  });
+
+  test("a streaming upload is refused 507 once free space falls below the floor", async () => {
+    const before = readdirSync(collection()).sort();
+    const { controller, response } = hungUpload();
+    controller.enqueue(new Uint8Array(8 * MiB));
+    while (!parts().length) await Bun.sleep(20);
+    app.space.reading = { available: GiB, total: 10 * GiB };
+    try {
+      for (let n = 0; n < 60; n++) controller.enqueue(new Uint8Array(MiB));
+      const result = await response;
+      expect(result.status).toBe(507);
+      expect(await result.text()).toContain("free disk space");
+    } finally {
+      app.space.reading = null;
+    }
+    expect(readdirSync(collection()).sort()).toEqual(before);
+  }, 60_000);
+
+  test("a third concurrent upload to one conversation gets 429 until an aborted one frees its slot", async () => {
+    const abort = new AbortController();
+    const first = hungUpload(abort.signal);
+    const second = hungUpload();
+    first.controller.enqueue(new Uint8Array(1024));
+    second.controller.enqueue(new Uint8Array(1024));
+    while (parts().length < 2) await Bun.sleep(20);
+    const refused = await small();
+    expect(refused.status).toBe(429);
+    expect(await refused.text()).toContain("too many uploads");
+    abort.abort();
+    await first.response.catch(() => null);
+    let after = await small();
+    while (after.status === 429) {
+      await Bun.sleep(20);
+      after = await small();
+    }
+    expect(after.status).toBe(200);
+    second.controller.close();
+    expect((await second.response).status).toBe(200);
+  }, 60_000);
+
+  test("an untouched local blob is served without a re-hash and a same-size in-place edit is refused", async () => {
+    const uploaded = await small();
+    const { id } = (await uploaded.json()) as { id: string };
+    const url = `${base()}/api/conversations/owner-b/attachments/${id}`;
+    const first = await fetch(url);
+    expect(await first.text()).toBe("hello");
+    const hashed = fullHashCount();
+    const again = await fetch(url);
+    expect(await again.text()).toBe("hello");
+    expect(fullHashCount()).toBe(hashed);
+    const handle = await open(join(collection(), `${id}.blob`), "r+");
+    await handle.write("HELLO", 0);
+    await handle.close();
+    expect((await fetch(url)).status).toBe(404);
+    expect(fullHashCount()).toBe(hashed + 1);
+  });
 });

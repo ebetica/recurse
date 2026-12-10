@@ -8,10 +8,10 @@ migration. Recurse updates may require editing a custom script.
 - `default_sidebar.js` keeps roots in Pinned, Inbox, Active and Archive,
   hiding each section when it is empty;
   `default_sidebar.d.ts` documents every script row field.
-- [Shared row and action contracts](../../src/sidebar_script/README.md) project
+- [Shared row and action contracts](../../src/shared/sidebar_script/README.md) project
   cached local/remote Agent metadata and check sections and actions. API v1
   fields retain their contract; sidebar extras remain experimental.
-- [The worker engine](../../src/sidebar_script/engine/README.md) runs the pure,
+- [The worker engine](../../src/shared/sidebar_script/engine/README.md) runs the pure,
   stateless `sidebar(rows, now)` in a fresh sandbox.
 - `index.ts` exposes the shared change signal, tag views, dialogs and tree
   helpers without importing the tree renderer.
@@ -27,14 +27,34 @@ migration. Recurse updates may require editing a custom script.
 - `actions.ts` and `hold.ts` handle tag actions and hold menus. App startup
   supplies `action-handlers.ts` with the tree refresh shared by link lookup
   and sidebar mutations, the draft action for sections and remote headers, and
-  the row and selection actions used by the active-agent dialog.
+  the open-agent action used by the active-agent dialog and tree changes.
+- `agent-row.ts` draws one agent row (state ring, title, badges and chips, row
+  actions, last activity, draft placeholder). The list and the active-agent
+  dialog share it; the list passes its click handlers in.
 - `drag.ts` owns desktop agent drop targets and feedback. `row-touch.ts` owns
   phone holds and hands the row's swipe actions to `swipe-tray.ts`. The tray
   lives inside its row so its buttons scroll and clip with the list.
-- Sidebar history completes boot links by correcting the URL before opening the
-  linked artifact or reporting an unavailable agent.
+- [Agent history](../agent-history.ts) keeps browser history and the address
+  bar in step with the open agent. It completes boot links by correcting the
+  URL before opening the linked artifact or reporting an unavailable agent.
+  The tree renderer registers its Back/Forward and hash listeners.
+- [Agent controls](../agent-controls.ts) own the open agent's Up, Share link
+  and Delete outside the list: their availability, the Delete arm/confirm
+  chord and hold tip, and the surviving selection after an accepted delete.
+- `visible-tree.ts` decides which rows the list shows and in what order:
+  stable activity ranks, folds, script sections per backend and the draft
+  placeholder. Phone holds and swipes read the sections and row actions it
+  last painted.
+- `rename.ts` renames a conversation from the inline row editor or the
+  composer `/rename`, holding ordered optimistic titles until the tree
+  reflects the latest edit.
+- `tree-changes.ts` deletes subtrees and moves agents optimistically: rows
+  hide or move at once, tree reads are masked until a later read of the
+  owning backend reflects the change, and a refusal restores the rows with
+  the server's reason. The caller chooses the surviving selection after an
+  accepted delete.
 - `focus.ts` refreshes the list before focusing its cursor, with the phone menu
-  fallback. App startup supplies rendering; pane exits import only this helper.
+  fallback, and writes the tree's screen-reader announcements. App startup supplies rendering; pane exits import only this helper.
   The [tree renderer](../sidebar.ts) keeps focus on a surviving control when
   a refresh reorders its row.
 - `agent-folds.ts` remembers, on this device, which agents list their
@@ -43,10 +63,14 @@ migration. Recurse updates may require editing a custom script.
   opens from the old format, which included automatic reveals, while preserving
   the saved h/Left fold. Storage holds at most 500
   agent ids, discarding the oldest opens first and deleted home agents after
-  an authoritative tree read. Selection reveals the agent's children and
-  ancestors only while selected; opening another row with l/Right does not save
-  that reveal. The ancestors of taken-over agents stay open unless manually
-  folded or limited by the tree's size caps. Pressing l/Right on the selected
+  an authoritative tree read. The device setting "Subagent levels shown
+  automatically" (Settings → Appearance → Sidebar, default 0) sets the
+  automatic folds: with 0, only top-level agents and the selected agent's
+  ancestors show; with 1, selection also reveals the agent's children while
+  selected, and the ancestors of taken-over agents stay open unless manually
+  folded or limited by the tree's size caps; each further level also opens one
+  more level below every top-level agent. Opening another row with l/Right
+  does not save a reveal. Pressing l/Right on the selected
   agent keeps its children open after leaving. A selected agent's h/Left fold
   lasts until selection changes.
   `sections.ts` remembers section folds separately.
@@ -117,7 +141,7 @@ As with flat sections, the selected conversation stays visible when folded.
 
 ## Phone swipe actions
 
-The [row action contract](../../src/sidebar_script/arrangement.ts) adds a
+The [row action contract](../../src/shared/sidebar_script/arrangement.ts) adds a
 swipe direction to actions for the rows a section lists. Each side shows its
 first applicable actions in script order, up to three that fit beside the row.
 Custom actions show their names in the tray. `swipeOnly: true` hides a tag

@@ -13,12 +13,30 @@ import {
   type Manifest,
   manifestBlob,
 } from "./base";
+import { homeBlob, openHomeBlob } from "./home_blobs";
 import {
   collectionIdentityMatches,
   openCollection,
   readManifest,
 } from "./store";
 
+// Handles openIn vouched for; see verifiedRead.
+const verified = new WeakSet<FileHandle>();
+// Local blobs last hashed in full, by dev:ino, with the stamp they had then.
+const hashedStamps = new Map<string, string>();
+const MAX_HASHED_STAMPS = 4096;
+// Local handles whose successful hash should record their stamp.
+const unstamped = new WeakMap<FileHandle, { key: string; stamp: string }>();
+let fullHashes = 0;
+/** Whole-blob hashes run so far in this process. */
+export const fullHashCount = (): number => fullHashes;
+async function blobStamp(blob: FileHandle, sha256: unknown) {
+  const st = await blob.stat({ bigint: true });
+  return {
+    key: `${st.dev}:${st.ino}`,
+    stamp: `${st.size}:${st.mtimeNs}:${st.ctimeNs}:${String(sha256)}`,
+  };
+}
 const same = (a: Stats, b: Stats): boolean =>
   a.dev === b.dev && a.ino === b.ino;
 export async function openIn(
@@ -26,10 +44,27 @@ export async function openIn(
   owner: string,
   id: string,
   maxBytes: number | null,
-): Promise<{ manifest: Manifest; blob: FileHandle; opened: Stats }> {
+  collection?: string,
+  hash = true,
+): Promise<{ manifest: Manifest; blob: FileHandle }> {
   if (!FILE_ID_REGEX.test(id)) throw new AttachmentNotFound();
   const manifest = await readManifest(fd, owner, id);
   if (!manifest || !manifest.published) throw new AttachmentNotFound();
+  const remote =
+    collection === undefined
+      ? null
+      : homeBlob(collection, manifestBlob(manifest));
+  if (remote) {
+    const blob = await openHomeBlob(
+      remote.home,
+      remote.path,
+      manifest,
+      maxBytes,
+      hash,
+    );
+    if (hash) verified.add(blob);
+    return { manifest, blob };
+  }
   let blob: FileHandle | undefined;
   try {
     const name = manifestBlob(manifest);
@@ -51,18 +86,26 @@ export async function openIn(
       (maxBytes !== null && opened.size > Math.max(Math.trunc(maxBytes), 0))
     )
       throw new AttachmentNotFound();
-    return { manifest, blob, opened };
+    const stamp = await blobStamp(blob, manifest.sha256);
+    if (hashedStamps.get(stamp.key) === stamp.stamp) {
+      hashedStamps.delete(stamp.key);
+      hashedStamps.set(stamp.key, stamp.stamp);
+      verified.add(blob);
+    } else unstamped.set(blob, stamp);
+    return { manifest, blob };
   } catch {
     await blob?.close();
     throw new AttachmentNotFound();
   }
 }
-/** Caller owns and closes the returned blob descriptor. */
+/** Caller owns and closes the returned blob descriptor. A blob on home is
+ * hashed first unless `hash` is false, for callers that hash what they read. */
 export async function openFile(
   collection: string,
   owner: string,
   id: string,
   maxBytes = MAX_FILE_BYTES,
+  hash = true,
 ): Promise<{ blob: FileHandle; manifest: Manifest } | null> {
   let fd;
   try {
@@ -73,7 +116,7 @@ export async function openFile(
   try {
     if (!(await collectionIdentityMatches(collection, fd))) return null;
     try {
-      return await openIn(fd, owner, id, maxBytes);
+      return await openIn(fd, owner, id, maxBytes, collection, hash);
     } catch (error) {
       if (error instanceof AttachmentNotFound) return null;
       throw error;
@@ -97,7 +140,14 @@ export async function describe(
   try {
     if (!(await collectionIdentityMatches(collection, fd))) return null;
     try {
-      const { manifest, blob } = await openIn(fd, owner, id, maxBytes);
+      const { manifest, blob } = await openIn(
+        fd,
+        owner,
+        id,
+        maxBytes,
+        collection,
+        false,
+      );
       await blob.close();
       return publicMetadata(manifest);
     } catch (error) {
@@ -108,12 +158,18 @@ export async function describe(
     await fd.close();
   }
 }
-/** Read the whole blob from its start, checking it against the manifest. */
+/** Read the whole blob, checking its hash unless openIn vouched for the handle
+ * (`recheck` forces it): home blobs it hashed, and local blobs whose inode,
+ * size, mtime and ctime match their last full hash, so any write re-hashes.
+ * Environment bytes are never trusted (#3930). */
 export async function verifiedRead(
   blob: FileHandle,
   manifest: Manifest,
   keep: Uint8Array | null,
+  recheck = false,
 ): Promise<void> {
+  const trusted = !recheck && verified.has(blob);
+  if (keep === null && trusted) return;
   let remaining = (await blob.stat()).size;
   let position = 0;
   const digest = createHash("sha256");
@@ -124,12 +180,22 @@ export async function verifiedRead(
       buffer.subarray(0, Math.min(buffer.length, remaining));
     const { bytesRead } = await blob.read(chunk, 0, chunk.length, position);
     if (!bytesRead) throw new AttachmentNotFound();
-    digest.update(chunk.subarray(0, bytesRead));
+    if (!trusted) digest.update(chunk.subarray(0, bytesRead));
     remaining -= bytesRead;
     position += bytesRead;
   }
   if (keep !== null && position !== keep.length) throw new AttachmentNotFound();
+  if (trusted) return;
+  fullHashes++;
   if (digest.digest("hex") !== manifest.sha256) throw new AttachmentNotFound();
+  const pending = unstamped.get(blob);
+  if (!pending) return;
+  const now = await blobStamp(blob, manifest.sha256);
+  if (now.key !== pending.key || now.stamp !== pending.stamp) return;
+  hashedStamps.delete(now.key);
+  hashedStamps.set(now.key, now.stamp);
+  if (hashedStamps.size > MAX_HASHED_STAMPS)
+    hashedStamps.delete(hashedStamps.keys().next().value!);
 }
 export async function readDownload(
   collection: string,
@@ -137,7 +203,9 @@ export async function readDownload(
   id: string,
   maxBytes = MAX_FILE_BYTES,
 ): Promise<[Manifest, Uint8Array]> {
-  const found = await openFile(collection, owner, id, maxBytes);
+  // A home buffer is hashed itself: what callers get is exactly what was
+  // checked.
+  const found = await openFile(collection, owner, id, maxBytes, false);
   if (!found) throw new AttachmentNotFound();
   const { blob, manifest } = found;
   try {
@@ -185,6 +253,9 @@ export function publicMetadata(manifest: Manifest): Manifest {
       ? { source_path: manifest.source_path }
       : {}),
     ...(typeof manifest.path === "string" ? { path: manifest.path } : {}),
+    ...(typeof manifest.machine === "string"
+      ? { machine: manifest.machine }
+      : {}),
     source: Object.hasOwn(manifest, "source")
       ? manifest.source
       : SOURCE_PUBLICATION,

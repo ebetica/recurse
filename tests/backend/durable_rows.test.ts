@@ -1,3 +1,4 @@
+import type { ViewRow } from "../../src/shared/conversation_view";
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -67,15 +68,14 @@ const page = (
     { limit: 100, ...options },
   );
 
-function shape(blocks: Rec[]): Rec[] {
+function shape(blocks: readonly ViewRow[]): Rec[] {
   const at = new Map(blocks.map((block, index) => [block.id, index]));
-  const ref = (value: unknown) => at.get(value) ?? "missing";
+  const ref = (value: unknown) => at.get(value as string) ?? "missing";
   return blocks.map(
     ({
       id: _id,
       offset: _o,
       order: _r,
-      call_id: _c,
       artifact_id: _a,
       thinking_key: _thinkingKey,
       ...b
@@ -133,7 +133,7 @@ function piSession(): string {
 }
 
 test("a recorded transcript shows the rows of a Pi session with the same messages", async () => {
-  const durable = (await page(new DurableRows("c1"))).blocks as Rec[];
+  const durable = (await page(new DurableRows("c1"))).blocks;
   const path = join(root, "pi.jsonl");
   writeFileSync(path, piSession());
   const inputs = {
@@ -150,7 +150,7 @@ test("a recorded transcript shows the rows of a Pi session with the same message
   const batch = await readBatch(inputs, view.feed);
   applyBatch(view, view.rows.instance_id, batch);
   const pi = window(view, inputs, { caughtUp: true, limit: 100 }).blocks;
-  expect(shape(durable)).toEqual(shape(pi as Rec[]));
+  expect(shape(durable)).toEqual(shape(pi));
   expect(
     durable
       .filter((block) => block.kind === "tool_call")
@@ -202,9 +202,7 @@ test("a recorded transcript shows the rows of a Pi session with the same message
 
 test("live documents show the partial answer, running tool output, and Compacting", async () => {
   const last = async (state: LiveState, bound: number) =>
-    ((await page(new DurableRows("c1"), {}, bound, state)).blocks as Rec[]).at(
-      -1,
-    )!;
+    (await page(new DurableRows("c1"), {}, bound, state)).blocks.at(-1)!;
   expect(await last(live.thinking!, 9)).toMatchObject({
     role: "assistant",
     live: true,
@@ -215,8 +213,8 @@ test("live documents show the partial answer, running tool output, and Compactin
     (await last(live.thinking!, 9)).thinking_elapsed_ms,
   ).toBeGreaterThanOrEqual(0);
   const tool = (
-    (await page(new DurableRows("c1"), {}, 13, live.tool!)).blocks as Rec[]
-  ).find((b) => b.name === "bash")!;
+    await page(new DurableRows("c1"), {}, 13, live.tool!)
+  ).blocks.find((b) => b.name === "bash")!;
   expect(tool).toMatchObject({ running: true, result: "one\ntwo\n" });
   expect(await last(live.streaming!, 17)).toMatchObject({
     live: true,
@@ -256,9 +254,7 @@ test("an interrupted provider entry without text gains no fabricated reply", asy
     { limit: 100 },
   );
   expect(
-    (view.blocks as Rec[]).filter(
-      (row) => row.role === "assistant" && row.text,
-    ),
+    view.blocks.filter((row) => row.role === "assistant" && row.text),
   ).toEqual([]);
 });
 
@@ -277,7 +273,7 @@ test("an interrupted provider reply keeps exactly its recorded partial text", as
     { limit: 100 },
   );
   expect(
-    (view.blocks as Rec[])
+    view.blocks
       .filter((row) => row.role === "assistant")
       .map((row) => row.text),
   ).toEqual([
@@ -319,16 +315,16 @@ test("older pages follow the entries() cursor past the compaction", async () => 
         ...options,
       },
     );
-  const shown = new Map<unknown, Rec>();
+  const shown = new Map<unknown, ViewRow>();
   const sorted = () =>
     [...shown.values()].sort((a, b) => Number(a.order) - Number(b.order));
   let served = await read({});
   for (let n = 0; n < 20; n += 1) {
-    for (const block of served.blocks as Rec[]) shown.set(block.id, block);
+    for (const block of served.blocks) shown.set(block.id, block);
     if (!served.older) break;
     served = await read({ before: sorted()[0]!.id });
   }
-  const whole = (await page(new DurableRows("c1"))).blocks as Rec[];
+  const whole = (await page(new DurableRows("c1"))).blocks;
   expect(sorted().map((b) => b.id)).toEqual(whole.map((b) => b.id));
   expect(whole[5]).toMatchObject({ role: "compaction", offset: 27 });
 });
@@ -342,10 +338,10 @@ test("a reader fetches only rows that changed since its revision", async () => {
   });
   expect(rest.reset).toBe(false);
   expect(rest.revision).toBeGreaterThan(first.revision as number);
-  expect((rest.blocks as Rec[]).map((b) => b.id)).toContain("41");
-  expect((rest.blocks as Rec[]).map((b) => b.id)).not.toContain("7");
+  expect(rest.blocks.map((b) => b.id)).toContain("41");
+  expect(rest.blocks.map((b) => b.id)).not.toContain("7");
   const stale = await page(rows, { since: 3, instance: "another" });
-  expect((stale.blocks as Rec[]).length).toBe(17);
+  expect(stale.blocks.length).toBe(17);
 });
 
 // Regression: #2139 lost task error was demoted to a retry notice
@@ -368,7 +364,7 @@ test("a lost task's error row stays an error when a later reply follows in its t
       {},
       { limit: 100 },
     )
-  ).blocks as Rec[];
+  ).blocks;
   const row = blocks.find((b) => b.id === "11")!;
   expect([row.kind, row.role, row.error]).toEqual([
     "text",

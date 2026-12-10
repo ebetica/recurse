@@ -1,19 +1,10 @@
 // Inbound home rows open access details; only public metadata reaches the UI.
 // The block stays hidden while no home has access. A new read cancels the
 // one in flight; the list is aria-busy until it updates its rows in place.
-import { api } from "../api.js";
+import { call } from "../api.js";
+import type { ConnectedHome } from "../../src/shared/api/index.js";
 import { lastSeen } from "../backends/tree.js";
 import { arrangeRows, holdsFocus, settingsDetail } from "./layout.js";
-
-interface ConnectedHome {
-  id: string;
-  name: string;
-  created: number;
-  last_used: number | null;
-  last_client: string | null;
-  url: string | null;
-  label: string;
-}
 
 export function buildConnectedHomes(body: HTMLElement): void {
   const heading = document.createElement("h4");
@@ -56,9 +47,11 @@ export function buildConnectedHomes(body: HTMLElement): void {
     list.setAttribute("aria-busy", "true");
     if (!entries.size) list.textContent = "Loading connections…";
     try {
-      const response = await api("/api/backend-keys", { signal: read.signal });
+      const response = await call("GET /api/backend-keys", {
+        init: { signal: read.signal },
+      });
       if (!response.ok) throw new Error("Could not load connected homes");
-      const homes = (await response.json()) as ConnectedHome[];
+      const homes = await response.json();
       if (read.signal.aborted) return;
       const ids = new Set(homes.map((home) => home.id));
       for (const id of Array.from(entries.keys())) if (!ids.has(id)) drop(id);
@@ -117,10 +110,9 @@ export function buildConnectedHomes(body: HTMLElement): void {
     revoke.onclick = async () => {
       revoke.disabled = true;
       try {
-        const result = await api(
-          `/api/backend-keys/${encodeURIComponent(home.id)}`,
-          { method: "DELETE" },
-        );
+        const result = await call("DELETE /api/backend-keys/{id}", {
+          params: { id: home.id },
+        });
         if (!result.ok) throw new Error("Could not revoke connected home");
         detail.close();
         await refresh();

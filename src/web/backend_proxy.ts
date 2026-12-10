@@ -2,12 +2,13 @@
 // Agents never reach Settings, credentials or safety changes, whatever the key.
 // Bound per-label calls through EOF/cancellation; offline calls queue nothing.
 // Validate paths; refuse redirects; sandbox remote apps under an opaque origin.
+import { requireRemotePermission } from "./permission_checks";
 import { authMethod } from "./request_auth";
-import { validBackendLabel } from "../backends/label";
+import { validBackendLabel } from "../shared/backend_label";
 import { backendAgentAllowed, remoteSettingsRoute } from "../auth/backend_keys";
 import type { ConnectedBackends } from "../backends/connected";
 import { requireBackendOperator, requireLocalAgent } from "./backends";
-import { UPLOAD_BODY_MAX_BYTES } from "./files";
+import { MAX_UPLOAD_BODY_BYTES } from "../agents/runtime/attachments";
 import { HttpError, type Router } from "./router";
 
 const SINGLE = new Set(["tree", "version", "status", "models"]);
@@ -22,7 +23,10 @@ const PREFIX = new Set([
 export function registerBackendProxy(
   router: Router,
   store: ConnectedBackends,
-  agents: { title(cid: string): string | undefined } = {
+  agents: {
+    title(cid: string): string | undefined;
+    load?(cid: string): Record<string, unknown> | null;
+  } = {
     title: () => undefined,
   },
   audit: (fields: {
@@ -68,6 +72,8 @@ export function registerBackendProxy(
         throw new HttpError(403, "not available through the proxy");
       if (agent && !backendAgentAllowed(ex.request.method, `/api/${path}`))
         throw new HttpError(403, "remote agent not allowed here");
+      if (agent && agents.load)
+        requireRemotePermission(ex, ex.request.method, path, agents.load);
       const label = ex.params.label!;
       if (agent) {
         await store.relayReady(label);
@@ -105,7 +111,7 @@ export function registerBackendProxy(
           new TransformStream<Uint8Array, Uint8Array>({
             transform(chunk, sink) {
               size += chunk.length;
-              if (size > UPLOAD_BODY_MAX_BYTES) {
+              if (size > MAX_UPLOAD_BODY_BYTES) {
                 bodyError = new HttpError(413, "request body is too large");
                 sink.error(bodyError);
               } else sink.enqueue(chunk);

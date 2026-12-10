@@ -13,7 +13,7 @@
  *     starts a turn. Reply to remote senders with the full id@label from their
  *     header. --interrupt stops the current turn first.
  * interrupt <id|id@label>
- *     Stops its turn and its background jobs.
+ *     Stops its turn; if it is idle, its background jobs.
  * status [<id|id@label> ...] [--subtree] [--json]
  * idle [<id|id@label>] [--wait S]
  *     Exit 0 if the subtree is idle; otherwise print busy ids and exit 1.
@@ -46,7 +46,14 @@ import {
 } from "./worktree.ts";
 import { findGit, gitMissing } from "../src/git_available";
 import { cleanTitle } from "../src/title_text";
-import { validBackendLabel } from "../src/backends/label";
+import {
+  agentTokenIn,
+  agentTokenPath,
+  findEnvironmentServer,
+  worktreesUnavailable,
+  worktreeRefusal,
+} from "../src/auth/agent_token";
+import { validBackendLabel } from "../src/shared/backend_label";
 import { toolHelp } from "./_help.ts";
 
 import {
@@ -97,6 +104,60 @@ function apiHeaders(): Record<string, string> {
   return headers;
 }
 
+/** An agent's own token (auth/agent_token.ts), else the operator's server.json token. */
+function credential(published: unknown): string {
+  const agentId = process.env.RECURSE_AGENT_ID;
+  if (!agentId) return String(published);
+  let text = "";
+  try {
+    text = readFileSync(agentTokenPath(DATA, agentId), "utf8");
+  } catch {}
+  return (
+    agentTokenIn(text, agentId) ??
+    systemFailure(
+      `Agent ${agentId} has no Recurse token yet; it is written when the agent's first tool starts.`,
+    )
+  );
+}
+
+/** On an environment: its loopback port and this agent's token, from the agent's folder. */
+function environmentServer(): { port: number; token: string } | null {
+  const agentId = process.env.RECURSE_AGENT_ID;
+  if (!agentId) return null;
+  return findEnvironmentServer(
+    agentId,
+    // Compatibility: environments set up before the rename set only the old name.
+    process.env.RECURSE_ENVIRONMENT_AGENT_DIR ??
+      process.env.RECURSE_MACHINE_AGENT_DIR,
+    (path) => {
+      try {
+        return readFileSync(path, "utf8");
+      } catch {
+        return null;
+      }
+    },
+  );
+}
+
+/** The server's loopback port and this caller's token. */
+function server(): { port: unknown; token: string } {
+  const environment = environmentServer();
+  if (environment) return environment;
+  let published: unknown;
+  try {
+    published = jsonParse(readFileSync(join(DATA, "server.json"), "utf8"));
+  } catch {
+    systemFailure(
+      "No running instance found (server.json is missing). Start one with ./recurse <target> first.",
+    );
+  }
+  if (!isObject(published) || !published.port || !published.token)
+    systemFailure(
+      "No running instance found (server.json is missing). Start one with ./recurse <target> first.",
+    );
+  return { port: published.port, token: credential(published.token) };
+}
+
 async function api<T = JsonObject>(
   method: string,
   path: string,
@@ -106,26 +167,9 @@ async function api<T = JsonObject>(
   signal?: AbortSignal | null,
   maxResponseBytes?: number,
 ): Promise<T> {
-  let published: unknown;
-  try {
-    published = jsonParse(readFileSync(join(DATA, "server.json"), "utf8"));
-  } catch {
-    systemFailure(
-      "No running instance found (server.json is missing). Start one with ./recurse <target> first.",
-    );
-  }
-  if (!isObject(published))
-    systemFailure(
-      "No running instance found (server.json is missing). Start one with ./recurse <target> first.",
-    );
-  const port = published.port;
-  const token = published.token;
-  if (!port || !token)
-    systemFailure(
-      "No running instance found (server.json is missing). Start one with ./recurse <target> first.",
-    );
+  const { port, token } = server();
   const headers = apiHeaders();
-  headers["x-loopback-token"] = String(token);
+  headers["x-loopback-token"] = token;
   let response: Response;
   try {
     response = await fetch(`http://127.0.0.1:${port}${path}`, {
@@ -394,6 +438,16 @@ async function waitForSpawn(
   }
 }
 
+/** The set a create granted, and the warning when it was narrowed. */
+function permissionLines(granted: JsonObject): string {
+  const warning = Array.isArray(granted.narrowed) ? granted.narrowed : [];
+  const name = granted.permissions;
+  if (typeof name !== "string" || (name === "permissive" && !warning.length))
+    return "";
+  const head = `Permissions: ${name}${warning.length ? ", narrowed" : ""}.\n`;
+  return head + warning.map((line) => `${String(line)}\n`).join("");
+}
+
 async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
   const titleRaw = parsed.options.get("--title");
   const title = cleanTitle(titleRaw);
@@ -406,12 +460,20 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
     if (parsed.options.has("--taken-over"))
       parserFailure("create", "--remote cannot be combined with --taken-over");
     if (
-      ["--sibling", "--worktree", "--worktree-source", "--commit"].some(
-        (flag) => parsed.options.has(flag),
-      )
+      ["--permissions", "--permissions-json"].some((f) => parsed.options.has(f))
+    )
+      parserFailure("create", "--remote uses the remote's own permissions");
+    if (
+      [
+        "--sibling",
+        "--worktree",
+        "--worktree-source",
+        "--commit",
+        "--environment",
+      ].some((flag) => parsed.options.has(flag))
     )
       parserFailure(
-        "--remote cannot be combined with sibling or worktree options",
+        "--remote cannot be combined with sibling, worktree or environment options",
       );
     const id = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
     const target = `${id}@${remote}`;
@@ -439,6 +501,13 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
   const cid = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
   let workdir: string | null = null;
   const worktreeValue = parsed.options.get("--worktree");
+  const environment = parsed.options.get("--environment");
+  if (typeof worktreeValue === "string") {
+    // The server refuses a child placed off this environment.
+    const away = worktreesUnavailable(process.env);
+    if (away !== null)
+      throw new CliFailure(`create --worktree: ${worktreeRefusal(away)}\n`);
+  }
   if (typeof worktreeValue === "string")
     workdir = await enterChildWorktree(
       worktreeValue,
@@ -454,6 +523,7 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
   };
   const takenOver = parsed.options.has("--taken-over");
   if (takenOver) req.taken_over = true;
+  if (typeof environment === "string") req.environment = environment;
   if (workdir !== null) req.workdir = workdir;
   if (sibling) {
     req.sibling = true;
@@ -462,8 +532,21 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
   const effortRaw = parsed.options.get("--effort");
   const effort = typeof effortRaw === "string" ? Number(effortRaw) : undefined;
   if (effort !== undefined) req.effort = effort;
+  const named = parsed.options.get("--permissions");
+  const inline = parsed.options.get("--permissions-json");
+  if (typeof named === "string" && typeof inline === "string")
+    parserFailure("create", "pass either --permissions or --permissions-json");
+  if (typeof named === "string") req.permissions = named;
+  if (typeof inline === "string") {
+    try {
+      req.permissions_json = JSON.parse(inline);
+    } catch {
+      parserFailure("create", "--permissions-json must be JSON");
+    }
+  }
+  let granted: JsonObject = {};
   try {
-    await api("POST", "/api/conversations/spawn", req);
+    granted = await api("POST", "/api/conversations/spawn", req);
   } catch (error) {
     if (
       !(
@@ -479,8 +562,11 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
   if (Number.isNaN(timeout)) timeout = SPAWN_WAIT_SECONDS;
   timeout = Math.min(Math.max(timeout, 0), 15);
   const outcome = await waitForSpawn(cid, timeout);
+  stdout += permissionLines(granted);
   const picked = effort ? ` at effort level ${effort}` : "";
-  const wtnote = workdir !== null ? ` in ${workdir}` : "";
+  const wtnote =
+    (workdir !== null ? ` in ${workdir}` : "") +
+    (typeof environment === "string" ? ` on ${environment}` : "");
   if (takenOver && outcome?.status !== "rejected")
     return `${stdout}Spawn ${outcome ? "accepted" : "queued"}: taken-over agent ${cid}${picked}${wtnote}; the operator controls it; its replies are not reported to you.\n`;
   if (outcome === null)
@@ -1090,13 +1176,15 @@ async function cmdRm(parsed: Parsed, stdout: string): Promise<string> {
       );
     }
   }
+  // Without WORKTREE_ROOT away from home, this environment has no worktrees.
+  const away = worktreesUnavailable(process.env) !== null;
   for (const cid of parsed.positional) {
     const backend = backendFor(cid);
     try {
       await api("DELETE", backend.path(`/api/conversations/${backend.id}`));
     } catch (error) {
       if (error instanceof CliFailure && error.message.includes("(404)")) {
-        if (!backend.remote)
+        if (!backend.remote && !away)
           requestReapSweep(rootFromEnv(process.env.WORKTREE_ROOT || DATA), [
             cid,
           ]);
@@ -1108,7 +1196,7 @@ async function cmdRm(parsed: Parsed, stdout: string): Promise<string> {
       }
       throw error;
     }
-    if (!backend.remote)
+    if (!backend.remote && !away)
       requestReapSweep(rootFromEnv(process.env.WORKTREE_ROOT || DATA), [
         cid,
         ...descendantIds(convs, cid),
@@ -1246,8 +1334,10 @@ async function cmdRevive(parsed: Parsed, stdout: string): Promise<string> {
     throw new CliFailure([String(detail.message), ...lines, ""].join("\n"));
   }
   const where = result.parent ? `under ${String(result.parent)}` : "top level";
+  const on =
+    typeof result.environment === "string" ? ` on ${result.environment}` : "";
   const notes = Array.isArray(result.notes) ? result.notes.map(String) : [];
-  return `${stdout}Revived: agent ${String(result.id)} (${String(result.title ?? "")}) ${where} in ${String(result.workdir)}, with its history; it starts no turn until messaged.\n${notes.map((note) => `${note}\n`).join("")}`;
+  return `${stdout}Revived: agent ${String(result.id)} (${String(result.title ?? "")}) ${where} in ${String(result.workdir)}${on}, with its history; it starts no turn until messaged.\n${notes.map((note) => `${note}\n`).join("")}`;
 }
 
 async function execute(args: string[]): Promise<Output> {

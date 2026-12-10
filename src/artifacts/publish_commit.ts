@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { ArtifactError, publish, type AppPage } from "../artifacts";
 import { checkPage } from "./check";
-import { artifactWorkingPath } from "./working_path";
+import { artifactWorkingPath } from "../shared/artifacts";
 
 function errorPayload(error: ArtifactError) {
   return {

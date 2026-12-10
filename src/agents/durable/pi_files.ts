@@ -54,25 +54,34 @@ async function acquire(
   }
 }
 
-/** Pi's FileAuthStorageBackend.withLockAsync without synchronous file I/O. */
+/** Pi's FileAuthStorageBackend.withLockAsync without synchronous file I/O; reads (`create` false) never create a missing file. */
 async function withFileLock<T>(
   path: string,
   fn: (current: string | undefined) => Promise<Locked<T>>,
   options?: Options,
+  create = true,
 ): Promise<T> {
   const signal = options?.signal;
   signal?.throwIfAborted();
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFile(path, "{}", { ...WRITE, flag: "wx" }).catch((error) => {
-    if (error.code !== "EEXIST") throw error;
-  });
+  if (create) {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFile(path, "{}", { ...WRITE, flag: "wx" }).catch((error) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  }
   let compromised: Error | undefined;
   const check = () => {
     if (compromised) throw compromised;
   };
-  const release = await acquire(path, signal, (error) => {
-    compromised = error ?? new Error("Auth storage lock was compromised");
-  });
+  let release: () => Promise<void>;
+  try {
+    release = await acquire(path, signal, (error) => {
+      compromised = error ?? new Error("Auth storage lock was compromised");
+    });
+  } catch (error) {
+    if (create || (error as { code?: string }).code !== "ENOENT") throw error;
+    return (await fn(undefined)).result;
+  }
   try {
     check();
     signal?.throwIfAborted();
@@ -119,12 +128,18 @@ class JsonFile<V> {
     options?.signal?.throwIfAborted();
     const current = await revision(this.path);
     if (current !== undefined && current === this.revision) return this.data;
-    this.reload ??= withFileLock(this.path, async (content) => {
-      const data = this.parse(content);
-      this.data = data;
-      this.revision = await revision(this.path);
-      return { result: data };
-    }).finally(() => {
+    this.reload ??= withFileLock(
+      this.path,
+      async (content) => {
+        const data = this.parse(content);
+        this.data = data;
+        this.revision =
+          content === undefined ? undefined : await revision(this.path);
+        return { result: data };
+      },
+      undefined,
+      false,
+    ).finally(() => {
       this.reload = undefined;
     });
     const reload = raceWithAbortSignal(this.reload, options?.signal);

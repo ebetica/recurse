@@ -976,11 +976,11 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
 .settings-section + .settings-section { margin-top: var(--space-6); }
 .settings-section .sec-head { display: flex; align-items: center; gap: var(--space-3);
   margin: 0 0 var(--space-2); padding: 0 var(--space-5); }
-.settings-section .sec-head h3, .remote-incoming h4 { margin: 0; color: var(--muted);
+.settings-section .sec-head h3, :is(.remote-incoming, .api-keys) h4 { margin: 0; color: var(--muted);
   font-size: 0.84375rem; font-weight: 400; }
 .settings-section :is(.hint, .remotes-description) { margin: 0; color: var(--muted); font-size: 0.78125rem;
   line-height: 1.4; }
-.settings-section > div > .hint, .remote-incoming > .remotes-description, .brand-settings > .hint { margin: var(--space-3) var(--space-5) 0; }
+.settings-section > div > .hint, .remote-incoming > .remotes-description, .api-keys > .remotes-description, .brand-settings > .hint { margin: var(--space-3) var(--space-5) 0; }
 .settings-section label { color: var(--text); }
 .settings-section .row { display: flex; align-items: center; justify-content: space-between;
   gap: var(--space-3) var(--space-4); flex-wrap: wrap; }
@@ -1187,7 +1187,7 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
 
 /* Remotes keep 44px controls at every width. */
 .remotes-settings :is(button:is(.primary, .ghost, .secondary), input) { min-height: 44px; min-width: 44px; }
-.remotes-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); }
+.remotes-settings, .environments-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); }
 .remote-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .remote-info > div { color: var(--muted); font-size: 0.78125rem; }
 .remote-buttons { display: flex; flex-direction: column; flex: 1 1 100%; }
@@ -1198,8 +1198,26 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
 .remote-sign-in .field { flex: 1; min-width: 0; margin: 0; }
 .remote-sign-in input { width: 100%; min-width: 0; }
 .remote-add .item.field { flex-direction: column; align-items: stretch; gap: var(--space-2); }
+.environment-fingerprint { font-family: var(--font-mono); }
+@media (pointer: coarse) { .environments-settings :is(button.primary, input) { min-height: 44px; min-width: 44px; } }
 .remote-add .item.field > input { flex: none; }
-.remote-incoming h4 { margin-bottom: var(--space-2); padding: 0 var(--space-4); }
+.remote-incoming h4, .api-keys h4 { margin-bottom: var(--space-2); padding: 0 var(--space-4); }
+.api-keys > .group { margin-bottom: var(--space-6); }
+.api-key-row { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
+.api-key-row + .api-key-row { border-top: 1px solid var(--border); }
+.api-key-row .btn.danger { flex: none; color: var(--danger); }
+@media (pointer: coarse) { :is(.api-key-row, .api-key-copy) .btn { min-height: 44px; } }
+.api-key-shown { display: grid; gap: var(--space-4); }
+.remote-add .share-link-check.item.field { flex-direction: row; align-items: center; gap: var(--space-3); }
+.share-link-expiry { border: 0; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); }
+.share-link-expiry legend { padding: 0; margin-bottom: var(--space-2); }
+.share-link-expiry label, .share-link-check { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 36px; cursor: pointer; }
+@media (pointer: coarse) { .share-link-expiry label, .share-link-check { min-height: 44px; } }
+.guest-link-ended { margin: var(--space-6); color: var(--text); font-size: 0.9375rem; }
+.api-key-shown .item.field { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2); padding: 0; }
+.api-key-shown .item.field > input.api-key-secret { flex: none; font-family: var(--font-mono); width: 100%; }
+.api-key-copy { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); }
+.api-key-copy > [role="status"] { color: var(--muted); font-size: 0.78125rem; }
 
 /* MCPs */
 .mcp-settings > .row:first-child { flex-wrap: nowrap; margin-bottom: var(--space-4); }
@@ -1228,6 +1246,19 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
 .hooks-list pre { flex-basis: 100%; white-space: pre-wrap; font-size: 0.78125rem; }
 .hooks-settings form { display: grid; gap: var(--space-2); }
 .hooks-list button.danger { color: var(--danger); }
+
+.permissions-settings { display: grid; gap: var(--space-4); }
+.permissions-settings .msg:empty { display: none; }
+.permissions-settings .item { display: flex; align-items: center; justify-content: space-between;
+  gap: var(--space-3); min-height: 44px; }
+.permissions-list .mcp-server { flex-wrap: wrap; }
+.permissions-list .mcp-server > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.permissions-list button.danger { color: var(--danger); }
+.permissions-settings form, .permissions-settings fieldset, [data-tool-list], [data-settings-list] { display: grid; gap: var(--space-2); }
+.permissions-settings fieldset { margin: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: 8px; }
+.permissions-settings fieldset label:has(input) { display: flex; align-items: center; gap: var(--space-3); min-height: 36px; }
+[data-tool-list][hidden], [data-settings-list][hidden] { display: none; }
+@media (pointer: coarse) { .permissions-settings fieldset label:has(input) { min-height: 44px; } }
 
 /* Phones: the category list, then one category's page; 44px targets. */
 @media (max-width: 700px) {
@@ -1289,6 +1320,9 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
 .settings-section .usage-bar.high > span { background: var(--danger); }
 
 /* Settings sidebar script editor and version history. */
+.settings-subpage > .settings-detail-content:has(> .sidebar-card) { padding: 0; background: transparent; }
+.settings-subpage .sidebar-card { padding: var(--space-4) var(--space-5); border-radius: 14px; background: var(--panel); }
+.sidebar-card + .sidebar-card { margin-top: var(--space-6); }
 .sidebar-script-text { max-height: 50vh; margin: 0; padding: var(--space-3) var(--space-4); overflow: auto;
   font-size: 0.78125rem; white-space: pre; }
 .sidebar-script-text .add { color: var(--running); background: color-mix(in srgb, var(--running) 9%, transparent); }

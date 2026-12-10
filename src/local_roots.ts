@@ -53,7 +53,16 @@ const ISOLATED_FORBIDDEN_ENV: ReadonlySet<string> = new Set([
   "PI_AUTH_JSON",
   "RECURSE_SERVICE_PRINCIPALS_FILE",
   "RECURSE_SERVICE_TOKEN_FILE",
-  "RECURSE_TAILSCALE_LOGIN",
+  "RECURSE_OPERATOR_LOGINS",
+  "RECURSE_PROXY_JWKS_URL",
+  "RECURSE_PROXY_JWT_ALGORITHMS",
+  "RECURSE_PROXY_JWT_AUDIENCE",
+  "RECURSE_PROXY_JWT_CLAIM",
+  "RECURSE_PROXY_JWT_HEADER",
+  "RECURSE_PROXY_JWT_ISSUER",
+  "RECURSE_PROXY_SECRET_FILE",
+  "RECURSE_PROXY_USER_HEADER",
+  "RECURSE_TRUSTED_PROXIES",
 ]);
 
 const ISOLATED_CHILD_ENV_ALLOWLIST: ReadonlySet<string> = new Set([
@@ -326,8 +335,8 @@ function defaultState(home: string, env: Environment): string {
 
 /** Resolve the settings and Pi roots without creating either directory. */
 export function resolveRoots(environ: Environment = process.env): Roots {
-  const envHome = envValue(environ, "HOME");
-  const home = absolute(envHome || homedir(), "HOME", envHome || homedir());
+  const envHOME = envValue(environ, "HOME");
+  const home = absolute(envHOME || homedir(), "HOME", envHOME || homedir());
   let state = envHas(environ, "RECURSE_HOME")
     ? absolute(envValue(environ, "RECURSE_HOME") ?? "", "RECURSE_HOME", home)
     : defaultState(home, environ);

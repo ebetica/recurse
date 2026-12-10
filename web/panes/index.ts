@@ -22,5 +22,9 @@ export {
   FileTabs,
   registerFileTabSource,
 } from "./file-tabs.js";
-export { setPaneLoading } from "./loading.js";
+export {
+  focusWhenReady,
+  forgetFocusWhenReady,
+  setPaneLoading,
+} from "./loading.js";
 export { createPaneMenu } from "./menu.js";

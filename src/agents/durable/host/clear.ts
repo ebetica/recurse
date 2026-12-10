@@ -2,6 +2,7 @@
 // is empty and reports are delivered; then the host rotates its storage
 // (DurableHost.maybeRotate). Sends meanwhile are held, mirrored in
 // conversations/<cid>/clear.json, and submitted in order to the fresh storage.
+import type { QueuedAction } from "../../../shared/api/index";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -27,7 +28,7 @@ export interface ClearState {
 export async function requestClear(
   host: DurableHost,
   cid: string,
-): Promise<Record<string, unknown> | null> {
+): Promise<QueuedAction | null> {
   if (host.deleting(cid)) return null;
   if (typeof host.deps.load(cid, ["side_of"])?.side_of === "string")
     throw new Error("a side conversation cannot be cleared");
@@ -117,6 +118,17 @@ export async function retireCleared(
     }))
   )
     throw new Error("the cleared history could not be retired");
+  // The prompt names this archived transcript in home's data folder.
+  host
+    .home()
+    ?.mirror(
+      join(
+        host.archive.root,
+        `${cid}.clear-${clear.archive}`,
+        "transcript.txt",
+      ),
+      host.deps.dataDir,
+    );
   clear.rotated = true;
   await writeClear(host, cid, clear);
 }

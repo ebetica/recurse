@@ -29,7 +29,7 @@ const ANSI_ESCAPE_RE =
 const WORD = String.raw`\p{L}\p{N}_`;
 const LABEL_COMPONENT = String.raw`\p{L}\p{N}`;
 const SECRET_LABEL = String.raw`api[_-]?key|access[_-]?token|token|auth(?:orization)?|bearer|password|passwd|secret|private[_-]?key|client[_-]?secret|oauth`;
-const SECRET_TOKEN = String.raw`(?<![${WORD}])(?:sk|gh[pousr])[-_][a-z0-9_-]{8,}|(?<![${WORD}])github_pat_[a-z0-9_]{8,}|(?<![${WORD}])(?:akia|asia)[0-9a-z]{12,}|(?<![${WORD}])eyj[a-z0-9_-]{12,}\.[a-z0-9_-]{8,}`;
+const SECRET_TOKEN = String.raw`(?<![${WORD}])(?:sk|gh[pousr])[-_][a-z0-9_-]{8,}|(?<![${WORD}])rat_[a-z0-9_-]{8,}|(?<![${WORD}])github_pat_[a-z0-9_]{8,}|(?<![${WORD}])(?:akia|asia)[0-9a-z]{12,}|(?<![${WORD}])eyj[a-z0-9_-]{12,}\.[a-z0-9_-]{8,}`;
 const SECRET_RE = new RegExp(
   String.raw`(?<![${LABEL_COMPONENT}])(?:${SECRET_LABEL})(?:[_-][${LABEL_COMPONENT}]+)*(?![${WORD}])${String.raw`[${PY_SPACE.source.slice(1, -1)}]*`}(?:=|:|${String.raw`[${PY_SPACE.source.slice(1, -1)}]`})[${String.raw`${PY_SPACE.source.slice(1, -1)}`}]*[${String.raw`^${PY_SPACE.source.slice(1, -1)}`}]+|${SECRET_TOKEN}`,
   "u",

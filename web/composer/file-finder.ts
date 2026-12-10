@@ -146,12 +146,15 @@ function refresh() {
   pending = controller;
   timer = setTimeout(async () => {
     try {
-      const { response, data } = await backendFor(cid).apiJson<{
-        results: string[];
-      }>(
-        `/api/conversations/${encodeURIComponent(parseConversationId(cid).cid)}/tree/search?q=${encodeURIComponent(current.query)}`,
-        { signal: controller.signal },
+      const response = await backendFor(cid).call(
+        "GET /api/conversations/{cid}/tree/search",
+        {
+          params: { cid: parseConversationId(cid).cid },
+          query: { q: current.query },
+          init: { signal: controller.signal },
+        },
       );
+      const data = response.ok ? await response.json() : null;
       if (
         controller.signal.aborted ||
         queryKey !== key ||

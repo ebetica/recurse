@@ -4,6 +4,7 @@
 
 import { DENIAL_LIMIT } from "./circuit-breaker.ts";
 import type { SafetyReviewAttempt, SafetyVerdict } from "./review.ts";
+export { piToolPath } from "./path-scope.ts";
 
 // Codemode has no fs/net/process access; review each nested state change.
 const BASE_REVIEWED_TOOLS = new Set([
@@ -12,9 +13,10 @@ const BASE_REVIEWED_TOOLS = new Set([
   "edit",
   "return_to_main",
   "publish",
-  "env",
+  "env_vars",
   "recurse_settings",
   "artifact",
+  "copy",
 ]);
 
 // MCP readOnlyHint/resources are untrusted and never skip review.

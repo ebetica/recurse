@@ -67,7 +67,9 @@ type Plan = {
   checks: string[];
 };
 
-/** Reverse dependency edges: path -> files whose text names that path. */
+/** Reverse dependency edges: path -> files whose text names that path.
+ * Test files skip `//` comment lines: regression tags name run commands such as
+ * tests/mobile_browser/index.ts, which are not dependencies. */
 function dependents(
   files: string[],
   read: (path: string) => string,
@@ -91,7 +93,7 @@ function dependents(
     const test =
       file.startsWith("tests/") && !/^tests\/(?:checks|dev)\//.test(file);
     const tokens = test
-      ? [...text.matchAll(TOKEN)].map(
+      ? [...text.replace(/^\s*\/\/.*$/gm, "").matchAll(TOKEN)].map(
           (match) => [match[0], false, true] as const,
         )
       : [...text.matchAll(QUOTED)].map((match) => {

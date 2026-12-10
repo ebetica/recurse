@@ -10,7 +10,10 @@
 - [auth.ts](auth.ts) and [two-factor.ts](two-factor.ts) own sign-in and two-factor
   settings. Gemini and OpenRouter share the API-key form but sign in separately.
   [backends.ts](backends.ts) and [backend-keys.ts](backend-keys.ts) manage
-  remote connections and keys.
+  remote connections and keys. [api-keys.ts](api-keys.ts) creates and
+  revokes API keys; a new key appears once in its sheet and is dropped from
+  the page when the sheet closes. [share-links.ts](share-links.ts) does the same for share
+  links, whose agent list is the loaded tree's local agents.
 - [theme.ts](theme.ts) selects themes; [theme-css.ts](theme-css.ts) filters and
   adopts custom CSS. [notifications.ts](notifications.ts) manages per-browser Web Push.
 - [updates.ts](updates.ts) shows release and update status and actions.

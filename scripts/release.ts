@@ -14,6 +14,7 @@ const PREFIX = "refs/recurse-public";
 const HELP = `usage: bun scripts/release.ts X.Y.Z [--notes FILE] [--replace]
        bun scripts/release.ts X.Y.Z --push --prepared DIR
 
+Before building, merge a PR updating the tips in web/tips/list.ts.
 Build from a fresh recurse-dev main clone, edit notes in $VISUAL/$EDITOR
 (default vi) in a terminal, and show commits, tree diff and notes. Nothing
 is pushed. The printed DIR retains the clone, notes and built refs.

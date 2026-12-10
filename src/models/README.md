@@ -26,6 +26,8 @@ choice, not as defaults. Keep stored ladder ids when Pi stops listing them:
 the cached list informs Settings; [Durable](../agents/durable/model_selection/model_selection.ts)
 resolves the exact saved id. Preserve optional levels when saving from older clients. [Safety reviewer routing](../safety_review/routes.ts)
 must not rely on the cached Pi list.
+Providers defined only in a file need literal keys, HTTP(S) endpoints and
+explicit selection.
 
 Keep the existing `available-models.json` path so upgrades retain turn marks.
 Provider choices come from the catalog and current logins, not that file.

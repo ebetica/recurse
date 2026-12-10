@@ -1,6 +1,7 @@
 // Pure display projection of one Pi-shaped entry, shared by legacy and Durable history.
 // Legacy notices retain text but never acquire live state or navigation.
 
+import type { ModelResponse } from "../../shared/conversation_view";
 import { modelResponse } from "./model_response";
 import { describeTurnFailure, isRefusal } from "./failure_sentences";
 import type { JsonObject } from "./session_entries";
@@ -47,7 +48,7 @@ export interface Block {
   readonly timing?: ToolTiming;
   /** Model request-to-response duration, retained only on assistant rows. */
   readonly model_time_ms?: number;
-  readonly model_response?: JsonObject;
+  readonly model_response?: ModelResponse;
   readonly error: string | null;
   readonly error_detail: string | null;
   readonly stop_reason: string | null;
@@ -248,8 +249,15 @@ function text(content: unknown): string {
   return joined;
 }
 
-function originOf(value: string, role: string): string {
+/** A row's origin: a text part a hook continued a run with
+ * (hooks/extension.ts) is a platform notice; otherwise its origin line. */
+function originOf(value: string, role: string, content?: unknown): string {
   if (role === "assistant") return "assistant";
+  if (
+    Array.isArray(content) &&
+    content.some((item) => object(item) && item.origin === "hook")
+  )
+    return "platform";
   for (let line of pythonSplitlines(value)) {
     line = pythonStrip(line);
     if (!line.startsWith("[recurse-origin:") || !line.endsWith("]")) continue;
@@ -793,7 +801,7 @@ export function entryRows(entryId: string, entry: JsonObject): EntryRows {
     if (role === "assistant" && isRefusal(messageValue)) stopReason = "refused";
   }
   const rows = [
-    block(entryId, "text", role, shown, originOf(shown, role), {
+    block(entryId, "text", role, shown, originOf(shown, role, content), {
       usage,
       ...(role === "assistant"
         ? { model_response: modelResponse(messageValue) }

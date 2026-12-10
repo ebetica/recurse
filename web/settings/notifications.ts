@@ -2,7 +2,7 @@
 // asks permission, registers /push-worker.js and saves the push subscription;
 // turning off removes both. Insecure origins cannot register workers or receive
 // pushes; the disabled setting explains that HTTPS is required.
-import { api, jpost } from "../api.js";
+import { call } from "../api.js";
 import { agentLinkUrl } from "../deep-link.js";
 
 const NOTIFY_LABEL = "Notify me when a top-level agent finishes";
@@ -23,9 +23,9 @@ async function turnOn(): Promise<string> {
     throw new Error(
       "Notifications are blocked for this site. Allow them in the browser's site settings.",
     );
-  const keyResponse = await api("/api/settings/notifications");
+  const keyResponse = await call("GET /api/settings/notifications");
   if (!keyResponse.ok) throw new Error("Couldn't load notification settings.");
-  const { public_key } = (await keyResponse.json()) as { public_key: string };
+  const { public_key } = await keyResponse.json();
   await navigator.serviceWorker.register("/push-worker.js", { scope: "/" });
   const registration = await navigator.serviceWorker.ready;
   const key = Uint8Array.from(
@@ -36,8 +36,8 @@ async function turnOn(): Promise<string> {
     userVisibleOnly: true,
     applicationServerKey: key,
   });
-  const saved = await jpost("/api/settings/notifications/devices", {
-    subscription: subscribed.toJSON(),
+  const saved = await call("POST /api/settings/notifications/devices", {
+    body: { subscription: subscribed.toJSON() },
   });
   if (!saved.ok) {
     await subscribed.unsubscribe().catch(() => false);
@@ -49,9 +49,10 @@ async function turnOn(): Promise<string> {
 async function turnOff(): Promise<string> {
   const current = await subscription();
   if (current !== null) {
-    const removed = await jpost("/api/settings/notifications/devices/remove", {
-      endpoint: current.endpoint,
-    });
+    const removed = await call(
+      "POST /api/settings/notifications/devices/remove",
+      { body: { endpoint: current.endpoint } },
+    );
     if (!removed.ok) throw new Error("Couldn't turn notifications off.");
     await current.unsubscribe();
   }

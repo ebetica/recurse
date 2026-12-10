@@ -937,10 +937,14 @@ async function linesBackwardDetailAsync(
   return [rows, pos > lower || skippedAny];
 }
 
+/** Stamped on each message to an unpromoted side conversation; hidden in the thread. */
+export const SIDE_QUESTION_LINE =
+  "[recurse-side-question: set aside the main conversation's current task and do not continue it; answer only this question]";
+
 const ORIGIN_LINE_RE =
   /^\[recurse-origin: (operator|agent|scheduled|platform|service)\]$/;
 const SENDER_LINE_RE =
-  /^\[recurse-from: ([A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:@[A-Za-z0-9._-]{1,32})?)\]$/;
+  /^\[recurse-from: ([A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:@[A-Za-z0-9._-]{1,32})?|key\.[A-Za-z0-9._-]{1,32}|guest\.[a-f0-9]{16})\]$/;
 const SENDER_NAME_LINE_RE = /^\[recurse-from-name: ([^\n]+)\](?![\s\S])/;
 const ORIGIN_TAG_RE =
   /^\[recurse-origin: (operator|agent|scheduled|platform|service)\][ \t]*\r?\n/;
@@ -959,8 +963,9 @@ function pyStrip(value: string): string {
 }
 
 function consumeSenderLines(
-  lines: string[],
+  stamped: string[],
 ): [string | null, string | null, string[]] {
+  const lines = stamped[0] === SIDE_QUESTION_LINE ? stamped.slice(1) : stamped;
   if (lines.length === 0) return [null, null, lines];
   const sender = SENDER_LINE_RE.exec(pyStrip(lines[0]!))?.[1];
   if (sender === undefined) return [null, null, lines];
@@ -969,9 +974,11 @@ function consumeSenderLines(
     rest.length > 0
       ? SENDER_NAME_LINE_RE.exec(pyStrip(rest[0]!))?.[1]
       : undefined;
-  if (candidate === undefined) return [sender, null, rest];
+  const after = candidate === undefined ? rest : rest.slice(1);
+  const body = after[0] === SIDE_QUESTION_LINE ? after.slice(1) : after;
+  if (candidate === undefined) return [sender, null, body];
   const name = Array.from(pyStrip(candidate)).slice(0, 256).join("");
-  return [sender, name || null, rest.slice(1)];
+  return [sender, name || null, body];
 }
 
 type PiUserText = [

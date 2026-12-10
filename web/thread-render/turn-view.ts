@@ -258,6 +258,7 @@ export function agentMessageHeader(
   const remoteLabel = senderId.match(/@([A-Za-z0-9._-]{1,32})$/)?.[1];
   let relationship = "agent";
   if (remoteLabel) relationship = `remote agent · ${remoteLabel}`;
+  else if (senderId.startsWith("guest.")) relationship = "shared link visitor";
   else if (!node) relationship = "removed agent";
   else if (senderId === current.parent) relationship = "parent agent";
   else if (node.parent === current.id) relationship = "child agent";

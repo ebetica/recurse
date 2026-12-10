@@ -193,3 +193,75 @@ test("test_isolation_denial_precedes_artifact_access", async () => {
   expect((raised as local.LauncherExit).code).toBe(2);
   expect(artifacts).toBe(0);
 });
+
+test("launcher refuses proxy settings it cannot honour", async () => {
+  const header = "RECURSE_PROXY_USER_HEADER";
+  for (const [value, message] of [
+    ["0.0.0.0/0", "RECURSE_TRUSTED_PROXIES: 0.0.0.0/0 trusts every address"],
+    ["::/0", "RECURSE_TRUSTED_PROXIES: ::/0 trusts every address"],
+    ["10.0.0.0/33", "RECURSE_TRUSTED_PROXIES: invalid CIDR '10.0.0.0/33'"],
+    ["fe80::1%eth0", "RECURSE_TRUSTED_PROXIES: invalid CIDR 'fe80::1%eth0'"],
+    [`127.0.0.1\n${header}=X-Email`, "RECURSE_OPERATOR_LOGINS is empty"],
+    [
+      `\n${header}=X-Email\nRECURSE_OPERATOR_LOGINS=a@b.c`,
+      `${header} needs RECURSE_TRUSTED_PROXIES: the server must know which addresses may set it`,
+    ],
+    ...["Authorization", "X-Forwarded-User", "X-Recurse-Agent", "Cookie"].map(
+      (name) => [
+        `127.0.0.1\n${header}=${name}\nRECURSE_OPERATOR_LOGINS=a@b.c`,
+        `${header}: '${name.toLowerCase()}' is a credential, forwarding or invalid header name`,
+      ],
+    ),
+    [
+      `127.0.0.1\n${header}=X-Email\nRECURSE_PROXY_JWT_HEADER=X-ID-Token\nRECURSE_PROXY_JWT_ISSUER=https://i\nRECURSE_PROXY_JWT_AUDIENCE=a\nRECURSE_OPERATOR_LOGINS=a@b.c\nRECURSE_PROXY_JWKS_URL=https://k`,
+      `set ${header} or RECURSE_PROXY_JWT_HEADER, not both`,
+    ],
+    [
+      `\nRECURSE_PROXY_JWT_HEADER=X-ID-Token\nRECURSE_PROXY_JWT_ISSUER=https://i\nRECURSE_PROXY_JWT_AUDIENCE=a\nRECURSE_OPERATOR_LOGINS=a@b.c\nRECURSE_PROXY_JWKS_URL=http://idp.example/k`,
+      "RECURSE_PROXY_JWKS_URL must use https",
+    ],
+    [
+      `\nRECURSE_PROXY_JWT_HEADER=X-ID-Token\nRECURSE_PROXY_JWT_ISSUER=https://i\nRECURSE_PROXY_JWT_AUDIENCE=a\nRECURSE_OPERATOR_LOGINS=a@b.c\nRECURSE_PROXY_JWKS_URL=https://k\nRECURSE_PROXY_JWT_ALGORITHMS=RS256,HS256`,
+      "RECURSE_PROXY_JWT_ALGORITHMS: unknown algorithm 'HS256'",
+    ],
+    [
+      `\nRECURSE_PROXY_JWT_HEADER=Authorization\nRECURSE_PROXY_JWT_ISSUER=https://i\nRECURSE_PROXY_JWT_AUDIENCE=a\nRECURSE_OPERATOR_LOGINS=a@b.c\nRECURSE_PROXY_JWKS_URL=https://k`,
+      "RECURSE_PROXY_JWT_HEADER: 'authorization' is a credential, forwarding or invalid header name",
+    ],
+  ]) {
+    writeFileSync(
+      join(root, "empty.env"),
+      `RECURSE_TRUSTED_PROXIES=${value}\n`,
+    );
+    for (const name of [
+      "RECURSE_TRUSTED_PROXIES",
+      header,
+      "RECURSE_OPERATOR_LOGINS",
+      "RECURSE_PROXY_JWT_HEADER",
+      "RECURSE_PROXY_JWT_ISSUER",
+      "RECURSE_PROXY_JWT_AUDIENCE",
+      "RECURSE_PROXY_JWT_ALGORITHMS",
+      "RECURSE_PROXY_JWKS_URL",
+    ])
+      delete process.env[name];
+    let artifacts = 0;
+    const deps = local.mainDeps();
+    deps.validatePrebuiltArtifacts = async () => {
+      artifacts += 1;
+    };
+    let raised: unknown;
+    try {
+      await local.main(["--prebuilt"], deps);
+    } catch (error) {
+      raised = error;
+    }
+    expect(raised).toBeInstanceOf(local.LauncherExit);
+    expect((raised as local.LauncherExit).code).toBe(2);
+    expect((raised as local.LauncherExit).message).toBe(
+      `[recurse] error: ${message}`,
+    );
+    expect(artifacts).toBe(0);
+  }
+  delete process.env[header];
+  delete process.env.RECURSE_OPERATOR_LOGINS;
+});

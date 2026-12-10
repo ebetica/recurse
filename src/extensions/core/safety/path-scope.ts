@@ -149,11 +149,12 @@ function resolveTarget(
 }
 
 // Match Pi Durable's tool-path spelling without rewriting the submitted path.
-function piToolPath(path: string): string | undefined {
+export function piToolPath(path: string): string | undefined {
   let value = path
     .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ")
     .replace(/^@/, "");
   if (value === "~" || value.startsWith("~/"))
+    // startup-home: Pi's tool paths expand ~ with os.homedir(), so this must match
     value = homedir() + value.slice(1);
   if (value.startsWith("file://")) {
     try {
@@ -236,7 +237,11 @@ function realDestination(path: string): string | undefined {
   }
 }
 
-function configTarget(configDir: string, target: string) {
+function configTarget(
+  configDir: string,
+  target: string,
+  dataDir: string | undefined,
+) {
   let identity: string | undefined;
   let links = 0n;
   let destination: string | undefined;
@@ -266,7 +271,7 @@ function configTarget(configDir: string, target: string) {
       if (linked === undefined) unknown = true;
     }
   }
-  for (const path of protectedConfigPaths(configDir)) {
+  for (const path of protectedConfigPaths(configDir, dataDir)) {
     if (target === path) return { path, unknown: false };
     try {
       // Both symlinks and hard links can grant access to the same live file.
@@ -285,9 +290,12 @@ export function protectedFileTarget(
   configDir: string,
   cwd: string,
   path: unknown,
+  dataDir?: string,
 ): string | undefined {
   const value = typeof path === "string" ? piToolPath(path) : undefined;
-  return value ? configTarget(configDir, resolve(cwd, value)).path : undefined;
+  return value
+    ? configTarget(configDir, resolve(cwd, value), dataDir).path
+    : undefined;
 }
 
 function contained(root: string, target: string): boolean {
@@ -395,7 +403,7 @@ export function allowedByPathScope(
   // Recheck configuration links as well as the action, including links made
   // after the first call in the run. An unresolved link can't prove safety.
   if (scope.configDir) {
-    const config = configTarget(scope.configDir, target.lexical);
+    const config = configTarget(scope.configDir, target.lexical, scope.dataDir);
     if (config.path || config.unknown) return false;
   }
   const worktreesRoot = scope.worktrees;

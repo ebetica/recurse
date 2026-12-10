@@ -1,5 +1,6 @@
 // Search scopes resolve from live records and bounded archive-index pages.
 // Selection never opens a Harness or enumerates archive directories.
+// An optional `readable` filter treats every other agent as missing.
 import { join } from "node:path";
 import type { AgentArchive, ArchivedAgent } from "../agents/durable/archive";
 import type { SearchTarget } from "./types";
@@ -70,18 +71,28 @@ function selected(
 
 export async function selectSearchTargets(
   deps: SearchSelection,
-  options: { target: string; tree: boolean; all: boolean; deleted: boolean },
+  options: {
+    target: string;
+    tree: boolean;
+    all: boolean;
+    deleted: boolean;
+    readable?: ((cid: string) => boolean) | null;
+  },
   signal: AbortSignal,
 ): Promise<SearchTarget[]> {
-  const live = deps.live();
+  const readable = options.readable ?? (() => true);
+  const live = deps.live().filter((row) => readable(row.id));
+  const retainedRows = async () =>
+    (await retained(deps.archive, signal)).filter(
+      (row) => retainedReason(row) && readable(row.cid),
+    );
   if (options.all) {
     const result = live
       .filter((row) => !row.side_of)
       .map((row) => deps.target(row.id));
     if (options.deleted)
       result.push(
-        ...(await retained(deps.archive, signal))
-          .filter(retainedReason)
+        ...(await retainedRows())
           .sort(newest)
           .map((row) => archiveTarget(deps.archive, row)),
       );
@@ -93,10 +104,11 @@ export async function selectSearchTargets(
       422,
       "side conversation search is not available; search its main conversation",
     );
-  const archived = root ? null : await deps.archive.get(options.target);
+  const found = root ? null : await deps.archive.get(options.target);
+  const archived = found && readable(found.cid) ? found : null;
   if (!root && !archived) throw new SearchScopeError(404, "agent not found");
   const rootId = root?.id ?? archived!.cid;
-  const archives = options.deleted ? await retained(deps.archive, signal) : [];
+  const archives = options.deleted ? await retainedRows() : [];
   const ids = new Set([rootId]);
   if (options.tree) {
     const children = new Map<string, string[]>();
@@ -104,9 +116,7 @@ export async function selectSearchTargets(
       ...live
         .filter((row) => !row.side_of)
         .map((row) => ({ id: row.id, parent: row.parent })),
-      ...archives
-        .filter(retainedReason)
-        .map((row) => ({ id: row.cid, parent: row.parent })),
+      ...archives.map((row) => ({ id: row.cid, parent: row.parent })),
     ]) {
       if (typeof row.parent !== "string") continue;
       const siblings = children.get(row.parent) ?? [];
@@ -124,16 +134,12 @@ export async function selectSearchTargets(
   const result = live
     .filter((row) => !row.side_of && ids.has(row.id))
     .map((row) => deps.target(row.id));
-  const retainedRows = archived ? [archived] : [];
+  const kept = archived ? [archived] : [];
   for (const row of archives)
-    if (
-      retainedReason(row) &&
-      ids.has(row.cid) &&
-      row.archive_id !== archived?.archive_id
-    )
-      retainedRows.push(row);
+    if (ids.has(row.cid) && row.archive_id !== archived?.archive_id)
+      kept.push(row);
   result.push(
-    ...retainedRows.sort(newest).map((row) => archiveTarget(deps.archive, row)),
+    ...kept.sort(newest).map((row) => archiveTarget(deps.archive, row)),
   );
   return result;
 }

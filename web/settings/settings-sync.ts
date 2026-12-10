@@ -1,5 +1,5 @@
 // Remote values and refusal reasons are text, never markup.
-import { api } from "../api.js";
+import { call } from "../api.js";
 
 /** A remote sheet's sync action and operator-confirmed preview. */
 export function settingsSyncControl(label: string): {
@@ -19,22 +19,13 @@ export function settingsSyncControl(label: string): {
   const content = document.createElement("div");
   content.setAttribute("role", "status");
   panel.append(description, content);
-  const request = async (body?: unknown) => {
-    const response = await api(
-      `/api/backends/${encodeURIComponent(label)}/settings-sync`,
-      body === undefined
-        ? {}
-        : {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(body),
-          },
-    );
+  const params = { label };
+  const check = async <T>(response: Response & { json(): Promise<T> }) => {
     const data = await response.json();
-    if (!response.ok)
-      throw new Error(
-        typeof data.detail === "string" ? data.detail : "Sync failed",
-      );
+    if (!response.ok) {
+      const { detail } = data as { detail?: unknown };
+      throw new Error(typeof detail === "string" ? detail : "Sync failed");
+    }
     return data;
   };
   const failure = (error: unknown) => {
@@ -47,7 +38,9 @@ export function settingsSyncControl(label: string): {
     button.disabled = true;
     content.textContent = "Loading preview…";
     try {
-      const preview = await request();
+      const preview = await check(
+        await call("GET /api/backends/{label}/settings-sync", { params }),
+      );
       content.textContent = "";
       const list = document.createElement("ul");
       list.className = "group";
@@ -75,10 +68,12 @@ export function settingsSyncControl(label: string): {
         confirm.disabled = true;
         cancel.disabled = true;
         try {
-          const data = await request({
-            preview: preview.preview,
-            signature: preview.signature,
-          });
+          const data = await check(
+            await call("POST /api/backends/{label}/settings-sync", {
+              params,
+              body: { preview: preview.preview, signature: preview.signature },
+            }),
+          );
           list.textContent = "";
           for (const result of data.results) {
             const row = document.createElement("li");

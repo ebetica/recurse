@@ -2,6 +2,7 @@
 // Focused reads render the thread after updating chrome; other callers repaint.
 // Holds keep rows or bottom; unrecorded offsets release them.
 // Phone thread drags blur the field; scrolling/composer gestures do not.
+import { can } from "../access.js";
 import { outboxBubbles } from "../composer/outbox.js";
 import { showModelResponse } from "../model-response.js";
 import { activeDescendantCount } from "../active-agents.js";
@@ -49,6 +50,7 @@ import {
   pendingMessageActions,
   pendingMessageDismissButton,
   pendingMessageRemoveButton,
+  pruneOptimistic,
   recordOptimisticPending,
   sendFailureCopy,
   visibleOptimisticEntries,
@@ -60,6 +62,7 @@ import {
   loaded,
   reconcile,
   renderedLogGeneration,
+  rowReadFailure,
   rowReadStatus,
   rowThreadOlder,
 } from "../row-thread-state.js";
@@ -645,9 +648,12 @@ if (typeof ResizeObserver !== "undefined") {
 
 function pendingBubble(conv: Conversation, m: Message): TemplateResult {
   const { cancel, retry } = pendingMessageActions(conv, m);
-  const btn = canRemovePendingMessage(m)
-    ? pendingMessageRemoveButton(cancel)
-    : nothing;
+  // Guests can't retry or remove messages (web/access.ts).
+  const operator = can("operate");
+  const btn =
+    operator && canRemovePendingMessage(m)
+      ? pendingMessageRemoveButton(cancel)
+      : nothing;
   const bubble = html`<div class="bubble">${userBubble(m.content)}</div>`;
   const failed = isFailedPending(m);
   // Invariant: Failed sends retain Retry under the same id and Dismiss, never
@@ -670,7 +676,7 @@ function pendingBubble(conv: Conversation, m: Message): TemplateResult {
   </button>`;
   const failure = html`<div class="pending-failure" role="alert">
     <span class="pending-failure-text" title=${full}>${detail}</span>
-    ${retryBtn}${canRemovePendingMessage(m)
+    ${operator ? retryBtn : nothing}${operator && canRemovePendingMessage(m)
       ? pendingMessageDismissButton(cancel)
       : nothing}
   </div>`;
@@ -734,7 +740,8 @@ function threadTemplate(
         </div>`
       : rowReadStatus.get(conv.id) === "unavailable"
         ? html`<div class="history-unavailable" role="alert">
-            Conversation history is unavailable. Retrying…
+            ${rowReadFailure.get(conv.id) ??
+            "Conversation history is unavailable. Retrying…"}
           </div>`
         : nothing;
   const blocks = turnGroupBlocks(loaded, conv.parent ?? null);
@@ -907,8 +914,8 @@ export function paint(conv: Conversation): void {
   if (!pressing) modelStep("ViewportHolds", "Paint", "thread");
 }
 
-// Show a just-sent message without reconciling rows, and clear openConvHash
-// so the next read re-renders and prunes it against the server view.
+// Show a just-sent message, and clear openConvHash so the next read
+// re-renders and prunes it against the server view.
 export function addOptimisticPending(
   cid: string,
   content: string,
@@ -917,6 +924,9 @@ export function addOptimisticPending(
 ): void {
   recordOptimisticPending(cid, content, sinceOffset, id);
   if (state.currentConv && state.currentConv.id === cid) {
+    // Invariant: Rows read before the send response returned may already hold
+    // this message; prune against them so it never renders twice.
+    pruneOptimistic(state.currentConv, loaded);
     state.openConvHash = "";
     paint(state.currentConv);
   }

@@ -1,6 +1,6 @@
 // The complete non-secret settings-sync inventory. Each kind owns its public
 // projection and existing POST body; credentials and MCP are never included.
-import { OPTIONAL_EFFORT_LEVELS } from "../../effort_levels";
+import { OPTIONAL_EFFORT_LEVELS } from "../../shared/effort_levels";
 
 type Data = Record<string, any>;
 interface Kind {

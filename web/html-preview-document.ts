@@ -1,6 +1,6 @@
 // Ordinary HTML previews are separate documents, never mounted in the app DOM.
 import { Parser, type DefaultTreeAdapterMap, type Token } from "parse5";
-import { ARTIFACT_APP_FRAME_CSP } from "../src/artifacts/index.js";
+import { ARTIFACT_APP_FRAME_CSP } from "../src/shared/artifacts/index.js";
 
 const hints = new Set([
   "dns-prefetch",

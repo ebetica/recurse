@@ -3,9 +3,18 @@
 // Refresh spawn-workdir before create; bindings retain read-only legacy state.
 // DurableHost owns Harness admission; cancellation bypasses failure cleanup.
 
+import {
+  allowsEnvironment,
+  PERMISSIVE,
+  placementRefusal,
+  storedPermissions,
+  traceCreate,
+  type CreateStep,
+  type PermissionRecord,
+} from "../../permissions";
 import { stat } from "node:fs/promises";
 import type { Config } from "../../config";
-import type { Tags } from "../../agent_metadata/index";
+import type { Tags } from "../../shared/agent_metadata/index";
 import {
   WARNING,
   logEvent,
@@ -107,10 +116,14 @@ export interface CreateDeps {
     "existing" | "node" | "dropNode" | "retiring"
   >;
   lifecycle: Pick<TreeLifecycle, "guard" | "guardAsync">;
-  config: Pick<Config, "models" | "levels">;
+  config: Pick<Config, "models" | "levels"> & {
+    permissions?: Config["permissions"];
+  };
   /** store_import.import_finalized(). */
   importFinalized(): boolean | null;
   spawnWorkdir: SpawnWorkdir;
+  /** Where top-level agents start: the default environment. */
+  defaultEnvironment?: () => string;
   drafts: {
     claimAttachmentDraft(token: unknown, cid: string): Promise<void>;
     transferAttachmentDraft(
@@ -168,6 +181,12 @@ export interface CreateOptions {
   revivedFrom?: string | null;
   /** Read-only fork of `parent`, hidden from the tree. */
   side?: boolean;
+  /** The environment the agent starts on; undefined: the parent's current one. */
+  environment?: string;
+  /** The set narrowed at the create route; otherwise the default set. */
+  permissions?: PermissionRecord;
+  /** How the create route was asked, for the Permissions trace. */
+  permissionStep?: CreateStep;
 }
 
 interface ServiceCreateOptions {
@@ -453,6 +472,10 @@ export class SupervisorCreate {
       checked();
       throw new ValueError("parent deletion is pending");
     }
+    if (o.takenOver && parent === null) {
+      checked();
+      throw new ValueError("only a subagent can be taken over");
+    }
     const muted = o.takenOver || (parent !== null && (o.muted ?? false));
     if (!fullmatch(CID_RE, cid)) throw new ValueError("unsafe conversation id");
     const spawnRequestId = o.spawnRequestId ?? null;
@@ -465,6 +488,11 @@ export class SupervisorCreate {
       throw new ValueError("conversation id already exists");
     }
     checked();
+    const granted =
+      o.permissions ??
+      (o.side && parentConv
+        ? storedPermissions(parentConv.permissions)
+        : this.deps.config.permissions?.resolve({}));
     const [level, selectedModel, selectedEffort] = this.selectCreateModel(
       o.model ?? null,
       o.effort ?? null,
@@ -490,6 +518,13 @@ export class SupervisorCreate {
     } else {
       workdir = String(o.workdir);
     }
+    const environment =
+      o.environment ??
+      (parentConv ? parentConv.machine : this.deps.defaultEnvironment?.());
+    const placed = typeof environment === "string" ? environment : "local";
+    // Invariant: an agent is never placed on an environment its set leaves out.
+    if (granted && !allowsEnvironment(granted.set, placed))
+      throw new ValueError(placementRefusal(granted, placed));
     // Invariant: Validate before creating the node or claiming its managed
     // worktree, so a refusal leaks neither.
     if (spawnRequestId !== null && !fullmatch(CID_RE, spawnRequestId))
@@ -515,6 +550,13 @@ export class SupervisorCreate {
       created: this.deps.now(),
     };
     if (o.tags) conv.tags = o.tags;
+    if (placed !== "local") conv.machine = placed;
+    // Invariant: the set is copied here and never re-read by name.
+    if (
+      granted &&
+      (granted.name !== PERMISSIVE || Object.keys(granted.set).length)
+    )
+      conv.permissions = granted;
     if (conv.taken_over)
       conv.taken_over_order = (
         this.deps.freshTakenOverOrder ?? freshTakenOverOrder
@@ -555,7 +597,9 @@ export class SupervisorCreate {
       );
     nodes.node(cid);
     try {
-      await this.deps.worktrees?.hold(workdir, cid);
+      // Invariant: only a child on this server holds a worktree on its disk.
+      if (conv.machine === undefined)
+        await this.deps.worktrees?.hold(workdir, cid);
     } catch (error) {
       nodes.dropNode(cid);
       throw new ValueError((error as Error).message);
@@ -579,6 +623,8 @@ export class SupervisorCreate {
             modelStep("AgentTree", "SaveCreate", token.trace?.tree, {
               params: [token.trace?.caller],
             });
+            if (!o.side && !o.revivedFrom)
+              traceCreate(cid, parent, granted, o.permissionStep);
             if (draftClaim)
               await this.deps.drafts.transferAttachmentDraft(
                 draftClaim,
@@ -625,7 +671,9 @@ export class SupervisorCreate {
     nodes.node(cid);
     try {
       try {
-        attempt.hold = (await this.deps.worktrees?.hold(workdir, cid)) ?? null;
+        if (conv.machine === undefined)
+          attempt.hold =
+            (await this.deps.worktrees?.hold(workdir, cid)) ?? null;
       } catch (error) {
         throw new ValueError((error as Error).message);
       }
@@ -795,6 +843,8 @@ export class SupervisorCreate {
           async (titleToken, _muteToken, nodeToken) => {
             const conv = conversations.load(cid);
             if (conv === null) throw new KeyError(cid);
+            if (takenOver && !conv.parent)
+              throw new ValueError("only a subagent can be taken over");
             const controlChanged = !!conv.taken_over !== takenOver;
             conv.taken_over = takenOver;
             conv.muted = takenOver;

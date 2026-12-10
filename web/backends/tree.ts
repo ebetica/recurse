@@ -2,7 +2,8 @@
 // Abort superseded reads; home wake only fences its read.
 // Exact home snapshots revalidate; remotes check versions and back off.
 // Report body/status changes so callers can skip redraws.
-import type { TreeDelta, TreeUpdate } from "../../src/web/tree_protocol.js";
+import { apiPath } from "../../src/shared/api/index.js";
+import type { TreeDelta, TreeUpdate } from "../../src/shared/tree_protocol.js";
 import type { TreeNode } from "../types.js";
 import { backendFor, homeBackend, type Backend } from "./backend.js";
 import {
@@ -187,7 +188,7 @@ class BackendTree {
       // and this read's abort signal.
       const { response, data } = await this.backend.apiJson<
         TreeNode[] | TreeUpdate<TreeNode>
-      >("/api/tree", opts, { availability: "core" });
+      >(apiPath("GET /api/tree", {}), opts, { availability: "core" });
       if (generation !== this.generation) return false;
       if (!response.ok) throw new Error(String(response.status));
       let wire: TreeNode[];
@@ -259,19 +260,22 @@ class BackendTree {
 
   private async versions(signal: AbortSignal): Promise<[number, number]> {
     const expected = await (homeVersion ??= homeBackend
-      .apiJson<{ api: number }>("/api/version", { signal })
-      .then(({ data }) => (homeBackend.apiVersion = data.api))
+      .call("GET /api/version", { init: { signal } })
+      .then(
+        async (response) =>
+          (homeBackend.apiVersion = (await response.json()).api),
+      )
       .catch((error: unknown) => {
         homeVersion = undefined;
         throw error;
       }));
-    const { response, data } = await this.backend.apiJson<{ api: number }>(
-      "/api/version",
-      { signal },
+    const response = await this.backend.call(
+      "GET /api/version",
+      { init: { signal } },
       { availability: "core" },
     );
     if (!response.ok) throw new Error(String(response.status));
-    return [expected, data.api];
+    return [expected, (await response.json()).api];
   }
 }
 

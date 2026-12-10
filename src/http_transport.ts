@@ -265,8 +265,15 @@ export function requestDecompression(
       const length = singleContentLength(headers);
       let routeLimit = ex.bodyLimit;
       if (routeLimit === null || !(routeLimit > 0)) routeLimit = maxDecoded;
-      const encodedMaximum = Math.min(maxEncoded, routeLimit);
-      const decodedMaximum = Math.min(maxDecoded, routeLimit);
+      // Invariant: Only an uncompressed body streams, so only it may exceed
+      // the default caps (streamed uploads); gzip always decodes in memory.
+      const streamed = routeLimit > maxDecoded && coding === "identity";
+      const encodedMaximum = streamed
+        ? routeLimit
+        : Math.min(maxEncoded, routeLimit);
+      const decodedMaximum = streamed
+        ? routeLimit
+        : Math.min(maxDecoded, routeLimit);
       const declared =
         coding === "gzip"
           ? encodedMaximum

@@ -108,7 +108,6 @@ export const tests: BrowserTest[] = [
       hasText: "Parent ready",
     });
     await parentReply.waitFor();
-    expect(await parentReply.count()).toBe(1);
     expect(await side.locator("#sidebar").isVisible()).toBe(false);
     expect(await frames.count()).toBe(1);
     expect(boots).toHaveLength(1);
@@ -703,9 +702,6 @@ export const tests: BrowserTest[] = [
       await page.waitForFunction(
         "document.querySelector('#input')?.value === '/skill:compact' && !document.querySelector('#skill-menu .skill-option.action')",
       );
-      expect(
-        await page.locator("#skill-menu .skill-option.action").count(),
-      ).toBe(0);
       await composer.fill("/clear");
       const clear = page.locator("#skill-menu .skill-option.action", {
         hasText: "/clear",
@@ -942,7 +938,7 @@ export const tests: BrowserTest[] = [
       await context.close();
     }
   },
-  // Regression: #3481 the held-read wait no longer times the scrolls too
+  // Regression: #4048 a thread that grew without a reset never paged older rows
   async function test_clear_drops_rendered_thread_and_stale_reads(
     browser,
     base,
@@ -964,9 +960,25 @@ export const tests: BrowserTest[] = [
     let viewMode = "pass";
     let clearMode = "pass";
     const stalled: Route[] = [];
-    await page.route(`${viewUrl}*`, (route) => {
+    await page.route(`${base}api/conversations/${cid}/events*`, (route) =>
+      viewMode === "grow" ? route.abort() : route.continue(),
+    );
+    await page.route(`${viewUrl}*`, async (route) => {
       if (viewMode === "abort") return route.abort();
-      if (viewMode === "stall") {
+      if (viewMode === "grow") {
+        const served = await (await route.fetch()).json();
+        const held = new URL(route.request().url()).searchParams.get(
+          "instance",
+        );
+        if (held === served.instance_id)
+          return route.fulfill({
+            json: { ...served, older: true, reset: false, removed: [] },
+          });
+        return route.fulfill({
+          json: { ...served, revision: 0, blocks: [], older: false },
+        });
+      }
+      if (viewMode === "stall" && route.request().url().includes("before=")) {
         stalled.push(route);
         return;
       }
@@ -1075,6 +1087,8 @@ export const tests: BrowserTest[] = [
     expect((await clear()).ok()).toBeTrue();
     expect(await staleRow(small).count()).toBe(1);
     clearMode = "pass";
+    viewMode = "grow";
+    await other.click();
     const race = await seedSnapshot(
       "__browser-test/seed-bulk-thread",
       "race",

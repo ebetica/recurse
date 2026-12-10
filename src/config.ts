@@ -4,6 +4,7 @@ import { ConfigFiles, isObject, valueError } from "./config_files";
 import { EffortLadder, ModelCatalog } from "./models";
 import { recordMessage } from "./observability/runtime_logging";
 import { SafetyReviewRoutes } from "./safety_review";
+import { PermissionSets } from "./permissions";
 import { join, resolve } from "node:path";
 import {
   RECURSE_REPO_URL,
@@ -41,6 +42,7 @@ export class Config {
   readonly models: ModelCatalog;
   readonly levels: EffortLadder;
   readonly safetyReview: SafetyReviewRoutes;
+  readonly permissions: PermissionSets;
   private readonly settingsFiles: ConfigFiles;
 
   constructor(options: ConfigOptions = {}) {
@@ -66,6 +68,14 @@ export class Config {
       warn,
     );
     this.levels = new EffortLadder(this.models, this.settingsFiles, this.paths);
+    this.permissions = new PermissionSets(
+      this.settingsFiles,
+      this.paths.CONFIG_DIR,
+      () => this.env.RECURSE_DEFAULT_PERMISSIONS,
+    );
+    const problem = this.permissions.deploymentProblem();
+    if (problem !== null)
+      console.warn(`${problem}; every agent creation fails until it is fixed`);
     this.safetyReview = new SafetyReviewRoutes(
       this.settingsFiles,
       this.paths.CONFIG_DIR,
@@ -89,6 +99,7 @@ export class Config {
         join(this.paths.CONFIG_DIR, "idle-compaction.json"),
         join(this.paths.CONFIG_DIR, "run-hooks.json"),
         this.safetyReview.settingsPath,
+        this.permissions.path,
       ].map((path) => this.settingsFiles.refresh(path)),
     );
   }

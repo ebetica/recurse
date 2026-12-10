@@ -1,8 +1,11 @@
 // Authenticated tree/subagent routes; fail closed before readiness.
 // The CLI index projects stored records with live turn status and stays loopback-only.
-// Transcript reads also accept backend keys and operator sessions.
+// Transcript reads also accept backend keys and operator sessions; narrowed callers see only their reach.
 // Stop exact runs or owned idle groups, never a replacement run.
 
+import type { ServedTreeRow } from "../shared/tree_protocol";
+import type { Reviver } from "../agents/supervisor/revive";
+import { callerPermissions, requireMessagesAll } from "./permission_checks";
 import { randomBytes } from "node:crypto";
 
 import {
@@ -12,11 +15,18 @@ import {
 } from "../observability/runtime_logging";
 import type { TranscriptQuery } from "../agents/durable/transcript";
 import { conditionalJson } from "./caching";
-import { jsonDictBody } from "./request";
+import { guestOf, jsonDictBody } from "./request";
+import { inScope } from "../auth";
 import { TEMP_ID_RE } from "./conversations";
 import { ReviveRefused } from "../agents/supervisor/revive";
-import { clientIp, isOperator } from "./request_auth";
-import { HttpError, jsonResponse, type Exchange, type Router } from "./router";
+import { isOperator, throttleKey } from "./request_auth";
+import {
+  HttpError,
+  jsonResponse,
+  sendReply,
+  type Exchange,
+  type Router,
+} from "./router";
 import { TreeDeltaHistory } from "./tree_delta";
 
 type Rec = Record<string, unknown>;
@@ -130,7 +140,7 @@ export interface TreeRoutesDeps extends DeliverStopDeps {
   /** 503 `service_storage_unavailable` + Retry-After until action-ready. */
   requireActionReady(): void;
   /** supervisor.tree. */
-  tree(): Promise<unknown>;
+  tree(): Promise<ServedTreeRow[]>;
   /** The loopback tool token on a loopback peer, for /api only. */
   loopbackAuthenticated(ex: Exchange): boolean;
   /** conversation_store.projection_ready. */
@@ -143,12 +153,22 @@ export interface TreeRoutesDeps extends DeliverStopDeps {
   cliIndex(): Promise<Rec[]>;
   /** DurableHost.transcript; null for an unknown conversation. */
   transcript(cid: string, options: TranscriptQuery): Promise<Rec | null>;
+  /** The agents the caller may read; null reads every agent. */
+  readable(ex: Exchange): ((cid: string) => boolean) | null;
   readonly stopDiagnostics: StopDiagnosticBuckets;
   /** The agent archive (src/agents/supervisor/revive.ts). */
   readonly revive?: {
     search(query: string, offset: number, limit: number): Promise<unknown[]>;
-    revive(target: string, parent: string | null): Promise<unknown>;
-    reviveFrom(path: string, parent: string | null): Promise<unknown>;
+    revive(
+      target: string,
+      parent: string | null,
+      cap: Reviver | null,
+    ): Promise<unknown>;
+    reviveFrom(
+      path: string,
+      parent: string | null,
+      cap: Reviver | null,
+    ): Promise<unknown>;
   };
 }
 
@@ -377,17 +397,43 @@ export async function deliverStop(
   });
 }
 
+/** The rows under `scope`'s root, which is shown as a top-level agent. */
+function subtreeRows(
+  rows: ServedTreeRow[],
+  scope: { agents: string; root_created: number },
+): ServedTreeRow[] {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const load = (id: string) =>
+    (byId.get(id) as unknown as Record<string, unknown>) ?? null;
+  return rows
+    .filter((row) => inScope(scope, row.id, load))
+    .map((row) =>
+      row.id === scope.agents
+        ? { ...row, parent: null, agent: { ...row.agent, parent: null } }
+        : row,
+    );
+}
+
 export function registerTreeRoutes(router: Router, deps: TreeRoutesDeps): void {
   const history = new TreeDeltaHistory();
-  router.get("/api/tree", async (ex) => {
+  router.api("GET /api/tree", async (ex) => {
     // Invariant: Until the startup replay applies, an empty tree would read as
     // a fresh install: refuse with the loading signal instead.
     deps.requireActionReady();
     const rows = await deps.tree();
+    // Invariant: a guest gets its subtree's rows in full, never a delta:
+    // the delta history is shared, so its bases name other trees' agents.
+    const guest = guestOf(ex);
+    if (guest)
+      return sendReply(ex, subtreeRows(rows, guest.link.scope), (rows) =>
+        conditionalJson(ex.request, rows),
+      );
     const base = ex.request.headers.get("x-recurse-tree-base");
-    return base !== null && Array.isArray(rows)
-      ? history.respond(ex.request, rows, base)
-      : conditionalJson(ex.request, rows);
+    return sendReply(ex, rows, (rows) =>
+      base !== null && Array.isArray(rows)
+        ? history.respond(ex.request, rows, base)
+        : conditionalJson(ex.request, rows),
+    );
   });
 
   router.get("/api/subagent-tool/conversations", async (ex) => {
@@ -400,9 +446,15 @@ export function registerTreeRoutes(router: Router, deps: TreeRoutesDeps): void {
     const rows = await deps.cliIndex();
     const known = new Set(rows.map((row) => row.id));
     for (const cid of nodeCids) if (!known.has(cid)) rows.push({ id: cid });
-    // Invariant: A scan that skipped an agent database may omit live rows, so
-    // sweepers must retire nothing.
-    return jsonResponse({ conversations: rows, complete: deps.scanComplete() });
+    const readable = deps.readable(ex);
+    // Invariant: A scan that skipped an agent database, or a list cut to the
+    // caller's reach, may omit live rows, so sweepers must retire nothing.
+    return jsonResponse({
+      conversations: readable
+        ? rows.filter((row) => readable(String(row.id)))
+        : rows,
+      complete: readable === null && deps.scanComplete(),
+    });
   });
 
   router.get(
@@ -415,7 +467,11 @@ export function registerTreeRoutes(router: Router, deps: TreeRoutesDeps): void {
         throw new HttpError(403);
       const limit = Math.min(Math.max(Number(ex.query.limit), 1), 50);
       const query = { ...ex.query, limit } as TranscriptQuery;
-      const window = await deps.transcript(ex.params.cid!, query);
+      const readable = deps.readable(ex);
+      const window =
+        readable && !readable(ex.params.cid!)
+          ? null
+          : await deps.transcript(ex.params.cid!, query);
       if (window === null) throw new HttpError(404, "conversation not found");
       return jsonResponse(window);
     },
@@ -475,11 +531,14 @@ export function registerTreeRoutes(router: Router, deps: TreeRoutesDeps): void {
       (typeof parent !== "string" || !TEMP_ID_RE.test(parent))
     )
       throw new HttpError(422, "parent must be an agent id or null");
+    const load = (id: string) => deps.loadConversation(id);
+    requireMessagesAll(ex, load, "reviving agents");
+    const cap = callerPermissions(ex, load);
     try {
       return jsonResponse(
         from !== undefined
-          ? await revive.reviveFrom(from as string, parent)
-          : await revive.revive((target as string).trim(), parent),
+          ? await revive.reviveFrom(from as string, parent, cap)
+          : await revive.revive((target as string).trim(), parent, cap),
       );
     } catch (error) {
       if (error instanceof ReviveRefused)
@@ -554,8 +613,7 @@ export function registerTreeRoutes(router: Router, deps: TreeRoutesDeps): void {
     )
       throw new HttpError(422, "invalid Stop diagnostic status");
     const empty = () => new Response(null, { status: 204 });
-    if (!deps.stopDiagnostics.allowed(clientIp(ex.request.headers, ex.client)))
-      return empty();
+    if (!deps.stopDiagnostics.allowed(throttleKey(ex))) return empty();
     const fields: Rec = {
       stage: event,
       stop_id: stopId,

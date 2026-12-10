@@ -2,6 +2,7 @@
 // Processes and legacy files retire before databases and await-free detach.
 // Blocked members retry; cancellation propagates; durable fences replay.
 // Archive diagnostics allow native codes only, never exception text or paths.
+import { PERMISSIONS_TRACE } from "../../permissions";
 import { createHash } from "node:crypto";
 import { readdir, stat, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -29,6 +30,7 @@ import {
 import {
   ServiceStorageUnavailable,
   activeRunId,
+  recordTotal,
   type ConversationRecord,
   type ConversationStore,
   type ServiceBindings,
@@ -49,6 +51,7 @@ import {
 import type { AgentNodes } from "../runtime/agent_nodes";
 import type { ConfigActions } from "../runtime/config_actions";
 import type { CropOperation } from "../runtime/attachments/crop";
+import type { UploadSource } from "../runtime/attachments/publish";
 
 /** Seconds one agent-store close may take inside a reap. */
 const STORE_CLOSE_TIMEOUT = 10.0;
@@ -107,6 +110,8 @@ export interface ReapDeps {
     | "convRowExists"
     | "discardConvProjection"
     | "endRecordWrites"
+    | "metadataSnapshot"
+    | "addDeletedSubagentUsage"
   >;
   configActions: Pick<ConfigActions, "withConfigurationMetadataGuard">;
   serviceBindings: Pick<
@@ -154,9 +159,12 @@ export interface ReapDeps {
     markTrashDrainDue(): void;
     addConversationUpload(
       cid: string,
-      data: Uint8Array,
+      data: UploadSource,
       filename: string,
-      options?: { crop?: CropOperation },
+      options?: {
+        crop?: CropOperation;
+        held?: <T>(work: () => Promise<T>) => Promise<T>;
+      },
     ): Promise<Record<string, unknown>>;
     cancelConversationCrop(cid: string, crop: CropOperation): Promise<void>;
   };
@@ -184,6 +192,8 @@ export interface ReapDeps {
     dropCapture: boolean,
   ): Promise<void>;
   viewCache: { drop(cid: string): unknown };
+  /** After agents were deleted: each environment retires worktrees they held. */
+  afterReap?(): void;
   /** SupervisorDelivery.deliver. */
   deliver(
     cid: string,
@@ -892,6 +902,7 @@ export class SupervisorReap {
       modelStep("AgentTree", "Retire", this.deps.lifecycle.modelTree, {
         params: { j: job, d },
       });
+      modelStep("Permissions", "Reap", PERMISSIONS_TRACE, { params: [d] });
     }
     return doomed.filter((d) => deletedSet.has(d));
   }
@@ -1003,6 +1014,9 @@ export class SupervisorReap {
     const cleanup: TempEntry[] = [];
     const sessions: SessionTuple[] = [];
     for (const d of [...doomed].reverse()) {
+      // Invariant: Members retire children first, so each folds its lifetime
+      // tokens into a parent record that still exists.
+      const member = this.deps.conversations.metadataSnapshot(d);
       const [retired, failureReason, session, temp] = await fenced(
         () =>
           this.retireMemberWorld(
@@ -1016,6 +1030,11 @@ export class SupervisorReap {
       );
       cleanup.push(temp);
       if (retired) {
+        if (typeof member?.parent === "string")
+          this.deps.conversations.addDeletedSubagentUsage(
+            member.parent,
+            recordTotal(member),
+          );
         if (session !== null) sessions.push(session);
         deletedIds.push(d);
         continue;
@@ -1061,6 +1080,9 @@ export class SupervisorReap {
           ),
         signal,
       );
+      // Invariant: the notice's guards made a node for the deleted root;
+      // drop it so membership (worktree sweeps) no longer lists it.
+      this.deps.nodes.dropNode(cid);
     }
     this.deps.durable?.reportHolds.release();
     await this.unlinkLockFiles(cid);
@@ -1070,14 +1092,16 @@ export class SupervisorReap {
   /** Store one conversation upload under a loop-owned node lease. */
   async admitConversationUpload(
     owner: string | null,
-    data: Uint8Array,
+    data: UploadSource,
     filename: string,
     crop?: CropOperation,
   ): Promise<Record<string, unknown>> {
-    const saved = await this.withFileOp(owner, () =>
-      this.deps.agentTemp.addConversationUpload(owner!, data, filename, {
-        crop,
-      }),
+    if (!owner) throw new KeyError("attachment owner not found");
+    const saved = await this.deps.agentTemp.addConversationUpload(
+      owner,
+      data,
+      filename,
+      { crop, held: (work) => this.withFileOp(owner, work) },
     );
     if (saved === null || typeof saved !== "object" || Array.isArray(saved))
       throw new RuntimeError(`upload worker returned ${typeof saved}`);
@@ -1190,7 +1214,10 @@ export class SupervisorReap {
     }
     const [deleted, cleanup] = result;
     await fenced(() => this.cleanupAgentTemps(cleanup), signal);
-    if (deleted.length) agentTemp.markTrashDrainDue();
+    if (deleted.length) {
+      agentTemp.markTrashDrainDue();
+      this.deps.afterReap?.();
+    }
     for (const deletedId of deleted)
       logEvent(this.deps.log, INFO, "agent_reaped", {
         conversation_id: deletedId,

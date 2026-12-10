@@ -3,7 +3,8 @@
 
 import { pyStrip } from "../../auth";
 import { parsePythonJson } from "../../utils/python-json";
-import { HttpError, type Exchange } from "../router";
+import type { ApiFields, ApiKey } from "../../shared/api/index";
+import { HttpError, type ApiExchange, type Exchange } from "../router";
 
 /** Validate an object without parsing non-JSON content types as JSON. */
 export async function jsonObjectBody(
@@ -82,4 +83,11 @@ export async function jsonDictBody(
   required = true,
 ): Promise<Record<string, unknown> | null> {
   return jsonObjectBody(ex, required);
+}
+
+/** `jsonDictBody` for a listed route: its field names typed, values unchecked. */
+export async function apiBody<K extends ApiKey>(
+  ex: ApiExchange<K>,
+): Promise<ApiFields<K>> {
+  return jsonDictBody(ex);
 }

@@ -99,8 +99,8 @@ export async function scriptedModel(
 }
 
 /**
- * Start and sign in on 127.0.0.1:`port` (0: any port); `signal` aborts startup.
- * `owned` records pid; `lifetimeSeconds` bounds orphan servers.
+ * Start, sign in on 127.0.0.1:`port` (0: any) and await `/api/status` ready
+ * (creates 503 before; `untilReady: false` skips). `owned` records the pid.
  */
 export async function startPrivateServer(options: {
   env: Record<string, string>;
@@ -110,6 +110,7 @@ export async function startPrivateServer(options: {
   signal: AbortSignal;
   bunArgs?: readonly string[];
   lifetimeSeconds?: number;
+  untilReady?: boolean;
 }): Promise<PrivateServer> {
   const { signal, lifetimeSeconds } = options;
   if (
@@ -169,6 +170,18 @@ export async function startPrivateServer(options: {
   const cookie = login.headers.get("set-cookie")?.split(";")[0];
   if (login.status !== 303 || !cookie)
     throw new Error(`login failed: ${login.status}`);
+  while (options.untilReady !== false) {
+    signal.throwIfAborted();
+    if (performance.now() - started > 300_000 || proc.exitCode !== null)
+      throw new Error(`server did not become ready; see ${options.logFile}`);
+    const status = await fetch(`${base}/api/status`, {
+      headers: { cookie },
+      signal,
+    });
+    if (status.ok && ((await status.json()) as { ready?: boolean }).ready)
+      break;
+    await sleep(50);
+  }
   return {
     pid: proc.pid,
     exited: proc.exited,

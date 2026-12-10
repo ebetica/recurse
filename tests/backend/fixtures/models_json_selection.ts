@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { ensureAgentToken } from "../../../src/auth/agent_token";
 import { join } from "node:path";
 import { Config } from "../../../src/config";
 import { buildApp, WebLogSink } from "../../../src/web/app";
@@ -75,9 +76,9 @@ export async function run(input: { root: string; endpoint: string }) {
     const defaultLevels = app.instance.config.levels.effortLevels();
     const caller = await request("/api/conversations", {});
     const callerId = String(caller.body.id);
-    const token = await publishLoopbackToken(join(root, "data"), server.port);
+    await publishLoopbackToken(join(root, "data"), server.port);
     const headers = {
-      "x-loopback-token": token,
+      "x-loopback-token": await ensureAgentToken(join(root, "data"), callerId),
       "x-recurse-agent": callerId,
       "x-recurse-bundled-tool": "subagent",
     };
@@ -138,7 +139,6 @@ export async function run(input: { root: string; endpoint: string }) {
         parent: null,
         sibling: true,
         title: "Sibling default",
-        taken_over: true,
       },
       headers,
     );

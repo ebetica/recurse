@@ -65,7 +65,7 @@ Modified clicks and unsupported types retain browser navigation. Inline image en
 retains its dialog on both layouts. Single-key shortcuts close image dialogs
 before acting; `i` focuses the composer. Left/Right still step images. The
 contextual `c` shortcut keeps its image comment editor open. Text-entry exclusions and native
-Enter/Space activation share [../../src/keyboard_target.ts](../../src/keyboard_target.ts)
+Enter/Space activation share [../../src/shared/keyboard_target.ts](../../src/shared/keyboard_target.ts)
 with the app and Artifact relay. Document and HTML file previews do not relay
 keys; modal editors keep their local keys.
 

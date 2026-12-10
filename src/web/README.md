@@ -24,6 +24,11 @@ the layout. Each route module's header states its own contract, and the
   their own state through bundled-tool routes or Settings tools instead.
   The bundled-tool marker is routing guidance, not isolation from same-user
   code.
+  A local agent's tools present that agent's own token
+  ([agent_token.ts](../auth/agent_token/agent_token.ts)), so the server knows which agent
+  is calling without trusting the `x-recurse-agent` header, which may only
+  repeat it. The operator's `server.json` token stays for the operator's own
+  CLI and never speaks for an agent.
 - **One path per behaviour.** Sending a message has a single admission path
   ([deliver_message.ts](deliver_message.ts)) shared by the composer, remote
   sends and [API v1](api_v1/), so dedup, interruption and sender provenance
@@ -98,23 +103,126 @@ connected homes can store it before their first relay poll.
 ## Cookies on plain HTTP
 
 Session cookies keep `HttpOnly` and `SameSite=lax` everywhere. [login.ts](login.ts)
-drops `Secure` only for a direct browser on plain HTTP; any forwarding hint,
-missing origin or the Tailscale Serve listener keeps it. Plain HTTP does not
-encrypt passwords or sessions, so use HTTPS on untrusted networks. The
+drops `Secure` only for a direct browser on plain HTTP; any forwarding hint or a
+missing origin keeps it. Plain HTTP does not encrypt passwords or sessions, so
+use HTTPS on untrusted networks. The
 [authentication corpus](../../tests/backend/http_auth.test.ts) covers each case.
 
-## Tailscale Serve login
+## Reverse proxies
 
-`RECURSE_TAILSCALE_LOGIN` admits one configured login through the separate
-`$CHAT_DATA_DIR/tailscale/serve.sock` listener. Start Serve with:
+Forwarding headers (client address, scheme and host) count only on connections
+from a trusted proxy: 127.0.0.1 by default, or the address ranges listed in
+RECURSE_TRUSTED_PROXIES, such as `127.0.0.1/32,10.0.0.0/8,fd00::/8`. An IPv4
+address seen in IPv6-mapped form counts as that IPv4 address. Startup refuses
+an invalid entry or a /0 entry, which trusts every address. Any other peer's
+forwarding headers are ignored and the connecting address is the client, which
+local tokens depend on. Cross-site checks compare the browser origin with a
+trusted proxy's forwarded host when it sends one, so a proxy that rewrites the
+host must forward it. [trusted_proxies.ts](../trusted_proxies.ts) parses and
+matches the list.
+
+## Sign-in through a proxy
+
+A sign-in proxy such as oauth2-proxy can tell Recurse who the user is in a
+header. Set RECURSE_PROXY_USER_HEADER to that header,
+RECURSE_OPERATOR_LOGINS to the comma list of identities that are the
+operator (emails compare case-insensitively), and RECURSE_TRUSTED_PROXIES to
+the proxy's address. Optionally set RECURSE_PROXY_SECRET_FILE: the header
+then counts only when the proxy also sends `Recurse-Proxy-Secret` with that
+file's contents. Startup refuses an empty operator list, a header without
+RECURSE_TRUSTED_PROXIES, and credential or forwarding header names.
 
 ```sh
-tailscale serve --bg unix:$CHAT_DATA_DIR/tailscale/serve.sock
+RECURSE_TRUSTED_PROXIES=127.0.0.1/32
+RECURSE_PROXY_USER_HEADER=X-Auth-Request-Email
+RECURSE_OPERATOR_LOGINS=alice@example.com
 ```
 
-The owner-only socket directory admits only the server UID and root
-(`tailscaled`). Same-UID tools already have operator credentials and may claim
-this login too. Keep the full pathname within the platform's Unix socket limit
-(107 bytes on Linux). Only this listener trusts `Tailscale-User-Login`; TCP
-authentication and open mode are unchanged. Do not use Tailscale Funnel: the
-socket requires Serve's tailnet identity.
+```nginx
+location / {
+  auth_request /oauth2/auth;
+  auth_request_set $email $upstream_http_x_auth_request_email;
+  proxy_set_header X-Auth-Request-Email $email;  # overwrites any client copy
+  proxy_set_header Host $host;
+  proxy_pass http://127.0.0.1:8000;
+}
+```
+
+The proxy must overwrite or strip client copies of the header. The header from
+any other address, with a wrong secret or repeated, gets 401. An identity not
+on the list gets 403 unless the request also has a password sign-in, which
+stays available as a fallback. With a proxy set, having no password does not
+admit everyone. Recurse sets no cookie for proxy identities, so signing out
+of the proxy ends access.
+
+Trusting `127.0.0.1` lets any process on the machine, agents included, claim
+any identity. On shared hosts and Kubernetes use the verified-token mode
+below, or at least the shared secret.
+
+### Verified-token mode (recommended on shared hosts and Kubernetes)
+
+Proxies that sign a JWT for each request can be checked instead of trusted.
+Set RECURSE_PROXY_JWT_HEADER to the header carrying the token,
+RECURSE_PROXY_JWKS_URL to the identity provider's public keys (https; plain
+http only for loopback hosts), RECURSE_PROXY_JWT_ISSUER and
+RECURSE_PROXY_JWT_AUDIENCE, plus RECURSE_OPERATOR_LOGINS. Optional:
+RECURSE_PROXY_JWT_CLAIM (the claim naming the user, email by default) and
+RECURSE_PROXY_JWT_ALGORITHMS (RS256 and ES256 by default). The signature is the
+trust, so RECURSE_TRUSTED_PROXIES is not needed and no local process can
+forge an identity. Only one of the two header modes may be set.
+
+- **Cloudflare Access:** header `Cf-Access-Jwt-Assertion`, keys
+  `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, issuer
+  `https://<team>.cloudflareaccess.com`, audience the application's AUD tag.
+- **Google IAP:** header `X-Goog-IAP-JWT-Assertion`, keys
+  `https://www.gstatic.com/iap/verify/public_key-jwk`, issuer
+  `https://cloud.google.com/iap`, audience
+  `/projects/N/global/backendServices/ID`, algorithms `ES256`.
+- **Envoy Gateway / Okta:** header `X-ID-Token`, keys
+  `https://<okta>/oauth2/<as>/v1/keys`, issuer `https://<okta>/oauth2/<as>`,
+  audience a client id used only by this Recurse instance.
+
+Tokens must be unexpired (60 s clock skew allowed) and carry the configured
+issuer and audience. Keys come only from the configured URL, never from the
+token. The keys load in the background at startup and refresh as the
+provider's cache lifetime says (5 minutes to 24 hours). A token signed by an
+unknown key triggers at most one refetch every 30 seconds. Until keys load,
+or when they could not be refreshed for 24 hours, tokens get 503 while
+password sign-in keeps working.
+[proxy_identity.ts](proxy_identity.ts) checks the identity,
+[proxy_jwt.ts](../auth/proxy_jwt.ts) verifies tokens and
+[proxy_sign_in.ts](../proxy_sign_in.ts) parses the settings.
+
+## Share-link guests
+
+A [share link](../auth/share_links.ts) gives a visitor a `recurse_guest`
+cookie, a fifth kind of caller next to the four above. A guest is never the
+operator and counts as agent-marked, so every operator-only route refuses it.
+[request_auth.ts](request_auth.ts) reads the guest cookie last, only where the
+request would otherwise be refused: machine credentials and the operator (a
+valid session, a proxy operator, or open mode) always win, and
+`Authorization`, `x-loopback-token` or `x-recurse-agent` next to a guest
+cookie is refused. [guest_routes.ts](guest_routes.ts) lists what a guest may
+call: reads of the link's subtree. Every other route, including routes added
+later, answers 403 `guest_refused` before its handler runs, and an agent
+outside the subtree, named in the path or the agent query, answers the same
+404 as a missing one. Handlers never decide a guest's reach themselves; the
+few that refuse agent-marked callers (Explorer, local images) let guests
+through only because the table already checked the agent. The tree is
+filtered to the subtree, with its root shown as top level, and never answered
+as a delta, because the delta history is shared by every reader. Guest
+streams recheck the link before each frame, end within a minute or at the
+link's expiry, have their own cap, follow no remotes and never mark an agent
+viewed. An invalid, revoked or expired guest
+cookie gets 401 `guest_link_invalid` and is cleared; the shell then shows
+"This link has expired or was revoked." instead of the password form. A
+signed-in proxy identity that is not the operator becomes the
+guest's name; otherwise the name is "anonymous" plus an animal.
+
+`GET /shared/<id>` ([share_links.ts](share_links.ts)) returns the same page for
+every id. Its script removes the secret from the address bar and POSTs it as
+JSON to `/shared/<id>/session`, which refuses cross-site and header-less
+requests, is throttled per
+client like password sign-in, and answers an unknown id and a wrong secret
+alike. The operator gets no guest cookie there, only the address to open. In
+open mode everyone is the operator, so a link is only a deep link.

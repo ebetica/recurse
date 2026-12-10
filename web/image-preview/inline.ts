@@ -14,7 +14,7 @@ import { type Backend, resolveUrl } from "../backends/backend.js";
 import {
   isFlatAttachmentUrl,
   isScopedAttachmentUrl,
-} from "../../src/image_reference.js";
+} from "../../src/shared/image_reference.js";
 
 // Block-sized, capped, lazy images bound layout and network work.
 export const INLINE_IMAGE_STYLE =

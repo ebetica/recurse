@@ -193,22 +193,16 @@ FinishTask ==
   /\ s.task /\ s.checkpoint = "notify" /\ s.posted
   /\ s' = Ended
 
-\* A resumed task with no watch stops its group and reports it lost; a
-\* group not proven gone (g FALSE) keeps a stopping task.
-Lost(g) ==
+\* A resumed task with no watch reports its shell lost: the crashed host's
+\* daemon killed the group.
+Lost ==
   /\ s.crashed /\ s.task /\ s.checkpoint = "watch" /\ ~s.watched
-  /\ s' = IF g THEN Ended ELSE [s EXCEPT !.checkpoint = "stop"]
-
-StopRetry ==
-  /\ s.task /\ s.checkpoint = "stop"
   /\ s' = Ended
 
-\* Stop processes or a background abort; a surviving group passes to a
-\* successor task that keeps stopping it.
-Abort(g) ==
-  /\ s.task /\ s.checkpoint \in {"watch", "notify", "stop"}
-  /\ s' = [IF g THEN Ended ELSE [s EXCEPT !.checkpoint = "stop"]
-           EXCEPT !.closing = TRUE]
+\* Stop processes or a background abort: the daemon kills the group.
+Abort ==
+  /\ s.task /\ s.checkpoint \in {"watch", "notify"}
+  /\ s' = [Ended EXCEPT !.closing = TRUE]
 
 \* Before resume, recovery stops a recorded group and removes the record.
 Recover ==
@@ -236,8 +230,7 @@ Next == StoreBegin \/ StoreEnd \/ Flush \/ Spawn \/ Snapshot \/ Background
         \/ Format \/ Finish \/ Notify \/ RequestAck \/ AckRemove
         \/ FinishAck \/ Evict \/ Prune \/ Freeze \/ Watch
         \/ (\E c \in BOOLEAN : Unwatch(c)) \/ Handoff \/ Checkpoint \/ Post
-        \/ FinishTask \/ (\E g \in BOOLEAN : Lost(g)) \/ StopRetry
-        \/ (\E g \in BOOLEAN : Abort(g)) \/ Recover \/ Crash
+        \/ FinishTask \/ Lost \/ Abort \/ Recover \/ Crash
 Spec == Init /\ [][Next]_vars
 
 \* Bounded check only: queued removals of the same record.
@@ -256,7 +249,7 @@ TypeOK ==
   /\ s.flight \in Kinds \cup {"idle"}
   /\ s.disk \in Kinds
   /\ s.owner \in {"tool", "task", "recovery", "done"}
-  /\ s.checkpoint \in {"none", "watch", "notify", "stop", "done"}
+  /\ s.checkpoint \in {"none", "watch", "notify", "done"}
 
 OutputRetained ==
   ~s.crashed /\ (s.readers > 0 \/ s.finalPin \/ s.monitor) => s.log

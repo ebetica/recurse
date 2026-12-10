@@ -1,0 +1,11 @@
+{
+  "web/agent-finder/revive.ts": 1,
+  "web/agent-finder/ui.ts": 1,
+  "web/api.ts": 1,
+  "web/attachments.ts": 1,
+  "web/backends/backend.ts": 8,
+  "web/interaction-timing.ts": 1,
+  "web/settings/branding.ts": 1,
+  "web/settings/mcp.ts": 1,
+  "web/stop-control/telemetry.ts": 1
+}

@@ -8,13 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import fsPromises, {
-  open,
-  readFile,
-  readdir,
-  readlink,
-  type FileHandle,
-} from "node:fs/promises";
+import fsPromises, { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -441,7 +435,7 @@ test("live-cap rejection spawns no process and writes no ownership record", asyn
   await reg.waitForLaunch(rejected);
   assert.equal(rejected.status, "error");
   assert.equal(rejected.launchError, "live-cap");
-  assert.equal(rejected.child, undefined);
+  assert.equal(rejected.process, undefined);
   assert.equal(reg.get(rejected.id), undefined);
   assert.equal(await store.readRecord(rejected.id), undefined);
   assert.equal([...reg.runningDetached()].length, 1);
@@ -490,7 +484,7 @@ test("foreground overflow is killed and removed without a stale record", async (
   );
   assert.equal(reg.canBackgroundify(foreground), false);
   assert.match(await reg.trimmedOutput(foreground), /overflow/);
-  assert.equal(await reg.discardUnowned(foreground), true);
+  await reg.discardUnowned(foreground);
   assert.equal(reg.get(foreground.id), undefined);
   assert.equal(await store.readRecord(foreground.id), undefined);
   assert.ok(foreground.pid !== undefined && !pidAlive(foreground.pid));
@@ -674,15 +668,19 @@ test("EXTERNAL kill of only the LEADER: still exactly one completion", async () 
   assert.match(comps[0].text, /killed by SIGKILL/);
 });
 
-// Regression: #2803 Group disappearance resolves shutdown without the TERM deadline.
+// Regression: #2803 #4014 shutdown resolves on group exit, once commands start (early TERM is trapped)
 test("shutdown resolves once TERM-exiting process groups are gone", async () => {
   const n = new FakeNotifier();
   const reg = new ShellRegistry(n, testConfig({ killGraceMs: 60_000 }));
-  const a = reg.run("exec sleep 30", "background", process.cwd());
+  const a = reg.run("echo ready; exec sleep 30", "background", process.cwd());
   await reg.waitForLaunch(a);
-  const b = reg.run("exec sleep 30", "background", process.cwd());
+  const b = reg.run("echo ready; exec sleep 30", "background", process.cwd());
   await reg.waitForLaunch(b);
-  await waitFor(() => a.pid !== undefined && b.pid !== undefined);
+  await waitFor(() =>
+    [a, b].every((shell) =>
+      readFileSync(shell.logPath, "utf8").includes("ready"),
+    ),
+  );
   await reg.shutdown();
   for (const shell of [a, b])
     assert.throws(() => process.kill(-shell.pgid!, 0), { code: "ESRCH" });
@@ -726,7 +724,7 @@ test("shutdown escalates a SIGTERM-resistant group before resolving", async () =
   );
 });
 
-test("leader exit remains active until detached group descendants finish", async () => {
+test("a command's background children die when its main process exits", async () => {
   const n = new FakeNotifier();
   const cfg = testConfig({ killGraceMs: 30 });
   const childFile = join(cfg.logDir!, "early-leader-child.pid");
@@ -745,19 +743,31 @@ test("leader exit remains active until detached group descendants finish", async
     }
   });
   const childPid = Number(readFileSync(childFile, "utf8").trim());
-  try {
-    await waitFor(() => !!shell.child && shell.child.exitCode !== null);
-    assert.equal(shell.status, "running");
-    assert.equal(
-      shell.completed,
-      false,
-      "leader exit alone is not group completion",
-    );
-  } finally {
-    await cleanupRegistry(reg, shell);
-  }
-  await waitFor(() => !pidAlive(childPid));
+  await waitFor(() => n.messages.length > 0);
+  assert.equal(shell.status, "exited");
+  assert.equal(shell.exitCode, 0);
   assert.ok(!pidAlive(childPid));
+  assert.match(n.messages[0]!.text, /exited 0/);
+  await reg.shutdown();
+});
+
+test("an exit code above 128 is an exit code; a signal death is a signal", async () => {
+  const reg = new ShellRegistry(new FakeNotifier(), testConfig());
+  const exited = reg.run("exit 130", "foreground", process.cwd());
+  await reg.waitForLaunch(exited);
+  assert.equal(await reg.waitForExit(exited, 5000), "exited");
+  assert.equal(exited.status, "exited");
+  assert.equal(exited.exitCode, 130);
+  assert.equal(exited.signal, null);
+  const killed = reg.run("echo ready; sleep 30", "background", process.cwd());
+  await reg.waitForLaunch(killed);
+  await waitFor(() => readFileSync(killed.logPath, "utf8").includes("ready"));
+  process.kill(-killed.pgid!, "SIGINT");
+  await waitFor(() => killed.completed);
+  assert.equal(killed.status, "killed");
+  assert.equal(killed.signal, "SIGINT");
+  assert.equal(killed.exitCode, null);
+  await reg.shutdown();
 });
 
 test("shutdown escalates to SIGKILL for TERM-resistant descendants", async () => {
@@ -867,7 +877,7 @@ test("registry stays bounded: oldest completed shells are evicted", async () => 
     ids.push(s.id);
     await reg.waitForLaunch(s);
     // eslint-disable-next-line no-await-in-loop
-    await waitFor(() => s.completed);
+    await waitFor(() => n.messages.some((m) => m.text.includes(s.id)));
   }
   const tracked = ids.filter((id) => reg.get(id) !== undefined).length;
   assert.ok(tracked <= 5, `map bounded (got ${tracked})`);
@@ -897,11 +907,8 @@ test("callback failures are contained (notifier throw never escapes)", async () 
 
 test("spawn failure is handled without throwing", async () => {
   const n = new FakeNotifier();
-  const reg = new ShellRegistry(
-    n,
-    testConfig({ shell: "/nonexistent/shell/binary" }),
-  );
-  const shell = reg.run("echo hi", "foreground", process.cwd());
+  const reg = new ShellRegistry(n, testConfig());
+  const shell = reg.run("echo hi", "foreground", "/nonexistent/cwd");
   await reg.waitForLaunch(shell);
   const res = await reg.waitForExit(shell, 500);
   await waitFor(() => shell.status === "error");
@@ -923,42 +930,20 @@ test("pending log opens cannot launch after shutdown or cancellation", async () 
     );
     const controller = new AbortController();
     const launched = reg.waitForLaunch(shell, controller.signal);
-    const originalOpen = fsPromises.open;
+    const originalAppend = fsPromises.appendFile;
     let entered!: () => void;
-    let failed!: (error: unknown) => void;
-    const opening = new Promise<void>((resolve, reject) => {
-      entered = resolve;
-      failed = reject;
-    });
-    fsPromises.open = async (...args) => {
-      if (args[0] !== shell.logPath || args[1] !== "a")
-        return originalOpen(...args);
-      try {
-        const fifo = Bun.spawn(["mkfifo", shell.logPath], {
-          stdout: "ignore",
-          stderr: "pipe",
-        });
-        const [status, errors] = await Promise.all([
-          fifo.exited,
-          new Response(fifo.stderr).text(),
-        ]);
-        assert.equal(status, 0, errors);
-        const request = originalOpen(...args);
+    let release!: () => void;
+    const opening = new Promise<void>((resolve) => (entered = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    fsPromises.appendFile = async (...args) => {
+      if (args[0] === shell.logPath) {
         entered();
-        return request;
-      } catch (error) {
-        failed(error);
-        throw error;
+        await gate;
       }
+      return originalAppend(...args);
     };
-    let reader: FileHandle | undefined;
     try {
       await opening;
-      assert.equal(
-        shell.fd,
-        undefined,
-        "the real FIFO open is still waiting for a reader",
-      );
       if (action === "shutdown") {
         const rejected = reg.run(
           "printf rejected",
@@ -971,34 +956,17 @@ test("pending log opens cannot launch after shutdown or cancellation", async () 
         action === "shutdown"
           ? reg.shutdown()
           : (controller.abort(), Promise.resolve());
-      reader = await open(shell.logPath, "r+");
+      release();
       await launched;
       await stopped;
       await reg.shutdown();
-      await reader.close();
-      reader = undefined;
       assert.equal(shell.status, "error");
-      assert.equal(shell.child, undefined);
+      assert.equal(shell.process, undefined);
       assert.equal(shell.pid, undefined);
-      assert.equal(shell.fd, undefined);
       await assert.rejects(readFile(marker));
-      const descriptors = await readdir("/proc/self/fd");
-      const targets = await Promise.all(
-        descriptors.map((fd) =>
-          readlink(`/proc/self/fd/${fd}`).catch(() => ""),
-        ),
-      );
-      assert.equal(
-        targets.includes(shell.logPath),
-        false,
-        "the late-opened log descriptor is closed",
-      );
     } finally {
-      fsPromises.open = originalOpen;
-      reader ??= await open(shell.logPath, "r+").catch(() => undefined);
-      if (shell.child) await reg.discardUnowned(shell);
+      fsPromises.appendFile = originalAppend;
       await reg.shutdown();
-      await reader?.close();
     }
   }
 });

@@ -3,6 +3,10 @@
 // Abandoned replies release handles; admission bounds pending calls.
 // Saved text passes through in memory only; nothing here logs it.
 import { HttpError } from "./router";
+import type {
+  ExplorerListing,
+  ExplorerPreview,
+} from "../shared/explorer_types";
 
 export const EXPLORER_PAGE_SIZE = 48;
 export const EXPLORER_CHUNK_BYTES = 16 * 1024;
@@ -14,31 +18,6 @@ export interface ExplorerScope {
   owner: string;
   root: string;
   path: string;
-}
-export interface ExplorerEntry {
-  name: string;
-  type: "directory" | "file" | "symlink" | "other";
-  size: number;
-  ignored: boolean;
-}
-export interface ExplorerListing {
-  root: string;
-  path: string;
-  entries: ExplorerEntry[];
-  cursor: string | null;
-}
-export interface ExplorerPreview {
-  root: string;
-  path: string;
-  canonicalPath: string;
-  size: number;
-  version: string;
-  /** `missing`: the file does not exist but its folder does. */
-  kind: "text" | "binary" | "missing";
-  /** The file's folder is gone too, so the file can't be created here. */
-  folderMissing?: boolean;
-  text?: string;
-  next: number | null;
 }
 export interface ExplorerRequests {
   list: ExplorerScope & { cursor?: string };

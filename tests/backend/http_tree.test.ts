@@ -1,3 +1,4 @@
+import type { ServedTreeRow } from "../../src/shared/tree_protocol";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -55,13 +56,14 @@ async function buildTreeApp(world: World) {
   const state = { ready: true, projection: true };
   let token = "";
   const deps: TreeRoutesDeps = {
+    readable: () => null,
     requireActionReady: () => {
       if (!(state.ready && state.projection))
         throw new HttpError(503, "service_storage_unavailable", {
           "retry-after": "2",
         });
     },
-    tree: async () => world.tree,
+    tree: async () => world.tree as ServedTreeRow[],
     loopbackAuthenticated: (ex) => loopbackAuthenticated(ex, token),
     projectionReady: () => state.ready && state.projection,
     scanComplete: () => true,

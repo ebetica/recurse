@@ -1,7 +1,9 @@
 // Bounded conversation metadata and text caches. Request currency is
 // checked on both sides of decoding; an open pane owns its own refresh.
+import type { FilePage } from "../../src/shared/session_files.js";
 import { askToConfirm } from "../confirm-dialog.js";
 import { backendFor } from "../backends/index.js";
+import { apiPath } from "../../src/shared/api/index.js";
 import { fetchPaneData } from "../panes.js";
 import { state } from "../state.js";
 import type { PaneContext } from "../types.js";
@@ -20,13 +22,8 @@ export interface FilePreviewState {
   controller?: AbortController;
 }
 
-interface FilesPage {
+interface FilesPage extends Omit<FilePage, "files"> {
   files: SessionFile[];
-  cursor: string | null;
-  generation: number;
-  stale?: boolean;
-  done: boolean;
-  capped?: boolean;
 }
 
 export interface CacheEntry {
@@ -201,12 +198,16 @@ export function loadPage(
   value.controller = controller;
   value.inflight = true;
   if (!value.cursor) value.lastRefresh = performance.now();
-  const query = new URLSearchParams();
-  if (value.initialized && value.cursor) query.set("cursor", value.cursor);
-  if (value.generation !== null)
-    query.set("generation", String(value.generation));
-  query.set("limit", String(FILES_PAGE_SIZE));
-  const url = `/api/conversations/${encodeURIComponent(id)}/files?${query}`;
+  const url = apiPath("GET /api/conversations/{cid}/files", {
+    params: { cid: id },
+    query: {
+      ...(value.initialized && value.cursor ? { cursor: value.cursor } : {}),
+      ...(value.generation !== null
+        ? { generation: String(value.generation) }
+        : {}),
+      limit: String(FILES_PAGE_SIZE),
+    },
+  });
   return (value.pending = backendFor(id)
     .api(url, { signal: activeSignal })
     .then(async (response) => {
@@ -421,7 +422,9 @@ export function downloadHref(cid: string, file: SessionFile): string | null {
     );
   if (!file.id || file.unavailable) return null;
   return backendFor(cid).url(
-    `/api/conversations/${encodeURIComponent(cid)}/attachments/${encodeURIComponent(file.id)}`,
+    apiPath("GET /api/conversations/{cid}/attachments/{attachment_id}", {
+      params: { cid, attachment_id: file.id },
+    }),
   );
 }
 
@@ -445,7 +448,10 @@ export function mediaHref(cid: string, file: SessionFile): string | null {
 export function textPreviewHref(cid: string, file: SessionFile): string | null {
   if (!file.id || file.preview !== "text" || file.unavailable) return null;
   return backendFor(cid).url(
-    `/api/conversations/${encodeURIComponent(cid)}/files/${file.storage}/${encodeURIComponent(file.id)}/preview`,
+    apiPath(
+      "GET /api/conversations/{cid}/files/{storage}/{attachment_id}/preview",
+      { params: { cid, storage: file.storage, attachment_id: file.id } },
+    ),
   );
 }
 

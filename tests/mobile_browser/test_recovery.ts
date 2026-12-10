@@ -7,11 +7,17 @@ import {
   captureErrors,
   rootAgentId,
   runBrowserTests,
+  screenshot,
   type BrowserTest,
 } from "./harness";
 import { conversationRead, mockConversation } from "./conversation_mock";
 import { gotoRoot, openSettingsPanel, startNewAgent } from "./app_page";
-import { themeColors, visibleAndUncovered } from "./page_checks";
+import {
+  checkedTap,
+  expectHitCorners,
+  themeColors,
+  visibleAndUncovered,
+} from "./page_checks";
 import { fillIconSlots } from "../../src/web/static";
 
 const t = (id: string, ask: string, reply: string, cursor = 0): any => ({
@@ -464,6 +470,97 @@ async function test_connection_monitor_precedes_authoritative_read(
 }
 
 // Feature: #3167 deferred page updates are visible and retryable in Settings.
+async function test_disconnect_notice_shows_over_the_agent_list(
+  browser: any,
+  base: string,
+) {
+  for (const [width, height, mobile] of [
+    [390, 844, true],
+    [412, 915, true],
+    [1280, 800, false],
+  ] as const) {
+    const context = await browser.newContext({
+      viewport: { width, height },
+      isMobile: mobile,
+      hasTouch: mobile,
+    });
+    const page = await context.newPage();
+    let available = true;
+    await page.route(base + "api/**", async (route: any) => {
+      if (
+        !available &&
+        route.request().url().endsWith("api/version") &&
+        (await page.evaluate("globalThis.retryTapped === true"))
+      )
+        available = true;
+      return available
+        ? route.continue()
+        : route.fulfill({ status: 503, json: { detail: "unavailable" } });
+    });
+    try {
+      await page.clock.install();
+      await gotoRoot(page, base);
+      await page.locator(".agent").first().waitFor();
+      if (mobile) {
+        await page.locator("#menu-btn").click();
+        await page.waitForFunction(
+          "document.documentElement.classList.contains('phone-list')",
+        );
+      }
+      await screenshot(page, `disconnect-menu-${width}-connected`);
+      expect(await page.locator("#connection-status").isVisible()).toBe(false);
+      available = false;
+      const failed = page.waitForResponse(
+        (response: any) =>
+          response.url().endsWith("api/version") && response.status() === 503,
+      );
+      await page.clock.runFor(65_000);
+      await (await failed).finished();
+      await page.clock.runFor(5_000);
+      await browserExpect(
+        page.locator("#connection-status .connection-label"),
+      ).toHaveText(/^Disconnected · /);
+      await visibleAndUncovered(page, "#connection-status .connection-label");
+      const retry = page.locator("#connection-status button");
+      if (mobile) await expectHitCorners(retry);
+      else await visibleAndUncovered(page, "#connection-status button");
+      expect(
+        await page.evaluate(() => {
+          const live = [
+            ...(globalThis as any).document.querySelectorAll("[aria-live]"),
+          ].filter((el: any) => el.textContent.includes("Disconnected"));
+          return live.map(
+            (el: any) =>
+              (globalThis as any).getComputedStyle(el).visibility + ":" + el.id,
+          );
+        }),
+      ).toEqual(["visible:connection-announcement"]);
+      await screenshot(page, `disconnect-menu-${width}-disconnected`);
+      await page.evaluate(() =>
+        (globalThis as any).document
+          .querySelector("#connection-status button")
+          .addEventListener(
+            "click",
+            () => ((globalThis as any).retryTapped = true),
+            { capture: true },
+          ),
+      );
+      if (mobile) await checkedTap(retry);
+      else await retry.click();
+      await browserExpect(page.locator("#connection-status")).toBeHidden();
+      expect(available).toBe(true);
+      if (mobile)
+        expect(
+          await page.evaluate(
+            "document.documentElement.classList.contains('phone-list')",
+          ),
+        ).toBe(true);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function test_deferred_generation_recovery_keeps_chat_usable(
   browser: any,
   base: string,
@@ -1040,6 +1137,7 @@ export const tests: BrowserTest[] = [
   test_superseded_conversation_cannot_overwrite_newer_poll,
   test_poll_omission_cannot_blank_a_delivered_message_or_reply,
   test_connection_monitor_precedes_authoritative_read,
+  test_disconnect_notice_shows_over_the_agent_list,
   test_deferred_generation_recovery_keeps_chat_usable,
   test_updates_without_an_open_conversation,
 ];

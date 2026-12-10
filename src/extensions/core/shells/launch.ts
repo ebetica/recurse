@@ -34,7 +34,7 @@ export function bashLaunch(
   env: NodeJS.ProcessEnv,
   fallbackFile: string | undefined,
   toolCallId: string | undefined,
-  args: (command: string) => string[],
+  args: (command: string, env: NodeJS.ProcessEnv) => string[],
 ) {
   // Invariant: Strip runner-owned descriptor names; undeclared fds would be
   // stale capabilities in tools and descendant processes.
@@ -74,5 +74,6 @@ export function bashLaunch(
           : []),
       command,
     ].join("\n"),
+    env,
   );
 }

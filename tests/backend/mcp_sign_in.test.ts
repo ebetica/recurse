@@ -1,3 +1,4 @@
+import { localEnvironment } from "../../src/agents/durable/host/local_environment";
 import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -79,7 +80,6 @@ test("Settings signs an HTTP MCP server in through the Recurse callback, across 
     temporaryRoot: root,
     trashDir: join(root, "trash"),
     env: { PATH: process.env.PATH! },
-    processes,
     tasks,
     signal: shutdown.signal,
     providerToken: (provider) => providerToken(durableModels(root), provider),
@@ -148,11 +148,11 @@ test("Settings signs an HTTP MCP server in through the Recurse callback, across 
     expect(consent.status).toBe(302);
     return consent.headers.get("location")!;
   };
+  const environment = localEnvironment(() => {});
   const conversation = new McpServers({
     configPath,
     scope: async () => ({ cwd: root, env: { PATH: process.env.PATH! } }),
-    own: async () => {},
-    release: async () => true,
+    environment: async () => ({ connection: environment }),
     report: () => {},
   });
   const callWhoami = async () => {
@@ -553,6 +553,7 @@ test("Settings signs an HTTP MCP server in through the Recurse callback, across 
   } finally {
     shutdown.abort();
     await conversation.close();
+    environment.close();
     await tasks.drain();
     await processes.shutdownCleanup();
     await app.running.close();

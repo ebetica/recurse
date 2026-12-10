@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Config } from "../../src/config";
-import { EFFORT_LEVELS } from "../../src/effort_levels";
+import { EFFORT_LEVELS } from "../../src/shared/effort_levels";
 import { durableModels } from "../../src/agents/durable/models";
 import { getBuiltinModelDataGeneratedAt } from "@earendil-works/pi-ai/providers/all";
 import { FileModelsStore } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/models-store.js";

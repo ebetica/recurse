@@ -72,3 +72,16 @@
     min-width: 44px;
   }
 }
+
+/* Artifact-only links: only the fullscreen Artifact pane is shown; its
+   "Open app" button replaces the fullscreen and close controls. */
+body.artifact-only:has(.pane-col[data-pane="report"].fullscreen)
+  :is(#sidebar, #main, #pane-rail, .pane-col:not([data-pane="report"])) { visibility: hidden; }
+body.artifact-only .pane-col[data-pane="report"].fullscreen
+  :is(.pane-powerbar > .fs, .pane-powerbar > .x, .artifact-browse-btn) { display: none; }
+/* Phones: no app header above the Artifact, and the title keeps its room. */
+@media (max-width: 700px) {
+  body.artifact-only:has(.pane-col[data-pane="report"].fullscreen) { --mobile-shell-height: 0px; }
+  body.artifact-only .pane-col[data-pane="report"].fullscreen
+    :is(.artifact-refresh-btn, .artifact-delete-btn, .artifact-version-btn, .artifact-download) { display: none; }
+}

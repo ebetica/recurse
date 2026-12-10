@@ -3,6 +3,11 @@
 // Create/publish require document/app trees; older shapes remain readable.
 // Saved app state lives outside the refs; see artifacts/README.md.
 
+import type {
+  ArtifactDeletion,
+  ArtifactRecord,
+  ArtifactVersion,
+} from "./shared/artifact_records";
 import { randomUUID } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { unlink, writeFile } from "node:fs/promises";
@@ -16,6 +21,7 @@ import {
   ArtifactCorrupt,
   ArtifactError,
   ArtifactInvalid,
+  ArtifactLimit,
   ArtifactNotFound,
   FULL_SHA_RE,
   GIT_BUILDS,
@@ -26,6 +32,7 @@ import {
   cachedInfo,
   changed,
   commit,
+  commitHook,
   context,
   createRef,
   createRepositoryDirectory,
@@ -38,6 +45,7 @@ import {
   finalizeDelete,
   git,
   head,
+  homeUnavailable,
   initRepo,
   mediaForName,
   normalizedId,
@@ -55,13 +63,16 @@ import {
   safeRel,
   sourceEntry,
   tree,
+  type ArtifactHome,
   type RecordValue,
   type ResolvedContext,
   type TreeRow,
   versionMetadata,
+  retireOnHome,
   writeFileAtomic,
   type ArtifactContext,
 } from "./artifacts/store";
+import { retirePath } from "./utils/trash-sweep";
 import { timed } from "./observability";
 
 export type AppPage = { html: Buffer; sourceMap: string | null };
@@ -71,7 +82,7 @@ const WIRE_MAX_BYTES = 100 * 1024 * 1024;
 export {
   ARTIFACT_ACTIVE_CSP,
   ARTIFACT_APP_PAGE_CSP,
-} from "./artifact_frame_policy.js";
+} from "./shared/artifacts/index.js";
 export {
   ArtifactBuild,
   ArtifactConflict,
@@ -82,6 +93,7 @@ export {
   ArtifactInvalid,
   ArtifactLimit,
   ArtifactNotFound,
+  ArtifactUnavailable,
   GIT_OUTPUT_MAX,
   GIT_REF,
   TITLE_CONFIG_KEY,
@@ -113,7 +125,7 @@ export async function removeArtifact(
   id: string,
   expected: string,
   signal?: AbortSignal,
-): Promise<{ result: RecordValue; complete: boolean }> {
+): Promise<{ result: ArtifactDeletion; complete: boolean }> {
   const result = await deps.mutateExternalStorage(() =>
     deleteArtifact(deps.artifacts, owner, id, expected, signal),
   );
@@ -122,7 +134,7 @@ export async function removeArtifact(
       await deps.mutateExternalStorage(() =>
         deps.deliverPlatformNote(
           owner,
-          `[Artifact deleted] “${result.title}” (id: ${result.id}, version: ${result.version}) was deleted. ` +
+          `[Artifact deleted] “${result.title}” (id: ${result.id}${result.version ? `, version: ${result.version}` : ""}) was deleted. ` +
             "Do not recreate it unless the operator explicitly asks.",
         ),
       );
@@ -141,13 +153,13 @@ export async function removePublishedArtifact(
   deps: ArtifactRemovalDeps,
   id: string,
   signal?: AbortSignal,
-): Promise<{ result: RecordValue; complete: boolean }> {
+): Promise<{ result: ArtifactDeletion; complete: boolean }> {
   const owner = await resolveOwner(deps.artifacts, id);
   const ctx = context(deps.artifacts);
   const repo = await openRepository(ctx, owner, id);
   const version = await published(ctx, repo, false);
-  if (!version) throw new ArtifactNotFound("artifact has not been published");
-  return removeArtifact(deps, owner, id, version, signal);
+  // "" deletes an Artifact never published (e.g. an orphan of older versions).
+  return removeArtifact(deps, owner, id, version ?? "", signal);
 }
 
 function newId(ctx: ResolvedContext, title: string): string {
@@ -159,26 +171,59 @@ function newId(ctx: ResolvedContext, title: string): string {
   return `${slug}-${ctx.ids().slice(0, 12)}`;
 }
 
-async function readSource(source: string, limit: number): Promise<Buffer> {
+type ArtifactSource = string | { path: string; bytes: Uint8Array };
+
+const sourcePath = (source: ArtifactSource) =>
+  typeof source === "string" ? source : source.path;
+
+async function readSource(
+  source: ArtifactSource,
+  limit: number,
+): Promise<Uint8Array> {
   try {
-    safeRel(basename(source));
+    safeRel(basename(sourcePath(source)));
   } catch {
     throw new ArtifactInvalid("artifact source filename is unsafe");
   }
-  return readFileBounded(source, limit);
+  if (typeof source !== "string") {
+    if (source.bytes.length > limit)
+      throw new ArtifactLimit("artifact file is too large");
+    return source.bytes;
+  }
+  try {
+    const data = await readFileBounded(source, limit);
+    return new Uint8Array(data.buffer, data.byteOffset, data.length);
+  } catch (error) {
+    if (error instanceof ArtifactNotFound)
+      throw new ArtifactNotFound(`file not found: ${source}`);
+    throw error;
+  }
 }
 
 export async function create(
   value: ArtifactContext,
-  options: { owner: string; title: string; source?: string | null },
-): Promise<RecordValue> {
+  options: { owner: string; title: string; source?: ArtifactSource | null },
+): Promise<ArtifactRecord> {
   const ctx = context(value);
   const owner = normalizedOwner(options.owner);
   const title = normalizedTitle(options.title);
   const sourceName =
     options.source === undefined || options.source === null
       ? null
-      : sourceEntry(ctx, options.source);
+      : sourceEntry(ctx, sourcePath(options.source));
+  if (ctx.onHome)
+    return createOnHome(
+      ctx,
+      ctx.onHome,
+      owner,
+      title,
+      options.source,
+      sourceName,
+    );
+  const data =
+    options.source === undefined || options.source === null
+      ? null
+      : await readSource(options.source, WIRE_MAX_BYTES);
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const artifactId = newId(ctx, title);
     let repo: string;
@@ -189,14 +234,104 @@ export async function create(
       if (error instanceof ArtifactError) throw error;
       throw new ArtifactCorrupt("artifact repository could not be created");
     }
-    await initRepo(ctx, repo);
-    await git(ctx, repo, ["config", TITLE_CONFIG_KEY, title]);
-    if (options.source !== undefined && options.source !== null) {
-      const data = await readSource(options.source, WIRE_MAX_BYTES);
-      await writeFileAtomic(ctx, join(repo, sourceName!), ownedBytes(data));
+    try {
+      await initRepo(ctx, repo);
+      await git(ctx, repo, ["config", TITLE_CONFIG_KEY, title]);
+      if (data !== null)
+        await writeFileAtomic(ctx, join(repo, sourceName!), ownedBytes(data));
+      const sha = await commit(ctx, repo, "Create artifact");
+      if (sha !== null) await publishCommit(ctx, repo, sha);
+    } catch (error) {
+      await retirePath(repo, ctx.trashDir).catch((cause) =>
+        console.error("artifact_create_cleanup_failed", { repo, cause }),
+      );
+      throw error;
     }
-    const sha = await commit(ctx, repo, "Create artifact");
-    if (sha !== null) await publishCommit(ctx, repo, sha);
+    await changed(ctx, owner);
+    return get(ctx, owner, artifactId);
+  }
+  throw new ArtifactConflict("could not allocate an artifact id");
+}
+
+const HOME_SOURCE_MAX = 8 * 1024 * 1024;
+
+/** Create on the remote home: Git runs there, and a source file there is
+ * committed so its post-commit hook (home's install) publishes it. */
+async function createOnHome(
+  ctx: ResolvedContext,
+  home: ArtifactHome,
+  owner: string,
+  title: string,
+  source: ArtifactSource | null | undefined,
+  sourceName: string | null,
+): Promise<ArtifactRecord> {
+  const install = home.install;
+  if (install === null) throw homeUnavailable(home);
+  const write = async (path: string, text: string | Uint8Array) => {
+    const bytes =
+      typeof text === "string" ? new TextEncoder().encode(text) : text;
+    if (!(await home.append(path, bytes, true))) throw homeUnavailable(home);
+  };
+  let data: Uint8Array | null = null;
+  if (source !== undefined && source !== null) {
+    if (typeof source !== "string")
+      data = await readSource(source, HOME_SOURCE_MAX);
+    else {
+      try {
+        safeRel(basename(source));
+      } catch {
+        throw new ArtifactInvalid("artifact source filename is unsafe");
+      }
+      const read = await home.load(source, HOME_SOURCE_MAX);
+      if (read === "missing")
+        throw new ArtifactNotFound(`file not found: ${source}`);
+      if (read === null)
+        throw new ArtifactInvalid(
+          `${source} on ${home.label} is unreachable or not a regular file`,
+        );
+      if (read.size > HOME_SOURCE_MAX)
+        throw new ArtifactLimit(
+          `in the default environment, a source file is limited to ${HOME_SOURCE_MAX} bytes`,
+        );
+      data = read.bytes;
+    }
+  }
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const artifactId = newId(ctx, title);
+    const repo = join(ctx.artifactsDir, owner, artifactId);
+    const taken = await home.list(repo, 1);
+    if (taken === null) throw homeUnavailable(home);
+    if (taken.length > 0) continue;
+    if (!(await home.ensureDir(repo))) throw homeUnavailable(home);
+    try {
+      await git(ctx, repo, ["init", "--quiet"]);
+      for (const [key, value] of [
+        ["user.name", "recurse-artifacts"],
+        ["user.email", "recurse-artifacts@localhost"],
+        ["core.logAllRefUpdates", "true"],
+        ["core.hooksPath", ".git/hooks"],
+        [TITLE_CONFIG_KEY, title],
+      ] as const)
+        await git(ctx, repo, ["config", key, value]);
+      const hook = join(repo, ".git", "hooks", "post-commit");
+      await write(hook, commitHook(install.bun, install.root));
+      const chmod = await home.run(["chmod", "700", hook], {}, 4096, 15_000);
+      if (chmod === null || chmod === "over" || chmod.code !== 0)
+        throw homeUnavailable(home);
+      await write(join(repo, ".git", "info", "exclude"), "node_modules/\n");
+      if (data !== null) {
+        await write(join(repo, sourceName!), data);
+        await git(ctx, repo, ["add", "--all"]);
+        await git(ctx, repo, ["commit", "--quiet", "-m", "Create artifact"], {
+          hooks: true,
+        });
+      }
+    } catch (error) {
+      await retireOnHome(ctx, home, repo).catch((cause) =>
+        console.error("artifact_create_cleanup_failed", { repo, cause }),
+      );
+      throw error;
+    }
     await changed(ctx, owner);
     return get(ctx, owner, artifactId);
   }
@@ -214,14 +349,14 @@ export async function publish(
     // Receive a newly published app page/map, not documents or built versions.
     onBuild?: (build: AppPage) => void;
   } = {},
-): Promise<RecordValue> {
+): Promise<ArtifactRecord> {
   const ctx = context(value);
   const owner = normalizedOwner(ownerValue);
   const artifactId = normalizedId(idValue);
   const repo = await openRepositoryWithHook(ctx, owner, artifactId);
   const current = await published(ctx, repo, false);
   expectVersion(current, options.expected);
-  await excludeInstalls(repo);
+  await excludeInstalls(ctx, repo);
   const sha = options.committed
     ? await head(ctx, repo)
     : await commit(ctx, repo, "Publish artifact");
@@ -300,7 +435,9 @@ async function recordBuild(
   const built = await buildTree(ctx, repo, rows, sourceMap);
   const page = join(repo, ".git", `recurse-page-${randomUUID()}.html`);
   try {
-    await writeFile(page, ownedBytes(built.html));
+    if (!ctx.onHome) await writeFile(page, ownedBytes(built.html));
+    else if (!(await ctx.onHome.append(page, ownedBytes(built.html), true)))
+      throw homeUnavailable(ctx.onHome);
     const hashed = await git(ctx, repo, ["hash-object", "-w", page]);
     const blobSha = decode(hashed.stdout).trim();
     if (!FULL_SHA_RE.test(blobSha))
@@ -309,7 +446,8 @@ async function recordBuild(
       throw new ArtifactCorrupt("artifact build could not be stored");
     return built;
   } finally {
-    await unlink(page).catch(() => undefined);
+    if (ctx.onHome) await ctx.onHome.remove(page);
+    else await unlink(page).catch(() => undefined);
   }
 }
 
@@ -353,7 +491,7 @@ export async function rename(
   ownerValue: string,
   idValue: string,
   titleValue: string,
-): Promise<RecordValue> {
+): Promise<ArtifactRecord> {
   const ctx = context(value);
   const owner = normalizedOwner(ownerValue);
   const artifactId = normalizedId(idValue);
@@ -367,7 +505,7 @@ export async function get(
   value: ArtifactContext,
   ownerValue: string,
   idValue: string,
-): Promise<RecordValue> {
+): Promise<ArtifactRecord> {
   const ctx = context(value);
   const owner = normalizedOwner(ownerValue);
   const artifactId = normalizedId(idValue);
@@ -417,7 +555,7 @@ export async function versions(
   ownerValue: string,
   idValue: string,
   limit: number | null = HISTORY_MAX,
-): Promise<{ versions: RecordValue[] }> {
+): Promise<{ versions: ArtifactVersion[] }> {
   const ctx = context(value);
   const owner = normalizedOwner(ownerValue);
   const artifactId = normalizedId(idValue);
@@ -448,7 +586,7 @@ export async function restore(
   idValue: string,
   versionValue: string,
   expected?: string | null,
-): Promise<RecordValue> {
+): Promise<ArtifactRecord> {
   const ctx = context(value);
   const owner = normalizedOwner(ownerValue);
   const artifactId = normalizedId(idValue);

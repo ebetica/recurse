@@ -2,8 +2,9 @@
 // Untrusted error relays are displayed as text.
 
 import { backendFor } from "../backends/backend.js";
+import { apiPath } from "../../src/shared/api/index.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
-import { artifactWorkingPath } from "../../src/artifacts/working_path.js";
+import { artifactWorkingPath } from "../../src/shared/artifacts/index.js";
 
 type ArtifactStatus = "draft" | "ready" | "error";
 type ArtifactFormat =
@@ -175,31 +176,19 @@ export function artifactRelativePath(
   return parts.join("/") || null;
 }
 
-function artifactPath(id: string, suffix = ""): string {
-  return `/api/artifacts/${encodeURIComponent(id)}${suffix}`;
-}
-
-function query(
-  agentId: string,
-  version?: string | null,
-  extra?: Record<string, string>,
-): string {
-  const params = new URLSearchParams({
-    agent: parseConversationId(agentId).cid,
-  });
-  if (version) params.set("version", version);
-  for (const [key, value] of Object.entries(extra || {}))
-    params.set(key, value);
-  return `?${params.toString()}`;
-}
+const owner = (agentId: string, version?: string | null) => ({
+  agent: parseConversationId(agentId).cid,
+  ...(version ? { version } : {}),
+});
 
 export const artifactListUrl = (
   agentId: string,
   selected?: string | null,
 ): string =>
   backendFor(agentId).url(
-    `/api/artifacts?agent=${encodeURIComponent(parseConversationId(agentId).cid)}` +
-      (selected ? `&selected=${encodeURIComponent(selected)}` : ""),
+    apiPath("GET /api/artifacts", {
+      query: { ...owner(agentId), ...(selected ? { selected } : {}) },
+    }),
   );
 export const artifactFileUrl = (
   agentId: string,
@@ -209,8 +198,14 @@ export const artifactFileUrl = (
   download = false,
 ): string =>
   backendFor(agentId).url(
-    artifactPath(id, "/file") +
-      query(agentId, version, { path, ...(download ? { download: "1" } : {}) }),
+    apiPath("GET /api/artifacts/{artifact_id}/file", {
+      params: { artifact_id: id },
+      query: {
+        ...owner(agentId, version),
+        path,
+        ...(download ? { download: "1" } : {}),
+      },
+    }),
   );
 /** The running page of an HTML Artifact, as built at publish. */
 export const artifactPageUrl = (
@@ -218,14 +213,32 @@ export const artifactPageUrl = (
   id: string,
   version?: string | null,
 ): string =>
-  backendFor(agentId).url(artifactPath(id, "/page") + query(agentId, version));
+  backendFor(agentId).url(
+    apiPath("GET /api/artifacts/{artifact_id}/page", {
+      params: { artifact_id: id },
+      query: owner(agentId, version),
+    }),
+  );
 export const artifactAppStatePath = (agentId: string, id: string): string =>
-  artifactPath(id, "/app-state") + query(agentId);
+  apiPath("GET /api/artifacts/{artifact_id}/app-state", {
+    params: { artifact_id: id },
+    query: owner(agentId),
+  });
 export const artifactVersionsUrl = (agentId: string, id: string): string =>
-  backendFor(agentId).url(artifactPath(id, "/versions") + query(agentId));
+  backendFor(agentId).url(
+    apiPath("GET /api/artifacts/{artifact_id}/versions", {
+      params: { artifact_id: id },
+      query: owner(agentId),
+    }),
+  );
 export const artifactRestoreUrl = (id: string): string =>
-  artifactPath(id, "/restore");
-export const artifactDeleteUrl = (id: string): string => artifactPath(id);
+  apiPath("POST /api/artifacts/{artifact_id}/restore", {
+    params: { artifact_id: id },
+  });
+export const artifactDeleteUrl = (id: string): string =>
+  apiPath("DELETE /api/artifacts/{artifact_id}", {
+    params: { artifact_id: id },
+  });
 
 export function isFullVersion(
   value: string | null | undefined,

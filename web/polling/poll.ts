@@ -17,7 +17,7 @@ import { refreshAgentMentionCache } from "../agent-finder/index.js";
 import { focusedPathReady } from "../background-work.js";
 import { previewDesktopPanes } from "../panes.js";
 import { conversationUiState } from "../conversation-ui-state/index.js";
-import { readAgentLink, resolveBootSelection } from "../deep-link.js";
+import { resolveBootSelection } from "../deep-link.js";
 import {
   advancePollGeneration,
   closeFocusedEvents,
@@ -28,7 +28,6 @@ import {
   prefetchInFlight,
   prefetchedAt,
   refreshConv,
-  renderEmptyAgentList,
   retargetFocusedEvents,
   startRelatedPrefetch,
 } from "../conversation/index.js";
@@ -42,18 +41,20 @@ import {
   snapshotRemovalSelection,
 } from "../selection.js";
 import { COLD_TREE, coldStage } from "../show-timing.js";
+import { renderSidebar, selectAgent } from "../sidebar.js";
+import { clearSelectionState, refreshUpBtn } from "../agent-controls.js";
+import {
+  asHistoryCorrection,
+  bootAgentLink,
+  canonicalizeAgentUrl,
+  finishBootLink,
+} from "../agent-history.js";
 import {
   applyPendingDeleteMasks,
   applyPendingReparentMasks,
-  asHistoryCorrection,
-  canonicalizeAgentUrl,
-  finishBootLink,
   hasPendingDeleteSelection,
-  renderSidebar,
-  refreshUpBtn,
-  selectAgent,
   visibleRows,
-} from "../sidebar.js";
+} from "../sidebar/index.js";
 import { preloadSkills } from "../skills.js";
 import {
   DRAFT,
@@ -156,21 +157,14 @@ function rememberedAgent(): string | null {
 }
 function clearSelectionForEmptyList(): void {
   retargetFocusedEvents(null);
-  state.selectedId = "";
-  state.cursorId = "";
-  state.currentConv = null;
-  state.openConvHash = "";
-  try {
-    localStorage.removeItem(LAST_AGENT_KEY);
-  } catch {}
-  renderEmptyAgentList();
+  clearSelectionState();
   canonicalizeAgentUrl();
 }
 function restoreBootSelection(): void {
   if (lastAgentRestored) return;
   if (
     remoteBootPending(
-      readAgentLink(location.hash).id ||
+      bootAgentLink().id ||
         (sharedTrees === null
           ? rememberedAgent()
           : sharedTrees.find(
@@ -194,10 +188,13 @@ function restoreBootSelection(): void {
     Object.values(state.nodes)[0]?.id ||
     null;
   const boot = resolveBootSelection(
-    readAgentLink(location.hash),
+    bootAgentLink(),
     sharedTrees === null ? rememberedAgent() : null,
     visibleAgent,
     fallback,
+    sharedTrees === null
+      ? Object.values(state.nodes).find((n) => n.parent === null)?.id || null
+      : null,
   );
   if (boot.select)
     asHistoryCorrection(() => selectAgent(boot.select!, !embedded));
@@ -555,7 +552,7 @@ function schedulePoll(delay: number): void {
 /** Starts polling; hidden Side frames skip ticks via `when` and catch up. */
 export function startPolling(when: () => boolean): void {
   pollWhen = when;
-  const link = readAgentLink(location.hash);
+  const link = bootAgentLink();
   previewDesktopPanes(
     sharedTrees === null ? (link.present ? link.id : rememberedAgent()) : null,
   );

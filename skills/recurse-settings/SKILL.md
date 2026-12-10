@@ -1,6 +1,6 @@
 ---
 name: recurse-settings
-description: Manage Recurse effort levels, remotes, themes, app name/icon and sidebar settings.
+description: Manage Recurse effort levels, permission sets, remotes, themes, app name/icon and sidebar settings.
 ---
 
 # Recurse settings
@@ -12,11 +12,50 @@ Call `recurse_settings` directly, or `tools.recurse_settings({action: ..., ...})
 - `levels` lists effort levels and reachability. `set_level` uses `level`, an exact Pi `model` id and `reasoning`. Copy ids from Pi's model list; never invent them. Unreachable levels fail until their provider/model is available.
 - `set_level` applies to new agents and agents whose level is chosen again. Existing agents keep their recorded model and reasoning. The level-1 safety reviewer and automatic naming still follow the current ladder.
 
+## Permissions
+
+A permission set limits what an agent may do. New agents get the default set unless created with `--permissions <name>`; a creating agent's own set caps its child's, field by field. Each agent keeps the set it was created with, so editing a set changes only agents created afterwards.
+
+- `list_permissions` shows the default and each set.
+- `set_permissions` adds or replaces the set `name` from the JSON file at `path`. Names use lowercase letters, digits and hyphens. `permissive` and `read-only` are built in and can't be edited or removed, and so is `deployment` when the server sets `RECURSE_DEFAULT_PERMISSIONS` (a JSON set; empty means unset, and an invalid one refuses every agent creation): it is the default until `set_default_permissions` chooses another, which then wins.
+- `remove_permissions` removes the set `name`; choose another default first if it is the default.
+- `set_default_permissions` makes `name` the set new agents get.
+
+A set is a JSON object; every field is optional, and a missing field means no limit:
+
+```json
+{
+  "tools": ["files", "shell", "mcp:github"],
+  "environments": ["local", "gpu1"],
+  "messages": "tree",
+  "subagents": { "maxEffort": 3, "remote": false },
+  "settings": ["read", "appearance"]
+}
+```
+
+- `tools`: tool names (`read`, `bash`, …; `env` from older sets means `env_vars`), groups (`files`, `shell`, `settings`, `artifact`, `publish`) or `mcp:<server>`.
+- `environments`: environment labels, `local` included; an empty list allows none. It limits the file and shell tools (`read`, `write`, `edit`, `grep`, `find`, `bash`, `chdir`, both ends of `copy`) and where agents are created or revived (`create --environment`); `publish` and `artifact` files (`from_file`, `set_file`) are read on the agent's current environment, `recurse_settings` files on this server. Labels not set up yet are kept as given. On a remote backend (`create --remote`), `local` means that backend's own host.
+- `messages`: `family` (ancestors and descendants), `tree` (the same root) or `all` (any agent, including remotes). Moving and reviving agents need `all`.
+- `subagents`: `"none"`, or `{ "maxEffort": 1-6, "remote": true|false }`.
+- `settings`: `recurse_settings` actions or groups: `read` (list and view), `appearance` (name, icon, themes), `share` (`share_link`), `sidebar` (change the sidebar script), `remotes` (`add_remote`), `levels` (`set_level`), `permissions` (edit sets and the default), `environments` (add or remove). Missing, an otherwise unlimited set allows all; a set with any other limit allows only `read`, `appearance` and `share`. Using any of them also needs the `settings` tool.
+
+`subagent.ts create --permissions-json '<set>'` gives one child an unnamed set, capped the same way.
+
 ## Remotes
 
 - `add_remote` uses `label` and `url` to request a connection. Ask the operator to sign in to that backend in Settings → Remotes. Never ask for or handle passwords, tokens or keys. Requesting a connection does not sign in or contact the remote.
 - `list_remotes` lists labels, URLs, connection states, API compatibility and last-contact information, never keys. Cached status refreshes in the background.
 - These actions share server-side connection operations with Settings. They do not grant Settings HTTP or credential access.
+
+## Environments
+
+An environment is another computer running `./recurse serve`; agents' file tools and commands can run there (see [environments](../../src/environments/README.md)). Environment variables are a different thing: the `env_vars` tool sets those.
+
+- `add_environment` uses `label` (1–6 lowercase letters, digits or dashes; not `local`), `url` (the address `serve` printed, `https://host:port#sha256=…`) and `path`, a file holding the environment token. Ask the operator to save the token in a new file you name; never print or copy it. The token is used once and not stored. An address without its `#sha256=` part is refused with the certificate's fingerprint, to confirm with the operator.
+- `remove_environment` uses `label`: the environment stops this server's commands and retires its folders there, then the entry is deleted, even if the environment is unreachable.
+- Scripts on the server add, list and remove environments with `./recurse environment` (see its `--help`).
+- `list_environments` lists each environment's label, address, fingerprint and status (`connected`, `connecting`, `unreachable` or `incompatible`, with a reason).
+- With more than one environment, file tools, `bash`, `grep`, `find` and `chdir` take an optional `environment` label, `copy` moves files between environments (`fromEnvironment`, `toEnvironment`), and `bun $RECURSE_SRC/tools/subagent.ts create --environment <label>` places a child there.
 
 ## Appearance
 

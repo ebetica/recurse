@@ -3,7 +3,8 @@
 import {
   EFFORT_LEVELS,
   OPTIONAL_EFFORT_LEVELS,
-} from "../../src/effort_levels.js";
+} from "../../src/shared/effort_levels.js";
+import type { EffortLevels } from "../../src/shared/api/index.js";
 import { settingsClient, settingsLabel } from "./target.js";
 import { settingsDetail } from "./layout.js";
 import { buildSafetyReviewRow } from "./safety.js";
@@ -31,14 +32,14 @@ async function errDetail(r: Response, fallback: string): Promise<string> {
 }
 
 export function buildPromptCacheSection(body: HTMLElement): void {
-  const { api, jpost } = settingsClient();
+  const { call } = settingsClient();
   body.innerHTML = `
     <div class="group"><label class="item check"><span><span id="prompt-cache-warming-label">Keep context cached while agents work</span>
-      <span class="hint" id="prompt-cache-warming-hint">Before the provider's cache expires, Recurse may resend the last request so the next reply can be faster and cheaper. Resends use tokens.</span></span>
+      <span class="hint" id="prompt-cache-warming-hint">Before the provider's cache expires, Recurse may resend the last request so the next reply can be faster and cheaper. Resends use tokens. Only applies to models whose provider publishes a cache lifetime, such as Claude.</span></span>
       <input type="checkbox" class="switch" role="switch" data-setting="prompt-cache-warming"
         aria-labelledby="prompt-cache-warming-label" aria-describedby="prompt-cache-warming-hint" disabled></label>
     <label class="item check"><span><span id="idle-compaction-label">Compact long idle conversations before their cache expires</span>
-      <span class="hint" id="idle-compaction-hint">Older messages are summarized for the model; the thread keeps them.</span></span>
+      <span class="hint" id="idle-compaction-hint">Older messages are summarized for the model; the thread keeps them. Models without a published cache lifetime, such as Gemini, compact after about 5 idle minutes.</span></span>
       <input type="checkbox" class="switch" role="switch" data-setting="idle-compaction"
         aria-labelledby="idle-compaction-label" aria-describedby="idle-compaction-hint" disabled></label></div>
     <div class="idle-compaction-threshold" hidden><div class="group"><label class="item field">
@@ -55,7 +56,6 @@ export function buildPromptCacheSection(body: HTMLElement): void {
     'input[role="switch"]',
   )) {
     const idle = box.dataset.setting === "idle-compaction";
-    const endpoint = `/api/settings/${box.dataset.setting}`;
     let saved: { enabled: boolean; minimum_tokens?: number };
     const apply = (state: typeof saved) => {
       saved = state;
@@ -65,7 +65,10 @@ export function buildPromptCacheSection(body: HTMLElement): void {
         thresholdRow.hidden = !state.enabled;
       }
     };
-    api(endpoint)
+    (idle
+      ? call("GET /api/settings/idle-compaction")
+      : call("GET /api/settings/prompt-cache-warming")
+    )
       .then(async (r) => {
         if (!r.ok) throw new Error(await errDetail(r, "Couldn't load."));
         apply(await r.json());
@@ -84,16 +87,19 @@ export function buildPromptCacheSection(body: HTMLElement): void {
       }
       box.disabled = true;
       try {
-        const r = await jpost(endpoint, {
-          enabled: box.checked,
-          ...(idle
-            ? {
-                minimum_tokens: box.checked
+        const enabled = box.checked;
+        const r = await (idle
+          ? call("POST /api/settings/idle-compaction", {
+              body: {
+                enabled,
+                minimum_tokens: enabled
                   ? threshold.valueAsNumber
                   : saved.minimum_tokens,
-              }
-            : {}),
-        });
+              },
+            })
+          : call("POST /api/settings/prompt-cache-warming", {
+              body: { enabled },
+            }));
         if (!r.ok) throw new Error(await errDetail(r, "Couldn't save."));
         apply(await r.json());
         msg.textContent = "";
@@ -113,7 +119,7 @@ export function buildPromptCacheSection(body: HTMLElement): void {
 }
 
 export function buildMaximumContextSection(body: HTMLElement): void {
-  const { api, jpost } = settingsClient();
+  const { call } = settingsClient();
   const backend = settingsLabel();
   body.innerHTML = `
     <form novalidate>
@@ -155,11 +161,11 @@ export function buildMaximumContextSection(body: HTMLElement): void {
   let wantedBy = 0;
   let commit = 0;
   readAfterSettingsSaves(backend, () =>
-    api("/api/settings/maximum-context-window"),
+    call("GET /api/settings/maximum-context-window"),
   )
     .then(async (r) => {
       if (!r.ok) throw new Error();
-      const state = (await r.json()) as { maximum_context_window: number };
+      const state = await r.json();
       saved = wanted = state.maximum_context_window;
       input.value = String(saved);
       syncSlider();
@@ -172,11 +178,11 @@ export function buildMaximumContextSection(body: HTMLElement): void {
       if (id === commit) show("err", text);
     };
     try {
-      const r = await jpost("/api/settings/maximum-context-window", {
-        maximum_context_window: value,
+      const r = await call("POST /api/settings/maximum-context-window", {
+        body: { maximum_context_window: value },
       });
       if (!r.ok) return fail(await errDetail(r, "Couldn't save."));
-      const state = (await r.json()) as { maximum_context_window: number };
+      const state = await r.json();
       saved = state.maximum_context_window;
       if (wantedBy === id) wanted = saved;
       if (id !== commit) return;
@@ -215,24 +221,7 @@ export function buildMaximumContextSection(body: HTMLElement): void {
   });
 }
 
-interface LadderModelOption {
-  id: string;
-  label: string;
-}
-interface LadderState {
-  default_level: number;
-  levels: Record<string, { model: string; reasoning: string }>;
-  reachability: Record<
-    string,
-    { reachable: boolean; model: string; reasoning: string; reason: string }
-  >;
-  models: LadderModelOption[];
-  reasoning: string[];
-}
-interface ModelListState {
-  models: FinderModel[];
-  reasoning: string[];
-}
+type LadderState = EffortLevels;
 interface LadderRow {
   level: number;
   box: ModelBox;
@@ -249,7 +238,7 @@ const thinkingRank = (level: string) => {
 
 // Each level has a model picker and reasoning slider. Edits save immediately.
 export function buildLadderSection(body: HTMLElement): void {
-  const { api, jpost } = settingsClient();
+  const { call } = settingsClient();
   const backend = settingsLabel();
   body.innerHTML = `
     <p class="hint efforts-intro"></p>
@@ -318,9 +307,8 @@ export function buildLadderSection(body: HTMLElement): void {
     try {
       // Invariant: The rows edit models and reasoning only; the instance
       // default level rides the save untouched so it is never reset.
-      const r = await jpost("/api/settings/effort-levels", {
-        levels: overrides,
-        default_level: defaultLevel,
+      const r = await call("POST /api/settings/effort-levels", {
+        body: { levels: overrides, default_level: defaultLevel },
       });
       if (!r.ok) return fail(await errDetail(r, "Couldn't save."));
       if (shown) shown.ladder.levels = levels;
@@ -472,14 +460,12 @@ export function buildLadderSection(body: HTMLElement): void {
         backend,
         async () => {
           const [ladderResponse, listResponse] = await Promise.all([
-            api("/api/settings/effort-levels"),
-            api("/api/settings/model-list").catch(() => null),
+            call("GET /api/settings/effort-levels"),
+            call("GET /api/settings/model-list").catch(() => null),
           ]);
           return {
-            ladder: (await ladderResponse.json()) as LadderState,
-            listed: listResponse?.ok
-              ? ((await listResponse.json()) as ModelListState)
-              : null,
+            ladder: await ladderResponse.json(),
+            listed: listResponse?.ok ? await listResponse.json() : null,
           };
         },
       );
@@ -555,21 +541,21 @@ export function buildLadderSection(body: HTMLElement): void {
     for (let polls = 0; status.updating && polls < 120; polls++) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
       if (!body.isConnected) return;
-      status = await (await api("/api/settings/model-list-update")).json();
+      status = await (await call("GET /api/settings/model-list-update")).json();
       showListStatus(status);
     }
     if (!status.updating) await loadLadder();
   };
-  api("/api/settings/model-list-update")
+  call("GET /api/settings/model-list-update")
     .then((r) => r.json())
-    .then((status: ModelListUpdateStatus) =>
+    .then((status) =>
       status.updating ? followUpdate(status) : showListStatus(status),
     )
     .catch(() => (listStatus.textContent = "Couldn't read the model list."));
   updateButton.addEventListener("click", async () => {
     updateButton.disabled = true;
     try {
-      const r = await jpost("/api/settings/model-list-update", {});
+      const r = await call("POST /api/settings/model-list-update");
       if (!r.ok) {
         listStatus.textContent = await errDetail(
           r,

@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { retire } from "../../src/utils/trash";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import { BackendKeys } from "../../src/auth/backend_keys";
-import { API_MAJOR, API_REVISION } from "../../src/web/api_v1/schema";
-import { keyedLabel } from "../../src/backends/label";
+import { API_MAJOR, API_REVISION } from "../../src/shared/api_v1_schema";
+import { keyedLabel } from "../../src/shared/backend_label";
 import { publishLoopbackToken } from "../../src/web/request_auth";
 import type { DurableHostDeps } from "../../src/agents/durable/host";
 import { appWorld, PASSWORD } from "./web_app_support";
@@ -205,20 +206,10 @@ test("home agents send text to connected remote agents", async () => {
     const y = String(
       (await remote!.instance.create.create({ title: "Remote receiver" })).id,
     );
-    const token = JSON.parse(
-      await readFile(
-        join(worlds[0]!.env.CHAT_DATA_DIR!, "server.json"),
-        "utf8",
-      ),
-    ).token;
-    const remoteToken = JSON.parse(
-      await readFile(
-        join(worlds[1]!.env.CHAT_DATA_DIR!, "server.json"),
-        "utf8",
-      ),
-    ).token;
+    const xToken = await ensureAgentToken(worlds[0]!.env.CHAT_DATA_DIR!, x);
+    const yToken = await ensureAgentToken(worlds[1]!.env.CHAT_DATA_DIR!, y);
     const agentHeaders = {
-      "x-loopback-token": token,
+      "x-loopback-token": xToken,
       "x-recurse-agent": x,
       "x-recurse-bundled-tool": "subagent",
     };
@@ -284,7 +275,7 @@ test("home agents send text to connected remote agents", async () => {
     for (const headers of [
       agentHeaders,
       {
-        "x-loopback-token": remoteToken,
+        "x-loopback-token": yToken,
         "x-recurse-agent": y,
         "x-recurse-bundled-tool": "subagent",
       },
@@ -421,6 +412,10 @@ test("home agents send text to connected remote agents", async () => {
       (
         await call(0, outcomePath + "?wait=25", undefined, {
           ...agentHeaders,
+          "x-loopback-token": await ensureAgentToken(
+            worlds[0]!.env.CHAT_DATA_DIR!,
+            other,
+          ),
           "x-recurse-agent": other,
         })
       ).status,
@@ -504,7 +499,7 @@ test("home agents send text to connected remote agents", async () => {
             url: servers[2]!.url,
           },
           {
-            "x-loopback-token": remoteToken,
+            "x-loopback-token": yToken,
             "x-recurse-agent": y,
             "x-recurse-bundled-tool": "subagent",
           },
@@ -686,7 +681,7 @@ test("home agents send text to connected remote agents", async () => {
       `/api/relay/messages/${pendingId}`,
       undefined,
       {
-        "x-loopback-token": remoteToken,
+        "x-loopback-token": yToken,
         "x-recurse-agent": y,
         "x-recurse-bundled-tool": "subagent",
       },
@@ -777,7 +772,7 @@ test("home agents send text to connected remote agents", async () => {
     expect(
       (
         await call(1, `/api/conversations/${y}/deliver`, payload, {
-          "x-loopback-token": remoteToken,
+          "x-loopback-token": yToken,
           "x-recurse-agent": y,
           "x-recurse-bundled-tool": "subagent",
         })
@@ -1352,12 +1347,10 @@ test("home agents send text to connected remote agents", async () => {
     const cKey = (await bKeys.list()).find((key) => !before.has(key.id))!;
     const cAddress = keyedLabel(cKey.name, cKey.id);
     const cAgentHeaders = {
-      "x-loopback-token": JSON.parse(
-        await readFile(
-          join(worlds[2]!.env.CHAT_DATA_DIR!, "server.json"),
-          "utf8",
-        ),
-      ).token,
+      "x-loopback-token": await ensureAgentToken(
+        worlds[2]!.env.CHAT_DATA_DIR!,
+        z,
+      ),
       "x-recurse-agent": z,
       "x-recurse-bundled-tool": "subagent",
     };

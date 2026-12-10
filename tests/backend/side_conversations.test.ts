@@ -562,6 +562,16 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
     expect(existsSync(promoted)).toBe(true);
     const childPrompt = await captured(fifth);
     const childRequest = childPrompt.request;
+    const lastUser = (messages: Rec[]) =>
+      JSON.stringify(messages.filter((m) => m.role === "user").at(-1));
+    expect(lastUser(sideRequest.context.messages)).toContain("hold three");
+    expect(lastUser(sideRequest.context.messages)).toContain(
+      "[recurse-side-question: set aside the main conversation's current task",
+    );
+    expect(lastUser(childRequest.context.messages)).toContain("run bash now");
+    expect(lastUser(childRequest.context.messages)).not.toContain(
+      "recurse-side-question",
+    );
     expect(childRequest.model).toEqual(sideRequest.model);
     expect(childRequest.context.systemPrompt ?? null).toBe(
       sideRequest.context.systemPrompt ?? null,

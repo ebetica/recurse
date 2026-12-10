@@ -3,7 +3,8 @@
 // errors. Do not expose implementation names. Each section or list item has at
 // most one primary button for its main action.
 import { $ } from "./dom.js";
-import { jpost as homeJpost } from "./api.js";
+import { can } from "./access.js";
+import { call as homeCall, jpost as homeJpost } from "./api.js";
 import { setSettingsLabel, settingsClient } from "./settings/target.js";
 import { backends } from "./backends/backend.js";
 import {
@@ -29,7 +30,9 @@ import { buildMcpStatus } from "./settings/mcp.js";
 import { buildConnectedBackends } from "./settings/backends.js";
 import {
   buildHooksSection,
+  buildEnvironmentsSection,
   buildNotificationsSection,
+  buildPermissionsSection,
 } from "./settings/index.js";
 import { hideVersion, showVersion } from "./settings/updates.js";
 import {
@@ -83,12 +86,14 @@ const remoteSections = [
 /** This Recurse's own sections, before the chosen Recurse's in a category. */
 const homeSections = [
   section("Notifications", "agents", buildNotificationsSection),
+  section("Permissions", "agents", buildPermissionsSection),
   section("Hooks", "agents", buildHooksSection),
   section("Deleted agents' history", "agents", buildDeletedHistorySection),
   section("Theme", "appearance", buildThemeSection),
   section("Name and icon", "appearance", buildBrandingSection),
   section("Sidebar", "appearance", buildSidebarSection),
   section("Connected remotes", "remotes", buildConnectedBackends),
+  section("Environments", "environments", buildEnvironmentsSection),
   section("Change password", "account", buildPasswordSection),
   section("Two-factor sign-in", "account", buildTwoFactorSection),
   section("Session", "account", buildSessionSection),
@@ -189,6 +194,10 @@ function renderSettings(label: string) {
         s.title,
         PROVIDERS.has(s.title),
       );
+      // Invariant: a section named like its page keeps its name only for
+      // screen readers, so the page doesn't show it twice.
+      if (s.title === CATEGORY_LABELS[cat])
+        section.querySelector(".sec-head")!.classList.add("sr-only");
       page.appendChild(section);
       s.build(body, closeSettings);
     }
@@ -292,7 +301,8 @@ export function closeSettings(): boolean {
 export function settingsOpen(): boolean {
   return settingsOverlay.classList.contains("on");
 }
-$("#settings-btn")!.onclick = () => openSettings();
+if (can("operate")) $("#settings-btn")!.onclick = () => openSettings();
+else $("#settings-btn")!.remove();
 window.addEventListener("recurse:open-settings", (event) =>
   openSettings((event as CustomEvent<Category>).detail),
 );
@@ -337,12 +347,9 @@ function buildPasswordSection(body: HTMLElement): void {
     }
     btn.disabled = true;
     try {
-      const r = await homeJpost(
-        "/api/password",
-        {
-          current: val("current"),
-          new: val("new"),
-        },
+      const r = await homeCall(
+        "POST /api/password",
+        { body: { current: val("current"), new: val("new") } },
         { renewsSession: true },
       );
       if (r.ok) {
@@ -365,7 +372,7 @@ function buildPasswordSection(body: HTMLElement): void {
 }
 
 function buildDeletedHistorySection(body: HTMLElement): void {
-  const { api, jpost } = settingsClient();
+  const { call } = settingsClient();
   body.innerHTML = `<form>
     <div class="group"><label class="item">Keep deleted agents' history
       <span class="control"><input id="deleted-agent-history" type="number"
@@ -380,9 +387,9 @@ function buildDeletedHistorySection(body: HTMLElement): void {
   const detail = settingsDetail(body, "Deleted agents' history", () =>
     input.value ? `${input.value} days` : "Checking…",
   );
-  api("/api/settings/deleted-agent-history")
+  call("GET /api/settings/deleted-agent-history")
     .then((r) => r.json())
-    .then((state: { days: number }) => {
+    .then((state) => {
       input.value = String(state.days);
       detail.refresh();
     })
@@ -396,14 +403,14 @@ function buildDeletedHistorySection(body: HTMLElement): void {
     event.preventDefault();
     button.disabled = true;
     try {
-      const r = await jpost("/api/settings/deleted-agent-history", {
-        days: input.valueAsNumber,
+      const r = await call("POST /api/settings/deleted-agent-history", {
+        body: { days: input.valueAsNumber },
       });
       if (!r.ok) {
         msg.textContent = await errDetail(r, "Couldn't save.");
         return;
       }
-      input.value = String(((await r.json()) as { days: number }).days);
+      input.value = String((await r.json()).days);
       detail.refresh();
       msg.textContent = "Saved. Applies during the next cleanup.";
     } catch {
@@ -427,7 +434,7 @@ function mcpJsonError(text: string): string | null {
 }
 
 function buildMcpSection(body: HTMLElement): void {
-  const { api } = settingsClient();
+  const { call } = settingsClient();
   body.innerHTML = `
     <form>
       <textarea class="tokenjson" rows="10" autocomplete="off"
@@ -455,7 +462,7 @@ function buildMcpSection(body: HTMLElement): void {
     msg.textContent = text;
   };
   show("", "Loading…");
-  api("/api/settings/mcp-servers")
+  call("GET /api/settings/mcp-servers")
     .then(async (r) => {
       if (r.status === 400) {
         show("err", `${await errDetail(r, "")}. Saving replaces the file.`);
@@ -464,7 +471,7 @@ function buildMcpSection(body: HTMLElement): void {
         return;
       }
       if (!r.ok) throw new Error(await errDetail(r, ""));
-      input.value = ((await r.json()) as { text: string }).text;
+      input.value = (await r.json()).text;
       show("", "");
       // Invariant: Save replaces the whole file, and the stored servers would
       // replace typed text, so editing and Save wait for them.
@@ -485,16 +492,14 @@ function buildMcpSection(body: HTMLElement): void {
     // disabled (which would drop its focus), until the save settles.
     input.readOnly = button.disabled = true;
     try {
-      const r = await api("/api/settings/mcp-servers", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: input.value }),
+      const r = await call("PUT /api/settings/mcp-servers", {
+        body: { text: input.value },
       });
       if (!r.ok) {
         show("err", await errDetail(r, "Couldn't save."));
         return;
       }
-      input.value = ((await r.json()) as { text: string }).text;
+      input.value = (await r.json()).text;
       show("ok", "Saved. Agents use the new servers from their next turn.");
       refreshStatus();
     } catch {
@@ -508,7 +513,15 @@ function buildMcpSection(body: HTMLElement): void {
 
 function buildSessionSection(body: HTMLElement): void {
   body.innerHTML = `
+    <p class="hint" hidden></p>
     <div class="group"><button type="button" class="item danger">Log out</button></div>`;
+  void homeCall("GET /api/settings/sign-in").then(async (r) => {
+    const login = r.ok ? (await r.json()).proxy_login : null;
+    if (!login) return;
+    const hint = body.querySelector<HTMLElement>(".hint")!;
+    hint.textContent = `Signed in through your sign-in proxy as ${login}`;
+    hint.hidden = false;
+  });
   body.querySelector("button")!.onclick = async () => {
     clearSkillsCache();
     try {

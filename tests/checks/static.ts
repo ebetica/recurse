@@ -1,11 +1,13 @@
 #!/usr/bin/env bun
 /**
- * The quick check before every tests/check.sh stage: sizes and web style in one
- * pass, then script and type checks. bun tests/checks/static.ts
+ * Quick pre-check: sizes and web style in one pass, then scripts (package.json
+ * Prettier checks, cached) and type checks. bun tests/checks/static.ts
  */
 import { readFileSync } from "node:fs";
 import type ts from "typescript";
+import { checkFiles as agentLinkReads } from "./agent_link_read_check.ts";
 import { checkFiles as artifactGit } from "./artifact_git_check.ts";
+import { checkFiles as browserApiPaths } from "./browser_api_paths_check.ts";
 import { generateTheme, themePalettes } from "../../src/themes.ts";
 import { checkFiles as colors } from "./color_check.ts";
 import { checkFiles as customProperties } from "./css_var_check.ts";
@@ -20,16 +22,21 @@ import { checkFiles as radii } from "./radius_check.ts";
 import { checkFiles as resizeBoxes } from "./resize_box_check.ts";
 import { checkFiles as routeHandlers } from "./route_check.ts";
 import { checkFiles as shadows } from "./shadow_check.ts";
+import { checkFiles as sharedBoundary } from "./shared_boundary_check.ts";
 import { checkFiles as shellCompletions } from "./shell_completion_check.ts";
 import { checkFiles as safetyOffReads } from "./safety_off_check.ts";
 import { checkFiles as silentCatches } from "./silent_catch_check.ts";
 import { sourceSizes } from "./size_check.ts";
 import { checkFiles as spacing } from "./space_check.ts";
 import { checkFiles as storeRotations } from "./store_rotation_check.ts";
+import { checkFiles as homedirCalls } from "./homedir_check.ts";
+import { checkFiles as tempRootChildren } from "./temp_root_child_check.ts";
 import { StyleFile } from "./style_file.ts";
+import { checkFiles as toolNames } from "./tool_name_check.ts";
 import { checkFiles as svg } from "./svg_check.ts";
 import { checkFiles as layers } from "./z_check.ts";
 import { checkFiles as frontendBuilds } from "./frontend_build_check.ts";
+import { repoFiles } from "./repo_files.ts";
 
 /** Served with web/dock/style.css as /static/dockview.css. */
 const DOCKVIEW_CSS = "node_modules/dockview/dist/styles/dockview.css";
@@ -37,6 +44,8 @@ const DOCKVIEW_CSS = "node_modules/dockview/dist/styles/dockview.css";
 const TSGO = "./node_modules/.bin/tsgo";
 const SCRIPTS: Array<[string, string[]]> = [
   ["core boundary", ["bun", "tests/checks/core_boundary_check.ts"]],
+  ["web Prettier", ["bun", "run", "format:check", "--cache"]],
+  ["server Prettier", ["bun", "run", "format:backend:check", "--cache"]],
   [
     "server-thread Oxlint",
     [
@@ -92,12 +101,12 @@ const BANS: Array<{
       "use real held turns for running conversations, not partial running-state route rewrites",
   },
   {
-    specs: ["web", "src/artifacts/key_relay.ts"],
+    specs: ["web", "src/shared/artifacts/key_relay.ts"],
     pattern:
       /\bisContentEditable\b|\bclosest\(\s*["'][^"']*(?:\binput\b|\btextarea\b|\[contenteditable)/,
     owners: ["web/conversation/thread.ts", "web/dock/host.ts"],
     reason:
-      "use isTextEditorTarget from src/keyboard_target.ts for keyboard ownership; thread touch dismissal and dock click focus are not hotkey filters",
+      "use isTextEditorTarget from src/shared/keyboard_target.ts for keyboard ownership; thread touch dismissal and dock click focus are not hotkey filters",
   },
   {
     specs: ["src"],
@@ -147,27 +156,21 @@ const BANS: Array<{
     specs: ["src", "web"],
     pattern: /\brunSidebarScript\(/,
     owners: [
-      "src/sidebar_script/engine/sandbox.ts",
+      "src/shared/sidebar_script/engine/sandbox.ts",
       "web/sidebar-worker.ts",
       "src/sidebar_dry_run.worker.ts",
     ],
     reason:
-      "run sidebar scripts through a worker whose caller uses runRetryingTimeout from src/sidebar_script/index.ts, so a timeout on a busy host runs once more",
+      "run sidebar scripts through a worker whose caller uses runRetryingTimeout from src/shared/sidebar_script/index.ts, so a timeout on a busy host runs once more",
   },
 ];
-
-function gitFiles(...specs: string[]): string[] {
-  const listed = Bun.spawnSync(["git", "ls-files", "-z", "--", ...specs]);
-  if (listed.exitCode !== 0) throw new Error(listed.stderr.toString());
-  return listed.stdout.toString().split("\0").filter(Boolean);
-}
 
 /**
  * Web style policy over tracked web UI files; four checks also read src/.
  * Custom properties also see the vendored dock stylesheet and theme tokens.
  */
 function styles(): string[] {
-  const files = gitFiles("web/index.html", "web", "src")
+  const files = repoFiles("web/index.html", "web", "src")
     .filter((file) => /\.(?:css|html|ts)$/.test(file))
     .filter((file) => !/^web\/(?:dist|vendor)\//.test(file))
     .filter((file) => file !== "src/themes.ts")
@@ -201,7 +204,7 @@ function styles(): string[] {
 /** One error per banned line, naming the file and line. */
 function bans(): string[] {
   return BANS.flatMap(({ specs, pattern, owners, reason }) =>
-    gitFiles(...specs)
+    repoFiles(...specs)
       .filter((file) => /\.[cm]?tsx?$/.test(file) && !owners.includes(file))
       .flatMap((file) =>
         readFileSync(file, "utf8")
@@ -232,28 +235,38 @@ for (const error of styleErrors) console.error(`ERROR: ${error}`);
 timed("web style", started, !styleErrors.length);
 
 started = performance.now();
-const sources = gitFiles("src")
+const sources = repoFiles("src")
   .filter((file) => file.endsWith(".ts"))
+  .map((file) => ({ file, text: readFileSync(file, "utf8") }));
+const scripts = repoFiles("src", "web")
+  .filter((file) => /\.[cm]?tsx?$/.test(file))
+  .filter((file) => !/^web\/(?:dist|vendor)\//.test(file))
   .map((file) => ({ file, text: readFileSync(file, "utf8") }));
 const banned = bans().concat(
   routeHandlers(sources),
   parentWrites(sources),
   artifactGit(sources),
   shellCompletions(sources),
+  toolNames(sources),
   frontendBuilds(
-    gitFiles("package.json", "scripts", "src", "tools")
+    repoFiles("package.json", "scripts", "src", "tools")
       .filter((file) => /\.(?:[cm]?ts|sh|json)$/.test(file))
       .filter((file) => file === "package.json" || !file.endsWith(".json"))
       .map((file) => ({ file, text: readFileSync(file, "utf8") })),
   ),
   silentCatches(sources),
+  tempRootChildren(sources),
+  homedirCalls(sources),
   safetyOffReads(sources),
-  lookbehinds(
-    gitFiles("src", "web")
-      .filter((file) => /\.[cm]?tsx?$/.test(file))
+  sharedBoundary(
+    repoFiles("src", "web", "tools", "scripts")
+      .filter((file) => /\.[cm]?[jt]sx?$/.test(file))
       .filter((file) => !/^web\/(?:dist|vendor)\//.test(file))
       .map((file) => ({ file, text: readFileSync(file, "utf8") })),
   ),
+  lookbehinds(scripts),
+  agentLinkReads(scripts),
+  browserApiPaths(scripts.filter(({ file }) => file.startsWith("web/"))),
 );
 for (const error of banned) console.error(`ERROR: ${error}`);
 timed("source bans", started, !banned.length);

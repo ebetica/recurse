@@ -1,6 +1,6 @@
 // Viewers navigate oldest-first; desktop keys share list cursors and scrolling.
 import { html, nothing, render, type TemplateResult } from "lit";
-import { isTextEditorTarget } from "../src/keyboard_target.js";
+import { isTextEditorTarget } from "../src/shared/keyboard_target.js";
 import {
   ATTACHMENT_FILE_ICON,
   BACK_ICON as BACK,
@@ -448,8 +448,10 @@ function unavailableLabel(file: SessionFile): string | null {
 
 function metaLine(file: SessionFile, extra: string[]): string {
   return [
-    fileTypeLabel(file.name, file.media_type || ""),
-    file.size > 0 ? attachmentSize(file.size) : "",
+    fileTypeLabel(file.name, file.media_type ?? ""),
+    typeof file.size === "number" && file.size > 0
+      ? attachmentSize(file.size)
+      : "",
     fileKindLabel(file.storage),
     ...extra,
   ]
@@ -517,8 +519,12 @@ function rowTemplate(
     ${file.path
       ? html`<a
           class="files-open"
-          href=${endpoint(cid, "/raw", { path: file.path })}
+          href=${endpoint(cid, "GET /api/conversations/{cid}/tree/raw", {
+            path: file.path,
+            ...(file.machine ? { machine: file.machine } : {}),
+          })}
           data-file-path=${file.path}
+          data-file-environment=${file.machine ?? ""}
           data-file-owner=${cid}
           title=${file.path}
           aria-label=${`Open ${file.name}`}

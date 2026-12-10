@@ -14,6 +14,8 @@ import {
   DIRECTORY_FLAGS,
   MAX_MARKER_BYTES,
   context,
+  homeUnavailable,
+  localOnly,
   isMissing,
   isObject,
   normalizedOwner,
@@ -138,6 +140,7 @@ export async function recoverArtifactDirectories(
   value: ArtifactContext,
 ): Promise<void> {
   const ctx = context(value);
+  localOnly(ctx, "Recovering Artifact folders");
   await mkdir(ctx.artifactsDir, { recursive: true });
   for (const name of await readdir(ctx.artifactsDir)) {
     if (!name.startsWith(RETIRING_PREFIX)) continue;
@@ -211,14 +214,32 @@ export async function recoverArtifactDirectories(
   }
 }
 
-/** Retire an owner only when it has no repository or deletion receipts. */
+/** Retire an owner only when it has no repository or deletion receipts. On
+ * a remote home `rmdir` removes the folder in place, never recursively, so an
+ * Artifact created there meanwhile makes the prune fail harmlessly; that
+ * owner's `.revision` then restarts, so its next list is read afresh. */
 export async function pruneEmptyOwner(
   value: ArtifactContext,
   ownerValue: string,
 ): Promise<boolean> {
   const ctx = context(value);
   const owner = normalizedOwner(ownerValue);
-  return retireOwner(ctx, owner, false);
+  const home = ctx.onHome;
+  if (!home) return retireOwner(ctx, owner, false);
+  const root = join(ctx.artifactsDir, owner);
+  const entries = await home.list(root, 8);
+  if (entries === null) throw homeUnavailable(home);
+  if (
+    !entries.every(
+      (entry) => entry.kind === "file" && entry.name === ".revision",
+    )
+  )
+    return false;
+  if (!(await home.remove(join(root, ".revision"))))
+    throw homeUnavailable(home);
+  const removed = await home.run(["rmdir", "--", root], {}, 4096, 15_000);
+  if (removed === null) throw homeUnavailable(home);
+  return removed !== "over" && removed.code === 0;
 }
 
 /** Retire legacy empty/non-repository roots once; preserve uncertain trees. */
@@ -226,6 +247,7 @@ export async function migrateArtifactDirectories(
   value: ArtifactContext,
 ): Promise<void> {
   const ctx = context(value);
+  localOnly(ctx, "Migrating Artifact folders");
   await mkdir(ctx.artifactsDir, { recursive: true });
   const marker = join(ctx.artifactsDir, ".owner-directories-v1");
   if (await pathExists(marker)) return;

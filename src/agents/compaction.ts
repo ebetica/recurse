@@ -2,6 +2,7 @@
 // New requests replace unapplied ones; crashes lose them and clients retry.
 // Consume only after success. Admit/select under the conversation guard;
 // native work runs outside it, parking never needs an instance storage lease.
+import type { QueuedAction } from "../shared/api/index";
 import type { ConversationRecord } from "./storage";
 
 type ActionKind = "clear" | "compact";
@@ -11,12 +12,6 @@ export interface ActionRequest {
   action: string;
   action_id: unknown;
   requested_at: number | null;
-}
-
-interface QueuedAction {
-  id: string;
-  action: string;
-  queued: boolean;
 }
 
 interface CompactionDeps {

@@ -1,6 +1,7 @@
 // Stable foreword plus mutable Recurse sections at authenticated turn boundary.
 // Durable owns live capture; legacy readers remain bounded and O_NOFOLLOW.
 // Prompt tree/queue/collection inputs are detached snapshots from callers.
+import type { TurnPrompt } from "../../shared/inspector_types";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, stat, unlink } from "node:fs/promises";
@@ -30,6 +31,16 @@ const CAPTURED_PROMPT_VERSION = 1;
 const CAPTURED_PROMPT_MAX_BYTES = 8 * 1024 * 1024;
 const INSPECT_ENTRY_BYTES = 64 << 10;
 
+export interface EnvironmentContext {
+  /** The agent's current environment; the context exists only with several. */
+  current: string;
+  labels: string[];
+  /** The environment holding Recurse data (memories, Artifacts, shell logs). */
+  home: string;
+  /** The working directory on the current environment, when it is not local. */
+  cwd?: string;
+}
+
 export interface DigestInputs {
   convs: Conv[];
   live: Record<string, { queued: number }>;
@@ -58,6 +69,8 @@ export interface PromptsDeps {
   chatSettings(model: string | null): [model: string, effort: string];
   /** Memory snapshot + render for one conversation id. */
   memoryPrompt(cid: string): Promise<string>;
+  /** Remote home's data folder (null: never connected); undefined: local. */
+  homeDataDir?(): string | null | undefined;
   boundSessionFile(
     sessionId: unknown,
     recordedFile: unknown,
@@ -191,17 +204,34 @@ Only with operator authorization, edit \`$PI_CODING_AGENT_DIR/pi-safety.md\` to 
 
   buildContextBlock(conv: Conv): string {
     const cid = conv.id;
+    const home = this.deps.homeDataDir?.();
+    const dataDir = home ?? this.deps.dataDir;
     return [
       "# Agent context",
-      `- Full history, including compacted parts: use the native read tool on \`${join(this.deps.dataDir, "conversations", String(cid), "durable", "transcript.txt")}\` (offset and limit are line numbers). Earlier cleared histories: \`${join(this.deps.dataDir, "agent-archive", `${String(cid)}.clear-*`, "transcript.txt")}\`.`,
+      home === null
+        ? "- Full history: kept in the default environment, which has not connected yet."
+        : `- Full history, including compacted parts: use the native read tool on \`${join(dataDir, "conversations", String(cid), "durable", "transcript.txt")}\` (offset and limit are line numbers). Earlier cleared histories: \`${join(dataDir, "agent-archive", `${String(cid)}.clear-*`, "transcript.txt")}\`.`,
       "- Put disposable files in $RECURSE_AGENT_TMPDIR, your scratch space, cleared when the agent is deleted; TMPDIR/TMP/TEMP is fast local scratch that a restart may clear. Keep durable work in your worktree or memory.",
       `- Your agent id ($RECURSE_AGENT_ID): ${String(cid)}`,
     ].join("\n");
   }
 
-  runtimeContextBlock(conv: Conv, workdir?: string | null): string {
-    const wd = workdir ?? this.deps.effectiveWorkdir(conv);
-    const lines = ["## Runtime context", `- Working directory: ${wd}`];
+  runtimeContextBlock(
+    conv: Conv,
+    workdir?: string | null,
+    environment?: EnvironmentContext,
+  ): string {
+    const wd = environment?.cwd ?? workdir ?? this.deps.effectiveWorkdir(conv);
+    const lines = ["## Runtime context"];
+    if (environment !== undefined) {
+      const others = environment.labels.filter(
+        (label) => label !== environment.current,
+      );
+      lines.push(
+        `- Environment (where tools run): ${environment.current} (others: ${others.join(", ")}). Tools take environment: "<label>"; \`subagent.ts create --environment <label>\` places a child there. Memories and Artifacts are on ${environment.home}; use environment: "${environment.home}" for them.`,
+      );
+    }
+    lines.push(`- Working directory: ${wd}`);
     const effort = this.deps.conversationEffortLine(conv);
     if (effort !== null) lines.push(`- ${effort}`);
     if (truthy(conv.parent)) {
@@ -661,7 +691,7 @@ Only with operator authorization, edit \`$PI_CODING_AGENT_DIR/pi-safety.md\` to 
     snap: CollectionSnapshot | null;
     maxSessionBytes: number;
     liveContextMessages?: unknown;
-  }): Promise<Record<string, unknown> | null> {
+  }): Promise<TurnPrompt | null> {
     const { conv } = input;
     const path = await this.deps.boundSessionFile(
       input.sessionId,

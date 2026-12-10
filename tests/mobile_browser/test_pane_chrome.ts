@@ -14,7 +14,7 @@ import { themeColors } from "./page_checks";
 import { type Fixture } from "./files_support";
 import { tests as dockZoom } from "./test_dock_zoom";
 import { ARTIFACT_APP_PAGE_CSP } from "../../src/artifacts";
-import { ARTIFACT_APP_SANDBOX } from "../../src/artifacts/index";
+import { ARTIFACT_APP_SANDBOX } from "../../src/shared/artifacts";
 
 export const tests: BrowserTest[] = [
   ...dockZoom,
@@ -89,7 +89,9 @@ export const tests: BrowserTest[] = [
             await page.locator('.pane-menu-item[data-pane="diff"]').click();
           } else await page.locator('.rail-btn[data-pane="diff"]').click();
           await page
-            .locator('.diff-row.add[data-line="1"] .diff-add-comment')
+            .locator(
+              '.diff-file-body[aria-busy="false"] .diff-row.add[data-line="1"] .diff-add-comment',
+            )
             .click({ force: true });
           await page
             .locator(".diff-line-input")
@@ -468,10 +470,11 @@ export const tests: BrowserTest[] = [
     await rail.click();
     const pane = page.locator('.pane-col[data-pane="tips"]');
     const count = pane.locator(".tips-count");
-    const total = tipsForDevice("desktop").length;
+    const desktopTips = tipsForDevice("desktop");
+    const total = desktopTips.length;
     await browserExpect(count).toHaveText(`1 of ${total}`);
     expect(await pane.locator(".tip-title").textContent()).toBe(
-      "Your sidebar is a script",
+      desktopTips[0].title,
     );
     expect(await rail.getAttribute("class")).not.toContain("attention");
     await pane.getByRole("button", { name: "Ask a new agent" }).click();
@@ -482,12 +485,12 @@ export const tests: BrowserTest[] = [
     );
     await gotoRoot(page, base);
     await pane
-      .locator(".tip-title", { hasText: "Your sidebar is a script" })
+      .locator(".tip-title", { hasText: desktopTips[0].title })
       .waitFor();
     await pane.getByRole("button", { name: "Next tip" }).click();
     await browserExpect(count).toHaveText(`2 of ${total}`);
     expect(await pane.locator(".tip-title").textContent()).toBe(
-      "Group agents by project",
+      desktopTips[1].title,
     );
     const hourly = pane.getByRole("switch", { name: "Show a tip every hour" });
     await hourly.uncheck();
@@ -507,21 +510,21 @@ export const tests: BrowserTest[] = [
     await rail.click();
     await browserExpect(count).toHaveText(`3 of ${total}`);
     expect(await pane.locator(".tip-title").textContent()).toBe(
-      "Let agents flag you",
+      desktopTips[2].title,
     );
     await page.bringToFront();
     await pane.locator(".pane-body").focus();
     for (const key of ["j", "k", "d", "u"]) await page.keyboard.press(key);
     expect(await pane.locator(".tip-title").textContent()).toBe(
-      "Let agents flag you",
+      desktopTips[2].title,
     );
     await page.keyboard.press("]");
     await pane
-      .locator(".tip-title", { hasText: "Pin, snooze and archive" })
+      .locator(".tip-title", { hasText: desktopTips[3].title })
       .waitFor();
     await page.keyboard.press("[");
     await pane
-      .locator(".tip-title", { hasText: "Let agents flag you" })
+      .locator(".tip-title", { hasText: desktopTips[2].title })
       .waitFor();
     const seen = await page.evaluate(
       () =>

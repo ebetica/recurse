@@ -35,4 +35,5 @@ Each part's README explains why its code is arranged as it is.
 - [Tools and managed worktrees](../tools/README.md)
 - [Running Recurse locally and where files live](../src/launcher/README.md)
 - [Browser app](../web/README.md)
+- [Code shared by the browser and the server](../src/shared/README.md)
 - [Tests](../tests/README.md)

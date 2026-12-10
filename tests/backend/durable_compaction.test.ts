@@ -1,6 +1,6 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   type AssistantMessage,
@@ -15,13 +15,18 @@ import {
 import {
   type Conversation,
   type EntryRecord,
-  type Harness,
+  createRegistry,
+  Harness,
   LiveDoc,
   ProviderDoc,
 } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { calculateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { DurableHost } from "../../src/agents/durable/host";
+import {
+  openWorkerSqliteStorage,
+  SqliteWorker,
+} from "../../src/agents/durable/sqlite_worker.ts";
 import { Config } from "../../src/config.ts";
 import {
   copyFork,
@@ -319,13 +324,13 @@ test("manual: nothing to compact says so; two requests at once start one compact
     await host.view("c1", { limit: 50 });
     await Promise.all([host.compact("c1"), host.compact("c1")]);
     expect(await compactionsRunning(host)).toBe(1);
-    const during = (await host.view("c1", { limit: 50 })).blocks as Rec[];
+    const during = (await host.view("c1", { limit: 50 })).blocks;
     expect(during.filter((b) => b.text === "Compacting\u2026").length).toBe(1);
     gate.release();
     await until(async () => (await compactionsRunning(host)) === 0);
     expect(summaries.length).toBe(1);
     const [compaction] = await ofKind(host, "pi.compaction");
-    const rows = (await host.view("c1", { limit: 50 })).blocks as Rec[];
+    const rows = (await host.view("c1", { limit: 50 })).blocks;
     const at = (id: string) => rows.findIndex((b) => b.id === id);
     expect(rows[at(String(compaction!.head))]?.role).toBe("user");
     expect(at(String(compaction!.id))).toBe(at(String(compaction!.head)) - 1);
@@ -631,7 +636,7 @@ const codexCompaction = (item?: Rec) => ({
   ],
 });
 
-// Regression: #3535 Send GPT-6.2+ instructions as cacheable input after any checkpoint.
+// Regression: #3535 Send GPT-6.2+ instructions as cacheable input after any checkpoint; #3988 a live copy target wrote a note mid-copy.
 test("Codex compaction skips readable summaries, shows a server marker, chains across restarts and lazily summarizes unusable items", async () => {
   const w = world();
   mkdirSync(join(w.dataDir, "config"), { recursive: true });
@@ -869,7 +874,7 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     await answered(host, "more reply");
     await compacted(host, 1);
     expect(summaries).toHaveLength(0);
-    const rows = (await host.view("c1", { limit: 100 })).blocks as Rec[];
+    const rows = (await host.view("c1", { limit: 100 })).blocks;
     expect(rows.filter((row) => row.role === "compaction").at(-1)?.text).toBe(
       "Conversation compacted on the server.",
     );
@@ -1051,8 +1056,18 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     model = "faux/faux-1";
     const promoted = start(world());
     try {
+      const path = promoted.storagePath("c1");
+      mkdirSync(dirname(path), { recursive: true });
+      const worker = new SqliteWorker();
+      const staged = await Harness.open(
+        await openWorkerSqliteStorage(worker, path),
+        { models: await promoted.models(), registry: createRegistry() },
+        context,
+      );
+      await copyFork(live.harness, fork, staged, sessionId, context);
+      await staged.close(context);
+      await worker.close();
       const target = await opened(promoted);
-      await copyFork(live.harness, fork, target.harness, sessionId, context);
       const copiedHead = (await target.conversation.context(context)).head!;
       const copiedMarker = textOf(copiedHead).match(
         /<summary>\n([\s\S]*)\n<\/summary>/,

@@ -15,7 +15,7 @@ import { gotoRoot, waitForLayout } from "./app_page";
 import { themeColors } from "./page_checks";
 import { ConversationView } from "../../src/agents/view/conversation";
 import captured from "../backend/fixtures/compaction/real-shapes.json";
-import { SERVER_COMPACTION_MARKER } from "../../src/extensions/core/context/server-compaction";
+import { SERVER_COMPACTION_MARKER } from "../../src/shared/server_compaction_marker";
 import durableBoundary from "./fixtures/durable-compaction-boundary.json";
 import recorded from "./fixtures/durable-compaction-jump.json";
 import durableUser from "./fixtures/durable-compaction-user.json";
@@ -53,7 +53,6 @@ async function beginCompaction(
   expect((await response).ok()).toBe(true);
   const compacting = page.locator(".thread-marker", { hasText: "Compacting…" });
   await compacting.waitFor({ timeout: 10_000 });
-  expect(await compacting.count()).toBe(1);
   return compacting;
 }
 
@@ -323,7 +322,6 @@ export const tests: BrowserTest[] = [
             /Compaction failed: .*Summary unavailable.*Retry with \/compact/,
         });
         await failed.waitFor();
-        expect(await failed.count()).toBe(1);
         expect(await compacting.count()).toBe(0);
         expect(await page.locator(".thread-marker.pending").count()).toBe(0);
         expect(errors).toEqual([]);
@@ -390,7 +388,6 @@ export const tests: BrowserTest[] = [
             .count(),
         ).toBe(0);
         await page.locator(".compacted-activity").waitFor();
-        expect(await page.locator(".compacted-activity").count()).toBe(1);
         expect(await page.locator(".compaction-jump-link").count()).toBe(0);
         await page.locator(".compacted-head").click();
         await page
@@ -464,7 +461,6 @@ export const tests: BrowserTest[] = [
           hasText: expected,
         });
         await pending.waitFor();
-        expect(await pending.count()).toBe(1);
         expect(await page.locator(".thread-marker.pending").count()).toBe(
           active ? 0 : 1,
         );

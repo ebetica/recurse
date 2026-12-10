@@ -5,7 +5,7 @@
 import { connectionHealth, createApiClient } from "../api.js";
 import { ConnectionHealth } from "../connection/health.js";
 
-import { validBackendLabel } from "../../src/backends/label/index.js";
+import { validBackendLabel } from "../../src/shared/backend_label/index.js";
 import {
   conversationId,
   parseConversationId,
@@ -20,6 +20,7 @@ export class Backend {
   readonly api: ReturnType<typeof createApiClient>["api"];
   readonly apiJson: ReturnType<typeof createApiClient>["apiJson"];
   readonly jpost: ReturnType<typeof createApiClient>["jpost"];
+  readonly call: ReturnType<typeof createApiClient>["call"];
 
   constructor(readonly label: string) {
     // Invariant: Dot-only labels normalize out of the proxy path in browsers.
@@ -32,12 +33,15 @@ export class Backend {
           typeof navigator === "undefined" || navigator.onLine !== false,
         )
       : connectionHealth;
-    const client = createApiClient(this.connectionHealth, !label);
+    const client = createApiClient(this.connectionHealth, !label, (path) =>
+      this.url(path),
+    );
     this.api = (path, opts, health) => client.api(this.url(path), opts, health);
     this.apiJson = (path, opts, health) =>
       client.apiJson(this.url(path), opts, health);
     this.jpost = (path, body, health) =>
       client.jpost(this.url(path), body, health);
+    this.call = client.call;
   }
 
   url(path: string): string {

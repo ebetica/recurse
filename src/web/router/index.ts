@@ -4,5 +4,6 @@ export {
   errorResponse,
   unquote,
   Router,
+  sendReply,
 } from "./router";
-export type { Exchange, Handler } from "./router";
+export type { ApiExchange, ApiResult, Exchange, Handler } from "./router";

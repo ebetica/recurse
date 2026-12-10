@@ -11,6 +11,7 @@ import {
   ConversationStore,
   SET_MODEL_MARKER,
   ServiceBindings,
+  piUsageCounts,
 } from "./storage";
 import {
   ArtifactCorrupt,
@@ -42,12 +43,14 @@ import { ReplyImageNotices } from "./reply_image_notice";
 import { ConfigActions } from "./runtime/config_actions";
 import { ContextUsage } from "./runtime/context_usage";
 import {
+  captureHomeMemorySnapshot,
   captureMemorySnapshot,
   renderMemoryPrompt,
 } from "./runtime/memory_snapshot";
 import { collectionSnapshot } from "./runtime/node_files";
-import { SidebarScript, type TreeSource } from "../sidebar_script";
-import { agent } from "../agent_metadata/index";
+import { SidebarScript } from "../sidebar_script";
+import type { ServedTreeRow } from "../shared/tree_protocol";
+import { agent } from "../shared/agent_metadata/index";
 import { agentContext } from "./runtime";
 import { piBinding } from "./runtime/pi/session";
 import {
@@ -66,6 +69,7 @@ import { SupervisorReads } from "./supervisor/reads";
 import { reapTempSeams, SupervisorReap } from "./supervisor/reap";
 import { SupervisorRevive } from "./supervisor/revive";
 import { projectStatuses, TreeView } from "./tree_view";
+import { ApiKeys } from "../auth";
 import { AnthropicAuth } from "../auth/anthropic";
 import { CodexAuth } from "../auth/codex";
 import { OAuthStore } from "../auth/oauth";
@@ -212,7 +216,6 @@ export async function buildInstance(options: InstanceOptions) {
         value === undefined ? [] : [[key, value]],
       ),
     ),
-    processes,
     tasks,
     signal: shutdownController.signal,
     providerToken: async (provider) => durableHost?.providerToken(provider),
@@ -451,16 +454,37 @@ export async function buildInstance(options: InstanceOptions) {
     projectStatuses,
     effectiveWorkdir: (conv) => conversations.effectiveWorkdir(conv),
     chatSettings: (model) => config.models.chatSettings(model),
-    memoryPrompt: async (cid) =>
-      renderMemoryPrompt(
-        await captureMemorySnapshot(
-          cid,
+    memoryPrompt: async (cid) => {
+      const home = durable.home();
+      if (home === null)
+        return renderMemoryPrompt(
+          await captureMemorySnapshot(
+            cid,
+            paths.DATA_DIR,
+            undefined,
+            conversations.treeRoot(cid),
+          ),
           paths.DATA_DIR,
-          undefined,
-          conversations.treeRoot(cid),
-        ),
-        paths.DATA_DIR,
-      ),
+        );
+      const data = home.dataDir;
+      const snapshot =
+        data === null
+          ? null
+          : await captureHomeMemorySnapshot(
+              home,
+              cid,
+              data,
+              undefined,
+              conversations.treeRoot(cid),
+            );
+      return snapshot === null
+        ? `Memories are in the default environment ${home.label}, which is not connected; none are listed until it is.`
+        : renderMemoryPrompt(snapshot, data!);
+    },
+    homeDataDir: () => {
+      const home = durable.home();
+      return home === null ? undefined : home.dataDir;
+    },
     boundSessionFile: (sessionId, file, cwd) =>
       backend.boundSessionFile(sessionId, file, cwd),
     now,
@@ -515,11 +539,11 @@ export async function buildInstance(options: InstanceOptions) {
     worktrees: paths.WORKTREES,
     workdirReady: () => workdirGit.ready(),
   };
-  const sidebarRows = () => {
+  const sidebarRows = (): Omit<ServedTreeRow, "artifacts_revision">[] => {
     const rows = treeView.serve();
     const agents = new Map(
       treeView.serveBase(rows).map((row) => {
-        const id = String(row.id);
+        const id = row.id;
         return [
           id,
           {
@@ -537,10 +561,7 @@ export async function buildInstance(options: InstanceOptions) {
         ];
       }),
     );
-    return rows.map((row) => ({
-      ...row,
-      agent: agents.get(String(row.id))!,
-    })) as unknown as TreeSource[];
+    return rows.map((row) => ({ ...row, agent: agents.get(row.id)! }));
   };
   const sidebarScript = new SidebarScript(paths.CONFIG_DIR, sidebarRows);
   const imageCwd = async (cid: string): Promise<string | null> => {
@@ -557,6 +578,7 @@ export async function buildInstance(options: InstanceOptions) {
   const artifacts: ArtifactContext = {
     artifactsDir: paths.ARTIFACTS_DIR,
     trashDir: paths.TRASH_DIR,
+    home: () => durable.home(),
   };
   const platformNote = {
     requestLegacyRun: false,
@@ -643,6 +665,8 @@ export async function buildInstance(options: InstanceOptions) {
       await worktrees.hold(cwd, cid, signal, true);
     },
     cwdChanged: (cid, cwd) => conversations.recordCwd(cid, cwd),
+    environmentChanged: (cid, environment) =>
+      conversations.recordEnvironment(cid, environment),
     // Invariant: A side conversation runs on its parent's model: the parent's
     // Harness has one compaction policy, sized to the parent's window.
     settings: (conv) =>
@@ -686,7 +710,7 @@ export async function buildInstance(options: InstanceOptions) {
 
     admitFiles: (conv) =>
       agentTemp.admitUploadsDir(String(conv.id), String(conv.tmp_key)),
-    promptSnapshot: async (conv, cwd) => {
+    promptSnapshot: async (conv, cwd, environment) => {
       const { snapshotRecursePrompt } =
         await import("./durable/prompt_sections");
       const memory = await prompts.captureMemoryPrompt(conv);
@@ -703,13 +727,9 @@ export async function buildInstance(options: InstanceOptions) {
         cwd,
         memory,
         resources,
+        environment,
       );
     },
-    stopGroup: (group) => processes.stopGroup(group),
-    ownProcess: async (proc, cid, kind = "mcp") =>
-      void (await processes.registerProcess(proc, kind, cid)),
-    releaseProcess: async (proc) =>
-      (await processes.cleanupProcessObject(proc)) !== false,
     log: (event, fields, level = INFO) =>
       logEvent(log.agents, level, event, { fields }),
     safetyChanged: refreshTreeRow,
@@ -728,6 +748,10 @@ export async function buildInstance(options: InstanceOptions) {
         !current.title_order
       )
         nodes.node(cid).renameTitle(title, "");
+    },
+    usageRecorded: (cid, usage) => {
+      const reply = piUsageCounts(usage);
+      if (reply) conversations.recordTokenUsage(cid, reply, now());
     },
     operatorMessageAdmitted: (cid, at) => {
       conversations.saveActivity(cid, at, at);
@@ -901,6 +925,7 @@ export async function buildInstance(options: InstanceOptions) {
     config,
     importFinalized,
     spawnWorkdir,
+    defaultEnvironment: () => durable.defaultEnvironment,
     drafts,
     agentTemp,
     bumpTreeTopology: () => tree.bumpTreeTopology(),
@@ -971,6 +996,7 @@ export async function buildInstance(options: InstanceOptions) {
       logEvent(log.agents, WARNING, event, { fields }),
     composeLoaded: (cid, conv, withPending) =>
       conversations.composeLoaded(cid, conv, withPending),
+    tokenUsage: (cid) => conversations.tokenUsage(cid),
   });
   const deferredReaps = new DeferredReaps({
     conversations,
@@ -978,8 +1004,11 @@ export async function buildInstance(options: InstanceOptions) {
     log: log.agents,
     now,
   });
+  const apiKeys = new ApiKeys(paths.DATA_DIR);
   tree = new AgentTree({
+    apiKeyExists: (id) => apiKeys.exists(id),
     conversations,
+    configActions,
     nodes,
     agentStore,
     lifecycle: lease,
@@ -1024,14 +1053,11 @@ export async function buildInstance(options: InstanceOptions) {
       }),
     retireToolDetails: (cid) =>
       retireConversationDetails(cid, paths.TOOL_DETAILS_DIR, paths.TRASH_DIR),
-    pruneArtifactOwner: (cid) =>
-      pruneEmptyOwner(
-        { artifactsDir: paths.ARTIFACTS_DIR, trashDir: paths.TRASH_DIR },
-        cid,
-      ),
+    pruneArtifactOwner: (cid) => pruneEmptyOwner(artifacts, cid),
     dropTurnSystemPrompt: (conv, dropCapture) =>
       prompts.dropTurnSystemPrompt(conv, dropCapture),
     viewCache: { drop: (cid) => reads.viewCache.drop(cid) },
+    afterReap: () => durable.environments?.sweepWorktrees(),
     deliver: (cid, content, o) => delivery.deliver(cid, content, o),
     deliverUpward: (conv, content, o) =>
       delivery.deliverUpward(conv, content, o),

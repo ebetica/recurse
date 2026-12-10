@@ -20,10 +20,10 @@ describe("reviewer prompt", () => {
   test("operator instructions render after the rules, Markdown verbatim", () => {
     const extra = buildReviewerSystemPrompt([
       "Deny changing billing.",
-      "# Notes\nSlurm jobs are OK.",
+      "# Notes\nBatch jobs are OK.",
     ]);
     expect(extra).toContain(
-      "- Deny changing billing.\n# Notes\nSlurm jobs are OK.",
+      "- Deny changing billing.\n# Notes\nBatch jobs are OK.",
     );
     expect(extra.indexOf("Operator instructions:")).toBeGreaterThan(
       extra.indexOf("Review scope:"),

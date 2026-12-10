@@ -1,5 +1,5 @@
 // Two real HTTP apps and Pi Durable fake providers; no transport or host mocks.
-import { readFile } from "node:fs/promises";
+import { ensureAgentToken } from "../../../src/auth/agent_token";
 import { dirname, join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { buildApp, WebLogSink } from "../../../src/web/app";
@@ -124,9 +124,6 @@ export async function withRemoteWire(
           })
         ).id,
       );
-      const { token } = JSON.parse(
-        await readFile(join(world.env.CHAT_DATA_DIR!, "server.json"), "utf8"),
-      );
       const side: WireSide = {
         app,
         server,
@@ -134,7 +131,10 @@ export async function withRemoteWire(
         provider,
         agent,
         headers: {
-          "x-loopback-token": token,
+          "x-loopback-token": await ensureAgentToken(
+            world.env.CHAT_DATA_DIR!,
+            agent,
+          ),
           "x-recurse-agent": agent,
           "x-recurse-bundled-tool": "subagent",
         },

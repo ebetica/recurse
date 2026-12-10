@@ -1,11 +1,11 @@
 // Account-only two-factor setup; confirmation removes the setup secret.
-import { api, jpost } from "../api.js";
+import { call } from "../api.js";
 import { settingsDetail } from "./layout.js";
 
 export function buildTwoFactorSection(body: HTMLElement): void {
   body.dataset.themeProtected = "two-factor-sign-in";
   let enabled = false;
-  let action = "setup";
+  let action: "setup" | "enable" | "disable" = "setup";
   const editor = document.createElement("div");
   body.append(editor);
   const detail = settingsDetail(body, "Two-factor sign-in", () =>
@@ -35,23 +35,21 @@ export function buildTwoFactorSection(body: HTMLElement): void {
       button.disabled = true;
       message.textContent = "";
       try {
-        const response = await jpost(
-          "/api/settings/two-factor",
-          {
-            action,
-            password: password.value,
-            code: code.value,
-          },
+        const response = await call(
+          "POST /api/settings/two-factor",
+          { body: { action, password: password.value, code: code.value } },
           { renewsSession: action !== "setup" },
         );
         const data = await response.json();
-        if (!response.ok)
+        if (!response.ok) {
+          const { detail } = data as { detail?: unknown };
           throw new Error(
-            typeof data.detail === "string"
-              ? data.detail
+            typeof detail === "string"
+              ? detail
               : "Could not change two-factor sign-in",
           );
-        if (action === "setup") {
+        }
+        if ("secret" in data) {
           form.querySelector<HTMLElement>(".two-factor-setup")!.hidden = false;
           form.querySelector(".setup-key")!.textContent = data.secret;
           form.querySelector<HTMLAnchorElement>(".setup-link")!.href = data.url;
@@ -66,8 +64,9 @@ export function buildTwoFactorSection(body: HTMLElement): void {
           code.value = "";
           if (enabled) {
             editor.innerHTML = `<p>Save these codes now; each works once and they won't be shown again.</p><pre class="recovery-codes cmd"></pre><button type="button">Done</button>`;
-            editor.querySelector("pre")!.textContent =
-              data.recovery_codes.join("\n");
+            editor.querySelector("pre")!.textContent = (
+              data.recovery_codes ?? []
+            ).join("\n");
             editor.querySelector("button")!.onclick = render;
             detail.refresh();
           } else render();
@@ -82,7 +81,7 @@ export function buildTwoFactorSection(body: HTMLElement): void {
       }
     };
   };
-  api("/api/settings/two-factor")
+  call("GET /api/settings/two-factor")
     .then(async (response) => {
       if (!response.ok) throw new Error();
       enabled = (await response.json()).enabled;

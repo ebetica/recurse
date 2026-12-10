@@ -4,14 +4,14 @@
  */
 import ts from "typescript";
 
-const REGISTER = new Set(["add", "get", "post", "put", "delete"]);
+const REGISTER = new Set(["add", "get", "post", "put", "delete", "api"]);
 
 /** Error lines for `void` statements inside router-registered handlers. */
 export function checkFiles(
   files: readonly { file: string; text: string }[],
 ): string[] {
   return files.flatMap(({ file, text }) => {
-    if (!/router\.(?:add|get|post|put|delete)\(/i.test(text)) return [];
+    if (!/router\.(?:add|get|post|put|delete|api)\(/i.test(text)) return [];
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
     const errors: string[] = [];
     const discarded = (node: ts.Node) => {

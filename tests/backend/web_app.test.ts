@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
-import { lstat, readFile, writeFile } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -11,7 +10,7 @@ import {
 } from "@earendil-works/pi-ai";
 import * as artifacts from "../../src/artifacts";
 import { buildApp, WebLogSink, type App } from "../../src/web/app";
-import { tailscaleSocket, type RunningServer } from "../../src/server";
+import { type RunningServer } from "../../src/server";
 import { retire } from "../../src/utils/trash";
 import { seedPiModelList } from "./pi_model_list_fixture";
 import { appWorld, PASSWORD } from "./web_app_support";
@@ -41,154 +40,187 @@ async function until(check: () => Promise<boolean>, ms = 30_000) {
   }
 }
 
-async function curl(args: string[], uid?: number) {
-  const child = spawn("curl", ["-sS", "--max-time", "5", ...args], {
-    uid,
-    gid: uid,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let stdout = "";
-  let stderr = "";
-  child.stdout.on("data", (chunk) => (stdout += chunk));
-  child.stderr.on("data", (chunk) => (stderr += chunk));
-  const code = await new Promise<number | null>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", resolve);
-  });
-  return { code, stdout, stderr };
-}
-
-// Feature: #2604 operator identity is confined to the private Unix listener.
-test("Tailscale identity is confined to the private Unix listener", async () => {
+test("RECURSE_TRUSTED_PROXIES decides whose forwarding headers count", async () => {
   const { root, env } = appWorld({ password: true });
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-  env.RECURSE_TAILSCALE_LOGIN = " Recurse@Example.COM ";
+  env.RECURSE_TRUSTED_PROXIES = "10.0.0.0/8";
+  const app = await compose(env);
+  const running = await app.serve({ port: 0 });
+  cleanup.push(() => running.close());
+  const { token } = JSON.parse(
+    await readFile(join(env.CHAT_DATA_DIR!, "server.json"), "utf8"),
+  );
+  const forwarded = await fetch(`${running.url}/api/tree`, {
+    headers: { "x-loopback-token": token, "x-forwarded-for": "203.0.113.9" },
+  });
+  expect(forwarded.status).toBe(403);
+  expect(((await forwarded.json()) as { code: string }).code).toBe("web_only");
+  const proxied = await fetch(`${running.url}/api/tree`, {
+    method: "POST",
+    headers: {
+      origin: "https://recurse.example",
+      "x-forwarded-host": "recurse.example",
+    },
+  });
+  expect(proxied.status).toBe(403);
+  expect(await proxied.text()).toContain("cross-site request blocked");
+});
+
+test("a sign-in proxy names the operator only from a trusted peer", async () => {
+  const { root, env } = appWorld({ password: true });
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  await writeFile(join(root, "proxy-secret"), "s3cret\n");
+  Object.assign(env, {
+    RECURSE_TRUSTED_PROXIES: "127.0.0.1/32",
+    RECURSE_PROXY_USER_HEADER: "X-Auth-Request-Email",
+    RECURSE_OPERATOR_LOGINS: "Alice@Corp.example, carol",
+    RECURSE_PROXY_SECRET_FILE: join(root, "proxy-secret"),
+  });
   const app = await compose(env);
   const running = await app.serve({ port: 0 });
   cleanup.push(() => running.close());
   await until(async () => app.instance.lifecycle.readinessSnapshot().ready);
-  const socket = join(env.CHAT_DATA_DIR!, "tailscale", "serve.sock");
-  const directory = await lstat(join(env.CHAT_DATA_DIR!, "tailscale"));
-  expect(directory.mode & 0o777).toBe(0o700);
-  expect(directory.uid).toBe(process.getuid!());
-  expect((await lstat(socket)).isSocket()).toBe(true);
-  const identity = ["-H", "Tailscale-User-Login:  ReCuRsE@Example.COM  "];
-  for (const path of ["/", "/api/tree", "/api/settings/two-factor"]) {
-    const admitted = await curl([
-      "--unix-socket",
-      socket,
-      ...identity,
-      "-w",
-      "%{http_code}",
-      `http://localhost${path}`,
-    ]);
-    expect(admitted.code).toBe(0);
-    expect(admitted.stdout.endsWith("200")).toBe(true);
-    const denied = await fetch(`${running.url}${path}`, {
-      headers: { "Tailscale-User-Login": "recurse@example.com" },
-    });
-    expect(denied.status).toBe(401);
-    await denied.arrayBuffer();
+  const as = (login: string) => ({
+    "x-auth-request-email": login,
+    "recurse-proxy-secret": "s3cret",
+  });
+  const call = async (
+    path: string,
+    headers: Record<string, string>,
+    init: RequestInit = {},
+  ) => {
+    const r = await fetch(`${running.url}${path}`, { headers, ...init });
+    return { status: r.status, text: await r.text() };
+  };
+  for (const path of ["/", "/api/tree"]) {
+    expect((await call(path, as("alice@corp.example"))).status).toBe(200);
+    const bob = await call(path, as("bob@corp.example"));
+    expect(bob.status).toBe(403);
+    expect(bob.text).toContain(
+      "Signed in as bob@corp.example, which is not this instance",
+    );
   }
-  for (const headers of [
-    [],
-    ["-H", "Tailscale-User-Login: other@example.com"],
-    [...identity, ...identity],
-    ["-H", "Tailscale-User-Login: recurse@example.com,other@example.com"],
-  ]) {
-    const denied = await curl([
-      "--unix-socket",
-      socket,
-      ...headers,
-      "-o",
-      "/dev/null",
-      "-w",
-      "%{http_code}",
-      "http://localhost/api/tree",
-    ]);
-    expect(denied.code).toBe(0);
-    expect(denied.stdout).toBe("401");
-  }
-  delete env.CHAT_AUTH_SALT;
-  delete env.CHAT_AUTH_HASH;
-  const open = await fetch(`${running.url}/api/tree`);
-  expect(open.status).toBe(200);
-  await open.arrayBuffer();
-  const denied = await curl([
-    "--unix-socket",
-    socket,
-    "-o",
-    "/dev/null",
-    "-w",
-    "%{http_code}",
-    "http://localhost/api/tree",
-  ]);
-  expect(denied.stdout).toBe("401");
-  await running.close();
-  expect(existsSync(socket)).toBe(false);
+  expect(
+    JSON.parse(
+      (await call("/api/settings/sign-in", as("ALICE@corp.example"))).text,
+    ),
+  ).toEqual({ proxy_login: "alice@corp.example" });
+  for (const headers of <Record<string, string>[]>[
+    { "x-auth-request-email": "alice@corp.example" },
+    { ...as("alice@corp.example"), "recurse-proxy-secret": "wrong" },
+    as("alice@corp.example,bob@corp.example"),
+  ])
+    expect((await call("/api/tree", headers)).status).toBe(401);
+  const { token } = JSON.parse(
+    await readFile(join(env.CHAT_DATA_DIR!, "server.json"), "utf8"),
+  );
+  for (const extra of <Record<string, string>[]>[
+    { "x-loopback-token": token },
+    { "x-recurse-agent": "someone" },
+  ])
+    expect(
+      (await call("/api/tree", { ...as("alice@corp.example"), ...extra }))
+        .status,
+    ).toBe(403);
+  expect(
+    (
+      await call(
+        "/api/settings/api-keys",
+        { ...as("alice@corp.example"), origin: "https://evil.example" },
+        { method: "POST", body: "{}" },
+      )
+    ).status,
+  ).toBe(403);
+  const agent = String(
+    (
+      await app.instance.create.create({
+        title: "Root",
+        permissions: {
+          name: "tree-only",
+          set: { messages: "tree", subagents: "none" },
+        },
+      })
+    ).id,
+  );
+  const minted = await call(
+    "/api/settings/api-keys",
+    { ...as("alice@corp.example"), "content-type": "application/json" },
+    { method: "POST", body: JSON.stringify({ name: "router", agent }) },
+  );
+  expect(minted.status).toBe(200);
+  const { key } = JSON.parse(minted.text) as { key: string };
+  expect(
+    (
+      await call("/api/settings", {
+        ...as("alice@corp.example"),
+        authorization: `Bearer ${key}`,
+      })
+    ).status,
+  ).toBe(403);
+  const shared = await call(
+    "/api/settings/share-links",
+    { ...as("alice@corp.example"), "content-type": "application/json" },
+    { method: "POST", body: JSON.stringify({ label: "demo", agent }) },
+  );
+  const [linkPath, secret] = (
+    JSON.parse(shared.text) as { path: string }
+  ).path.split("#");
+  const swapped = await fetch(`${running.url}${linkPath}/session`, {
+    method: "POST",
+    headers: {
+      ...as("bob@corp.example"),
+      origin: running.url,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ secret }),
+  });
+  expect(await swapped.json()).toMatchObject({ role: "guest" });
+  const guest = swapped.headers.get("set-cookie")!.split(";")[0]!;
+  expect(
+    JSON.parse(
+      (await call("/api/access", { ...as("bob@corp.example"), cookie: guest }))
+        .text,
+    ),
+  ).toMatchObject({ role: "guest", name: "bob@corp.example" });
+  expect(
+    (
+      await call("/api/settings/share-links", {
+        ...as("bob@corp.example"),
+        cookie: guest,
+      })
+    ).status,
+  ).toBe(403);
+  const login = await fetch(`${running.url}/login`, {
+    method: "POST",
+    redirect: "manual",
+    body: new URLSearchParams({ password: PASSWORD }),
+  });
+  const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+  expect(
+    (await call("/api/tree", { ...as("bob@corp.example"), cookie })).status,
+  ).toBe(200);
+  expect((await call("/api/tree", {})).status).toBe(401);
 });
 
-test.skipIf(process.getuid?.() !== 0)(
-  "private Tailscale socket refuses another UID (requires root to switch UID)",
-  async () => {
-    const { root, env } = appWorld();
-    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-    env.RECURSE_TAILSCALE_LOGIN = "recurse@example.com";
-    const app = await compose(env);
-    const running = await app.serve({ port: 0 });
-    cleanup.push(() => running.close());
-    const socket = join(env.CHAT_DATA_DIR!, "tailscale", "serve.sock");
-    const response = await curl(
-      [
-        "--unix-socket",
-        socket,
-        "-H",
-        "Tailscale-User-Login: recurse@example.com",
-        "http://localhost/api/tree",
-      ],
-      65534,
-    );
-    expect(response.code).toBe(7);
-    expect(response.stdout).toBe("");
-  },
-);
-
-// Feature: #2604 the private Unix listener recovers after an unclean exit.
-test("Tailscale listener recovers its socket after a killed server", async () => {
+test("a sign-in proxy turns open mode off and refuses untrusted peers", async () => {
   const { root, env } = appWorld();
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-  env.RECURSE_TAILSCALE_LOGIN = "recurse@example.com";
-  const app = await compose(env);
-  const socket = await tailscaleSocket(env.CHAT_DATA_DIR!);
-  const child = spawn(process.execPath, [
-    "-e",
-    'Bun.serve({unix: process.argv[1], fetch: () => new Response("ready")}); process.kill(process.pid, "SIGKILL")',
-    socket,
-  ]);
-  const signal = await new Promise<string | null>((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", (_code, signal) => resolve(signal));
+  Object.assign(env, {
+    RECURSE_TRUSTED_PROXIES: "10.0.0.0/8",
+    RECURSE_PROXY_USER_HEADER: "X-Auth-Request-Email",
+    RECURSE_OPERATOR_LOGINS: "alice@corp.example",
   });
-  expect(signal).toBe("SIGKILL");
-  expect((await lstat(socket)).isSocket()).toBe(true);
+  const app = await compose(env);
   const running = await app.serve({ port: 0 });
   cleanup.push(() => running.close());
-  await expect(tailscaleSocket(env.CHAT_DATA_DIR!)).rejects.toThrow(
-    "already listening",
-  );
-  const response = await curl([
-    "--unix-socket",
-    socket,
-    "-H",
-    "Tailscale-User-Login: recurse@example.com",
-    "-o",
-    "/dev/null",
-    "-w",
-    "%{http_code}",
-    "http://localhost/",
-  ]);
-  expect(response.code).toBe(0);
-  expect(response.stdout).toBe("200");
+  for (const headers of <Record<string, string>[]>[
+    {},
+    { "x-auth-request-email": "alice@corp.example" },
+  ]) {
+    const r = await fetch(`${running.url}/api/tree`, { headers });
+    expect(r.status).toBe(401);
+    await r.arrayBuffer();
+  }
 });
 
 test("listen first: 503 Retry-After 2 until the projection applies", async () => {

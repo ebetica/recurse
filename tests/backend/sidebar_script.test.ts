@@ -14,7 +14,10 @@ import type { DurableHostDeps } from "../../src/agents/durable/host";
 import { appWorld } from "./web_app_support";
 import { fauxHost, until } from "./fixtures/durable_host/host";
 import { runDryRun } from "../../src/sidebar_script";
-import { LatestRun, type ScriptResult } from "../../src/sidebar_script/index";
+import {
+  LatestRun,
+  type ScriptResult,
+} from "../../src/shared/sidebar_script/index";
 
 type Rec = Record<string, any>;
 

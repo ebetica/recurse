@@ -3,7 +3,7 @@
 // panes can close once unavailable; file tabs keep their own loading and errors.
 // Embedded apps never schedule discovery, including reads settling after parking.
 import { currentUiOwnerId, DRAFT, embedded, state } from "./state.js";
-import { isTextEditorTarget } from "../src/keyboard_target.js";
+import { isTextEditorTarget } from "../src/shared/keyboard_target.js";
 import { phoneListEntry, openLinkedPhonePane } from "./phone-nav.js";
 import {
   DELETE_ICON,
@@ -21,6 +21,8 @@ import {
   createPaneMenu,
   createPanePowerbar,
   FileTabs,
+  focusWhenReady,
+  forgetFocusWhenReady,
   installPaneChrome,
   PaneInstanceCache,
   paneFullscreenControl,
@@ -35,6 +37,7 @@ import {
 } from "./panes/index.js";
 import { visibleFocusable } from "./focus_trap.js";
 import { $, inputEl, scrollEl } from "./dom.js";
+import { can } from "./access.js";
 import { guardLeaveComments, pendingCommentCount } from "./comments.js";
 import { selectionCommentOwner } from "./comments/selection-draft/index.js";
 import { storedPanesWidth, ensurePanesGrip } from "./resize.js";
@@ -45,7 +48,7 @@ import { backgroundWork } from "./background-work.js";
 import { conversationUiState } from "./conversation-ui-state/store.js";
 import type { PaneVisibility } from "./conversation-ui-state/schema.js";
 import type { PaneContext, PaneDef, PaneNavigation } from "./types.js";
-export { setPaneLoading } from "./panes/index.js";
+export { focusWhenReady, setPaneLoading } from "./panes/index.js";
 
 for (const [id, icon] of [
   ["trash-btn", DELETE_ICON],
@@ -491,7 +494,7 @@ function forgetPaneState(id: string): void {
       definition?.leave?.(body);
     } catch {}
   if (!body || !ownerId || !agentId || !definition?.cache) return;
-  delete body.dataset.paneFocusWhenReady;
+  forgetFocusWhenReady(body);
   cachedPaneScroll.set(
     body,
     isMobile() ? (body.parentElement?.scrollTop ?? 0) : body.scrollTop,
@@ -893,7 +896,7 @@ function focusPaneContent(id: string, heading = false, entry = false): boolean {
     desktopDock.focusControl(id, () => bodies.get(id) ?? null);
     return true;
   }
-  if (body?.inert && !heading) body.dataset.paneFocusWhenReady = "true";
+  if (body?.inert && !heading) focusWhenReady(body, body, false);
   desktopDock.focusControl(id, target);
   return true;
 }
@@ -931,6 +934,13 @@ document.addEventListener("focusin", syncPaneFocusIndicator);
 /** Run desktop window commands without loading the dock on phones. */
 export function runWindowCommand(command: WindowCommand): boolean {
   return desktopDock.command(command);
+}
+
+/** Expand or restore one open pane (the Artifact-only view uses this). */
+export function setPaneFullscreen(id: string, on: boolean): void {
+  if ((fullId === id) === on || (on && !open.has(id))) return;
+  fullId = on ? id : null;
+  syncFull();
 }
 
 export function toggleFocusedPaneFullscreen(): boolean {
@@ -1114,7 +1124,8 @@ function paneAttention(pane: PaneDef): boolean {
 // Spec: Desktop starts the rail with New, above Share link; phones and
 // fullscreen Chat (which covers the rail) keep New in the Chat header.
 function placeNew(mobile = isMobile()): void {
-  const newTop = $("#new-top")!;
+  const newTop = $("#new-top");
+  if (!newTop) return;
   if (mobile || fullId === "chat") {
     if (newTop.parentElement !== fabEl.parentElement) fabEl.before(newTop);
   } else if (railEl.firstElementChild !== newTop) railEl.prepend(newTop);
@@ -1124,19 +1135,19 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
   avail = avail.filter((pane) => !fileTabs.has(pane.id));
   const mobile = isMobile();
   // Invariant: Reparent shared controls, retaining their owners and handlers.
-  const actions = [
-    $("#trash-btn")!,
-    $("#takeover-btn")!,
-    $("#share-link-btn")!,
-  ];
+  // Guests have none of these controls (web/access.ts).
+  if (!can("operate")) $("#pane-menu-divider")?.remove();
+  const actions = can("operate")
+    ? [$("#trash-btn")!, $("#takeover-btn")!, $("#share-link-btn")!]
+    : [];
   // Spec: Delete sits last, apart from routine actions: after a line in
   // the phone More menu, at the foot of the desktop rail.
-  if (actions[0].parentElement !== (mobile ? menuEl : railEl)) {
+  if (actions[0] && actions[0].parentElement !== (mobile ? menuEl : railEl)) {
     if (mobile) {
-      $("#pane-menu-divider")!.before(actions[2], actions[1]);
+      $("#pane-menu-divider")!.before(actions[2]!, actions[1]!);
       $("#pane-menu-divider")!.after(actions[0]);
     } else {
-      railEl.prepend(actions[2], actions[1]);
+      railEl.prepend(actions[2]!, actions[1]!);
       railEl.append(actions[0]);
     }
     for (const action of actions) {
@@ -1164,7 +1175,7 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
     "on",
     !mobile &&
       (any ||
-        !$("#new-top")!.hidden ||
+        $("#new-top")?.hidden === false ||
         (!!state.selectedId && state.selectedId !== DRAFT)),
   );
   fabEl.classList.toggle("on", mobile);

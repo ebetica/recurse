@@ -49,14 +49,14 @@ is masked in Settings unless it is a reference or command, and preserved on
 save; changing the server URL, client ID or `authServerMetadataUrl` requires
 entering it again. Changing the OAuth app forgets the previous sign-in. Client
 secrets are used at the token endpoint, never sent to the MCP server; commands
-run like header commands, as owned processes. Pi selects token authentication
+run like header commands, through a pi-env process on the agent's environment. Pi selects token authentication
 from the authorization server metadata and owns token storage and refresh.
 Configured clients refresh after a 401 through a fetch that refuses redirects.
 
 ## Configured callbacks
 
 Recurse never listens on `callbackPort` or `callbackUrl`, because it may run on
-another machine. Choose **Sign in**, open the sign-in link, approve, then paste
+another computer. Choose **Sign in**, open the sign-in link, approve, then paste
 the full address of the page your browser lands on (it usually fails to load)
 into the field under the server and choose **Finish sign-in**.
 
@@ -91,6 +91,9 @@ not args or URLs: Settings hides them after saving and preserves masks only for
 the same server transport/key. Pi-resolved `${NAME}` references and leading
 `!command` values remain visible, including surrounding text; `$$` escapes `$`.
 Saved servers apply on the next turn using file-stamp checks and Pi's resolver.
+Stdio servers and `!command` values run through a pi-env process on the
+agent's environment, today the conversation's local daemon; when a program exits or
+is closed, or the server goes away, the daemon kills its process group.
 
 Recurse uses Pi's discovery, client registration/configuration, PKCE, state and
 issuer checks and `mcp-auth.json` storage, but supplies its own callback route

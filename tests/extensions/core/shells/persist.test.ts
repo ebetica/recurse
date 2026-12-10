@@ -13,10 +13,6 @@ import {
   RegistryStore,
   type ShellRecord,
 } from "../../../../src/extensions/core/shells/persist.ts";
-import {
-  getBootId,
-  prepareBootId,
-} from "../../../../src/extensions/core/shells/process-groups.ts";
 
 const dirs: string[] = [];
 function tmpBase(): string {
@@ -43,7 +39,6 @@ function rec(over: Partial<ShellRecord> = {}): ShellRecord {
     logPath: "/tmp/pi-bg-shell/x.log",
     status: "running",
     exitCode: null,
-    identity: "999",
     updatedAt: Date.now(),
     ...over,
   };
@@ -295,14 +290,4 @@ test("store: acknowledging a completion removes its terminated record file", asy
   assert.equal((await store.readRecord("live"))?.status, "running");
   assert.equal((await store.readRecord("live"))?.completion, undefined);
   assert.deepEqual(await store.loadPendingCompletions(), []);
-});
-
-// Regression: #3111 Boot identity is prepared once before synchronous signal checks.
-test("getBootId is stable within the process", async () => {
-  await prepareBootId();
-  const boot = getBootId();
-  await prepareBootId();
-  assert.equal(getBootId(), boot);
-  if (process.platform === "linux")
-    assert.match(getBootId()!, /^[0-9a-f-]{8,64}$/i);
 });

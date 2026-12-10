@@ -1,7 +1,7 @@
 // Import before replay/retry; bounded history reads. Detached reports join
 // shutdown, not HTTP; remote senders keep provenance; replies go to the parent.
 // A report waits while its child or a local descendant works or owes a report;
-// each holder's end rechecks it, so it is sent once (durable/README.md).
+// each holder's end rechecks it, so it is sent once (durable/report_holds.ts).
 import { lstat } from "node:fs/promises";
 import { cleanTitle } from "../../title_text";
 import {
@@ -353,7 +353,7 @@ export class SupervisorDelivery {
       await this.applyOperatorModel(cid, msg);
       return durable.send(
         cid,
-        stampMessage({ ...msg, content: text }, cid),
+        stampMessage({ ...msg, content: text }, cid, this.isSide(cid)),
         `op:${origin}:${options.sender ?? ""}:${messageId}`,
         {
           note: options.nextTurnOnly === true,
@@ -508,6 +508,15 @@ export class SupervisorDelivery {
     );
   }
 
+  /** Whether `cid` is an unpromoted side conversation (promotion drops side_of). */
+  private isSide(cid: string): boolean {
+    const conv = this.deps.conversations.load(cid, {
+      withPending: false,
+      fields: ["side_of"],
+    });
+    return typeof conv?.side_of === "string";
+  }
+
   /** Whether `cid` descends from `ancestor`; side conversations never do. */
   private below(cid: string, ancestor: string): boolean {
     const load = (id: string) =>
@@ -549,7 +558,7 @@ export class SupervisorDelivery {
           checkAbort(signal);
           const accepted = await durable.send(
             cid,
-            stampMessage(entry, cid),
+            stampMessage(entry, cid, this.isSide(cid)),
             `op:${origin}:${entry.from ?? ""}:${entry.id}`,
             {
               note: entry.next_turn_only === true,

@@ -4,6 +4,7 @@
 // hover devices, buttons overlay the right edge on hover or keyboard focus.
 import { html, nothing, type TemplateResult } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
+import { can } from "../access.js";
 import { MORE_ICON, PEN_ICON, actionIcon } from "../icons.js";
 import type { TreeNode } from "../types.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
@@ -18,7 +19,7 @@ import {
   sidebarRows,
   type Action,
   type Section,
-} from "../../src/sidebar_script/index.js";
+} from "../../src/shared/sidebar_script/index.js";
 import type { HoldItem } from "./hold.js";
 
 const FOLDS_KEY = "recurse.sidebarFolds";
@@ -228,7 +229,9 @@ export function rowHoldItems(
       icon: actionIcon(a.icon),
       run: (anchor: DOMRect) => void runAction(a, [id], anchor),
     })),
-    { label: "Rename", icon: PEN_ICON, run: rename },
+    ...(can("operate")
+      ? [{ label: "Rename", icon: PEN_ICON, run: rename }]
+      : []),
   ];
 }
 

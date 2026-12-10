@@ -19,13 +19,16 @@ route in the reviewer order is unavailable. Reviewer selection, fallbacks, auth 
 For each agent call to `bash`, `write`, or `edit`, pi-safety sends the reviewer:
 
 - the proposed tool action—full input for `bash`, but only a bounded target path and path status for `write` and `edit`;
-- the working directory and bounded owned-process context;
+- the working directory and the agent's own shells;
 - a bounded process-local cache of user messages, completed assistant text, and prior completed tool calls from the active session branch.
 
-Owned-process context uses bounded asynchronous process-file reads. PGID, session
-and leader start-token checks exclude unrelated or reused groups; missing leaders
-remain explicitly uncertain. Only command names are included, never arguments or
-environment values. This context is advisory, not permission to signal.
+The owned process context lists the acting agent's live shells from Recurse's
+shell registry ([shell-context.ts](shell-context.ts)): id, status, mode, process
+and group ids, and the command, quoted and cut to a bounded length. The
+registry already knows which processes this agent started, so the reviewer
+sees exactly those, with their arguments, and no process table is read. The list
+is capped; with no shells it says so explicitly, and without a registry it says
+the context is unavailable. This context is advisory, not permission to signal.
 
 It deliberately excludes thinking, all tool output, write/edit contents, and the current still-uncompleted tool call. Historical result content is never read; its immutable call id only establishes that pi finalized the matching call. The durable Pi session is authoritative: cold starts rebuild the cache, and any compaction drops all predecessor evidence. Cached current-generation rows and evidence are bounded to 50 MiB; an over-budget branch fails open with a warning that the operator should explicitly compact the conversation.
 
@@ -37,7 +40,7 @@ system prompt. The first review sends all current evidence as append-stable
 messages of about 4 KiB, then the action in its own message, so a fresh chain or
 an oversized review that is not retained can reuse cached evidence; later
 user reviews append only new evidence and the current working directory,
-owned-process snapshot and proposed action. Each completed review retains the
+shell list and proposed action. Each completed review retains the
 reviewer's actual assistant response, including provider response metadata. Prior
 reviews are evidence, never authorization for a later action. No server-side
 response id or new durable store is used.
@@ -109,7 +112,8 @@ Custom rules are **additive** and cannot remove the built-in policy. The reviewe
 
 `decision.ts` owns the typed-label adaptation shared with the manual live evaluation.
 
-The next run reloads the optional JSON and Markdown rules asynchronously. Trusted
+The next run reloads the optional JSON and Markdown rules asynchronously;
+invalid optional rules block the action instead of allowing it. Trusted
 workspace roots are also resolved asynchronously for each run; action targets
 are still checked afresh before bypassing review.
 

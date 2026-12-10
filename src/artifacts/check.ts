@@ -6,7 +6,7 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "playwright";
-import { ARTIFACT_APP_PAGE_CSP } from "../artifact_frame_policy";
+import { ARTIFACT_APP_PAGE_CSP } from "../shared/artifacts";
 import { ArtifactError } from "./store";
 import { themedHtml } from "./theme";
 import { APP_STATE_SCRIPT } from "./app_state_script";

@@ -6,6 +6,9 @@ import fs from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { valueError } from "./config_files";
+import { INSTANCE_TEMP_KEEP, instanceTempName } from "./local_dependencies";
+import { parseProxySignIn, type ProxySignIn } from "./proxy_sign_in";
+import { parseTrustedProxies, type TrustedProxies } from "./trusted_proxies";
 import { pyStrip } from "./utils/python-whitespace";
 
 export const AGENT_TEMP_KEY_RE = /^\p{Nd}{8}-[A-Za-z0-9][A-Za-z0-9_-]{0,160}$/u;
@@ -19,7 +22,8 @@ export interface StatePaths {
   DATA_DIR: string;
   RECURSE_SERVICE_TOKEN_FILE: string | null;
   RECURSE_SERVICE_PRINCIPALS_FILE: string | null;
-  RECURSE_TAILSCALE_LOGIN: string | null;
+  RECURSE_TRUSTED_PROXIES: TrustedProxies;
+  RECURSE_PROXY_SIGN_IN: ProxySignIn | null;
   REPO_DIR: string;
   ARTIFACTS_DIR: string;
   WORKTREES: string;
@@ -202,7 +206,7 @@ export function statePaths(
       "RECURSE_TEMP_ROOT must be a dedicated directory outside CHAT_DATA_DIR",
     );
   }
-  const scope = `recurse-${createHash("sha256").update(dataDir, "utf8").digest("hex").slice(0, 12)}`;
+  const scope = instanceTempName(dataDir);
   const tempInstance = pythonPathJoin(tempRoot, scope);
   const runtimeRoot = tempInDataDir ? "/tmp/recurse" : tempRoot;
   const runtimeInstance = pythonPathJoin(runtimeRoot, scope);
@@ -228,7 +232,8 @@ export function statePaths(
     DATA_DIR: dataDir,
     RECURSE_SERVICE_TOKEN_FILE: tokenPath,
     RECURSE_SERVICE_PRINCIPALS_FILE: principalsPath,
-    RECURSE_TAILSCALE_LOGIN: env.RECURSE_TAILSCALE_LOGIN?.trim() || null,
+    RECURSE_TRUSTED_PROXIES: parseTrustedProxies(env.RECURSE_TRUSTED_PROXIES),
+    RECURSE_PROXY_SIGN_IN: parseProxySignIn(env),
     REPO_DIR: path("repo"),
     ARTIFACTS_DIR: path("artifact_repos"),
     WORKTREES: path("worktrees"),
@@ -263,9 +268,15 @@ export function statePaths(
     TRASH_DIR: path("trash"),
     AGENT_HISTORY_DIR: path("history"),
     AGENT_HISTORY_EXPIRY_LIMIT: 4,
-    AGENT_TEMP_TRASH_NAME: ".trash",
-    AGENT_TEMP_TRASH_DIR: pythonPathJoin(tempInstance, ".trash"),
-    AGENT_RUNTIME_TRASH_DIR: pythonPathJoin(runtimeInstance, ".trash"),
+    AGENT_TEMP_TRASH_NAME: INSTANCE_TEMP_KEEP.trash,
+    AGENT_TEMP_TRASH_DIR: pythonPathJoin(
+      tempInstance,
+      INSTANCE_TEMP_KEEP.trash,
+    ),
+    AGENT_RUNTIME_TRASH_DIR: pythonPathJoin(
+      runtimeInstance,
+      INSTANCE_TEMP_KEEP.trash,
+    ),
     AGENT_STORE_TRASH_DIR: path("agents/.trash"),
     TRASH_SWEEP_LIMIT: trashSweepLimit,
     DELETED_DIR: path("deleted"),

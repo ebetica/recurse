@@ -1,4 +1,5 @@
 import { expect, setSystemTime, test } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import { ConnectedBackends } from "../../src/backends/connected";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -7,7 +8,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import { publishLoopbackToken } from "../../src/web/request_auth";
 import { BackendKeys } from "../../src/auth/backend_keys";
-import { keyedLabel } from "../../src/backends/label";
+import { keyedLabel } from "../../src/shared/backend_label";
 import type { DurableHostDeps } from "../../src/agents/durable/host";
 import { RelayQueue } from "../../src/web/relay_queue";
 import type { RelayRequest } from "../../src/web/relay_inbox";
@@ -169,6 +170,9 @@ test("an idle sleeping remote pauses home polls, queues messages and wakes on us
       }),
     );
     const [h, r, p] = ids as [string, string, string];
+    for (const [i, id] of ids.entries())
+      await ensureAgentToken(worlds[i]!.env.CHAT_DATA_DIR!, id);
+    const rToken = await ensureAgentToken(worlds[1]!.env.CHAT_DATA_DIR!, r);
     const login = await fetch(servers[0]!.url + "/login", {
       method: "POST",
       redirect: "manual",
@@ -328,7 +332,7 @@ test("an idle sleeping remote pauses home polls, queues messages and wakes on us
       fetch(servers[1]!.url + "/api/relay/messages", {
         method: "POST",
         headers: {
-          "x-loopback-token": tokens[1]!,
+          "x-loopback-token": rToken,
           "x-recurse-agent": r,
           "x-recurse-bundled-tool": "subagent",
           "content-type": "application/json",
@@ -348,7 +352,7 @@ test("an idle sleeping remote pauses home polls, queues messages and wakes on us
           (await (
             await fetch(servers[1]!.url + `/api/relay/messages/${longId}`, {
               headers: {
-                "x-loopback-token": tokens[1]!,
+                "x-loopback-token": rToken,
                 "x-recurse-agent": r,
                 "x-recurse-bundled-tool": "subagent",
               },
@@ -414,7 +418,7 @@ test("an idle sleeping remote pauses home polls, queues messages and wakes on us
       ]);
     };
     const relayHeaders = () => ({
-      "x-loopback-token": tokens[1]!,
+      "x-loopback-token": rToken,
       "x-recurse-agent": r,
       "x-recurse-bundled-tool": "subagent",
       "content-type": "application/json",

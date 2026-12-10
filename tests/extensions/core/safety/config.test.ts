@@ -25,10 +25,10 @@ describe("pi-safety config", () => {
       JSON.stringify({ rules: ["Deny X."] }),
     );
     expect((await loadSafetyConfig(dir)).additionalRules).toEqual(["Deny X."]);
-    writeFileSync(join(dir, "pi-safety.md"), "\n# Notes\nSlurm jobs are OK.\n");
+    writeFileSync(join(dir, "pi-safety.md"), "\n# Notes\nBatch jobs are OK.\n");
     expect((await loadSafetyConfig(dir)).additionalRules).toEqual([
       "Deny X.",
-      "# Notes\nSlurm jobs are OK.",
+      "# Notes\nBatch jobs are OK.",
     ]);
   });
 });

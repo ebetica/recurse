@@ -4,6 +4,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor } from "../backends/backend.js";
+import { parseConversationId } from "../backends/conversation-id/index.js";
 import { copyButtonT } from "../conversation/copy-button/index.js";
 import { DISCLOSURE_ICON } from "../icons.js";
 import { state } from "../state.js";
@@ -22,7 +23,9 @@ const bannerLastStatus = new Map<string, string>();
 
 function fetchPrompt(cid: string): Promise<PromptView | null> {
   return backendFor(cid)
-    .api(`/api/conversations/${cid}/prompt`)
+    .call("GET /api/conversations/{cid}/prompt", {
+      params: { cid: parseConversationId(cid).cid },
+    })
     .then((r) => (r.ok ? (r.json() as Promise<PromptView>) : null))
     .catch(() => null);
 }

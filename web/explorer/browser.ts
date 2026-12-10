@@ -9,7 +9,7 @@ import type { PaneCacheDef, PaneContext, PaneNavigation } from "../types.js";
 import type {
   ExplorerEntry,
   ExplorerListing,
-} from "../../src/web/explorer_io.js";
+} from "../../src/shared/explorer_types.js";
 import { endpoint, read } from "./io.js";
 import {
   copyPath,
@@ -126,7 +126,7 @@ async function loadFolder(
   try {
     const page = await read<ExplorerListing>(
       view.cid,
-      endpoint(view.cid, "", {
+      endpoint(view.cid, "GET /api/conversations/{cid}/tree", {
         path: item.path,
         ...(item.cursor ? { cursor: item.cursor } : {}),
       }),
@@ -181,7 +181,9 @@ async function search(view: Browser, query: string): Promise<void> {
   try {
     const found = await read<{ results: string[] }>(
       view.cid,
-      endpoint(view.cid, "/search", { q: query }),
+      endpoint(view.cid, "GET /api/conversations/{cid}/tree/search", {
+        q: query,
+      }),
       controller.signal,
     );
     if (controller.signal.aborted || view.viewer.disposed) return;

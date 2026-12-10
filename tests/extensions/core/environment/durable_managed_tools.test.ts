@@ -156,7 +156,7 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
   records.side = { id: "side", side_of: "child" };
   faux.setResponses([
     fauxAssistantMessage(
-      fauxToolCall("env", environmentArgs, { id: "env-set" }),
+      fauxToolCall("env_vars", environmentArgs, { id: "env-set" }),
       { stopReason: "toolUse" },
     ),
     fauxAssistantMessage(
@@ -233,7 +233,7 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
       "compact",
       "bash",
       "wait",
-      "env",
+      "env_vars",
       "chdir",
       "publish",
       "artifact",
@@ -252,7 +252,9 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
     expect(
       request.context.messages
         .flatMap((message: Rec) => message.toolsAdded ?? [])
-        .filter((tool: Rec) => ["env", "chdir", "publish"].includes(tool.name)),
+        .filter((tool: Rec) =>
+          ["env_vars", "chdir", "publish"].includes(tool.name),
+        ),
     ).toEqual(environmentTools);
     expect(
       request.context.messages
@@ -359,7 +361,7 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
           : "finished",
       );
       expect((detail!.input as Rec).payload.value).toEqual(
-        [["env", environmentArgs], ...calls, ...laterCalls][index]![1],
+        [["env_vars", environmentArgs], ...calls, ...laterCalls][index]![1],
       );
       expect((detail!.result as Rec).payload.value.content).toBeDefined();
     }

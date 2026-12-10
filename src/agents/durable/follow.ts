@@ -1,7 +1,7 @@
 // @tla specs/tla/conversation/ConversationRun.tla: Promote keeps FIFO after Stop/restart.
-// Follow run, shells, queue, model, usage and safety watches/commits.
-// Promote queued input at idle; write lost-task rows; kick the run reporter.
-// Usage belongs to its storage session.
+// Follow run, shells, queue, model, usage and safety watches/commits; drop
+// listeners on disconnect; observer callbacks never read the session. Promote
+// idle queued input; write lost-task rows; kick reporter. Usage is per storage session.
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import {
   AgentDoc,
@@ -117,6 +117,8 @@ interface FollowInput {
   onIdle?(): void;
   activityChanged?(): void;
   committed?(publication: CommitPublication): void;
+  /** One committed reply's provider usage, for the lifetime token counter. */
+  usageRecorded?(usage: Rec): void;
   contextChanged?(): void;
   model(): { provider: string; model: string };
   log(event: string, fields: Rec, level?: number): void;
@@ -409,6 +411,7 @@ export async function followConversation(input: FollowInput): Promise<{
           change.value.model?.[0] as Rec | undefined,
         );
         row.contextUsage = usage ? { ...usage, session } : null;
+        if (usage) input.usageRecorded?.(usage);
       }
     }
     // ConversationRun send steps: a queued input, or one a run starts in its own

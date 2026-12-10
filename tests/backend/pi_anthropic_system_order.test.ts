@@ -21,7 +21,7 @@ async function wire(messages: Message[]) {
   const sent: string[] = [];
   for (const models of [shared, trustedModelCatalog(shared)]) {
     const model = {
-      ...models.getModel("anthropic", "claude-sonnet-4-5")!,
+      ...models.getModel("anthropic", "claude-sonnet-4-6")!,
       baseUrl: "http://127.0.0.1:9",
       compat: { supportsMidConvoSystemMessages: true },
     };
@@ -56,7 +56,7 @@ async function wire(messages: Message[]) {
     await shared
       .streamSimple(
         {
-          ...shared.getModel("anthropic", "claude-sonnet-4-5")!,
+          ...shared.getModel("anthropic", "claude-sonnet-4-6")!,
           baseUrl: server.url.origin,
           compat: { supportsMidConvoSystemMessages: true },
         },

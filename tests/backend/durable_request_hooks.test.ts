@@ -82,6 +82,7 @@ test("RTK advisory rewriting follows safety and runs only the pinned binary; den
       ["denied", status, statusOut, status],
       ["missing", status, statusOut, status],
       ["disabled", status, statusOut, status],
+      ["homeless", status, statusOut, status],
       ["unmanaged", status, statusOut, status],
     ]) {
       const denied = mode === "denied";
@@ -125,6 +126,7 @@ test("RTK advisory rewriting follows safety and runs only the pinned binary; den
               env: {
                 PATH: join(root, "agent"),
                 RTK_DISABLED: mode === "disabled" ? "1" : "0",
+                ...(mode === "homeless" ? {} : { HOME: root }),
               },
             };
           },

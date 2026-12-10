@@ -74,7 +74,7 @@ export class AnthropicAuth {
   async claudeCodeCredential(): Promise<Json | null> {
     const configDir =
       this.options.ambient.CLAUDE_CONFIG_DIR ||
-      join(this.options.home ?? homedir(), ".claude");
+      join(this.options.home ?? (process.env.HOME || homedir()), ".claude");
     let data: unknown;
     try {
       data = parsePythonJson(

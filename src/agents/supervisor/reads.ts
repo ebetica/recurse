@@ -2,6 +2,12 @@
 // Mid-read reap/rebinding fails closed; never create/warm Pi or fetch live RPC.
 // Shared projection/reply policies are injected, not independently duplicated.
 
+import type {
+  ThinkingText,
+  TokenUsage,
+  TurnPrompt,
+} from "../../shared/inspector_types";
+import type { ViewPage } from "../../shared/conversation_view";
 import { performance } from "node:perf_hooks";
 import { claimChecked } from "./claim_checked";
 import {
@@ -29,6 +35,7 @@ import {
 import {
   AttachmentError,
   AttachmentNotFound,
+  AttachmentUnavailable,
 } from "../runtime/attachments/base";
 import {
   openDownload,
@@ -162,13 +169,13 @@ export interface ReadsDeps {
         since?: number | null;
         instance?: string | null;
       },
-    ): Promise<JsonObject>;
+    ): Promise<ViewPage>;
     thinking(
       cid: string,
       offset: number,
       liveRow?: string,
-    ): Promise<JsonObject | null>;
-    turnPrompt(cid: string, offset: number): Promise<JsonObject | null>;
+    ): Promise<ThinkingText | null>;
+    turnPrompt(cid: string, offset: number): Promise<TurnPrompt | null>;
     metadata(cid: string): JsonObject;
     contextUsage(cid: string): Promise<JsonObject>;
     prompt(cid: string, includeSafetyReview?: boolean): Promise<JsonObject>;
@@ -193,7 +200,7 @@ export interface ReadsDeps {
       snap: CollectionSnapshot | null;
       maxSessionBytes: number;
       liveContextMessages?: unknown;
-    }): Promise<JsonObject | null>;
+    }): Promise<TurnPrompt | null>;
     readPromptValues(conv: JsonObject): Promise<Record<string, string>>;
   };
   readonly contextUsage: {
@@ -214,6 +221,8 @@ export interface ReadsDeps {
   sleep?(seconds: number): Promise<void>;
   /** ConversationStore.composeLoaded: what load serves, in place. */
   composeLoaded(cid: string, conv: JsonObject, withPending: boolean): void;
+  /** ConversationStore.tokenUsage: lifetime totals over the live subtree. */
+  tokenUsage(cid: string): TokenUsage | null;
   readonly files?: FileOps;
 }
 
@@ -375,7 +384,7 @@ export class SupervisorReads {
 
   /**
    * 200 checked open blob (the caller closes it), 404 gone or missing, 409
-   * lost race, 500 corrupt.
+   * lost race, 500 corrupt, 503 on a default environment that is unavailable.
    */
   async composeFileDownload(
     cid: string,
@@ -396,7 +405,8 @@ export class SupervisorReads {
           return [null, opened];
         } catch (error) {
           if (error instanceof AttachmentNotFound) return [404, null];
-          if (error instanceof AttachmentError) return [500, null];
+          if (error instanceof AttachmentError)
+            return [error instanceof AttachmentUnavailable ? 503 : 500, null];
           throw error;
         }
       });
@@ -580,7 +590,7 @@ export class SupervisorReads {
       instance?: string | null;
       textDeltas?: boolean;
     } = {},
-  ): Promise<JsonObject> {
+  ): Promise<ViewPage> {
     const before = options.before ?? null;
     const limit = options.limit ?? 50;
     const durable = this.deps.durable;
@@ -730,7 +740,7 @@ export class SupervisorReads {
     cid: string,
     offset: number,
     liveRow?: string,
-  ): Promise<JsonObject | null> {
+  ): Promise<ThinkingText | null> {
     const claim = this.claim(cid);
     if (claim !== null && this.deps.durable?.owns(claim.conv))
       return this.deps.durable.thinking(cid, offset, liveRow);
@@ -752,7 +762,7 @@ export class SupervisorReads {
   async readTurnPrompt(
     cid: string,
     offset: number,
-  ): Promise<JsonObject | null> {
+  ): Promise<TurnPrompt | null> {
     const claim = this.claim(cid);
     if (claim !== null && this.deps.durable?.owns(claim.conv)) {
       const view = await this.deps.durable.turnPrompt(cid, offset);
@@ -773,6 +783,11 @@ export class SupervisorReads {
     });
     if (!this.alive(claim)) return null;
     return view;
+  }
+
+  /** Lifetime token totals of an agent and its live and deleted subagents. */
+  readTokenUsage(cid: string): TokenUsage | null {
+    return this.claim(cid) === null ? null : this.deps.tokenUsage(cid);
   }
 
   /** Measured occupancy plus estimated split over a supervisor claim. */

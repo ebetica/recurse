@@ -1,0 +1,257 @@
+{
+  "GET /api/settings/branding": {
+    "reply": {
+      "object": {
+        "custom_name": "boolean",
+        "icon": {
+          "anyOf": ["null", "string"]
+        },
+        "icon_type": {
+          "anyOf": ["null", "string"]
+        },
+        "name": "string"
+      }
+    }
+  },
+  "GET /api/settings/deleted-agent-history": {
+    "reply": {
+      "object": {
+        "days": "number"
+      }
+    }
+  },
+  "GET /api/settings/idle-compaction": {
+    "reply": {
+      "object": {
+        "enabled": "boolean",
+        "minimum_tokens": "number"
+      }
+    }
+  },
+  "GET /api/settings/maximum-context-window": {
+    "reply": {
+      "object": {
+        "maximum_context_window": "number"
+      }
+    }
+  },
+  "GET /api/settings/prompt-cache-warming": {
+    "reply": {
+      "object": {
+        "enabled": "boolean"
+      }
+    }
+  },
+  "GET /api/settings/safety-review-model": {
+    "reply": {
+      "object": {
+        "invalid": "boolean",
+        "level_one_unusable?": "string",
+        "model": {
+          "anyOf": ["null", "string"]
+        },
+        "models": {
+          "items": {
+            "object": {
+              "id": "string",
+              "label": "string",
+              "route?": "string"
+            }
+          }
+        },
+        "route?": "string"
+      }
+    }
+  },
+  "GET /api/settings/theme": {
+    "reply": {
+      "object": {
+        "appearance": "string",
+        "css": "string",
+        "custom": {
+          "items": {
+            "object": {
+              "background": "string",
+              "css?": "string",
+              "foreground": "string",
+              "name": "string",
+              "palette": {
+                "items": "string"
+              }
+            }
+          }
+        },
+        "customCss?": "string",
+        "problems": {
+          "items": "string"
+        },
+        "theme": "string",
+        "themes": {
+          "items": {
+            "object": {
+              "appearance": "string",
+              "css": "string",
+              "customCss?": "string",
+              "family": "string",
+              "label": "string",
+              "name": "string",
+              "swatches": {
+                "items": "string"
+              }
+            }
+          }
+        },
+        "version": "string"
+      }
+    }
+  },
+  "POST /api/settings/branding": {
+    "body": {
+      "object": {
+        "icon?": "null",
+        "name?": {
+          "anyOf": ["null", "string"]
+        }
+      }
+    },
+    "reply": {
+      "object": {
+        "custom_name": "boolean",
+        "icon": {
+          "anyOf": ["null", "string"]
+        },
+        "icon_type": {
+          "anyOf": ["null", "string"]
+        },
+        "name": "string"
+      }
+    }
+  },
+  "POST /api/settings/deleted-agent-history": {
+    "body": {
+      "object": {
+        "days": "number"
+      }
+    },
+    "reply": {
+      "object": {
+        "days": "number"
+      }
+    }
+  },
+  "POST /api/settings/idle-compaction": {
+    "body": {
+      "object": {
+        "enabled": "boolean",
+        "minimum_tokens?": "number"
+      }
+    },
+    "reply": {
+      "object": {
+        "enabled": "boolean",
+        "minimum_tokens": "number"
+      }
+    }
+  },
+  "POST /api/settings/maximum-context-window": {
+    "body": {
+      "object": {
+        "maximum_context_window": "number"
+      }
+    },
+    "reply": {
+      "object": {
+        "maximum_context_window": "number"
+      }
+    }
+  },
+  "POST /api/settings/prompt-cache-warming": {
+    "body": {
+      "object": {
+        "enabled": "boolean"
+      }
+    },
+    "reply": {
+      "object": {
+        "enabled": "boolean"
+      }
+    }
+  },
+  "POST /api/settings/safety-review-model": {
+    "body": {
+      "object": {
+        "model": {
+          "anyOf": ["null", "string"]
+        }
+      }
+    },
+    "reply": {
+      "object": {
+        "model": {
+          "anyOf": ["null", "string"]
+        }
+      }
+    }
+  },
+  "POST /api/settings/theme": {
+    "body": {
+      "object": {
+        "appearance?": "string",
+        "custom?": {
+          "items": {
+            "object": {
+              "background": "string",
+              "css?": "string",
+              "foreground": "string",
+              "name": "string",
+              "palette": {
+                "items": "string"
+              }
+            }
+          }
+        },
+        "theme?": "string"
+      }
+    },
+    "reply": {
+      "object": {
+        "appearance": "string",
+        "css": "string",
+        "custom": {
+          "items": {
+            "object": {
+              "background": "string",
+              "css?": "string",
+              "foreground": "string",
+              "name": "string",
+              "palette": {
+                "items": "string"
+              }
+            }
+          }
+        },
+        "customCss?": "string",
+        "problems": {
+          "items": "string"
+        },
+        "theme": "string",
+        "themes": {
+          "items": {
+            "object": {
+              "appearance": "string",
+              "css": "string",
+              "customCss?": "string",
+              "family": "string",
+              "label": "string",
+              "name": "string",
+              "swatches": {
+                "items": "string"
+              }
+            }
+          }
+        },
+        "version": "string"
+      }
+    }
+  }
+}

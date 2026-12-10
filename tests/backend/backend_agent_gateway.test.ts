@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
@@ -251,11 +252,12 @@ test("agent CLI creates and manages a connected remote agent", async () => {
   const remote = apps[1]!.instance;
   const homeUrl = servers[0]!.url;
   let caller = "";
+  let callerToken = "";
   const gateway = (path: string, init?: RequestInit) =>
     fetch(homeUrl + "/api/backends/B/" + path, {
       ...init,
       headers: {
-        "x-loopback-token": token,
+        "x-loopback-token": callerToken,
         "x-recurse-agent": caller,
         "x-recurse-bundled-tool": "subagent",
         ...init?.headers,
@@ -287,6 +289,7 @@ test("agent CLI creates and manages a connected remote agent", async () => {
       apps.every((app) => app.instance.lifecycle.readinessSnapshot().ready),
     );
     caller = String((await home.create.create({ title: "Home caller" })).id);
+    callerToken = await ensureAgentToken(worlds[0]!.env.CHAT_DATA_DIR!, caller);
     const connected = await fetch(homeUrl + "/api/backends", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -477,9 +480,6 @@ test("agent CLI creates and manages a connected remote agent", async () => {
           "User has returned control",
         ),
     );
-    fixture.faux.setResponses([
-      fauxAssistantMessage("Top-level operator reply"),
-    ]);
     const sibling = await cli(
       "create",
       "--sibling",
@@ -488,19 +488,8 @@ test("agent CLI creates and manages a connected remote agent", async () => {
       "Operator sibling",
       "Answer the operator",
     );
-    expect(sibling).toMatchObject({ code: 0, stderr: "" });
-    const siblingId = sibling.stdout.match(/[a-f0-9]{12}/)![0];
-    await until(async () =>
-      JSON.stringify(await home.durable.view(siblingId)).includes(
-        "Top-level operator reply",
-      ),
-    );
-    expect(home.conversations.load(siblingId)).toMatchObject({
-      parent: null,
-      taken_over: true,
-      muted: true,
-      taken_over_order: expect.any(String),
-    });
+    expect(sibling.code).toBe(1);
+    expect(sibling.stderr).toContain("Only a subagent can be taken over");
     fixture.faux.setResponses([fauxAssistantMessage("Remote gateway reply")]);
     const created = await cli(
       "create",
@@ -790,19 +779,9 @@ test("agent CLI creates and manages a connected remote agent", async () => {
     expect(JSON.stringify(await remote.durable.view(cid))).not.toContain(
       "Must be interrupted",
     );
-    await remote.create.setTakenOver(cid, true);
-    expect((await cli("rm", target!)).code).not.toBe(0);
-    expect(remote.conversations.load(cid)!.taken_over).toBe(true);
-    expect(
-      (
-        await gateway(`conversations/${cid}/take-over`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ taken_over: false }),
-        })
-      ).status,
-    ).toBe(403);
-    await remote.create.setTakenOver(cid, false);
+    await expect(remote.create.setTakenOver(cid, true)).rejects.toThrow(
+      "only a subagent can be taken over",
+    );
     const child = await remote.create.create({
       parent: cid,
       title: "Operator child",
@@ -811,6 +790,15 @@ test("agent CLI creates and manages a connected remote agent", async () => {
     expect((await cli("rm", target!)).code).not.toBe(0);
     expect(remote.conversations.load(cid)!.status).not.toBe("deleting");
     expect(remote.conversations.load(String(child.id))!.taken_over).toBe(true);
+    expect(
+      (
+        await gateway(`conversations/${child.id}/take-over`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ taken_over: false }),
+        })
+      ).status,
+    ).toBe(403);
     await remote.create.setTakenOver(String(child.id), false);
     const removed = await cli("rm", target!);
     expect(removed.code).toBe(0);
@@ -826,7 +814,7 @@ test("agent CLI creates and manages a connected remote agent", async () => {
     await operatorOpen.body?.cancel();
     const open = await fetch(homeUrl + "/api/backends/Open/tree", {
       headers: {
-        "x-loopback-token": token,
+        "x-loopback-token": callerToken,
         "x-recurse-agent": caller,
         "x-recurse-bundled-tool": "subagent",
       },

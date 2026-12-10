@@ -1,5 +1,5 @@
 // Frame policy and document-local IDs shared by document previews.
-import { ARTIFACT_KEY_RELAY } from "../../src/artifacts/index.js";
+import { ARTIFACT_KEY_RELAY } from "../../src/shared/artifacts/index.js";
 
 let frameDescriptionSequence = 0;
 

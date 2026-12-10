@@ -50,6 +50,7 @@ import {
 import { join } from "node:path";
 import { withOneSystemMessagePerBatch } from "./anthropic_system.ts";
 import { withReplayableInterruptions } from "./interrupted_replay.ts";
+export { withCurrentToolNamesReplayed } from "./interrupted_replay.ts";
 import { ModelConfig } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/model-config.js";
 import { composeModelProvider } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/provider-composer.js";
 import {

@@ -1,10 +1,11 @@
 // Browser-local agent folds survive reloads and server restarts.
 // l/Right keeps selected children open; opening another row is temporary.
 // Restore drops unversioned opens once, keeping the saved h/Left fold.
-// Saved ids are capped; authoritative home reads prune deleted agents.
+// Saved ids are capped; home reads prune deleted agents. Auto-open levels too.
 import { parseConversationId } from "../backends/conversation-id/index.js";
 import { sharedTrees } from "../shared-trees.js";
 import { embedded, state } from "../state.js";
+import { SIDEBAR_CHANGE } from "./events.js";
 
 const KEY = "recurse.sidebarAgentFolds";
 const MAX_ENTRIES = 500;
@@ -61,6 +62,26 @@ function save(): void {
   } catch {}
 }
 save();
+
+const LEVELS_KEY = "recurse.sidebarOpenLevels";
+export const MAX_OPEN_LEVELS = 3;
+
+/** Subagent levels shown without opening them; 0 shows only the selection path. */
+export function openLevels(): number {
+  try {
+    const n = Number(localStorage.getItem(LEVELS_KEY) || 0);
+    return Number.isInteger(n) ? Math.min(MAX_OPEN_LEVELS, Math.max(0, n)) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setOpenLevels(n: number): void {
+  try {
+    localStorage.setItem(LEVELS_KEY, String(n));
+  } catch {}
+  window.dispatchEvent(new Event(SIDEBAR_CHANGE));
+}
 
 /** The open agent folded with h/Left, if any. */
 export const collapsedAgent = (): string | null => collapsed;

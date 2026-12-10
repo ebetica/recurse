@@ -4,6 +4,7 @@
 // without pending status copy; completed rows preserve selection by identity.
 
 import { backendFor } from "./backends/backend.js";
+import { parseConversationId } from "./backends/conversation-id/index.js";
 import { $ } from "./dom.js";
 import { DRAFT, state } from "./state.js";
 import {
@@ -339,9 +340,9 @@ const skillLoader = new SkillLoader(
   async (cid, expectedContext, etag) => {
     const headers: Record<string, string> = {};
     if (etag) headers["If-None-Match"] = etag;
-    const response = await backendFor(cid).api(
-      `/api/conversations/${encodeURIComponent(cid)}/skills`,
-      { headers },
+    const response = await backendFor(cid).call(
+      "GET /api/conversations/{cid}/skills",
+      { params: { cid: parseConversationId(cid).cid }, init: { headers } },
     );
     const context =
       response.headers.get("X-Recurse-Skill-Context") || expectedContext;

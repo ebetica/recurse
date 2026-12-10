@@ -248,6 +248,7 @@ export const tests: BrowserTest[] = [
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await context.close();
   },
+  // Regression: #3971 an unavailable agent link opened the first-listed conversation instead of the home one
   async function test_unopenable_agent_link_falls_back_and_says_so(
     browser,
     base,
@@ -259,7 +260,7 @@ export const tests: BrowserTest[] = [
     await context.addInitScript(
       "localStorage.setItem('recurse.lastAgent','branch')",
     );
-    const live: unknown[][] = [linkNodes("main", "branch", "leaf")];
+    const live: unknown[][] = [linkNodes("leaf", "branch", "main")];
     for (const hash of [
       "#agent=missing",
       "#agent=..%2Fmain",

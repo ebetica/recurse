@@ -14,11 +14,20 @@ import { dirname, join } from "node:path";
 import { gitEnv, runBounded } from "../../src/git";
 import { WorkdirGit, cleanBaseRef } from "../../src/workdir_git";
 import prDiff from "./fixtures/pull_request_diff.json";
+import type { FileDiff, PullRequestDiff } from "../../src/shared/diff_types";
 import { PullRequests, pullRequestFiles } from "../../src/pull_request";
 import { measure } from "../../src/observability/startup_metrics";
 import { captureFixture } from "./fixture_subprocess";
 import { until } from "./fixtures/durable_host/host";
 import { noGitPath } from "./fixtures/no_git_path";
+
+const fileDiff = async (
+  git: WorkdirGit,
+  ...args: Parameters<WorkdirGit["diffFile"]>
+) =>
+  (await git.diffFile(...args)) as Omit<FileDiff, "reason"> & {
+    reason: string | null;
+  };
 
 type Json = unknown;
 const temp = realpathSync(
@@ -473,7 +482,7 @@ test("branch PR lookups are rate-limited, skip final and default-branch closed P
   expect(automatic.base).toBe("origin/main");
   expect(automatic.currentPr?.number).toBe(1801);
   expect(automatic.files.map((file) => file.path)).toEqual(["a"]);
-  expect((await git.diffFile(wt, "a")).patch).toContain("+branch");
+  expect((await fileDiff(git, wt, "a")).patch).toContain("+branch");
   expect((await git.worktreeDiff(wt, "HEAD")).baseSource).toBe("override:HEAD");
   expect(await lookup()).toBe("OPEN");
   expect(await called()).toEqual([
@@ -605,7 +614,7 @@ test("default diffs meet the base branch and typed refs select committed work", 
     defaultBase: "origin/main",
     files: ["a"],
   });
-  expect((await git.diffFile(wt, "a")).patch).toContain("+branch");
+  expect((await fileDiff(git, wt, "a")).patch).toContain("+branch");
   await run([["git", "r", "config", "branch.feature.merge", "refs/heads/dev"]]);
   expect(await base()).toMatchObject({
     base: "origin/dev",
@@ -619,16 +628,16 @@ test("default diffs meet the base branch and typed refs select committed work", 
     defaultBase: "origin/dev",
     files: ["a"],
   });
-  const committed = await git.diffFile(wt, "a", branched, true);
+  const committed = await fileDiff(git, wt, "a", branched, true);
   expect(committed.patch).toContain("+branch");
   expect(committed.patch).not.toContain("uncommitted");
   expect(committed.newContent).toBe("branch\n");
   rmSync(join(wt, "a"));
   symlinkSync(join(root, "outside"), join(wt, "a"));
-  expect((await git.diffFile(wt, "a", branched, true)).newContent).toBe(
+  expect((await fileDiff(git, wt, "a", branched, true)).newContent).toBe(
     "branch\n",
   );
-  expect((await git.diffFile(wt, "a", "HEAD")).reason).toBe(
+  expect((await fileDiff(git, wt, "a", "HEAD")).reason).toBe(
     "path-outside-repo",
   );
   rmSync(join(wt, "a"));
@@ -643,7 +652,7 @@ test("default diffs meet the base branch and typed refs select committed work", 
   expect(await git.worktreeDiff(wt, "main")).toMatchObject({
     selectedWork: { stop: null, headSha: await sha("main"), commits: 1 },
   });
-  expect((await git.diffFile(wt, "later", "main", true)).newContent).toBe(
+  expect((await fileDiff(git, wt, "later", "main", true)).newContent).toBe(
     "landed on main later\n",
   );
   expect(await base(start)).toMatchObject({ files: ["a"] });
@@ -665,7 +674,7 @@ test("default diffs meet the base branch and typed refs select committed work", 
       selectedWork: { ref, stop: "feature", commits: 1 },
       files: [{ path: "stacked" }],
     });
-    expect((await git.diffFile(wt, "stacked", ref)).patch).toContain(
+    expect((await fileDiff(git, wt, "stacked", ref)).patch).toContain(
       "+stacked",
     );
   }
@@ -676,7 +685,8 @@ test("default diffs meet the base branch and typed refs select committed work", 
     ["write", "r/stacked", "stacked\nmore\n"],
     ["git", "r", "commit", "-qam", "more stacked work"],
   ]);
-  const pinned = await git.diffFile(
+  const pinned = await fileDiff(
+    git,
     wt,
     "stacked",
     "feature-b",
@@ -690,7 +700,8 @@ test("default diffs meet the base branch and typed refs select committed work", 
   expect((await git.worktreeDiff(wt, "feature-b")).baseSha).toBe(stacked);
   expect(
     (
-      await git.diffFile(
+      await fileDiff(
+        git,
         wt,
         "stacked",
         "feature-b",
@@ -700,7 +711,8 @@ test("default diffs meet the base branch and typed refs select committed work", 
     ).patch,
   ).toContain("+stacked");
   expect(
-    (await git.diffFile(wt, "stacked", "feature-b", true, "HEAD..HEAD")).reason,
+    (await fileDiff(git, wt, "stacked", "feature-b", true, "HEAD..HEAD"))
+      .reason,
   ).toBe("bad-snapshot");
   await run([
     ["git", "r", "checkout", "-q", "main"],
@@ -713,7 +725,7 @@ test("default diffs meet the base branch and typed refs select committed work", 
     files: [{ path: "a" }],
     untracked: [],
   });
-  expect((await git.diffFile(wt, "a", "main")).patch).toContain("+branch");
+  expect((await fileDiff(git, wt, "a", "main")).patch).toContain("+branch");
   await run([["big", "r/a", 2_000_000, "oversized patch"]]);
   const capped = await git.worktreeDiff(wt, "HEAD");
   expect(capped).toMatchObject({ available: true, truncated: true });
@@ -901,14 +913,14 @@ test("PR summary, description and lazy patch share bounded fetches without a che
     env: { ...env, PR_PATCH: patch, PR_CALLS: calls, PR_METADATA: metadata },
   });
   const [summary, file] = await Promise.all([
-    git.pullRequestDiff(prDiff.pr.url),
+    git.pullRequestDiff(prDiff.pr.url) as Promise<PullRequestDiff>,
     git.pullRequestDiff(prDiff.pr.url, prDiff.file.path),
   ]);
   expect(summary.files).toEqual(prDiff.summary.files);
-  expect(summary.target).toEqual(prDiff.summary.target);
+  expect<unknown>(summary.target).toEqual(prDiff.summary.target);
   expect(summary.body).toBe(prDiff.pr.body);
   expect((await Bun.file(calls).text()).split("\n")).toHaveLength(3);
-  expect(file).toEqual(prDiff.file);
+  expect<unknown>(file).toEqual(prDiff.file);
   expect((await git.pullRequestDiff(prDiff.pr.url, "missing")).available).toBe(
     false,
   );

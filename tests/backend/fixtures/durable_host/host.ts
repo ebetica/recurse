@@ -15,16 +15,7 @@ import {
 import { createProvider } from "@earendil-works/pi-ai/models";
 import { createFauxCore } from "@earendil-works/pi-ai/providers/faux";
 import { DurableHost } from "../../../../src/agents/durable/host";
-import { ProcessLifecycle } from "../../../../src/process_lifecycle.ts";
 import type { LogSink } from "../../../../src/observability/runtime_logging.ts";
-
-/** Stops shell groups the way the server does (verified TERM, then KILL). */
-export const lifecycle = new ProcessLifecycle({
-  registry: {} as never,
-  shellStateDir: "/nonexistent",
-  termGraceMs: 500,
-  killGraceMs: 500,
-});
 
 /** Test host deps without a conversation store or Settings. */
 export function testDeps(
@@ -59,16 +50,6 @@ export function testDeps(
       contextFiles: [],
       skills: [],
     }),
-    stopGroup: (group: Parameters<ProcessLifecycle["stopGroup"]>[0]) =>
-      lifecycle.stopGroup(group),
-    ownProcess: async (
-      proc: Parameters<ProcessLifecycle["registerProcess"]>[0],
-      cid: string | null,
-      kind = "mcp",
-    ) => void (await lifecycle.registerProcess(proc, kind, cid)),
-    releaseProcess: async (
-      proc: Parameters<ProcessLifecycle["cleanupProcessObject"]>[0],
-    ) => (await lifecycle.cleanupProcessObject(proc)) !== false,
     log: () => undefined,
   };
 }

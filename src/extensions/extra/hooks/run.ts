@@ -1,11 +1,20 @@
-// Run one hook file for one event in a fresh Bun child (child.ts) in its own
-// process group, owned for crash cleanup before it gets its input and stopped
-// once it reports, overruns its timeout (at most 60 s) or is stopped. No
-// bunfig.toml, .env, BUN_* or NODE_* setting reaches it.
+// Run one hook file for one event in a fresh Bun child (child.ts, this
+// install's Bun) via pi-env `openProcess` on the agent's environment, whose daemon
+// owns its group. Input and replies are JSON lines behind a per-run prefix.
+// Stopped on reply, timeout (at most 60 s) or Stop; no BUN_*/NODE_* reach it.
+import { readFile } from "node:fs/promises";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Subprocess } from "bun";
+import { randomUUID } from "node:crypto";
+import type { Connection } from "@earendil-works/pi-env";
+import { jsonLine, jsonLineReader } from "../json-lines/index.ts";
 
 const CHILD = fileURLToPath(new URL("./child.ts", import.meta.url));
+/** The child's path inside any Recurse install. */
+const CHILD_IN_INSTALL = relative(
+  fileURLToPath(new URL("../../../../", import.meta.url)),
+  CHILD,
+);
 /** Load time, and handler time for a file that sets no `timeout`. */
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** The longest handler time a file's `timeout` may ask for. */
@@ -24,8 +33,10 @@ interface HookRunOptions {
   agentId: string;
   /** Stops the hook, as a timeout does. */
   signal?: AbortSignal;
-  own(proc: Subprocess): Promise<void>;
-  release(proc: Subprocess): Promise<boolean>;
+  /** The agent's environment. */
+  environment: Connection;
+  /** A remote environment's Bun and Recurse folder; the file's text is sent there. */
+  install?: { bun: string; root: string };
 }
 
 type Reply = {
@@ -63,48 +74,60 @@ export async function runHook(
   let loaded: { events: string[]; timeout: number; at: number } | undefined;
   let outcome: Reply | undefined;
   let wake = () => {};
-  const proc = Bun.spawn(
-    [process.execPath, "--config=/dev/null", "--no-env-file", CHILD],
-    {
-      cwd: options.cwd,
-      env: hookEnvironment(options.env),
-      detached: true,
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-      ipc: (reply: Reply) => {
-        if (!loaded && Array.isArray(reply.events))
-          loaded = {
-            events: reply.events.filter((name) => typeof name === "string"),
-            timeout:
-              Number(reply.timeout) > 0
-                ? Math.min(Number(reply.timeout), MAX_TIMEOUT_MS)
-                : DEFAULT_TIMEOUT_MS,
-            at: performance.now(),
-          };
-        else outcome ??= reply;
-        wake();
-      },
-    },
+  let ended: { code?: number; error?: unknown } | undefined;
+  const prefix = `${randomUUID()} `;
+  const read = jsonLineReader((value) => {
+    const reply = value as Reply;
+    if (!loaded && Array.isArray(reply.events))
+      loaded = {
+        events: reply.events.filter((name) => typeof name === "string"),
+        timeout:
+          Number(reply.timeout) > 0
+            ? Math.min(Number(reply.timeout), MAX_TIMEOUT_MS)
+            : DEFAULT_TIMEOUT_MS,
+        at: performance.now(),
+      };
+    else outcome ??= reply;
+    wake();
+  }, prefix);
+  options.signal?.throwIfAborted();
+  // Loaded on first use, keeping it off the server's import path.
+  const { openProcess } = await import("@earendil-works/pi-env");
+  const { install } = options;
+  const source = install && (await readFile(options.file, "utf8"));
+  // A remote environment's own environment gives the hook its PATH and HOME.
+  const proc = await openProcess(options.environment, {
+    cwd: options.cwd,
+    argv: [
+      install?.bun ?? process.execPath,
+      "--config=/dev/null",
+      "--no-env-file",
+      install ? join(install.root, CHILD_IN_INSTALL) : CHILD,
+    ],
+    env: hookEnvironment(options.env),
+    inheritEnv: install !== undefined,
+    onStdout: read,
+  });
+  const exited = proc.exited.then(
+    (code) => void (ended = { code }),
+    (error: unknown) => void (ended = { error }),
   );
   const started = performance.now();
   const stop = () => wake();
   options.signal?.addEventListener("abort", stop);
   try {
-    try {
-      await options.own(proc);
-    } catch (error) {
-      proc.kill("SIGKILL");
-      throw error;
-    }
-    proc.send({
-      file: options.file,
-      event: options.event,
-      payload: options.payload,
-      agentId: options.agentId,
-      timeouts: { fallback: DEFAULT_TIMEOUT_MS, max: MAX_TIMEOUT_MS },
-    });
-    while (!outcome && proc.exitCode === null && proc.signalCode === null) {
+    proc.write(
+      jsonLine({
+        file: options.file,
+        ...(source === undefined ? {} : { source }),
+        event: options.event,
+        payload: options.payload,
+        agentId: options.agentId,
+        prefix,
+        timeouts: { fallback: DEFAULT_TIMEOUT_MS, max: MAX_TIMEOUT_MS },
+      }),
+    );
+    while (!outcome && !ended) {
       if (loaded && !options.event) break;
       if (options.signal?.aborted)
         throw new HookRunError("stopped", loaded?.events);
@@ -119,7 +142,7 @@ export async function runHook(
         );
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        proc.exited,
+        exited,
         new Promise<void>((done) => {
           wake = done;
           timer = setTimeout(done, left);
@@ -131,12 +154,15 @@ export async function runHook(
       throw new HookRunError(outcome.error, loaded?.events, !loaded);
     if (!loaded || (options.event && !outcome))
       throw new HookRunError(
-        `exited with ${proc.signalCode ?? `code ${proc.exitCode}`} before finishing`,
+        ended?.error === undefined
+          ? `exited with code ${ended?.code} before finishing`
+          : `failed: ${String((ended.error as Error)?.message ?? ended.error)}`,
         loaded?.events,
       );
     return { events: loaded.events, result: outcome?.result };
   } finally {
     options.signal?.removeEventListener("abort", stop);
-    await options.release(proc);
+    proc.close();
+    await exited;
   }
 }

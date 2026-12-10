@@ -19,10 +19,11 @@ export function diffPending(
 }
 
 export function isDiff(file: SessionFile, text: string): boolean {
+  const mediaType = file.media_type ?? "";
   return (
     /\.(diff|patch)$/i.test(file.name) ||
-    /^(text\/x-diff|text\/x-patch)$/.test(file.media_type) ||
-    (/^(application\/octet-stream|text\/plain)(;|$)/.test(file.media_type) &&
+    /^(text\/x-diff|text\/x-patch)$/.test(mediaType) ||
+    (/^(application\/octet-stream|text\/plain)(;|$)/.test(mediaType) &&
       /^(diff --git |--- [^\n]+\n\+\+\+ |@@ )/.test(text))
   );
 }

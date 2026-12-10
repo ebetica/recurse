@@ -4,7 +4,7 @@
 `remote_client.ts` owns bounded calls and streaming transport. Keys never enter
 agent environments or proxy responses. The receiving backend enforces its key
 policy in `src/auth/backend_keys.ts`. API version constants come from the
-[shared contract](../web/api_v1/schema/), without importing HTTP route registration.
+[shared contract](../shared/api_v1_schema/), without importing HTTP route registration.
 Prompt reads preserve raw agent-marker restrictions through the proxy, including
 operator-authenticated requests with a marker. The forwarded empty marker asserts
 no identity; the receiving backend omits reviewer data without hiding other prompt
@@ -162,7 +162,7 @@ rechecks agent route restrictions and preserves caller provenance for v1 message
 including operator-taken-over subtrees; agents cannot change safety, pin state,
 or promote side conversations. Local loopback credentials likewise cannot grant
 these operator-only conversation actions or Settings and provider-auth routes;
-operator sessions, trusted Tailscale identities, local open mode, and unmarked
+operator sessions, trusted sign-in proxy identities, local open mode, and unmarked
 backend operator keys where allowed can.
 Calls to an offline remote fail with last-seen information after a probe of up
 to 60s that lets a sleeping remote start; no operations are queued for later
@@ -176,7 +176,7 @@ delivery.
 - `remote_client.ts`: bounded calls and streaming transport.
 - [settings_sync/](settings_sync/): the shared
   non-secret settings-sync inventory.
-- [label/](label/): shared label validation and the
+- [label/](../shared/backend_label/): shared label validation and the
   keyed labels a remote stamps on senders relayed by each home's key.
 
 Bun fetch keeps its default process-wide connection pool: separate CLI invocations

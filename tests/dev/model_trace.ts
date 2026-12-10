@@ -24,6 +24,8 @@ interface Translated {
   constants: string;
   /** CONSTRAINT operators that leave out unlogged steps the trace can't need. */
   constraint?: string;
+  /** Definitions of a module extending the spec, for `<-` overrides. */
+  module?: string;
 }
 interface Traced {
   spec: string;
@@ -293,7 +295,7 @@ const MODELS: Record<string, Traced> = {
           "tests/extensions/core/shells/durable.test.ts",
           "tests/extensions/core/shells/recovery.test.ts",
           "-t",
-          "wakes the idle conversation exactly once|a monitor delivers output lines|stop processes then stops them|posted exactly once when the host dies|recorded with current-owner survives|retries until it is gone|eviction removes old terminated records",
+          "wakes the idle conversation exactly once|a monitor delivers output lines|stop processes then stops them|posted exactly once when the host dies|recorded with current-owner die|sends TERM, then KILLs|eviction removes old terminated records",
         ],
         env,
       );
@@ -354,6 +356,153 @@ const MODELS: Record<string, Traced> = {
       lines: steps.map(({ action }) => ({ action })),
       constants: '  Bug = "none"',
     }),
+  },
+  Permissions: {
+    spec: "specs/tla/permissions/Permissions.tla",
+    hidden: 0,
+    invariants:
+      "TypeOK OnlyOperatorWidens ToolsAllowed MessagesAllowed SubagentsAllowed EditorsAllowed MoversAllowed DeletesAllowed",
+    async record(dir) {
+      await run(
+        "permission set route tests",
+        [
+          "bun",
+          "test",
+          "--timeout",
+          "120000",
+          "tests/backend/permission_sets.test.ts",
+        ],
+        { RECURSE_MODEL_TRACE_DIR: dir },
+      );
+    },
+    translate(steps) {
+      type Logged = {
+        tools: string[] | null;
+        environments: string[] | null;
+        messages: string | null;
+        subagents: "none" | { maxEffort?: number } | null;
+        settings: string[];
+      } | null;
+      const agents = ordinals();
+      const id = (value: unknown) =>
+        value === null || value === undefined ? 0 : agents.ordinal(value);
+      const tools = new Set(["bash", "settings"]);
+      const environments = new Set(["local"]);
+      const names = new Set<string>();
+      const sets = (value: unknown): value is Logged & object =>
+        typeof value === "object" && value !== null && "messages" in value;
+      for (const { action, params, state } of steps) {
+        const perm = (state as { perm?: Record<string, unknown> } | undefined)
+          ?.perm;
+        const list = [
+          ...((params ?? []) as unknown[]),
+          ...Object.values(perm ?? {}),
+        ];
+        if (action === "ToolCall") {
+          tools.add(String(list[1]));
+          environments.add(String(list[2]));
+        }
+        for (const value of list)
+          if (sets(value)) {
+            for (const tool of value.tools ?? []) tools.add(tool);
+            for (const environment of value.environments ?? [])
+              environments.add(environment);
+          }
+        const name = {
+          EditDefinition: 1,
+          SetDefault: 1,
+          OperatorCreate: 2,
+          AgentCreate: 3,
+        }[action];
+        if (name !== undefined && typeof list[name] === "string")
+          names.add(list[name] as string);
+      }
+      for (const name of ["permissive", "custom", "default"])
+        names.delete(name);
+      names.add("read-only");
+      const set = (value: Logged) => ({
+        tools: value?.tools ?? [...tools],
+        environments: value?.environments ?? [...environments],
+        messages:
+          ["family", "tree", "all"].indexOf(value?.messages ?? "all") + 1,
+        sub:
+          value?.subagents === "none" ? 0 : (value?.subagents?.maxEffort ?? 6),
+        settings: value?.settings ?? ["permissions"],
+      });
+      const lines = steps.map(({ action, params, state }) => {
+        const list = [...((params ?? []) as unknown[])];
+        const at =
+          {
+            EditDefinition: [0],
+            SetDefault: [0],
+            OperatorCreate: [0, 1],
+            AgentCreate: [0, 1, 2],
+            ToolCall: [0],
+            Message: [0, 1],
+            Delete: [0, 1],
+            Move: [0, 1, 2],
+            Revive: [0, 1, 2],
+            Reap: [0],
+          }[action] ?? [];
+        for (const index of at) list[index] = id(list[index]);
+        if (action === "EditDefinition") list[2] = set(list[2] as Logged);
+        if (action === "OperatorCreate") list[3] = set(list[3] as Logged);
+        if (action === "AgentCreate") {
+          list[4] = set(list[4] as Logged);
+          list[5] = list[5] ?? 6;
+        }
+        const perm = (state as { perm?: Record<string, unknown> } | undefined)
+          ?.perm;
+        return {
+          action,
+          params: list,
+          ...(perm && {
+            state: {
+              perm: Object.fromEntries(
+                Object.entries(perm).map(([key, value]) =>
+                  key === "..."
+                    ? [key, value]
+                    : [String(id(key)), set(value as Logged)],
+                ),
+              ),
+            },
+          }),
+        };
+      });
+      const catalog = new Set<string>(["ReadOnly"]);
+      for (const { action, params } of lines) {
+        const at = { EditDefinition: 2, OperatorCreate: 3, AgentCreate: 4 }[
+          action
+        ];
+        const value = at === undefined ? undefined : params[at];
+        if (
+          !value ||
+          (action !== "EditDefinition" &&
+            params[action === "AgentCreate" ? 3 : 2] !== "custom")
+        )
+          continue;
+        const x = value as ReturnType<typeof set>;
+        const names = (list: string[]) =>
+          `{${list.map((item) => JSON.stringify(item)).join(", ")}}`;
+        catalog.add(
+          `[tools |-> ${names(x.tools)}, environments |-> ${names(x.environments)}, messages |-> ${x.messages}, sub |-> ${x.sub}, settings |-> ${names(x.settings)}]`,
+        );
+      }
+      return {
+        lines,
+        module: `TraceCatalog == {${[...catalog].join(",\n  ")}}`,
+        constants: [
+          '  Bug = "none"',
+          "  Catalog <- TraceCatalog",
+          `  Agents = ${agents.set()}`,
+          `  Tools = {${[...tools].map((tool) => JSON.stringify(tool)).join(", ")}}`,
+          `  Environments = {${[...environments].map((environment) => JSON.stringify(environment)).join(", ")}}`,
+          "  MaxEffort = 6",
+          `  Names = {${[...names].map((name) => JSON.stringify(name)).join(", ")}}`,
+          "  Bounded = FALSE",
+        ].join("\n"),
+      };
+    },
   },
   StoreLifecycle: {
     spec: "specs/tla/StoreLifecycle.tla",
@@ -467,7 +616,16 @@ async function conform(dir: string) {
           status: -1,
           text: `${name}: ${tally(open)} ${open} but ${tally(close)} ${close} at the end`,
         });
-    const { lines, constants, constraint } = traced!.translate(steps, spec);
+    const { lines, constants, constraint, module } = traced!.translate(
+      steps,
+      spec,
+    );
+    const root = module ? `${model}Trace` : model;
+    if (module)
+      writeFileSync(
+        join(checks, `${root}.tla`),
+        `---- MODULE ${root} ----\nEXTENDS ${model}\n${module}\n====\n`,
+      );
     const base = name.replace(/\.jsonl$/, "");
     const trace = join(checks, `${base}.jsonl`);
     writeFileSync(
@@ -488,7 +646,7 @@ async function conform(dir: string) {
         `${base}.cfg`,
         "-trace",
         trace,
-        `${model}.tla`,
+        `${root}.tla`,
       ],
       { cwd: checks, stdout: "pipe", stderr: "pipe" },
     );

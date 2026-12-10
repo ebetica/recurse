@@ -241,11 +241,7 @@ test("cache warming replays busy conversations, accounts usage and stops at idle
           (warm.data as { usage: { totalTokens: number } }).usage.totalTokens,
         );
         const view = await host.view("c1");
-        expect(
-          (view.blocks as Record<string, unknown>[]).some(
-            (b) => b.role === "usage",
-          ),
-        ).toBe(true);
+        expect(view.blocks.some((b) => b.role === "usage")).toBe(true);
       } else {
         expect(faux.state.callCount).toBe(
           before + Number(mode === "model" || mode === "side"),
@@ -424,6 +420,7 @@ test("idle compaction shares cache deadlines, cancels stale work and records nor
         mode === "compact" ||
         mode === "warming" ||
         mode === "restart" ||
+        mode === "unknown" ||
         mode === "descendant";
       const before = faux.state.callCount;
       if (
@@ -521,9 +518,7 @@ test("idle compaction shares cache deadlines, cancels stale work and records nor
         expect(usage!.models["faux/faux-1"]!.totalTokens).toBeGreaterThan(0);
         const view = await host.view("c1");
         expect(
-          (view.blocks as Record<string, unknown>[]).some(
-            (message) => message.role === "compaction",
-          ),
+          view.blocks.some((message) => message.role === "compaction"),
         ).toBe(true);
         expect(rowChanges).toBe(changes);
         expect(cacheMisses).toEqual([{ cid: "c1", cache_read_tokens: 0 }]);

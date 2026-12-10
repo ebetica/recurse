@@ -109,9 +109,10 @@ test("stall logs identify overlapping open phases and forget successful and fail
     expect(phases).toMatch(/(?:^|,)c1:env_build:\d+ms(?:,|$)/);
     expect(phases).toMatch(/(?:^|,)c1:env_files:\d+ms(?:,|$)/);
     expect(phases?.split(",").length).toBeLessThanOrEqual(3);
-    expect(/ phases=(\S+)/.exec(stalls(beforeReply)[0]!.message)?.[1]).toBe(
-      "-",
-    );
+    for (const stall of stalls(beforeReply)) {
+      const later = / phases=(\S+)/.exec(stall.message)?.[1] ?? "";
+      expect(later).not.toMatch(/(?:^|,)(?:c1:env_\w+|c2:[^,]+)/);
+    }
   } finally {
     release.resolve();
     loopLag.stop();

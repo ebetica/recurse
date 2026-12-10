@@ -182,6 +182,9 @@ test("backend key lifecycle preserves operator and service boundaries", async ()
       ["DELETE", `/api/backend-keys/${home.id}`],
       ["POST", "/api/service/conversations"],
       ["GET", "/api/settings/models"],
+      ["GET", "/api/v1/environments"],
+      ["POST", "/api/v1/environments"],
+      ["DELETE", "/api/v1/environments/m1"],
       ["POST", "/logout"],
       ["POST", "/login"],
     ]) {

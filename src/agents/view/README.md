@@ -24,7 +24,9 @@ presence flag even when the provider supplies only encrypted or redacted thinkin
 Readable thinking shows a bounded heading or opening line in the thread. The
 latest readable tool thought stays visible when command details are folded, even
 if a later tool has an unreadable thought. The status bar shows the latest
-readable thought in the run; an empty, redacted or encrypted block cannot displace it.
+readable thought in the run; an empty, redacted or encrypted block cannot displace it. Context usage belongs to one storage
+session: it is unknown for cold or unsampled agents and is never reused from
+another session.
 
 The view withholds credential-shaped shell commands from transcript rows and
 their inline details. Script calls beyond the display cap retain grouped names

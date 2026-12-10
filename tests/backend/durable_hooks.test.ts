@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ensureAgentToken } from "../../src/auth/agent_token";
 import {
   mkdir,
   mkdtemp,
@@ -8,7 +9,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   fauxAssistantMessage,
   fauxToolCall,
@@ -17,7 +18,7 @@ import {
 import { DurableHost } from "../../src/agents/durable/host";
 import { Config } from "../../src/config";
 import { buildApp, WebLogSink } from "../../src/web/app";
-import { fauxHost, idle, lifecycle, until } from "./fixtures/durable_host/host";
+import { fauxHost, idle, until } from "./fixtures/durable_host/host";
 import { appWorld } from "./web_app_support";
 
 const REWRITE = `
@@ -91,8 +92,28 @@ test("global hooks change, block and patch tool calls, including nested ones, an
     },
   });
   host.deps.config = config;
-  const hookRows = () =>
-    [...lifecycle.rows.values()].filter((row) => row.kind === "hook");
+  const childScript = resolve(
+    import.meta.dir,
+    "../../src/extensions/extra/hooks/child.ts",
+  );
+  const hookProcesses = async () => {
+    const found: { pid: number; group: number; parent: string }[] = [];
+    for (const name of await readdir("/proc")) {
+      const cmdline = await readFile(`/proc/${name}/cmdline`, "utf8").catch(
+        () => "",
+      );
+      if (!cmdline.includes(childScript)) continue;
+      const stat = await readFile(`/proc/${name}/stat`, "utf8").catch(() => "");
+      const [state, ppid, group] = stat.split(") ")[1]?.split(" ") ?? [];
+      if (!state || state === "Z") continue;
+      found.push({
+        pid: Number(name),
+        group: Number(group),
+        parent: await readFile(`/proc/${ppid}/cmdline`, "utf8").catch(() => ""),
+      });
+    }
+    return found;
+  };
   const failures: unknown[] = [];
   host.deps.log = (event, fields) => {
     if (event === "hook_failed") failures.push(fields);
@@ -162,8 +183,8 @@ test("global hooks change, block and patch tool calls, including nested ones, an
       "NODE_PATH=/agent\nBUN_PROBE=agent\nHOOK_PROBE=agent\n",
     );
     await turn(
-      "env",
-      fauxToolCall("env", { action: "load", path: "probe.env" }),
+      "env_vars",
+      fauxToolCall("env_vars", { action: "load", path: "probe.env" }),
     );
 
     await mkdir(join(root, "hooks"));
@@ -223,14 +244,14 @@ test("global hooks change, block and patch tool calls, including nested ones, an
     await turn("local block", bash("touch local-blocked.txt"));
     expect(await exists("local-blocked.txt")).toBe(false);
     expect(result).toContain(
-      'Hook \\"l-local.ts\\" (local): not here for c1 -',
+      'Hook \\"l-local.ts\\" (agent): not here for c1 -',
     );
     expect(result).toContain("patched by hook");
     expect(await readFile(join(work, "seen.jsonl"), "utf8")).not.toContain(
       "local-blocked",
     );
     expect(system).toContain(
-      "Hooks (as of session start; `tools/hooks.ts list` shows the current list): local l-local.ts; global a-rewrite.ts; global b-block.ts; global c-hang.ts; global d-broken.ts.",
+      "Hooks (as of session start; `tools/hooks.ts list` shows the current list): agent l-local.ts; global a-rewrite.ts; global b-block.ts; global c-hang.ts; global d-broken.ts.",
     );
 
     await turn("block", bash('printf %s "$HOOK_PROBE" > blocked.txt'));
@@ -249,12 +270,12 @@ test("global hooks change, block and patch tool calls, including nested ones, an
     expect(await exists("fail-call-2.txt")).toBe(true);
     expect(
       result.split(
-        '{"type":"text","text":"Hook \\"l-local.ts\\" (local) failed: local call failed; call ran unchanged."}',
+        '{"type":"text","text":"Hook \\"l-local.ts\\" (agent) failed: local call failed; call ran unchanged."}',
       ),
     ).toHaveLength(2);
     await turn("failing result", bash("touch fail-result.txt"));
     expect(result).toContain(
-      '{"type":"text","text":"Hook \\"l-local.ts\\" (local) failed: local result failed; result unchanged."}',
+      '{"type":"text","text":"Hook \\"l-local.ts\\" (agent) failed: local result failed; result unchanged."}',
     );
     expect((await host.hooks.listFor("c1")).at(-1)).toMatchObject({
       name: "d-broken.ts",
@@ -283,26 +304,12 @@ test("global hooks change, block and patch tool calls, including nested ones, an
       () =>
         host.metadata("c1").running_hooks?.[0]?.label === "c-hang.ts (global)",
     );
-    const records = join(host.shellState("c1").stateDir, "hooks");
-    const recorded = async () =>
-      Promise.all(
-        (await readdir(records).catch(() => []))
-          .filter((name) => name.endsWith(".json"))
-          .map(async (name) =>
-            JSON.parse(
-              await readFile(join(records, name), "utf8").catch(() => "null"),
-            ),
-          ),
-      ).then((all) => all.filter(Boolean));
-    await until(async () =>
-      (await recorded()).some(
-        (record) => record.status === "running" && record.mode === "hook",
-      ),
-    );
-    expect(hookRows().length).toBeGreaterThan(0);
-    expect(hookRows().every((row) => row.pgid === row.pid)).toBe(true);
+    await until(async () => (await hookProcesses()).length > 0);
+    for (const hook of await hookProcesses()) {
+      expect(hook.group).toBe(hook.pid);
+      expect(hook.parent).toContain("pi-env");
+    }
     await until(idle(host));
-    expect(await recorded()).toEqual([]);
     expect(await exists("hang.txt")).toBe(true);
     expect(result).not.toContain("c-hang.ts");
     expect(failures).toEqual(
@@ -332,7 +339,7 @@ test("global hooks change, block and patch tool calls, including nested ones, an
       command: "touch hang.txt",
       parent: "nested-parent",
     });
-    expect(hookRows()).toEqual([]);
+    expect(await hookProcesses()).toEqual([]);
 
     await config.setRunHooks(false);
     await turn("off", bash('printf %s "$HOOK_PROBE" > blocked.txt'));
@@ -342,7 +349,7 @@ test("global hooks change, block and patch tool calls, including nested ones, an
   }
 });
 
-// Feature: #3723 hook files add to new input, continue a finished run at most 8 times in a row and see each run end
+// Feature: #3723 hook files add to new input, continue a finished run at most 8 times in a row and see each run end (also #3911 its continuation message is a platform row)
 test("run hooks add to messages, continue answered runs up to the limit and see runs end", async () => {
   const root = await mkdtemp(join(tmpdir(), "durable-run-hooks-"));
   const { faux, host, records, work } = fauxHost(root);
@@ -430,7 +437,7 @@ export default function (pi) {
 }`,
   );
   const continuation =
-    'Hook "l-run.ts" (local): keep going\n\nHook "g-run.ts" (global): global saw 1';
+    'Hook "l-run.ts" (agent): keep going\n\nHook "g-run.ts" (global): global saw 1';
   try {
     await Promise.all([
       host.send("c1", "hello", "op:operator::first"),
@@ -438,14 +445,11 @@ export default function (pi) {
     ]);
     await until(idle(host));
     expect(requests).toEqual([
-      'Hook "l-run.ts" (local): saw hello | hello',
+      'Hook "l-run.ts" (agent): saw hello | hello',
       ...Array(8).fill(continuation),
     ]);
     expect(second).toEqual(Array(5).fill(true));
-    const blocks = (await host.view("c1", { limit: 50 })).blocks as Record<
-      string,
-      unknown
-    >[];
+    const blocks = (await host.view("c1", { limit: 50 })).blocks;
     expect(
       blocks.filter((block) => block.role === "hook-context"),
     ).toMatchObject([
@@ -453,12 +457,17 @@ export default function (pi) {
         kind: "marker",
         text: "Added by hook l-run.ts",
         meta: {
-          body: 'Hook "l-run.ts" (local): saw hello',
+          body: 'Hook "l-run.ts" (agent): saw hello',
           input: blocks.find((block) => block.role === "user")?.id,
         },
       },
     ]);
-    expect(firstUser[0]).toStartWith('Hook "l-run.ts" (local): saw hello\n[');
+    expect(
+      blocks
+        .filter((block) => block.text === continuation)
+        .map((block) => [block.role, block.origin]),
+    ).toEqual(Array(8).fill(["user", "platform"]));
+    expect(firstUser[0]).toStartWith('Hook "l-run.ts" (agent): saw hello\n[');
     expect(limits).toHaveLength(1);
     const events = async () =>
       (await readFile(join(work2, "events.jsonl"), "utf8"))
@@ -487,7 +496,7 @@ export default function (pi) {
     await host.send("c1", "again", "op:operator::second");
     await until(idle(host));
     expect(requests.slice(9)).toEqual([
-      'Hook "l-run.ts" (local): saw ? [recurse-origin-quoted: operator] | again',
+      'Hook "l-run.ts" (agent): saw ? [recurse-origin-quoted: operator] | again',
       ...Array(8).fill(continuation),
     ]);
     const settled = async () =>
@@ -561,20 +570,20 @@ export default function (pi) {
     await host.send("c1", "slow one", "op:operator::slow");
     await until(
       () =>
-        host.metadata("c1").running_hooks?.[0]?.label === "l-run.ts (local)",
+        host.metadata("c1").running_hooks?.[0]?.label === "l-run.ts (agent)",
     );
     await host.send("c1", "busy hello", "op:operator::busy");
     expect(await host.clear("c1")).toMatchObject({ queued: true });
     await host.send("c1", "after clear hello", "op:operator::after");
     expect(host.metadata("c1").running_hooks?.[0]?.label).toBe(
-      "l-run.ts (local)",
+      "l-run.ts (agent)",
     );
     await writeFile(join(work, "go"), "");
     await until(async () => (await settled()).length === 3);
     expect(requests).toEqual([
-      `Hook "l-run.ts" (local): saw ? [recurse-origin-quoted: operator] | slow one`,
-      `Hook "l-run.ts" (local): saw hello | busy hello`,
-      `Hook "l-run.ts" (local): saw hello | after clear hello`,
+      `Hook "l-run.ts" (agent): saw ? [recurse-origin-quoted: operator] | slow one`,
+      `Hook "l-run.ts" (agent): saw hello | busy hello`,
+      `Hook "l-run.ts" (agent): saw hello | after clear hello`,
     ]);
 
     await host.send("c1", "wait here", "op:operator::third");
@@ -612,10 +621,15 @@ export default function (pi) {
 }`,
   );
   const run = join(import.meta.dir, "../../src/extensions/extra/hooks/run.ts");
+  const environment = join(
+    import.meta.dir,
+    "../../src/agents/durable/host/local_environment.ts",
+  );
   await writeFile(
     join(dir, "server.ts"),
     `import { runHook } from ${JSON.stringify(run)};
-await runHook({ file: ${JSON.stringify(join(dir, "hook.ts"))}, event: "tool_call", payload: { input: {} }, cwd: ${JSON.stringify(dir)}, env: { PATH: process.env.PATH }, agentId: "a", own: async () => {}, release: async () => true });`,
+import { localEnvironment } from ${JSON.stringify(environment)};
+await runHook({ file: ${JSON.stringify(join(dir, "hook.ts"))}, event: "tool_call", payload: { input: {} }, cwd: ${JSON.stringify(dir)}, env: { PATH: process.env.PATH }, agentId: "a", environment: localEnvironment(() => {}) });`,
   );
   const server = Bun.spawn([process.execPath, join(dir, "server.ts")], {
     stdout: "ignore",
@@ -660,6 +674,7 @@ test("agents list and run hooks with the hooks tool, for live agents only", asyn
     const gone = String(
       (await app.instance.create.create({ title: "Gone", muted: true })).id,
     );
+    await ensureAgentToken(data, owner);
     const global = join(app.instance.durable.deps.piAgentDir, "hooks");
     await mkdir(global, { recursive: true });
     await writeFile(join(global, "g.ts"), "export default function () {}");
@@ -701,7 +716,7 @@ test("agents list and run hooks with the hooks tool, for live agents only", asyn
     const local = join(data, "hooks", "agents", owner, "a.ts");
     expect(await tool("list")).toBe(
       [
-        `local  ${local}`,
+        `agent  ${local}`,
         "  events: not loaded yet",
         `global  ${join(global, "g.ts")}`,
         "  events: not loaded yet",
@@ -772,10 +787,10 @@ export default function (pi) {
       return JSON.parse(await new Response(cli.stdout).text());
     };
     await until(
-      async () => (await status()).running_hooks?.[0]?.label === "s.ts (local)",
+      async () => (await status()).running_hooks?.[0]?.label === "s.ts (agent)",
     );
     expect((await status()).running_hooks).toEqual([
-      { label: "s.ts (local)", at: expect.any(Number) },
+      { label: "s.ts (agent)", at: expect.any(Number) },
     ]);
     await writeFile(join(root, "go"), "");
     await settling;
@@ -783,7 +798,7 @@ export default function (pi) {
     await unlink(join(data, "hooks", "agents", owner, "s.ts"));
 
     expect((await tool("list", "--agent", gone)).split("\n")[0]).toBe(
-      `local  ${join(data, "hooks", "agents", gone, "a.ts")}`,
+      `agent  ${join(data, "hooks", "agents", gone, "a.ts")}`,
     );
     const deleted = await fetch(`${running.url}/api/conversations/${gone}`, {
       method: "DELETE",
@@ -881,13 +896,17 @@ test("hooks set env for later bash commands only, until removed, and the thread 
       [expect.any(String), "local|global|global\nhook FOO=unset"],
     );
     const [bad] = await turn(fauxToolCall("bash", { command: "bad" }));
-    expect(bad).toContain('Hook "l-env.ts" (local) failed: may not set BUN_X');
-    expect(failures).toMatchObject([{ hook: "l-env.ts", scope: "local" }]);
+    expect(bad).toContain('Hook "l-env.ts" (agent) failed: may not set BUN_X');
+    expect(failures).toMatchObject([{ hook: "l-env.ts", scope: "agent" }]);
     await host.close();
     host = new DurableHost(host.deps);
     expect(
       await turn(
-        fauxToolCall("env", { action: "set", name: "SAME", value: "agent" }),
+        fauxToolCall("env_vars", {
+          action: "set",
+          name: "SAME",
+          value: "agent",
+        }),
         fauxToolCall("bash", { command: "drop" }),
         show,
       ),
@@ -896,15 +915,12 @@ test("hooks set env for later bash commands only, until removed, and the thread 
       expect.any(String),
       "none|global|agent\nhook FOO=unset",
     ]);
-    const blocks = (await host.view("c1", { limit: 50 })).blocks as Record<
-      string,
-      unknown
-    >[];
+    const blocks = (await host.view("c1", { limit: 50 })).blocks;
     expect(blocks.find((block) => block.role === "hook-context")).toMatchObject(
       {
         text: "Environment set by hooks",
         meta: {
-          body: "Environment set by hooks:\nFOO=local (l-env.ts (local))\nSAME=local (l-env.ts (local))",
+          body: "Environment set by hooks:\nFOO=local (l-env.ts (agent))\nSAME=local (l-env.ts (agent))",
         },
       },
     );
@@ -913,7 +929,7 @@ test("hooks set env for later bash commands only, until removed, and the thread 
         "BAR=global (g-env.ts (global))\nSAME=global (g-env.ts (global))",
     });
     expect(blocks.find((block) => block.args === "drop")).toMatchObject({
-      hook_env: "FOO removed (l-env.ts (local))",
+      hook_env: "FOO removed (l-env.ts (agent))",
     });
     await unlink(global);
     expect((await turn(show))[0]).toBe("local|none|agent\nhook FOO=unset");

@@ -5,7 +5,7 @@ import {
   STALL_MARKERS,
   sanitizeStall,
   type UiStall,
-} from "../src/web/timing_labels.js";
+} from "../src/shared/timing_labels.js";
 type Frame = PerformanceEntry & { scripts?: UiStall["scripts"] };
 const markers: UiStall["markers"] = [];
 export function markMainThreadEvent(

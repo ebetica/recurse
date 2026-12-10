@@ -37,6 +37,7 @@ export type KeyCommand =
   | "compose"
   | "comment"
   | "find-agent"
+  | "last-agent"
   | "new-agent"
   | "arm-delete"
   | "delete"
@@ -248,6 +249,7 @@ export const G_BINDINGS: readonly Binding[] = [
     description: "right window / next tab",
   },
   { keys: ["p"], command: "window-previous", description: "previous window" },
+  { keys: ["a"], command: "last-agent", description: "last focused agent" },
 ];
 
 export const WINDOW_BINDINGS: readonly Binding[] = [
@@ -333,6 +335,11 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       })),
       { keys: ["t", "…"], description: "agent actions" },
       { keys: ["g", "1–9"], description: "open pane by rail position" },
+      {
+        keys: ["g", "a"],
+        command: "last-agent",
+        description: "last focused agent",
+      },
       { keys: ["w", "…"], description: "window layout" },
       {
         keys: ["d", "d"],

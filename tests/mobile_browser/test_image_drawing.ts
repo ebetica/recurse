@@ -370,7 +370,8 @@ const attachmentStartup: BrowserTest = async (browser, base) => {
     page.on("request", (request) => {
       if (
         request.method() === "POST" &&
-        request.url() === `${base}api/attachments`
+        new URL(request.url()).pathname === "/api/attachments" &&
+        new URL(request.url()).searchParams.get("owner") === "main"
       )
         uploads.push(request.url());
     });

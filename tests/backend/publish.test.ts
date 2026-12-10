@@ -14,10 +14,7 @@ import {
   registerFile,
   removeFile,
 } from "../../src/agents/runtime/attachments/publish";
-import {
-  MAX_FILE_BYTES,
-  MAX_UPLOAD_BYTES,
-} from "../../src/agents/runtime/attachments/base";
+import { MAX_FILE_BYTES } from "../../src/agents/runtime/attachments/base";
 import { publishedFiles } from "../../src/agents/runtime/attachments/published";
 
 async function withCollection(fn: (collection: string) => Promise<void>) {
@@ -47,13 +44,10 @@ test("a conversation can hold more than the former 100 MB cap", () =>
       return () => (++n).toString(16).padStart(32, "0");
     })();
     const items = [];
-    const payload = new Uint8Array(MAX_UPLOAD_BYTES);
+    const payload = new Uint8Array(25 * 1024 * 1024);
     for (let n = 0; n < 5; n++)
       items.push(
-        await addUpload(collection, "owner", payload, `f${n}.bin`, {
-          ids,
-          limits: { maxFileBytes: MAX_FILE_BYTES },
-        }),
+        await addUpload(collection, "owner", payload, `f${n}.bin`, { ids }),
       );
     expect(items).toHaveLength(5);
     expect(await publishedFiles(collection, "owner")).toHaveLength(5);
@@ -62,7 +56,7 @@ test("a conversation can hold more than the former 100 MB cap", () =>
     );
   }));
 
-test("a publication records its path without copying; uploads stay at 25 MB", () =>
+test("a publication records its path without copying", () =>
   withCollection(async (collection) => {
     const folder = join(collection, "..");
     const source = join(folder, "big.bin");
@@ -116,14 +110,24 @@ test("a publication records its path without copying; uploads stay at 25 MB", ()
     await expect(
       registerFile(collection, "owner", run, "call-3", folder, "/"),
     ).rejects.toThrow("source must be a regular file");
-    await expect(
-      addUpload(
-        collection,
-        "owner",
-        new Uint8Array(MAX_UPLOAD_BYTES + 1),
-        "big.bin",
-      ),
-    ).rejects.toThrow("file is too large (max 25 MB)");
     expect(await removeFile(collection, "owner", String(other.id))).toBe(true);
     expect(await publishedFiles(collection, "owner")).toHaveLength(1);
+  }));
+
+test("a streamed upload stops at its cap and leaves no staged bytes", () =>
+  withCollection(async (collection) => {
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(4));
+      },
+    });
+    await expect(
+      addUpload(collection, "owner", body, "big.bin", {
+        limits: { maxFileBytes: 10 },
+      }),
+    ).rejects.toThrow("file is too large (max 0 MB)");
+    expect(pulled).toBeLessThan(10);
+    expect(await readdir(collection)).toEqual([]);
   }));

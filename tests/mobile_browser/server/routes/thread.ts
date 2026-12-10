@@ -288,13 +288,13 @@ export function routes(fx: Fixture): Routes {
             type: "custom",
             customType: "recurse.hook-context",
             data: {
-              text: 'Hook "branch.ts" (local): Current branch: main\nUncommitted files: 2',
+              text: 'Hook "branch.ts" (agent): Current branch: main\nUncommitted files: 2',
               hooks: ["branch.ts"],
               env: [
                 {
                   name: "GIT_BRANCH",
                   value: "main",
-                  hook: "branch.ts (local)",
+                  hook: "branch.ts (agent)",
                 },
               ],
             },
@@ -304,6 +304,29 @@ export function routes(fx: Fixture): Routes {
             message: {
               role: "assistant",
               content: [{ type: "text", text: "Two files changed on main." }],
+              stopReason: "stop",
+              timestamp: at,
+            },
+          }),
+          entry("c4", "c3", {
+            type: "message",
+            message: {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: 'Hook "remind.ts" (agent): Reminder: run the tests.',
+                  origin: "hook",
+                },
+              ],
+              timestamp: at,
+            },
+          }),
+          entry("c5", "c4", {
+            type: "message",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "The tests pass." }],
               stopReason: "stop",
               timestamp: at,
             },
