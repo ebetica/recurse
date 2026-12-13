@@ -60,14 +60,8 @@ export const tests: BrowserTest[] = [
       await browserExpect(image).toBeFocused();
       await compose();
       await image.locator("img").click();
-      const viewer = page.locator("dialog.image-popout[open]");
+      const viewer = page.locator(".image-view");
       await viewer.waitFor();
-      const closeImage = viewer.getByRole("button", { name: "Close image" });
-      await browserExpect(closeImage).toBeFocused();
-      for (const key of ["Shift+J", "Shift+K", "PageDown", "PageUp"]) {
-        await page.keyboard.press(key);
-        await browserExpect(closeImage).toBeFocused();
-      }
       await page.keyboard.press("ArrowRight");
       await browserExpect(viewer.locator(".files-name")).not.toHaveText(
         "published-1.png",
@@ -88,45 +82,36 @@ export const tests: BrowserTest[] = [
       await page.mouse.up();
       await page.keyboard.up("Control");
       const comment = viewer.locator(".report-comment-popover textarea");
+      await browserExpect(comment).toBeFocused();
       await comment.fill("Keep this image comment");
       await viewer
         .getByRole("button", { name: "Download", exact: true })
         .focus();
       await page.keyboard.press("c");
-      await browserExpect(viewer).toBeVisible();
       await browserExpect(comment).toBeFocused();
       await browserExpect(comment).toHaveValue("Keep this image comment");
       await viewer.getByRole("button", { name: "Cancel", exact: true }).click();
-      await compose();
-      await page
-        .locator("dialog.image-popout[open]")
-        .waitFor({ state: "hidden" });
+      await viewer.focus();
+      await page.keyboard.press("Escape");
+      await viewer.waitFor({ state: "detached" });
+      await browserExpect(image).toBeFocused();
       for (const key of ["Enter", "Space"]) {
-        await downloadControl.focus();
-        await page.keyboard.press("Shift+Tab");
-        await browserExpect(image).toBeFocused();
         await page.keyboard.press("g");
         await page.keyboard.press(key);
-        await page.locator("dialog.image-popout[open]").waitFor();
-        await compose();
+        await viewer.waitFor();
+        await page.keyboard.press("Escape");
+        await viewer.waitFor({ state: "detached" });
+        await browserExpect(image).toBeFocused();
       }
+      await compose();
       await page.locator('.rail-btn[data-pane="explorer"]').click();
       const explorer = page.locator('.pane-col[data-pane="explorer"]');
       await explorer.waitFor();
       await image.click();
-      await page.locator("dialog.image-popout[open]").waitFor();
+      await viewer.waitFor();
       await page.keyboard.press("q");
-      await page
-        .locator("dialog.image-popout[open]")
-        .waitFor({ state: "hidden" });
+      await viewer.waitFor({ state: "detached" });
       await browserExpect(explorer).toBeVisible();
-      await image.click();
-      await page.locator("dialog.image-popout[open]").waitFor();
-      await page.keyboard.press("f");
-      await browserExpect(page.locator("#agent-finder-query")).toBeFocused();
-      await page
-        .locator("dialog.image-popout[open]")
-        .waitFor({ state: "hidden" });
       await page.keyboard.press("Escape");
       await explorer.locator(".pane-body").focus();
       await browserExpect(explorer.locator(".pane-body")).toBeFocused();

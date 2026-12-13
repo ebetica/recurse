@@ -15,7 +15,6 @@ import {
   reanchor,
   cancelSelectionComment,
   pendingFor,
-  pendingCommentVersion,
   currentCommentKey,
   commentKey,
 } from "./selection-comments.js";
@@ -228,8 +227,7 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
     return;
   }
   if (rs.contentInfo && pendingFor(currentCommentKey(pane))) return;
-  rs.selectedVersion =
-    pendingCommentVersion(pane) ?? rs.selectedVersion ?? info.version;
+  rs.selectedVersion ??= info.version;
   void loadVersions(pane, info);
   const revisionKey = rs.selectedVersion ?? `current:${info.updated_at}`;
   const page = rs.selectedPage === info.entry ? null : rs.selectedPage;
@@ -361,6 +359,7 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
     // next explicit mutation or selection change clears this key and permits
     // retry.
     rs.failedKey = key;
+    renderComments(pane);
     setNotice(
       pane,
       err instanceof Error && err.message

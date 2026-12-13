@@ -1,4 +1,5 @@
-/* Files owns its compact file list, detail view and shared image pop-out. */
+/* Files owns its compact file list, detail view, image tab and the pop-out
+   frame the Mermaid and code viewers share. */
 .files-document-frame { display: block; width: 100%; height: 70dvh; border: 0; background: var(--panel); }
 .files-document > .files-preview-note[hidden] { display: none; }
 .files-document-tabs { display: flex; gap: var(--space-2); overflow-x: auto; padding: var(--space-2); }
@@ -13,21 +14,30 @@
 .image-popout-bar { height: calc(56px + env(safe-area-inset-top));
   padding: env(safe-area-inset-top) max(var(--space-5), env(safe-area-inset-right)) 0 max(var(--space-5), env(safe-area-inset-left)); gap: 0; }
 .image-popout-bar .files-name { flex: 1; padding-inline-end: var(--space-3); }
-.image-popout-bar .files-position { color: var(--muted); }
-@media (max-width: 360px) {
-  .image-popout-bar:has(.files-position) { height: auto; flex-wrap: wrap; padding-left: max(var(--space-3), env(safe-area-inset-left)); padding-right: max(var(--space-3), env(safe-area-inset-right)); }
-  .image-popout-bar:has(.files-position) .files-name { flex-basis: 100%; padding-block: var(--space-2); }
-}
+.image-popout-bar .files-name:has(+ .files-position) { flex: 0 1 auto; }
+.image-popout-bar .files-position { flex: 1 0 auto; padding-inline-end: var(--space-3); font-size: inherit; color: var(--muted); }
+.image-view .files-detail { position: relative; overflow: hidden; }
+.image-view .icon-btn.image-edge { position: absolute; top: calc((100% - var(--image-comment-bar-height)) / 2); transform: translateY(-50%); width: 48px; height: 64px; background: var(--panel); color: var(--text); border: 1px solid var(--border); }
+.image-view .image-previous { left: var(--space-1); }
+.image-view .image-next { right: var(--space-1); }
+.image-view .image-edge[aria-disabled="true"] { opacity: .4; }
+/* A swiped image follows the finger, springs back, and the next slides in. */
+.image-view .image-zoom-viewport.swipe-settle { transition: transform var(--motion-fast) ease-out; }
+.image-view .image-zoom-viewport.swipe-enter-next { animation: swipe-enter-next var(--motion-move) ease-out; }
+.image-view .image-zoom-viewport.swipe-enter-previous { animation: swipe-enter-previous var(--motion-move) ease-out; }
+@keyframes swipe-enter-next { from { transform: translateX(12%); opacity: .4; } }
+@keyframes swipe-enter-previous { from { transform: translateX(-12%); opacity: .4; } }
 .image-zoom-reset[hidden] { display: none; }
-.image-popout .files-detail { flex: 1; min-height: 0; display: flex; }
-.image-popout .image-zoom-viewport { flex: 1; min-width: 0; min-height: 0; container-type: size; }
-.image-popout .files-image-frame { --image-aspect: 1; width: min(100cqw, calc(100cqh * var(--image-aspect))); }
-.image-popout .image-zoom-viewport .files-image { width: 100%; max-height: none; background: none; }
-.image-popout .report-comments:empty, .image-popout .report-bar:empty { display: none; }
+:is(.image-popout, .image-view) .files-detail { flex: 1; min-height: 0; display: flex; }
+:is(.image-popout, .image-view) .image-zoom-viewport { flex: 1; min-width: 0; min-height: 0; container-type: size; }
+:is(.image-popout, .image-view) .files-image-frame { --image-aspect: 1;
+  width: min(100cqw, calc(100cqh * var(--image-aspect)), var(--image-natural-width, 100cqw)); }
+:is(.image-popout, .image-view) .image-zoom-viewport .files-image { width: 100%; max-height: none; background: none; }
+:is(.image-popout, .image-view) .report-comments:empty, :is(.image-popout, .image-view) .report-bar:empty { display: none; }
 .image-comment-heading { display: none; }
-.image-popout .image-zoom-viewport { box-sizing: border-box;
+:is(.image-popout, .image-view) .image-zoom-viewport { box-sizing: border-box;
   padding-bottom: calc(var(--image-comment-bar-height, 60px) + var(--space-1) + max(var(--space-3), env(safe-area-inset-bottom))); }
-.image-popout .image-popout-body button { min-width: 44px; min-height: 44px; }
+.image-popout-body button { min-width: 44px; min-height: 44px; }
 .mermaid-viewer { background: var(--bg); }
 .mermaid-viewer .image-popout-bar { gap: var(--space-3); }
 .mermaid-viewer .icon-btn { font-size: 1.0625rem; }
@@ -43,10 +53,10 @@
   inset-inline: var(--space-3); bottom: calc(var(--image-overlay-lift, 0px) + max(var(--space-3), env(safe-area-inset-bottom)));
   max-width: 560px; margin-inline: auto; max-height: calc(var(--image-visible-height, 100dvh) - 64px);
   overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: var(--panel); }
-.image-popout .image-comment-sidebar .report-comments { display: none; margin: 0; border: 0;
+:is(.image-popout, .image-view) .image-comment-sidebar .report-comments { display: none; margin: 0; border: 0;
   padding: var(--space-3); max-height: min(40dvh, calc(var(--image-visible-height, 100dvh) * .4));
   min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.image-popout .image-comment-sidebar.comments-open .report-comments:not(:empty) { display: flex; }
+:is(.image-popout, .image-view) .image-comment-sidebar.comments-open .report-comments:not(:empty) { display: flex; }
 .image-comment-sidebar.comments-open .image-comment-heading { display: block; flex: none; margin: 0;
   padding: var(--space-5); min-height: 60px; font-size: 1rem; }
 .image-comment-sidebar .report-comment { flex: none; }
@@ -65,7 +75,7 @@
   max-height: calc(var(--image-visible-height, 100dvh) - 64px); overflow: auto; }
 .files-comment-composer .composer-input { flex: none; resize: none; min-height: 0; max-height: calc(5lh + var(--space-3) * 2); overflow: auto; }
 .files-comment-composer .report-comment-popover-actions { margin-top: 0; }
-.image-popout .image-comment-sidebar:has(.report-comment-popover:not([hidden])) :is(.report-comments, .report-bar, .image-comment-heading) { display: none; }
+:is(.image-popout, .image-view) .image-comment-sidebar:has(.report-comment-popover:not([hidden])) :is(.report-comments, .report-bar, .image-comment-heading) { display: none; }
 /* The jump highlight is a one-shot attention cue with its own timing. */
 .file-jump-target { outline: 2px solid var(--accent); outline-offset: 4px;
   border-radius: 8px; animation: file-jump-fade 1.8s ease-out; } /* motion-check: allow */
@@ -130,7 +140,13 @@
 .files-image { display: block; width: 100%; object-fit: contain; background: var(--panel); }
 .image-zoom-viewport { position: relative; display: flex; align-items: center; justify-content: center;
   overflow: hidden; touch-action: none; min-height: 120px; }
-.image-zoom-viewport .files-image-frame { flex: none; max-width: 100%; transform-origin: center; }
+.image-zoom-viewport .files-image-frame { flex: none; max-width: 100%; transform-origin: center;
+  background-position: center; background-size: 100% 100%; background-repeat: no-repeat; }
+.image-zoom-viewport .files-image.pending { opacity: 0; }
+.image-zoom-viewport .files-image-frame.loading::after { content: ""; position: absolute; top: var(--space-3); right: var(--space-3);
+  width: 20px; height: 20px; box-sizing: border-box; border: 2px solid var(--text); border-top-color: transparent; border-radius: 50%;
+  opacity: .7; animation: files-image-spin .8s linear infinite; pointer-events: none; }
+@keyframes files-image-spin { to { transform: rotate(360deg); } }
 .image-zoom-viewport .files-image { width: auto; max-width: 100%; max-height: 65vh; }
 .image-zoom-viewport .report-box-frame { cursor: default; }
 .image-zoom-viewport[data-zoomed="true"] .report-box-frame { cursor: grab; }
@@ -199,3 +215,9 @@ mark.files-box-start { min-width: 16px; min-height: 16px; border: 2px solid var(
 @media (prefers-reduced-motion: reduce) {
   .files-box-hint, mark.files-box-start { animation: none; }
 }
+/* The image tab fills its pane edge to edge on the media backdrop. */
+.pane-body.image-view { min-height: 0; padding: 0; overflow: hidden; background: var(--media-backdrop); }
+/* Desktop panes resize with the dock, so the canvas follows the pane. */
+@media (min-width: 701px) { .pane-body.image-view { --image-canvas-height: auto !important; } }
+/* The phone pane header already names the image. */
+@media (max-width: 700px) { .image-view .image-popout-bar .files-name { display: none; } }

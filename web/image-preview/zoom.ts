@@ -1,7 +1,7 @@
 // Shared image gestures transform the frame and comment marks together.
-// Modifier-wheel zooms about the pointer; plain wheel pans when zoomed,
-// zooms vertically at fit, and navigates horizontally at fit.
-// Touch gestures are unchanged.
+// A vertical wheel zooms about the pointer, 1.2x per notch either way, so
+// scrolling back undoes it; a horizontal or Shift wheel pans once zoomed and
+// navigates at fit. Arrow keys pan once zoomed. Touch gestures are unchanged.
 export function imageCommentHint(pointer?: string): string {
   if (pointer ? pointer !== "mouse" : matchMedia("(pointer: coarse)").matches)
     return "Hold to comment";
@@ -55,6 +55,25 @@ export function installImageWheelNavigation(
   );
 }
 
+const panners = new WeakMap<HTMLElement, (dx: number, dy: number) => void>();
+
+/** Pan a zoomed image by an arrow key; false at fit, where arrows step. */
+export function panZoomedImage(viewport: HTMLElement, key: string): boolean {
+  const pan = panners.get(viewport);
+  if (!pan || viewport.dataset.zoomed !== "true") return false;
+  const step = 40;
+  const moves: Record<string, [number, number]> = {
+    ArrowLeft: [step, 0],
+    ArrowRight: [-step, 0],
+    ArrowUp: [0, step],
+    ArrowDown: [0, -step],
+  };
+  const move = moves[key];
+  if (!move) return false;
+  pan(...move);
+  return true;
+}
+
 export function installImageZoom(image: HTMLImageElement): void {
   const frame = image.closest<HTMLElement>(".files-image-frame");
   if (frame) installFrameZoom(frame);
@@ -106,7 +125,8 @@ export function installFrameZoom(
     if (!controls) reset.hidden = scale === 1;
   };
   const zoom = (next: number, cx: number, cy: number) => {
-    next = Math.max(1, Math.min(controls?.maxScale() ?? 8, next));
+    // Opposite wheel deltas can leave a rounding remainder above fit.
+    next = next < 1 + 1e-10 ? 1 : Math.min(controls?.maxScale() ?? 8, next);
     const rect = viewport.getBoundingClientRect();
     const px = cx - rect.left - rect.width / 2;
     const bottom = parseFloat(getComputedStyle(viewport).paddingBottom) || 0;
@@ -133,42 +153,36 @@ export function installFrameZoom(
     controls.zoomIn.onclick = () => stepZoom(2);
     controls.zoomOut.onclick = () => stepZoom(0.5);
     viewport.addEventListener("keydown", (event) => {
-      if (
-        scale === 1 ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey
-      )
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
         return;
-      const step = 40;
-      if (event.key === "ArrowLeft") x += step;
-      else if (event.key === "ArrowRight") x -= step;
-      else if (event.key === "ArrowUp") y += step;
-      else if (event.key === "ArrowDown") y -= step;
-      else return;
-      event.preventDefault();
-      paint();
+      if (panZoomedImage(viewport, event.key)) event.preventDefault();
     });
   }
+  panners.set(viewport, (dx, dy) => {
+    x += dx;
+    y += dy;
+    paint();
+  });
   viewport.addEventListener(
     "wheel",
     (event) => {
       event.preventDefault();
       const delta = wheelPixels(event, viewport);
-      if (event.ctrlKey || event.metaKey || scale === 1) {
-        if (
-          !event.ctrlKey &&
-          !event.metaKey &&
-          Math.abs(delta.x) > Math.abs(delta.y)
-        )
-          return;
-        zoom(scale * Math.exp(-delta.y * 0.01), event.clientX, event.clientY);
-      } else {
-        x -= delta.x;
-        y -= delta.y;
+      const sideways = event.shiftKey || Math.abs(delta.x) > Math.abs(delta.y);
+      if (sideways && !event.ctrlKey && !event.metaKey) {
+        if (scale === 1) return;
+        x -= delta.x || delta.y;
+        if (delta.x) y -= delta.y;
         paint();
-      }
+      } else
+        zoom(
+          scale *
+            (controls || event.ctrlKey || event.metaKey
+              ? Math.exp(-delta.y * 0.01)
+              : 1.2 ** (-delta.y / 100)),
+          event.clientX,
+          event.clientY,
+        );
     },
     { passive: false },
   );

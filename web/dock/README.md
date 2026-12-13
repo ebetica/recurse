@@ -33,7 +33,7 @@ Explorer and Files items instead join Chat as tabs, unless a one-shot split was 
 Their tree and list stay separate. A repeated folder/path selects the existing file tab
 and keeps its content and notes. Phones retain the in-place preview. At most eight
 file tabs open together; 32 definitions and the existing pane-body cache bound
-inactive state. Closing a file with staged notes uses the shared discard guard.
+inactive state. Closing a file retains staged notes with the conversation.
 Dragging a tab to an edge splits a window; dropping it in the middle joins tabs.
 Tabs show their full titles while they fit. On overflow, inactive tabs show only
 their icons, keeping full-name tooltips and accessible labels; the active title
@@ -169,8 +169,7 @@ step through detail files, `/` filters filenames, and `y` copies the download
 link (or unavailable file's name). Its arrow keys, image viewer and unfiltered
 touch list remain unchanged. Native controls retain Enter activation and editors
 keep typing. Artifacts keeps its detail view until `h` (All artifacts) or `/`
-opens its local title-filtered list; `l`/Enter opens the cursor item. Back asks
-before discarding staged comments. In detail, `[`/`]` step older/newer versions,
+opens its local title-filtered list; `l`/Enter opens the cursor item. Back preserves staged comments. In detail, `[`/`]` step older/newer versions,
 `j`/`k` scroll rather than switch Artifacts, and `y` copies the displayed Artifact's
 download link. Touch keeps the native picker. Side conversations uses the same
 list/filter/open keys, `[`/`]` for neighbouring conversations and `y` for the

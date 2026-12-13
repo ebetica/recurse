@@ -1,7 +1,7 @@
 // One search child per environment via pi-env `openProcess` (this install's Bun),
 // spoken to in JSON lines; the daemon owns its group. Native crashes reject
-// outstanding work and connections reopen lazily; close drains, then stops it.
-// Core dumps are off. Without an environment it runs on a local daemon of its own.
+// outstanding work; close drains, then stops it. No core dumps; nice 10 and, with
+// `ionice`, low I/O priority. Without an environment it uses its own daemon.
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type {
@@ -44,7 +44,7 @@ export interface FileNameSearch {
 type Ownership = {
   /** The environment the child runs on. */
   environment(): Promise<Environment>;
-  log(fields: Record<string, unknown>): void;
+  log(event: string, fields: Record<string, unknown>, warning: boolean): void;
 };
 
 /** Cancel only the caller\'s wait; shared startup/reopening stays owned. */
@@ -90,9 +90,17 @@ export class FffWorker {
         ...(error === undefined ? {} : { error: String(error) }),
         pending,
       };
-      if (this.ownership) this.ownership.log(fields);
-      else console.warn("file_search_crashed", fields);
+      this.log("file_search_crashed", fields, true);
     }
+  }
+
+  private log(
+    event: string,
+    fields: Record<string, unknown>,
+    warning: boolean,
+  ) {
+    if (this.ownership) this.ownership.log(event, fields, warning);
+    else if (warning) console.warn(event, fields);
   }
 
   private start(): Promise<Child> {
@@ -125,7 +133,8 @@ export class FffWorker {
         argv: [
           "/bin/sh",
           "-c",
-          'ulimit -c 0 && exec "$0" "$@"',
+          // Exec keeps one pid, so group cleanup is unchanged.
+          'ulimit -c 0 && if command -v ionice >/dev/null 2>&1; then set -- ionice -c 2 -n 7 "$0" "$@"; else set -- "$0" "$@"; fi && exec nice -n 10 "$@"',
           process.execPath,
           fileURLToPath(new URL("./fff_thread.worker.ts", import.meta.url)),
           prefix,
@@ -155,6 +164,14 @@ export class FffWorker {
   }
 
   private reply(reply: SearchReply) {
+    if ("usage" in reply) {
+      this.log(
+        "file_search_usage",
+        { pending: this.waiting.size, ...reply.usage },
+        false,
+      );
+      return;
+    }
     const waiter = this.waiting.get(reply.id);
     if (!waiter) return;
     if ("update" in reply) {

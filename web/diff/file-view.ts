@@ -269,18 +269,21 @@ function unifiedRow(
   sign: string,
 ): void {
   const rowEl = el("div", "diff-row " + row.kind);
-  codeCell(rowEl, row, row.kind === "del" ? "old" : "new", ctx, sign);
+  // An existing note inserts its editor after the row while wiring the cell.
   host.append(rowEl);
+  codeCell(rowEl, row, row.kind === "del" ? "old" : "new", ctx, sign);
 }
 
 // Each split cell takes the number and comments for its own side.
 function splitRow(host: HTMLElement, srow: SplitRow, ctx: CommentCtx): void {
   const rowEl = el("div", "diff-split-row");
+  host.append(rowEl);
   for (const [side, cls] of [
     [srow.left, "old"],
     [srow.right, "new"],
   ] as const) {
     const cell = el("div", "diff-cell " + cls);
+    rowEl.append(cell);
     if (side && side.kind !== "hunk") {
       cell.classList.add(side.kind);
       codeCell(cell, side, cls, ctx);
@@ -288,9 +291,7 @@ function splitRow(host: HTMLElement, srow: SplitRow, ctx: CommentCtx): void {
       cell.classList.add("empty");
       cell.append(el("span", "diff-num"), el("span", "diff-gutter"));
     }
-    rowEl.append(cell);
   }
-  host.append(rowEl);
 }
 
 interface FileView {

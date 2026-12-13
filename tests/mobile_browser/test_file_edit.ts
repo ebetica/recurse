@@ -881,6 +881,8 @@ export async function loadConfiguration(path: string): Promise<string> {
       const image = join(workdir, "plot.png");
       const pdf = join(workdir, "report.pdf");
       await writeFile(image, navigationPng([40, 120, 200], 3));
+      const chart = join(workdir, "chart.png");
+      await writeFile(chart, navigationPng([200, 120, 40], 2));
       await writeFile(pdf, rectanglePdf(2));
       const clip = join(workdir, "clip.webm");
       await writeFile(clip, GREEN_WEBM);
@@ -906,20 +908,46 @@ export async function loadConfiguration(path: string): Promise<string> {
           .first();
         await reply.locator(`a[data-file-path="${pdf}"]`).waitFor();
         await completed(base, fixture.agent);
-        await reply.locator(`a[data-file-path="${image}"]`).click();
-        const view = page.locator(".pane-col.file-tab .explorer").last();
-        const shown = view.locator(".explorer-binary img.files-image");
-        await browserExpect
-          .poll(() =>
-            shown.evaluate((node: HTMLImageElement) => node.naturalWidth),
-          )
-          .toBe(800);
-        expect(
-          await view.getByText("This file cannot be shown as text.").count(),
-        ).toBe(0);
-        await page.screenshot({ path: join(shots, `${width}-image.png`) });
-        const frame = (await view
-          .locator(".explorer-binary .report-box-frame")
+        for (const published of [chart, image]) {
+          await postFixture(base, "publish-live-path", {
+            agent: fixture.agent,
+            path: published,
+          });
+          await completed(base, fixture.agent);
+        }
+        const viewer = page.locator(".image-view");
+        const shown = viewer.locator("img.files-image");
+        const attachment = page
+          .locator("#messages")
+          .getByRole("button", { name: "Open plot.png", exact: true });
+        for (const open of [
+          attachment,
+          reply.locator(`a[data-file-path="${image}"]`),
+        ]) {
+          await open.click();
+          await browserExpect(shown).toHaveAttribute("alt", "plot.png");
+          await browserExpect
+            .poll(() =>
+              shown.evaluate((node: HTMLImageElement) => node.naturalWidth),
+            )
+            .toBe(800);
+          await browserExpect(viewer.locator(".files-position")).toHaveText(
+            "2 of 2",
+          );
+          await page.screenshot({ path: join(shots, `${width}-image.png`) });
+          await viewer.getByRole("button", { name: "Previous image" }).click();
+          await browserExpect(shown).toHaveAttribute("alt", "chart.png");
+          await page.keyboard.press("Escape");
+          await viewer.waitFor({ state: "detached" });
+          await browserExpect(open).toBeVisible();
+          expect(
+            await page.locator(".pane-col.file-tab .explorer").count(),
+          ).toBe(0);
+        }
+        await completed(base, fixture.agent);
+        await attachment.click();
+        const frame = (await viewer
+          .locator(".report-box-frame")
           .boundingBox())!;
         await page.keyboard.down("Control");
         await page.mouse.move(
@@ -943,7 +971,7 @@ export async function loadConfiguration(path: string): Promise<string> {
         const delivered = page.waitForRequest((request) =>
           request.url().endsWith(`/api/conversations/${fixture.agent}/deliver`),
         );
-        await view
+        await viewer
           .getByRole("button", { name: "Submit comments", exact: true })
           .click();
         const content = (await delivered).postDataJSON().content;
@@ -951,6 +979,7 @@ export async function loadConfiguration(path: string): Promise<string> {
           `Comments on file "plot.png" (path: ${image}):`,
         );
         expect(content).toContain("Explain this area");
+        await viewer.waitFor({ state: "detached" });
         await completed(base, fixture.agent);
         const pdfLink = reply.locator(`a[data-file-path="${pdf}"]`);
         if (!(await pdfLink.isVisible())) await page.goBack();
@@ -975,16 +1004,11 @@ export async function loadConfiguration(path: string): Promise<string> {
         if (width === 390) await page.goBack();
         else await page.getByRole("tab", { name: "Chat", exact: true }).click();
         await reply.locator(`a[data-file-path="${gone}"]`).click();
-        const missing = page.locator(
-          '.pane-col.file-tab .explorer[aria-label$="result.png"]',
-        );
-        await missing.getByText("No file at this path.").waitFor();
-        expect(
-          await missing.locator(".explorer-filename").getAttribute("title"),
-        ).toBe(gone);
-        expect(
-          await missing.getByRole("button", { name: "Create file" }).count(),
-        ).toBe(0);
+        await page
+          .locator('.pane-col.file-tab .explorer[aria-label$="result.png"]')
+          .getByText("No file at this path.")
+          .waitFor();
+        expect(await viewer.count()).toBe(0);
         await page.screenshot({ path: join(shots, `${width}-gone.png`) });
       } finally {
         await context.close();

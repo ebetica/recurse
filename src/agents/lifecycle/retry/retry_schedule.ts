@@ -223,6 +223,8 @@ export interface ReapRequest {
 /** The deferred-reap intents and their durable park. */
 export class DeferredReaps {
   readonly schedule: RetrySchedule;
+  // Paused members are not queued, even through a retry of their parent.
+  private readonly paused = new Set<string>();
 
   constructor(private readonly deps: DeferredReapsDeps) {
     this.schedule = new RetrySchedule({
@@ -234,6 +236,14 @@ export class DeferredReaps {
 
   contains(cid: string): boolean {
     return this.schedule.contains(cid);
+  }
+
+  isPaused(cid: string): boolean {
+    return this.paused.has(cid);
+  }
+
+  resume(doomed: readonly string[]): void {
+    for (const cid of doomed) this.paused.delete(cid);
   }
 
   snapshot(): Array<[string, RetryEntry]> {
@@ -249,6 +259,7 @@ export class DeferredReaps {
       retryAt?: number | null;
     } = {},
   ): void {
+    this.paused.delete(cid);
     this.schedule.queue(cid, {
       by: options.requestedBy ?? null,
       automatic: true,
@@ -264,6 +275,7 @@ export class DeferredReaps {
       reason: string;
       reasonCode?: string;
       requestedBy?: string | null;
+      pause?: boolean;
     },
   ): Promise<void> {
     const { conversations } = this.deps;
@@ -273,6 +285,7 @@ export class DeferredReaps {
     const now = this.deps.now();
     let rootAttempt = 0;
     for (const cid of doomed) {
+      if (this.paused.has(cid)) continue;
       const conv = conversations.load(cid);
       if (conv === null) continue;
       const priorReason = conv.status_reason;
@@ -281,7 +294,8 @@ export class DeferredReaps {
         `Reap deferred (${reason}); uncommitted turn dropped.`,
         200,
       );
-      if (typeof priorReason === "string" && priorReason) {
+      if (options.pause) conv.status_reason = pySlice(reason, 500);
+      else if (typeof priorReason === "string" && priorReason) {
         // Invariant: A retry replaces its earlier park note, so the status
         // names the latest failure.
         const at = priorReason.indexOf("Reap deferred (");
@@ -309,8 +323,12 @@ export class DeferredReaps {
       conv.draft = null;
       conv.updated = now;
       await conversations.save(conv);
+      if (options.pause) {
+        this.dropReapRetry(cid);
+        this.paused.add(cid);
+      }
     }
-    if (doomed.length)
+    if (doomed.length && !this.paused.has(doomed[0]!))
       this.queueDeferredReap(doomed[0]!, { requestedBy, attempt: rootAttempt });
   }
 
@@ -321,6 +339,7 @@ export class DeferredReaps {
 
   /** Drop every parked reap retry (test reset). */
   clearPendingReaps(): void {
+    this.paused.clear();
     this.schedule.clear();
   }
 

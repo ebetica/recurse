@@ -310,6 +310,39 @@ button.turn-series-summary.hidden-chunk:focus-visible { color: var(--text); }
 .msg.user .bubble { background: var(--user-bubble); border: 1px solid var(--border-strong);
   padding: var(--space-3) var(--space-5); border-radius: 14px 14px 6px 14px;
   white-space: pre-wrap; word-wrap: break-word; }
+.worker-reports, .agent-message.worker-report { display: grid; align-self: stretch; max-width: 100%;
+  grid-template-columns: fit-content(52%) minmax(0, 1fr); gap: var(--space-3); font-size: 0.9375rem; }
+.agent-message.worker-report { background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 14px 14px 14px 6px; padding: var(--space-3) var(--space-4); }
+.worker-report:has(> .agent-message-row[aria-expanded="false"]) { padding-block: var(--space-1); }
+.worker-reports > .worker-report { grid-column: 1 / -1; grid-template-columns: subgrid; }
+.worker-report .report-history .agent-message-body { margin: 0; padding: 0; border: 0;
+  background: none; box-shadow: none; }
+.worker-report .agent-message-body + .agent-message-body { margin-top: var(--space-3);
+  padding-top: var(--space-3); border-top: 1px solid var(--border); }
+.report-history, .worker-report > :is(.thread-image, a) { grid-column: 1 / -1; }
+.report-sender, .worker-report > button.agent-message-row { display: flex; align-items: center;
+  gap: var(--space-3); min-width: 0; padding: 0; background: none; color: var(--text); font: inherit; }
+.worker-report:not(:has(> .agent-message-row)) { align-items: start; }
+.worker-report > .report-sender + .report-history { grid-column: 2; min-width: 0; }
+.report-sender .message-icon { width: 1em; height: 1em; color: var(--muted); }
+.report-sender :is(a, span), .worker-report .agent-message-row > span {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.report-sender :is(a, span) { font-weight: 600; }
+.worker-report:has(.report-history) .report-sender :is(a, span) { white-space: normal; overflow-wrap: anywhere; }
+.report-sender a { color: var(--accent); text-underline-offset: var(--space-1); }
+.worker-report small { flex: none; color: var(--muted); font-size: 0.78125rem; }
+@media (pointer: coarse) {
+  .agent-message.worker-report { padding-block: var(--space-1); }
+/* Let the 44px controls use the gap without overlapping the next row. */
+.worker-report:has(> .agent-message-row[aria-expanded="false"]) {
+padding-block: 0;
+& > :is(.report-sender, .agent-message-row, .agent-message-inspect) { margin-block: calc(-1 * var(--space-2)); }
+}
+  .worker-report:has(.report-history, .thread-image, > a) { padding-bottom: var(--space-3); }
+  .report-sender a { min-width: 44px; line-height: 44px; }
+  .worker-report .agent-message-inspect { width: 44px; height: 44px; }
+}
 .agent-message { align-self: flex-end; max-width: 82%; }
 .agent-message-row, .agent-message-inline-head { display: flex; align-items: baseline;
   gap: var(--space-3); padding: 0 var(--space-2); color: var(--muted); font-size: 0.78125rem; }
@@ -324,11 +357,6 @@ button.turn-series-summary.hidden-chunk:focus-visible { color: var(--text); }
   color: var(--text); font-weight: 600; }
 .agent-message-row .sub, .agent-message-inline-head .sub { min-width: 0;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.agent-message-row.attributed-agent-row { align-items: baseline; flex-wrap: nowrap;
-  line-height: 1.45; gap: var(--space-3); overflow: hidden; }
-.agent-message-row.attributed-agent-row .lead { flex: 0 1 auto; min-width: 0;
-  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.agent-message-row.attributed-agent-row .sub { flex: none; }
 .compacted-activity { align-self: stretch; max-width: 100%; }
 /* The seated summary is a disclosure; its completion notice stays quiet. */
 .compacted-head { display: inline-flex; align-items: center; gap: var(--space-3);
@@ -376,11 +404,10 @@ button.turn-series-summary.hidden-chunk:focus-visible { color: var(--text); }
 .pending.agent { align-self: stretch; }
 .pending.agent .agent-message { display: grid; grid-template-columns: minmax(0, 1fr) auto;
   align-items: center; gap: var(--space-2); max-width: 100%; }
-.pending.agent .agent-message-body { grid-column: 1 / -1; }
-.pending.agent .agent-message-row:not(.attributed-agent-row) { flex-wrap: wrap; }
+.pending.agent .worker-report { grid-template-columns: fit-content(45%) minmax(0, 1fr) auto; }
+.pending.agent .agent-message:not(.worker-report) .agent-message-row { flex-wrap: wrap; }
 .pending.agent .agent-message-preview { flex-basis: 100%; }
-.pending.agent .agent-message-row:not(.attributed-agent-row) .lead,
-.pending.agent .agent-message-row .sub { flex: none; }
+.pending.agent .agent-message-row :is(.lead, .sub) { flex: none; }
 /* A queued (not-yet-run) message: dimmed, with an always-visible remove control. */
 .msg.user.pending { display: flex; flex-direction: row; align-items: center;
   gap: var(--space-2); }
@@ -521,8 +548,8 @@ button.agent-attachment:focus-visible, .agent-attachment-file-download:focus-vis
 .activity-card {
   & > .turn-thinking { margin: 0; }
   /* Cancel the card gap only between summaries; details and replies keep it. */
-  & > :is(.turn-series-summary, .turn-thinking, .turn-series, .agent-message):not(:has(> :is(.turn-thinking-body, .turn-series-body, .agent-message-body)))
-    + :is(.turn-series-summary, .turn-thinking, .turn-series, .agent-message) {
+  & > :is(.turn-series-summary, .turn-thinking, .turn-series, .agent-message):not(.worker-report, :has(> :is(.turn-thinking-body, .turn-series-body, .agent-message-body, .report-history)))
+    + :is(.turn-series-summary, .turn-thinking, .turn-series, .agent-message):not(.worker-report) {
     margin-top: calc(-1 * var(--space-3));
   }
   & > .turn-series-summary,
@@ -619,17 +646,8 @@ button.agent-attachment:focus-visible, .agent-attachment-file-download:focus-vis
   #thread-loading { top: var(--mobile-shell-height); }
 }
 @media (pointer: coarse) {
-  .agent-message-row, .turn-series-toggle,
-  button.turn-series-summary.hidden-chunk { min-height: 44px; }
-}
-@media (max-width: 700px), (pointer: coarse) {
-  .activity-card > .agent-message > .attributed-agent-row {
-    column-gap: var(--space-2);
-
-    & > .disclosure-caret {
-      margin-inline-end: var(--space-2);
-    }
-  }
+  .agent-message-row, .turn-series-toggle, button.turn-series-summary.hidden-chunk,
+  .activity-card > .worker-report > button.agent-message-row { min-height: 44px; }
 }
 /* Text a hook sent ahead of an input: a one-line, accent-marked row. */
 .hook-context > .turn-series-toggle { align-items: center;

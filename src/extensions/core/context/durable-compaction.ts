@@ -1,7 +1,7 @@
 // Durable compaction shares Pi's window/Models; failure defers to Durable.
 // Memos survive restart; notes precede input; capture keeps the turn request.
 // Historical Context/length guards bound summaries; reminders reset on compact.
-// Server items replace summaries; unusable items summarize retained history.
+// Server items replace summaries; unreadable ones become a transcript notice.
 
 import {
   serverCompactionSource,
@@ -479,6 +479,8 @@ export interface DurableCompactionHost {
   contextWindow(context: Context): Promise<number | undefined>;
   /** Start a manual compaction; the compact tool's result text. */
   compact(context: Context, id: Conversation["id"]): Promise<string>;
+  /** The conversation's full transcript, named in server compaction notices. */
+  transcript?(id: Conversation["id"]): string | undefined;
   report(event: string, error: unknown): void;
   idleCompactionCacheMiss?(id: Conversation["id"]): void;
   /** The provider's own compaction, replacing readable summary generation. */
@@ -579,7 +581,7 @@ async function summarizeCompaction(
   };
 }
 
-/** Lazy readable summaries, bounded to the newest two history boundaries. */
+/** Readable summaries of server boundaries from older releases; read only. */
 const ReadableCompactionDoc = defineDoc<{
   saved: { source: string; summary: string }[];
 }>({
@@ -592,73 +594,49 @@ const ReadableCompactionDoc = defineDoc<{
   checkpointWhen: () => false,
 });
 
-/** Resolve a server-only head from retained history when no item applies. */
+/** What replaces a server-only summary this request can't read. */
+function serverCompactionNotice(
+  model: string | undefined,
+  transcript: string | undefined,
+  earlier: string | undefined,
+): string {
+  return [
+    `Earlier context was compacted on the server${model ? ` by ${model}` : ""}; the current model can't read it.`,
+    `Before continuing, read the newest part of the full transcript${transcript ? ` \`${transcript}\`` : ""} to recover the unfinished task, its constraints and recent progress.`,
+    ...(earlier
+      ? [`An older summary, from before that compaction:\n${earlier}`]
+      : []),
+  ].join("\n");
+}
+
+/** Replace an unreadable server-only head by its saved summary or a notice. */
 export async function readableCompactionMessages(
-  models: Models,
   conversation: Conversation,
   stored: readonly Message[],
-  agent: Pick<Agent, "model"> & Partial<Pick<Agent, "thinkingLevel">>,
   context: Context,
+  notice: { model?: string | undefined; transcript?: string | undefined } = {},
 ): Promise<Message[]> {
   const messages = stored.map(withCurrentToolNames);
   const at = messages.findIndex((message) => message.role === "user");
   const head = messages[at];
   const previous = messageSummary(head);
-  const source =
-    previous === undefined ? undefined : serverCompactionSource(previous);
-  if (source === undefined) return [...messages];
-  const sourceKey = previous!;
-  const cached = await conversation.commit(
-    async (tx) =>
-      (await tx.doc(ReadableCompactionDoc, conversation.id)).saved.find(
-        (entry) => entry.source === sourceKey,
-      )?.summary,
-    context,
-  );
-  let summary = cached;
-  if (summary === undefined) {
-    const view = await conversation.context(context, { at: source.at });
-    const through = view.entries.findIndex(
-      (entry) => entry.id === source.through,
+  if (previous === undefined || serverCompactionSource(previous) === undefined)
+    return [...messages];
+  const summary = await conversation.commit(async (tx) => {
+    const { saved } = await tx.doc(ReadableCompactionDoc, conversation.id);
+    return (
+      saved.find((entry) => entry.source === previous)?.summary ??
+      serverCompactionNotice(
+        notice.model,
+        notice.transcript,
+        saved.at(-1)?.summary,
+      )
     );
-    if (
-      through < 0 ||
-      (serverCompactionSource(messageSummary(view.head?.model?.[0]) ?? "")
-        ?.at ?? -1) >= source.at
-    )
-      throw new Error("Server compaction history boundary is unavailable");
-    const selected = new Set(view.contributions.slice(0, through + 1).flat());
-    const history = await readableCompactionMessages(
-      models,
-      conversation,
-      view.messages.filter(
-        (message) => message.role !== "system" && selected.has(message),
-      ),
-      agent,
-      context,
-    );
-    const result = await summarizeCompaction(
-      models,
-      { messages: history },
-      agent,
-      context,
-    );
-    summary = result.text;
-    await conversation.commit(async (tx) => {
-      const doc = await tx.doc(ReadableCompactionDoc, conversation.id);
-      doc.saved = [
-        ...doc.saved.filter((entry) => entry.source !== sourceKey),
-        { source: sourceKey, summary: result.text },
-      ].slice(-2);
-      const usage = await tx.doc(RecurseUsageDoc, conversation.id);
-      const key = `${result.model.provider}/${result.model.id}`;
-      usage.models[key] = addUsage(usage.models[key], result.usage);
-    }, context);
-  }
+  }, context);
   const content = (
     head as { content: string | { type: string; text?: string }[] }
   ).content;
-  const replace = (text: string) => text.replace(previous!, () => summary!);
+  const replace = (text: string) => text.replace(previous, () => summary);
   const next = [...messages];
   next[at] = {
     ...head,
@@ -809,11 +787,10 @@ export function createDurableCompaction(
                   {
                     ...compaction,
                     messages: await readableCompactionMessages(
-                      host.models,
                       conversation,
                       compaction.messages,
-                      agent,
                       context,
+                      { transcript: host.transcript?.(api.conversationId) },
                     ),
                   },
                   agent,

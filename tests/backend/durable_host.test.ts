@@ -103,7 +103,7 @@ function stopDeps(host: DurableHost, records: Record<string, Rec>) {
       owns: (cid) => host.owns(records[cid]),
       stopStatus: (cid) => host.stopStatus(cid),
       stop: (cid, run) => host.stop(cid, run),
-      stopProcesses: (cid) => host.stopProcesses(cid),
+      stopProcesses: (cid) => host.stopProcesses(cid, { idleOnly: true }),
     },
   );
 }
@@ -460,6 +460,43 @@ describe("DurableHost", () => {
       await until(async () => host.runningCount() === 0);
     } finally {
       release();
+      await host.close();
+    }
+  });
+
+  // Regression: #4092 A stale idle Stop cancelled a new turn's foreground codemode script.
+  test("idle Stop refuses a turn started before the process snapshot", async () => {
+    const { host, records, faux, work } = fauxHost(
+      mkdtempSync(join(root, "race-")),
+    );
+    const deps = stopDeps(host, records);
+    const command =
+      "touch started; while ! test -e release; do sleep 0.1; done; touch survived";
+    faux.setResponses([
+      fauxAssistantMessage(
+        fauxToolCall("codemode", {
+          code: `return await tools.bash({command:${JSON.stringify(command)}})`,
+        }),
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("finished"),
+    ]);
+    const request = deps.requestStopProcesses;
+    deps.requestStopProcesses = async (...args) => {
+      await host.send("c1", "start", "r1");
+      await until(() => existsSync(join(work, "started")));
+      return request(...args);
+    };
+    try {
+      const status = await deliverStop(deps, "c1", {}).then(
+        (response) => response.status,
+        (error: HttpError) => error.status,
+      );
+      writeFileSync(join(work, "release"), "");
+      await until(idle(host));
+      expect(existsSync(join(work, "survived"))).toBe(true);
+      expect(status).toBe(422);
+    } finally {
       await host.close();
     }
   });

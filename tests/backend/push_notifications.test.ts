@@ -102,7 +102,7 @@ function verifyVapid(header: string, publicKey: string, audience: string) {
   expect(claimed.sub).toBe("mailto:recurse@localhost");
 }
 
-// Regression: #2903 finished notices wait for owned shells, then notify once; #3766 a stopped run keeps an earlier held reply's unread dot
+// Regression: #2903 finished notices wait for owned shells, then notify once; #3766 a stopped run keeps an earlier held reply's unread dot; #4108 workers showed unread dots for replies to their parent
 test("finished notices wait for shells and descendants; top-level and taken-over agents push once per device, children and removed devices get none", async () => {
   const ua = createECDH("prime256v1");
   ua.generateKeys();
@@ -220,10 +220,11 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     await json(`/api/conversations/${cid}/rename`, { title });
     return cid;
   };
-  const unread = async (cid: string) =>
+  const treeRow = async (cid: string) =>
     ((await (await api("/api/tree")).json()) as Rec[]).find(
       (row) => row.id === cid,
-    )?.unread;
+    );
+  const unread = async (cid: string) => (await treeRow(cid))?.unread;
   const acknowledge = async (cid: string) => {
     const abort = new AbortController();
     const response = await fetch(
@@ -363,8 +364,10 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     expect(pushes.length).toBe(1);
     beta.resolve();
     await until(() => reported(child) === 1 && pushes.length === 2);
-    expect(await unread(child)).toBe(true);
-    await acknowledge(child);
+    expect(await treeRow(child)).toMatchObject({
+      error: false,
+      unread: false,
+    });
     await json(`/api/conversations/${child}/take-over`, { taken_over: true });
     await say(child, "gamma");
     await until(() => pushes.length === 3);

@@ -7,6 +7,8 @@ The tree and supervisor use these primitives but decide which operations to run.
 [mutation_guard.ts](mutation_guard.ts) owns in-process admission and cross-process
 leases. [retry/](retry/) owns backoff and reseeds deferred operations from
 persisted intent; lease imports do not load the stores used by retry.
+A pause belongs to this server generation, not to the stored deletion intent.
+This lets a new request or startup retry after storage is restored.
 
 ## Rules for changes
 

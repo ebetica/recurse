@@ -3,7 +3,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { paneItem } from "../panes/index.js";
-import { comments } from "../artifacts/index.js";
+import { stagedNotes } from "../artifacts/index.js";
 import { DISCLOSURE_ICON, REFRESH_ICON } from "../icons.js";
 import type { PaneCacheDef, PaneContext, PaneNavigation } from "../types.js";
 import type {
@@ -577,8 +577,12 @@ function stopBrowser(view: Browser): void {
 export const browserCache: PaneCacheDef = {
   ...viewerCache,
   key({ agentId }) {
-    for (const [key, notes] of comments)
-      if (key.startsWith(`${agentId}\nexplorer:`) && notes.size) return agentId;
+    if (
+      stagedNotes(agentId).some((note) =>
+        note.artifactId.startsWith("explorer:"),
+      )
+    )
+      return agentId;
     return null;
   },
 };

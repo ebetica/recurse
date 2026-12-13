@@ -8,7 +8,9 @@ its fences. Storage files and prompts are described in the
 ## Opening and recovery
 
 [open.ts](open.ts) opens a Harness on demand or for recovery. Side forks share
-its registry. Startup [recovery](recovery.ts) reads live task indexes,
+its registry. A remote worktree spawn seeds the checkout in the environment’s
+cwd document when the root is created. Reopening must preserve later directory
+changes, even if the agent has switched environments. Startup [recovery](recovery.ts) reads live task indexes,
 root/side inboxes and the report cursor without constructing a Harness. Only
 unfinished tasks, queued input, undelivered reports, pending clears, revivals
 or promotions reopen; idle conversations remain lazy. Unknown or older storage
@@ -26,7 +28,14 @@ Stop is fenced to the original opened storage and run, since fresh storage may
 reuse task ids. The admission callback reports whether a run was stopped, false
 for a replay. [clear.ts](clear.ts), [close.ts](close.ts) and
 [archive.ts](../archive.ts) handle storage rotation, closing and retained
-history.
+history. A failed Pi session seals reads, but keeps the storage error as its
+cause. [Deletion](delete.ts) distinguishes SQLite damage from a transient
+close failure without treating either as proof that cleanup succeeded.
+
+Idle Stop snapshots shell and script tasks before checking for a live run.
+A foreground codemode script is already a conversation task, so a check before
+the snapshot alone could cancel a new turn’s script. Cleanup uses only the
+inspected IDs, even when a turn starts after the check.
 
 ## Reading without opening
 

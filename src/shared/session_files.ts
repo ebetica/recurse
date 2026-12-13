@@ -35,6 +35,8 @@ interface PathFile {
   path: string;
   created_at: number;
   machine?: string;
+  /** Set when the publication is a raster this server can show from disk. */
+  preview?: "image";
 }
 
 export type FileRecord = StoredFile | UnavailableFile | PathFile;

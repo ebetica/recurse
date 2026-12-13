@@ -155,12 +155,14 @@ export interface ConversationsRoutesDeps {
         since: number | null;
         instance: string | null;
         textDeltas: boolean;
+        operator: boolean;
       },
     ): Promise<ViewPage>;
     readViewEvents(
       cid: string,
       lastEventId: string | null,
       textDeltas: boolean,
+      operator: boolean,
     ): Promise<readonly [number, Uint8Array]>;
     composeFilePage(
       cid: string,
@@ -1009,6 +1011,8 @@ export function registerConversationRoutes(
           since: (ex.query.since ?? null) as number | null,
           instance: queryStr(ex, "instance"),
           textDeltas: ex.query.text_deltas === true,
+          operator:
+            isOperator(ex, { allowBackendKey: true }) && !agentMarked(ex),
         })
         .catch((error) => {
           throw damagedStore(error) ?? error;
@@ -1057,6 +1061,7 @@ export function registerConversationRoutes(
             cid,
             cursor,
             ex.query.text_deltas === true,
+            isOperator(ex, { allowBackendKey: true }) && !agentMarked(ex),
           );
         },
         durable?.owns(conv) && durable.subscribeView

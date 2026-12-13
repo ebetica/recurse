@@ -14,14 +14,23 @@
 ## Comments
 
 Artifact and image comments persist original crops for background send and
-retry. App startup supplies rendering and connects the comment outbox to the
+retry. A gallery submission stores one snapshot so retry cannot split the
+operator’s comments into separate turns. App startup supplies rendering and connects the comment outbox to the
 thread; panes own actions. [Quote text](../comments/selection-text/README.md)
 limits quote length. Source highlighting waits while a selection draft owns the
 viewer. Send controls stay outside native selections, including ones added
 later. [Text selection](selection-comments.ts) can finish when the browser
 cancels the touch for a native long-press. Scrolling still suppresses new offers.
 
-New comments focus their cards. Click an Artifact highlight or press Enter or
+Staged comments use [conversation session state](../comments.ts) so switching
+agents, following a link or reloading does not discard the batch. Quotes,
+revision IDs and box coordinates survive reload. Live crops use the same
+bounded owner lifecycle; a missing original crop must not be reconstructed
+from a changed inline image. The send outbox owns crops after submission.
+
+Selecting text leaves it available to copy without creating an unsent comment.
+Typing in the same pane counts the draft and focuses the
+comment field before pane shortcuts can run. New comments focus their cards. Click an Artifact highlight or press Enter or
 Space on it to edit. Links still navigate; use cards for overlapping or
 link-only highlights. Save updates the comment; Cancel or Escape keeps its text.
 Finish editing before sending. Cmd/Ctrl+Enter stages a draft without opening the

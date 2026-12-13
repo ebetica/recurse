@@ -36,6 +36,7 @@ import {
   type ServiceBindings,
 } from "../storage";
 import { TreeLifecycleBusy, type TreeLifecycle } from "../lifecycle";
+import { DamagedConversationStore } from "../durable/host";
 import { modelStep } from "../../utils";
 import {
   attemptOf,
@@ -80,7 +81,7 @@ type SessionTuple = [ConversationRecord, Set<string>, Set<string>];
 type TempEntry = [string, string | null];
 type MemberOutcome = [
   retired: boolean,
-  failureReason: string | null,
+  failureReason: string | DamagedConversationStore | null,
   session: SessionTuple | null,
   temp: TempEntry,
 ];
@@ -559,13 +560,19 @@ export class SupervisorReap {
           await conversations.save(conv, titleToken);
           // Invariant: Before the agent database closes, so a refusal can still
           // park.
-          if (this.deps.durable && !(await this.deps.durable.retire(d)))
-            return [
-              false,
-              "durable conversation quiesce failed",
-              null,
-              tempEntry,
-            ];
+          if (this.deps.durable) {
+            const retired = await this.deps.durable.retire(d).catch((error) => {
+              if (error instanceof DamagedConversationStore) return error;
+              throw error;
+            });
+            if (retired !== true)
+              return [
+                false,
+                retired || "durable conversation quiesce failed",
+                null,
+                tempEntry,
+              ];
+          }
           let quiesced: boolean;
           try {
             quiesced = await agentStore.close(d, STORE_CLOSE_TIMEOUT);
@@ -895,8 +902,8 @@ export class SupervisorReap {
   ): string[] {
     const deletedSet = new Set(deletedIds);
     for (const d of doomed) {
-      this.deps.nodes.dropNode(d);
       if (!deletedSet.has(d)) continue;
+      this.deps.nodes.dropNode(d);
       this.deps.conversations.discardConvProjection(d);
       this.deps.viewCache.drop(d);
       modelStep("AgentTree", "Retire", this.deps.lifecycle.modelTree, {
@@ -920,7 +927,7 @@ export class SupervisorReap {
     return clean;
   }
 
-  /** Quiesce and retire one fenced subtree: [deleted, cleanup, sessions]. */
+  /** Retire children before the root. A root failure must not undo their cleanup. */
   async reapRetire(args: {
     cid: string;
     doomed: string[];
@@ -933,7 +940,7 @@ export class SupervisorReap {
     signal?: AbortSignal;
     /** The reap's AgentTree model job. */
     job?: number;
-  }): Promise<[string[], TempEntry[], SessionTuple[]]> {
+  }): Promise<[string[], TempEntry[], ReapRootRetireFailed | null]> {
     const { cid, doomed, requestedBy, notifyParent, root, archiveDate } = args;
     const signal = args.signal ?? NEVER;
     const { processes, deferred } = this.deps;
@@ -1013,9 +1020,11 @@ export class SupervisorReap {
     const deletedIds: string[] = [];
     const cleanup: TempEntry[] = [];
     const sessions: SessionTuple[] = [];
+    let rootFailure: ReapRootRetireFailed | null = null;
     for (const d of [...doomed].reverse()) {
       // Invariant: Members retire children first, so each folds its lifetime
       // tokens into a parent record that still exists.
+      if (deferred.isPaused(d)) continue;
       const member = this.deps.conversations.metadataSnapshot(d);
       const [retired, failureReason, session, temp] = await fenced(
         () =>
@@ -1028,8 +1037,8 @@ export class SupervisorReap {
           ),
         signal,
       );
-      cleanup.push(temp);
       if (retired) {
+        cleanup.push(temp);
         if (typeof member?.parent === "string")
           this.deps.conversations.addDeletedSubagentUsage(
             member.parent,
@@ -1039,27 +1048,35 @@ export class SupervisorReap {
         deletedIds.push(d);
         continue;
       }
-      const reason = failureReason!;
+      const damaged = failureReason instanceof DamagedConversationStore;
+      const reason = damaged ? failureReason.message : failureReason!;
+      const reasonCode = damaged
+        ? "durable_store_damaged"
+        : "store_retire_unverified";
       logEvent(this.deps.log, ERROR, "agent_store_retire_failed", {
         conversation_id: d,
-        fields: { reason: retireReasonCode(reason) },
+        fields: { reason: damaged ? reasonCode : retireReasonCode(reason) },
       });
-      const conv = this.deps.conversations.load(d, { withPending: false });
-      const attempt = attemptOf((conv ?? {}).reap_retry_attempt ?? 0);
+      // An unopened member had no node to fence during the pre-scan.
+      if (damaged) this.deps.nodes.node(d).beginReap();
       await deferred.parkDeferredReap([d], {
         reason,
-        reasonCode: "store_retire_unverified",
+        reasonCode,
         requestedBy,
+        pause: damaged,
       });
-      await deferred.deferReapRetry(
-        d,
-        { by: requestedBy },
-        attempt,
-        new RuntimeError(reason),
-        { reasonCode: "store_retire_unverified", level: ERROR },
-      );
+      if (!damaged) {
+        const conv = this.deps.conversations.load(d, { withPending: false });
+        await deferred.deferReapRetry(
+          d,
+          { by: requestedBy },
+          attemptOf(conv?.reap_retry_attempt),
+          new RuntimeError(reason),
+          { reasonCode, level: ERROR },
+        );
+      }
       if (d === cid)
-        throw new ReapRootRetireFailed(
+        rootFailure = new ReapRootRetireFailed(
           `root conversation store failed to retire: ${d} (${reason})`,
         );
     }
@@ -1086,7 +1103,7 @@ export class SupervisorReap {
     }
     this.deps.durable?.reportHolds.release();
     await this.unlinkLockFiles(cid);
-    return [deleted, cleanup, sessions];
+    return [deleted, cleanup, rootFailure];
   }
 
   /** Store one conversation upload under a loop-owned node lease. */
@@ -1147,7 +1164,7 @@ export class SupervisorReap {
   async reap(
     cid: string,
     requestedBy: string | null = null,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; retry?: boolean } = {},
   ): Promise<string[]> {
     const signal = options.signal ?? NEVER;
     const { tree, deferred, agentTemp } = this.deps;
@@ -1184,7 +1201,8 @@ export class SupervisorReap {
       agentTemp.markTrashDrainDue();
       return [];
     }
-    let result: [string[], TempEntry[], SessionTuple[]];
+    if (!options.retry) deferred.resume(doomed);
+    let result: [string[], TempEntry[], ReapRootRetireFailed | null];
     try {
       result = await this.reapRetire({
         cid,
@@ -1204,15 +1222,13 @@ export class SupervisorReap {
         exc instanceof this.deps.errors.ProcessCleanupPending
       )
         throw exc;
-      if (exc instanceof ReapRootRetireFailed && deferred.contains(cid))
-        throw exc;
       await deferred.parkReapRetry(cid, req, 0, exc, {
         level: ERROR,
         reasonCode: "reap_failed_unexpectedly",
       });
       throw exc;
     }
-    const [deleted, cleanup] = result;
+    const [deleted, cleanup, rootFailure] = result;
     await fenced(() => this.cleanupAgentTemps(cleanup), signal);
     if (deleted.length) {
       agentTemp.markTrashDrainDue();
@@ -1227,6 +1243,7 @@ export class SupervisorReap {
           deleted_count: deleted.length,
         },
       });
+    if (rootFailure) throw rootFailure;
     return deleted;
   }
 
@@ -1248,6 +1265,8 @@ export class SupervisorReap {
     const now = this.deps.now();
     for (const [cid, req] of deferred.snapshot()) {
       checkAbort(signal);
+      // An earlier subtree in this snapshot may already have paused this member.
+      if (deferred.isPaused(cid)) continue;
       if (req === null || typeof req !== "object" || Array.isArray(req)) {
         deferred.dropReapRetry(cid);
         continue;
@@ -1266,9 +1285,11 @@ export class SupervisorReap {
       if (retryAt > now) continue;
       const by = (req.by ?? null) as string | null;
       try {
-        await this.reap(cid, by, { signal });
+        await this.reap(cid, by, { signal, retry: priorAttempt > 0 });
       } catch (exc) {
         if (exc instanceof Cancelled) throw exc;
+        // The retiring member already parked its diagnosis and decided whether to retry.
+        if (exc instanceof ReapRootRetireFailed) continue;
         if (exc instanceof this.deps.errors.TakenOverReapBlocked) {
           deferred.dropReapRetry(cid);
           if (

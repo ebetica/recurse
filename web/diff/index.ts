@@ -1,7 +1,7 @@
 export {
   acknowledgeComments,
   commentMap,
-  comments,
+  saveComments,
   composeMessage,
   pendingCount,
 } from "./comments.js";

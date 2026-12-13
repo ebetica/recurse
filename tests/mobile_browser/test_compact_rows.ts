@@ -63,6 +63,12 @@ async function openCompactedSummary(divider: Locator, text: string) {
   await divider.getByText(text, { exact: false }).first().waitFor();
 }
 
+function inView(row: Element) {
+  const box = row.getBoundingClientRect();
+  const view = document.querySelector("#scroll")!.getBoundingClientRect();
+  return box.bottom > view.top && box.top < view.bottom;
+}
+
 export const tests: BrowserTest[] = [
   // Regression: #2831 retained user and tool boundaries jump without expanding compacted activity.
   async function test_recorded_compaction_summary_and_paged_jump(
@@ -234,16 +240,7 @@ export const tests: BrowserTest[] = [
           ).toBe(0);
         }
         await waitForLayout(page);
-        expect(
-          await kept.evaluate((element) => {
-            const browser = globalThis as any;
-            const bounds = element.getBoundingClientRect();
-            const viewport = browser.document
-              .querySelector("#scroll")
-              .getBoundingClientRect();
-            return bounds.top < viewport.bottom && bounds.bottom > viewport.top;
-          }),
-        ).toBe(true);
+        expect(await kept.evaluate(inView)).toBe(true);
         expect(await divider.getAttribute("data-row-id")).toBe(
           `row:${summaryId}`,
         );
@@ -519,15 +516,16 @@ export const tests: BrowserTest[] = [
     await gotoRoot(page, base);
     const jump = page.locator(".compaction-jump-link");
     await jump.waitFor();
-    expect(await page.getByText(kept!.text, { exact: true }).count()).toBe(0);
+    const keptRow = page.locator(`[data-row-id="row:${kept!.id}"]`);
+    expect(await keptRow.count()).toBe(0);
     const highlighted = await recordJumpHighlight(page);
     await jump.click();
     expect(await highlighted()).toBe(`row:${kept!.id}`);
     if (shots)
       await page.screenshot({ path: `${shots}/durable-first-kept.png` });
-    expect(await page.getByText(kept!.text, { exact: true }).isVisible()).toBe(
-      true,
-    );
+    const message = keptRow.getByText(kept!.text, { exact: true });
+    expect(await message.isVisible()).toBe(true);
+    expect(await message.evaluate(inView)).toBe(true);
     expect(await jump.innerText()).toBe("Jump to first kept message");
     expect(errors).toEqual([]);
     await page.close();
@@ -742,11 +740,6 @@ export const tests: BrowserTest[] = [
     const highlighted = await recordJumpHighlight(page);
     await jump.click();
     const kept = page.locator(`[data-row-id="${await highlighted()}"]`);
-    const inView = (row: any) => {
-      const box = row.getBoundingClientRect();
-      const view = document.querySelector("#scroll")!.getBoundingClientRect();
-      return box.bottom > view.top && box.top < view.bottom;
-    };
     await waitForLayout(page);
     expect(await kept.evaluate(inView)).toBe(true);
     const divider = page.locator(".compacted-activity");

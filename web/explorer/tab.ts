@@ -13,6 +13,7 @@ import {
   backToFiles,
   guardViewerClose,
   hasUnsaved,
+  isImagePath,
   leaveViewer,
   navigateFile,
   phone,
@@ -143,7 +144,9 @@ registerFileTabSource("explorer", (key, id) => {
             attempt.exists =
               preview.root === root &&
               preview.path === path &&
-              preview.kind !== "missing";
+              preview.kind !== "missing" &&
+              // Images open in the image viewer; a saved image tab stays closed.
+              !isImagePath(path);
           })
           .catch(() => {
             if (prepared === attempt) attempt.exists = false;

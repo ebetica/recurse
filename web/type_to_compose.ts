@@ -21,13 +21,17 @@ interface TypeToComposeContext {
   dialogOpen: boolean;
 }
 
-// One visible Unicode code point. Shift is intentionally allowed (uppercase
-// letters and punctuation); Space stays with focused buttons for native
-// keyboard activation, while shortcut modifiers, dead/named keys, controls, and
-// IME composition are rejected by shouldTypeToCompose.
-function isVisibleTextKey(key: string): boolean {
+/** Shift can produce printable text; shortcut modifiers and IME own their keys. */
+export function isPrintableKey(event: TypeToComposeKey): boolean {
   return (
-    key !== " " && [...key].length === 1 && !/[\u0000-\u001f\u007f]/u.test(key)
+    !event.defaultPrevented &&
+    !event.isComposing &&
+    event.keyCode !== 229 &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    [...event.key].length === 1 &&
+    !/[\u0000-\u001f\u007f]/u.test(event.key)
   );
 }
 
@@ -43,13 +47,8 @@ export function shouldTypeToCompose(
     !context.textEditorFocused &&
     !context.textSelected &&
     !context.dialogOpen &&
-    !event.defaultPrevented &&
-    !event.isComposing &&
-    event.keyCode !== 229 &&
-    !event.ctrlKey &&
-    !event.metaKey &&
-    !event.altKey &&
-    isVisibleTextKey(event.key)
+    event.key !== " " &&
+    isPrintableKey(event)
   );
 }
 

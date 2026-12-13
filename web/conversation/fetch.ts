@@ -9,6 +9,7 @@ import { backgroundWork, focusedPathReady } from "../background-work.js";
 import {
   applyFreshness,
   noteConversationSwitch,
+  showUnavailableConversation,
   updateChrome,
 } from "./chrome.js";
 import {
@@ -20,6 +21,7 @@ import {
   noteRefreshApplied,
   noteRefreshFailed,
   phaseFor,
+  unavailableReason,
 } from "./freshness.js";
 import { inputEl } from "../dom.js";
 import {
@@ -43,6 +45,7 @@ import {
   catchUpRowThread,
   isDeletingConversation,
   refreshRowThread,
+  rowReadFailure,
 } from "../row-thread-state.js";
 import { rowThreads } from "../row-thread-state/index.js";
 import {
@@ -155,6 +158,7 @@ export function retargetFocusedEvents(id: string | null): void {
   if (
     !id ||
     id === DRAFT ||
+    unavailableReason(id) ||
     document.hidden ||
     embeddedFrameHidden() ||
     phoneListEntry()
@@ -234,6 +238,7 @@ function clearFocusedEventsGone(id: string): void {
 // Caches views without rendering; only focused reads get full windows.
 const fetchGeneration: Record<string, number> = {};
 const stopFetchGeneration: Record<string, number> = {};
+let confirmingMissingMetadata = false;
 async function fetchConvView(
   id: string,
   core = false,
@@ -250,6 +255,11 @@ async function fetchConvView(
   const stopGeneration =
     purpose === "stop" ? (stopFetchGeneration[id] || 0) + 1 : null;
   if (stopGeneration !== null) stopFetchGeneration[id] = stopGeneration;
+  const currentFocus = () =>
+    purpose === "focused" &&
+    (pollToken === null || pollToken === pollGeneration) &&
+    fetchGeneration[id] === requestGeneration &&
+    state.selectedId === id;
   try {
     // Invariant: Background warmth stays on the cheap default read: no
     // 40-message window and no shell-registry scan for an agent nobody is
@@ -264,15 +274,15 @@ async function fetchConvView(
             switchTiming.clickToDispatchMs.toFixed(3),
         }
       : {};
-    const r =
+    const read = () =>
       purpose === "prefetch"
         ? /* Invariant: Warm reads must not pin connections indefinitely. */
-          await backendFor(id).api(
+          backendFor(id).api(
             apiPath("GET /api/conversations/{cid}", { params: { cid: id } }),
             { signal },
             { availability: "optional", timeoutMs: 10_000 },
           )
-        : await backendFor(id).api(
+        : backendFor(id).api(
             apiPath("GET /api/conversations/{cid}", {
               params: { cid: id },
               query: {
@@ -283,15 +293,20 @@ async function fetchConvView(
             { headers: switchHeaders },
             { availability: core ? "core" : "optional" },
           );
+    let r = await read();
+    // A slow tree can block the next poll. Confirm a focused miss here;
+    // a newer read can also supply the confirmation if it overtakes us.
+    if (
+      r.status === 404 &&
+      currentFocus() &&
+      !state.nodes[id]?.reap_deferred &&
+      !confirmingMissingMetadata
+    ) {
+      confirmingMissingMetadata = true;
+      r = await read();
+    }
     if (pollToken !== null && pollToken !== pollGeneration)
       return { status: 0, conv: null };
-    if (r.status === 404) {
-      // Invariant: Keep the last good view: a transient storage miss must not
-      // make a later switch back to this agent show the previously-open agent's
-      // thread. The next open-agent refresh retries while retaining the cached
-      // view.
-      return { status: 404, conv: null };
-    }
     if (!r.ok) return { status: r.status, conv: null };
     let conv = (await r.json()) as Conversation;
     const clock = r.headers.get("x-recurse-run-state-clock");
@@ -334,6 +349,8 @@ async function fetchConvView(
     return { status: 200, conv };
   } catch {
     return { status: 0, conv: null };
+  } finally {
+    if (currentFocus()) confirmingMissingMetadata = false;
   }
 }
 
@@ -346,6 +363,7 @@ export function showSelectedConversation(
   id: string,
   preserveAttachments: boolean,
 ): void {
+  confirmingMissingMetadata = false;
   noteConversationSwitch(id, showCached(id) || preserveAttachments);
   // Invariant: The newly opened agent owns the one SSE subscription; the
   // previously open one closes here so only the focused conversation streams.
@@ -414,12 +432,16 @@ export async function refreshConv(
   purpose: ConversationFetchPurpose = "focused",
 ): Promise<boolean> {
   if (state.selectedId === DRAFT || !state.selectedId) return false;
-  inputEl.placeholder = "Message this agent…";
+  if (generation !== null && generation !== pollGeneration) return false;
   const id = state.selectedId;
+  // Terminal reads settle boot but never restart polling or the stream.
+  if (unavailableReason(id)) return true;
+  inputEl.placeholder = "Message this agent…";
   const requestedAt = performance.now();
   const rowsFromEvents = focusedEventsLive(id);
   const directRowRead =
     purpose === "focused" &&
+    !state.nodes[id]?.reap_deferred &&
     !isDeletingConversation(id) &&
     (!rowsFromEvents || (generation === null && focusedRowsSettling(id)));
   let settledRowsChanged = false;
@@ -433,6 +455,7 @@ export async function refreshConv(
     ? refreshRowThread(id)
     : Promise.resolve(false);
   const view = fetchConvView(id, true, generation, purpose, undefined);
+  const attempt = fetchGeneration[id];
   const settlePaneRead = notePaneConversationRequested(id);
   const { status, conv } = await view
     .then(async (result) => {
@@ -477,12 +500,29 @@ export async function refreshConv(
     (generation === null || generation === pollGeneration) &&
     id === state.selectedId;
   if (stillSelected()) settlePaneRead?.(!conv);
-  const blocksChanged = (await blocksPromise) || settledRowsChanged;
-  if (!stillSelected()) return false;
-  // Invariant: A read 404 never navigates; two tree misses confirm absence.
-  // Keep the chosen thread. Failed cached reads end refreshing; cold switches
-  // keep loading until the correct thread exists.
-  if (status === 404 || !conv) {
+  // A missing metadata read cannot present rows. Don't wait for a stalled
+  // history request before reporting it.
+  if (!conv) void blocksPromise.catch(() => {});
+  const blocksChanged = (conv && (await blocksPromise)) || settledRowsChanged;
+  if (!stillSelected() || unavailableReason(id)) return false;
+  // The tree alone decides removal. A deferred deletion can remain listed
+  // indefinitely, even though its history claim already refuses reads.
+  if (purpose === "focused" && attempt === fetchGeneration[id]) {
+    const failure = conv && directRowRead ? rowReadFailure.get(id) : null;
+    const reason = state.nodes[id]?.reap_deferred
+      ? "Deletion was requested for this agent. Open another agent."
+      : failure?.damaged
+        ? `${failure.message} Open another agent or reopen this one after recovery.`
+        : status === 404
+          ? "This conversation is unavailable. Reopen this agent to try again."
+          : null;
+    if (reason) {
+      closeFocusedEvents();
+      showUnavailableConversation(id, reason);
+      return true;
+    }
+  }
+  if (!conv) {
     noteRefreshFailed(id);
     applyFreshness();
     return false;

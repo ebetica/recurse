@@ -134,7 +134,10 @@ function partsFor(
 
   const shell = Math.max(
     0,
-    safeCount(safeSummary.shell) - created - outgoing - reaped,
+    safeCount(safeSummary.shell) -
+      safeCount(safeSummary.spawn_commands ?? created) -
+      outgoing -
+      reaped,
   );
   const running = Math.min(shell, safeCount(runningCommands));
   const preparing = Math.min(shell - running, safeCount(preparingCommands));

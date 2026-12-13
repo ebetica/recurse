@@ -16,3 +16,8 @@ export {
   setComposerStopAvailability,
 } from "./action.js";
 export { configureSendMenu } from "./send-menu.js";
+export {
+  promoteComposerOwner,
+  snapshotComposerOwner,
+  switchComposerOwner,
+} from "./view-state.js";

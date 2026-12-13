@@ -835,7 +835,7 @@ async function checkArtifactCommentSend(
 }
 
 export const tests: BrowserTest[] = [
-  // Regression: #3128 Cmd/Ctrl+Enter stages selection comments before sending the batch; #3108 submitting Artifact comments preserves the document and reading position. (also #3064 controls stay outside native selections; #2949 Escape in the composer does not stage an Artifact selection; #2600 final paragraphs extend past chrome and reopening keeps them attached; Feature #2377 font-scale changes preserve toolbar spacing.)
+  // Regression: #4122 Escape staged bare selections; #3128 Cmd/Ctrl+Enter stages selection comments before sending the batch; #3108 submitting Artifact comments preserves the document and reading position. (also #3064 controls stay outside native selections; #2949 Escape in the composer does not stage an Artifact selection; #2600 final paragraphs extend past chrome and reopening keeps them attached; Feature #2377 font-scale changes preserve toolbar spacing.)
   async function test_selection_comments_artifact_mouse_clicks(browser, base) {
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
@@ -869,7 +869,7 @@ export const tests: BrowserTest[] = [
         );
         expect(selected.trim()).not.toBe("");
         await popover.waitFor();
-        await page.locator(".report-sendbar.on").waitFor();
+        await browserExpect(page.locator(".report-sendbar")).toBeHidden();
         if (method === "triple") {
           await paragraph.scrollIntoViewIfNeeded();
           await shot(page, "selection-triple-artifact.png");
@@ -877,7 +877,13 @@ export const tests: BrowserTest[] = [
         expect(
           await page.evaluate(() => String((globalThis as any).getSelection())),
         ).toBe(selected);
-        if (method !== "triple") {
+        if (method === "drag") {
+          await page.keyboard.press("Escape");
+          await browserExpect(popover).toBeHidden();
+          await browserExpect(page.locator(".report-comment")).toHaveCount(0);
+          continue;
+        }
+        if (method === "double") {
           await popover
             .getByRole("button", { name: "Cancel", exact: true })
             .click();

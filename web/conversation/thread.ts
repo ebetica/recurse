@@ -419,8 +419,9 @@ function applySendPin(): void {
     Math.max(0, Math.min(top, scrollEl.scrollHeight - scrollEl.clientHeight)),
   );
 }
-function saveViewport(id: string): void {
-  if (!scrollEl.clientHeight) return;
+export function saveThreadViewport(): void {
+  const id = toolDetailConversation;
+  if (!id || left || !scrollEl.clientHeight) return;
   if (threadScrolledByReader()) releaseBottomFollow();
   const saved =
     viewportHold?.conversation === id
@@ -432,7 +433,7 @@ function saveViewport(id: string): void {
           ]);
   savedViewports.delete(id);
   savedViewports.set(id, saved);
-  if (!left) modelStep("ViewportHolds", "Leave", "thread");
+  modelStep("ViewportHolds", "Leave", "thread");
   left = true;
   for (const oldest of savedViewports.keys()) {
     if (savedViewports.size <= MAX_SAVED_VIEWPORTS) break;
@@ -605,10 +606,11 @@ scrollEl.addEventListener(
   { passive: true },
 );
 
+let bottomFollowResize: ResizeObserver | undefined;
 if (typeof ResizeObserver !== "undefined") {
   const controls = $("#conv-controls");
   let controlsHeight = 0;
-  const bottomFollowResize = new ResizeObserver((entries) => {
+  bottomFollowResize = new ResizeObserver((entries) => {
     // Invariant: Scroll events precede layout in a frame, so an unrecorded
     // offset seen here is the layout's clamp.
     recordThreadScroll();
@@ -740,7 +742,7 @@ function threadTemplate(
         </div>`
       : rowReadStatus.get(conv.id) === "unavailable"
         ? html`<div class="history-unavailable" role="alert">
-            ${rowReadFailure.get(conv.id) ??
+            ${rowReadFailure.get(conv.id)?.message ??
             "Conversation history is unavailable. Retrying…"}
           </div>`
         : nothing;
@@ -821,12 +823,11 @@ export function paint(conv: Conversation): void {
   if (agentSurfaceAgent && agentSurfaceAgent !== conv.id)
     closeAgentSurface(false);
   const previousConversation = toolDetailConversation;
-  const replacingConversation =
-    previousConversation === null || previousConversation !== conv.id;
+  const replacingConversation = left || previousConversation !== conv.id;
   if (!replacingConversation && threadScrolledByReader()) releaseBottomFollow();
   if (replacingConversation) {
     disclosureHold = null;
-    if (previousConversation !== null) saveViewport(previousConversation);
+    saveThreadViewport();
     if (left) modelStep("ViewportHolds", "Return", "thread");
     left = false;
     const saved = savedViewports.get(conv.id);
@@ -906,6 +907,12 @@ export function paint(conv: Conversation): void {
   renderMathIn(msgsEl);
   highlightCodeIn(msgsEl);
   recordThreadScroll();
+  // A dock switch can hide and restore Chat at the same size within a frame.
+  // Start a fresh observation so the visible layout applies this visit's hold.
+  if (replacingConversation && !scrollEl.clientHeight && bottomFollowResize) {
+    bottomFollowResize.unobserve(msgsEl);
+    bottomFollowResize.observe(msgsEl, { box: "content-box" });
+  }
   applySendPin();
   if (viewportHold) applyViewportHold();
   else if (followBottom) scrollToBottom();
@@ -1006,7 +1013,7 @@ export function resetVEye(): void {
 export function takeToolDetailConversation(): string | null {
   disclosureHold = null;
   const current = toolDetailConversation;
-  if (current) saveViewport(current);
+  saveThreadViewport();
   toolDetailConversation = null;
   clearStatusBar();
   renderStatusBar(null);

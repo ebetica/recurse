@@ -65,6 +65,7 @@ type AgentAttachmentView =
     }
   | {
       kind: "path";
+      id?: string;
       name: string;
       path: string;
       machine: string;
@@ -77,6 +78,14 @@ type AgentAttachmentView =
       size: string;
       state: string;
     };
+
+/** SVG shows as an image everywhere, like the allowlisted rasters. */
+function showsAsImage(item: {
+  name?: string;
+  inline_media_type?: string | null;
+}): boolean {
+  return !!item.inline_media_type || /\.svg$/i.test(item.name ?? "");
+}
 
 function downloadLabel(name: string, size: string): string {
   return `Download ${name}${size ? `, ${size}` : ""}`;
@@ -92,6 +101,7 @@ export function agentAttachmentView(
   if (item.path)
     return {
       kind: "path",
+      ...(item.id ? { id: item.id } : {}),
       name,
       path: item.path,
       machine: item.machine ?? "",
@@ -104,7 +114,7 @@ export function agentAttachmentView(
       ),
       // Thumbnails read this server's disk, so another environment's file has none.
       previewHref:
-        item.inline_media_type && !item.machine
+        showsAsImage(item) && !item.machine
           ? backendFor(conversationId).url(
               apiPath("GET /api/conversations/{cid}/path-image", {
                 params: { cid: conversationId },
@@ -122,7 +132,7 @@ export function agentAttachmentView(
     };
   }
   const href = agentAttachmentHref(conversationId, item.id);
-  if (item.inline_media_type) {
+  if (showsAsImage(item)) {
     const alt = item.name || "Attached image";
     return {
       kind: "image",
@@ -149,9 +159,7 @@ export function agentAttachmentView(
 export function agentAttachmentLayout(items: AttachmentSummary[]): string {
   const images = items.filter(
     (item) =>
-      (!!item.id || !!item.path) &&
-      !item.unavailable &&
-      !!item.inline_media_type,
+      (!!item.id || !!item.path) && !item.unavailable && showsAsImage(item),
   ).length;
   if (images === 1) return "images-one";
   if (images === 2) return "images-two";

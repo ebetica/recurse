@@ -132,7 +132,10 @@ export function thumbnailFallback(event: Event): void {
     image.src = src.replace(/\/thumbnail$/, "/preview");
   else if (originalPathImage(src) || src.startsWith("data:image/"))
     (image.closest(".thread-image") || image).replaceWith(
-      imageFailure(image.dataset.imagePath || src),
+      imageFailure(
+        image.dataset.imagePath || src,
+        originalPathImage(src) ? src : undefined,
+      ),
     );
 }
 

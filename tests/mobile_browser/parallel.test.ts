@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { availableParallelism, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
+import { usableCpus } from "../../src/extensions/extra/fff/usable_cpus";
 import { expect as browserExpect } from "playwright/test";
 import { retire } from "../../src/utils/trash";
 import { groups } from "./index";
@@ -60,13 +61,14 @@ test("a failing real group exits nonzero and names its test", async () => {
   const { child, output } = launch(["pass", "fail"]);
   expect(await child.exited).not.toBe(0);
   const text = await output;
-  expect(text).toContain(
-    `Browser worker cap: ${Math.min(8, availableParallelism())}`,
-  );
+  const workers = Math.min(8, await usableCpus());
+  expect(text).toContain(`Browser worker cap: ${workers}`);
   expect(text.match(/PASS: pass\/test_pass/g)?.length).toBe(1);
   expect(text.match(/FAIL: fail\/test_failure/g)?.length).toBe(1);
   expect(text).toContain("fail/test_failure");
-  expect(text).toContain("Browser summary: 1/2 passed");
+  expect(text).toContain(
+    workers === 1 ? "FAILURES (1)" : "Browser summary: 1/2 passed",
+  );
   const dir = await mkdtemp(join(tmpdir(), "browser-timing-report-"));
   try {
     const log = join(dir, "run.log");

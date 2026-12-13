@@ -2,6 +2,7 @@
 // Invariant: a cancelled touch pointer ends selection even without a separate touch end.
 // Adding a comment focuses its card; Cmd/Ctrl+Enter stages and focuses the viewer, then sends.
 // Overlapping highlights can share a Tab stop, never inside a link or button; use cards for the others.
+import { stagedComments } from "../comments.js";
 import { askToConfirm } from "../confirm-dialog.js";
 import { selectionCommentRange } from "../comments/selection-text/index.js";
 import {
@@ -31,36 +32,99 @@ import type {
 const MAX_QUOTE_CHARS = 600;
 const normalizeQuote = (text: string): string =>
   text.replace(/\s+/g, " ").trim();
-export const comments = new Map<string, Map<string, Comment>>();
-/** Discard a document's staged comments and their crop resources. */
-export function dropComments(id: string): void {
-  for (const comment of comments.get(id)?.values() ?? [])
-    comment.crop?.release();
-  comments.delete(id);
-}
-/** Discard all staged comments and their crop resources. */
-export function dropAllComments(): void {
-  for (const id of comments.keys()) dropComments(id);
+type Documents = Map<string, Map<string, Comment>>;
+function release(docs: Documents) {
+  for (const notes of docs.values())
+    for (const note of notes.values()) note.crop?.release();
 }
 let cidSeq = 0;
+const documents = stagedComments(
+  "document-comments",
+  (values, owner) => {
+    const docs: Documents = new Map();
+    for (const value of values) {
+      const c = value as Comment;
+      if (
+        !c ||
+        c.agentId !== owner ||
+        typeof c.artifactId !== "string" ||
+        typeof c.title !== "string" ||
+        typeof c.version !== "string" ||
+        typeof c.quote !== "string" ||
+        typeof c.text !== "string" ||
+        (c.page !== undefined && typeof c.page !== "string") ||
+        (c.box &&
+          ![
+            c.box.x,
+            c.box.y,
+            c.box.w,
+            c.box.h,
+            c.box.page ?? 1,
+            c.box.image ?? 1,
+          ].every(Number.isFinite)) ||
+        (c.textRange &&
+          ![c.textRange.start, c.textRange.end].every(Number.isInteger))
+      )
+        continue;
+      const key = commentKey(owner, c.artifactId, c.page);
+      if (!key) continue;
+      const notes = docs.get(key) ?? new Map<string, Comment>();
+      const cid = `ac${++cidSeq}`;
+      notes.set(cid, { ...c, cid, crop: undefined });
+      docs.set(key, notes);
+    }
+    return docs;
+  },
+  (docs) =>
+    [...docs.values()].flatMap((notes) =>
+      [...notes.values()].map(({ crop: _crop, cid: _cid, ...note }) => note),
+    ),
+  release,
+);
+function byKey(id: string) {
+  return documents.get(id.split("\n", 1)[0]);
+}
+export const comments = { get: (id: string) => byKey(id).get(id) };
+export function dropComments(id: string): void {
+  const owner = id.split("\n", 1)[0];
+  const docs = documents.get(owner);
+  for (const comment of docs.get(id)?.values() ?? []) comment.crop?.release();
+  if (docs.delete(id)) documents.save(owner);
+}
+export function dropAllComments(owner: string): void {
+  const docs = documents.get(owner);
+  release(docs);
+  docs.clear();
+  documents.save(owner);
+  for (const pane of document.querySelectorAll<CommentPane>(".pane-body")) {
+    if (pane._rs?.agentId === owner) clearStaleCards(pane);
+  }
+}
+export function stagedNotes(owner: string): Comment[] {
+  return [...documents.get(owner).values()].flatMap((notes) => [
+    ...notes.values(),
+  ]);
+}
 export function cmap(id: string): Map<string, Comment> {
-  let map = comments.get(id);
+  const docs = byKey(id);
+  let map = docs.get(id);
   if (!map) {
     map = new Map();
-    comments.set(id, map);
+    docs.set(id, map);
   }
   return map;
 }
+function pendingDraftKey(): string | undefined {
+  return selectionDraft &&
+    !selectionDraft.edit &&
+    (selectionDraft.box || editorHasChanges())
+    ? selectionDraft.key
+    : undefined;
+}
 export function pendingFor(id: string | null): number {
   return (
-    (id ? comments.get(id)?.size || 0 : 0) +
-    (selectionDraft?.key === id && !selectionDraft.edit ? 1 : 0)
+    (id ? comments.get(id)?.size || 0 : 0) + (pendingDraftKey() === id ? 1 : 0)
   );
-}
-export function pendingTotal(): number {
-  let count = 0;
-  for (const map of comments.values()) count += map.size;
-  return count + (selectionDraft && !selectionDraft.edit ? 1 : 0);
 }
 export const commentKey = (
   agentId: string | null,
@@ -78,6 +142,7 @@ export function pendingCommentVersion(pane: CommentPane): string | undefined {
   return key ? comments.get(key)?.values().next().value?.version : undefined;
 }
 export function notifyCommentChange(pane: CommentPane): void {
+  if (pane._rs.agentId) documents.save(pane._rs.agentId);
   pane.dispatchEvent(
     new CustomEvent("recurse:comments-changed", {
       bubbles: true,
@@ -247,6 +312,8 @@ popoverInput.addEventListener("input", () => {
   if (popover.classList.contains("composer-box")) positionPopover();
   if (selectionDraft?.edit)
     popoverComment.disabled = !popoverInput.value.trim();
+  else if (selectionDraft && !selectionDraft.box)
+    commentPanes.get(selectionDraft.pane)!.renderBar(selectionDraft.pane);
 });
 popoverInput.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && closeSelectionCommentFromKeyboard()) {
@@ -261,6 +328,20 @@ popoverInput.addEventListener("keydown", (event) => {
   }
 });
 popoverComment.addEventListener("click", () => stageSelectionComment());
+/** Leave the selection available for copy until typing starts in its pane. */
+export function focusSelectionComment(pane: HTMLElement): boolean {
+  if (
+    popover.hidden ||
+    !selectionDraft ||
+    selectionDraft.edit ||
+    selectionDraft.box ||
+    !pane.contains(selectionDraft.root) ||
+    selectionRange(selectionDraft.source)?.root !== selectionDraft.root
+  )
+    return false;
+  popoverInput.focus({ preventScroll: true });
+  return document.activeElement === popoverInput;
+}
 /** Close the floating editor in the given viewer, or handle app-wide Escape. */
 export function closeSelectionCommentFromKeyboard(
   owner?: HTMLElement,
@@ -326,7 +407,9 @@ function positionPopover(): void {
   const pane = draft.pane;
   const parent = pane.querySelector(".image-comment-sidebar") ?? document.body;
   if (popover.parentNode !== parent) parent.append(popover);
-  const file = !!pane.closest('.image-popout, [data-pane="files"]');
+  const file = !!pane.closest(
+    '.image-popout, .image-view, [data-pane="files"]',
+  );
   popover.className = file
     ? "composer-box files-comment-composer report-comment-popover"
     : "menu form report-comment-popover";
@@ -431,9 +514,10 @@ function createSelectionSource(
     offerToken: 0,
   };
 }
-function editorHasChanges(): boolean {
+export function editorHasChanges(pane?: CommentPane): boolean {
   return (
     !!selectionDraft &&
+    (!pane || selectionDraft.pane === pane) &&
     popoverInput.value.trim() !==
       (selectionDraft.edit?.comment.text.trim() ?? "")
   );
@@ -614,7 +698,7 @@ export function editPendingComment(
     version: comment.version,
     root: pane,
     source: mainSelectionSource,
-    range: comment.range,
+    range: document.createRange(),
     quote: comment.quote,
     edit: { comment, anchor },
   });
@@ -688,8 +772,20 @@ function editHighlightedText(
   }
 }
 const commentPanes = new WeakMap<Element, CommentRendering>();
-/** Let `pane` take selection comments when a press starts in it, and now
- * unless another shown pane holds them. */
+function clearStaleCards(pane: CommentPane): void {
+  const rendering = commentPanes.get(pane);
+  const key = currentCommentKey(pane);
+  if (
+    rendering &&
+    key &&
+    !comments.get(key)?.size &&
+    pane.querySelector(".report-comment")
+  ) {
+    unmarkAll(commentRoot(pane));
+    rendering.renderComments(pane);
+  }
+}
+/** Let the pane take comments on a press, or now if no other pane owns them. */
 export function claimComments(
   pane: CommentPane,
   rendering: CommentRendering,
@@ -713,6 +809,7 @@ export function claimComments(
         },
       );
   }
+  clearStaleCards(pane);
   if (!commentMount.current?.isConnected) commentMount.current = pane;
 }
 function onSelectionPointerDown(
@@ -875,6 +972,10 @@ function stageSelectionComment(allowEmpty = false, focusCard = true): void {
     draft.version !== displayed.version
   )
     return;
+  if (!note && allowEmpty && !draft.box && !draft.edit) {
+    cancelSelectionComment();
+    return;
+  }
   if (!note && (!allowEmpty || draft.edit)) {
     popoverInput.focus();
     return;
@@ -883,6 +984,7 @@ function stageSelectionComment(allowEmpty = false, focusCard = true): void {
     const { comment } = draft.edit;
     if (comments.get(id)?.get(comment.cid) === comment) comment.text = note;
     finishPendingEdit();
+    notifyCommentChange(pane);
     commentPanes.get(pane)!.renderComments(pane);
     return;
   }
@@ -904,7 +1006,8 @@ function stageSelectionComment(allowEmpty = false, focusCard = true): void {
     agentId: pane._rs.agentId!,
     artifactId: pane._rs.selId!,
     version: displayed.version,
-    range: draft.range.cloneRange(),
+    title: displayed.title,
+    page: pane._rs.selectedPage ?? undefined,
     quote: draft.quote,
     textRange,
     text: note,

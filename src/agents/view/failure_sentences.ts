@@ -3,6 +3,12 @@
 // count as IDs. Known faults map to actionable sentences; raw text stays in
 // details/logs. No exception prefixes or unavailable Pi-CLI advice.
 
+import {
+  containsSecret,
+  maskCredentialTokens,
+  redactSecrets,
+} from "../../tool_projection";
+
 /** Cap for a displayed failure reason: the row names the failure. */
 const SENTENCE_MAX = 200;
 export const PICK_EFFORT_LEVEL_AGAIN =
@@ -27,7 +33,7 @@ const API_ERROR_RE = re(
   String.raw`(?<![${W}.\-])([${W}.\-]+)\s+API error\s*\(([0-9]{3})\)`,
   "iu",
 );
-const HTTP_STATUS_RE = re(String.raw`^\s*([0-9]{3})(?:\s|$)`);
+const HTTP_STATUS_RE = re(String.raw`^\s*([0-9]{3})(?::|\s|$)`);
 // Strip JSON before sentence splitting so embedded punctuation cannot split it.
 const JSON_BODY_RE = /\{[^{}]*\}/gu;
 // pi-ai text for OpenAI content_filter and Anthropic sensitive stops.
@@ -275,6 +281,38 @@ function flatten(lowered: string): string {
   // Invariant: Underscore/dash-joined codes (`model_not_found`) match the same
   // markers once flattened; extraction still reads the raw text.
   return lowered.replaceAll("_", " ").replaceAll("-", " ");
+}
+
+/** Use only the operator's existing bounded tooltip, never the original response. */
+export function threadFailure(
+  sentence: string,
+  detail: string,
+  operator: boolean,
+): string {
+  const status = HTTP_STATUS_RE.exec(detail);
+  if (!operator) return describeTurnFailure(status?.[0]);
+  if (sentence !== "The turn failed." && !/^\d{3}:?$/.test(sentence))
+    return sentence;
+  // An unmapped inner API error can leave a mapped outer status unexplained.
+  if (status && API_ERROR_RE.test(detail))
+    return describeTurnFailure(status[0]);
+  try {
+    const body = JSON.parse(detail.slice(status?.[0].length ?? 0));
+    const message = body.message ?? body.error?.message;
+    if (typeof message !== "string") return sentence;
+    const line = message.split(/[\r\n\u2028\u2029]/, 1)[0]!.trim();
+    if (
+      !line ||
+      /[{}]|\b[\w-]+:|\b(?:key|cookie|credentials?|basic)\b/i.test(line) ||
+      containsSecret(line) ||
+      redactSecrets(line) !== line ||
+      maskCredentialTokens(line) !== line
+    )
+      return sentence;
+    return describeTurnFailure(status ? `${status[1]}: ${line}` : line);
+  } catch {
+    return sentence;
+  }
 }
 
 /** The shared mapping; `empty` names the text-less failure. */

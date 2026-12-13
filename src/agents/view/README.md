@@ -34,6 +34,9 @@ and statistics without their arguments. Full argument JSON shows printable
 Unicode without changing the argument values; control characters and line
 separators remain escaped.
 
+The shared row cache cannot know who will read it. [Serialization](reader.ts)
+keeps provider failure details out of guest pages and streams. Only the operator’s
+[thread note](failure_sentences.ts) can use the bounded tooltip to explain a bare status.
 Authentication and model-availability failures retain the recorded agent's
 level-reselection guidance in both the visible sentence and raw detail.
 

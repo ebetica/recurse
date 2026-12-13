@@ -6,7 +6,6 @@ export {
   renderComments,
 } from "./comment-bar.js";
 export {
-  cancelSelectionComment,
   claimComments,
   closeSelectionCommentFromKeyboard,
   commentKey,
@@ -15,6 +14,7 @@ export {
   dropComments,
   handleCommentShortcut,
   pendingFor,
+  stagedNotes,
   reanchor,
   syncSelectionDraft,
 } from "./selection-comments.js";

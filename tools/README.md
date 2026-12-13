@@ -31,6 +31,9 @@ internal tool routes that may change in any release. Scripts should use the
 [API v1 contract](../src/web/api_v1/README.md) instead. The marker does not
 replace authentication or grant access to operator-only routes.
 
+The spawn receipt reports narrowing but not the resulting effort level. The CLI
+shows the requested level only when the server confirms nothing was narrowed.
+
 ## Operator-controlled agents
 
 `subagent.ts create --taken-over` creates an agent already taken over by the
@@ -78,6 +81,10 @@ the subtree, including queued messages and background shells, and can wait for
 it to settle. Waiting spaces polls five seconds apart and stops at the timeout;
 early timer wakeups do not trigger extra requests. Remote status and idle need
 API v1 revision 3 or later.
+
+Interrupting an agent targets the observed turn by run ID. For an idle agent
+it requests only background cleanup, so a newly started turn cannot become
+the target. Interrupting to deliver a message leaves background jobs alone.
 
 `move <id> --to <parent-id>` moves a local agent and its subtree under another
 agent. `move <id> --top-level` removes its parent instead. Exactly one destination

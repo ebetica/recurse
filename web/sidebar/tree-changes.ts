@@ -16,7 +16,8 @@ import {
 import { state } from "../state.js";
 import type { TreeNode } from "../types.js";
 import { requestUiStatus } from "../ui-events.js";
-import { openAgent, refreshSidebarTree } from "./action-handlers.js";
+import { refreshSidebarTree } from "./action-handlers.js";
+import { navigate } from "../navigation/index.js";
 import { announce, renderAgentList } from "./focus.js";
 import { visibleRows } from "./visible-tree.js";
 
@@ -258,7 +259,7 @@ export function moveAgent(source: string, target: string | null): void {
   const op: PendingReparent = { to: target };
   pendingReparents.set(source, op);
   node.parent = target;
-  openAgent(source);
+  navigate({ kind: "move", agent: source });
   announce(
     targetTitle
       ? `Moved ${node.title} under ${targetTitle}`

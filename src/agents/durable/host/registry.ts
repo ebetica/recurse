@@ -43,6 +43,7 @@ import { permitTools } from "./permitted_tools.ts";
 import type { HomeData } from "./data_paths.ts";
 import { storedPermissions } from "../../../permissions";
 import type { Runtime } from "./load.ts";
+import { transcriptPath } from "../../runtime";
 
 const FILE_DESCRIPTIONS: Record<string, string> = {
   read: "Read text or jpg/png/gif/webp/bmp images (attached). Text is capped at 2,000 lines/50KB; use offset/limit and continue until complete.",
@@ -170,6 +171,13 @@ export const failureLog =
       cid,
       error: error instanceof Error ? error.message : String(error),
     });
+
+/** The transcript Agent context names: none while a remote home is offline. */
+const transcript = (host: DurableHost, cid: string) => {
+  const home = host.home();
+  const dataDir = home === null ? host.deps.dataDir : home.dataDir;
+  return dataDir === null ? undefined : transcriptPath(dataDir, cid);
+};
 
 /** The conversation that owns Durable conversation `id`: a side's or main. */
 const owner = (target: Opening, id: Conversation["id"] | undefined) =>
@@ -333,6 +341,7 @@ export async function installTools(
         : { harness: target.harness!, conversation: found };
     },
     report: (event, error) => report(event)(error),
+    transcript: (id) => transcript(host, owner(target, id)),
     providerCompaction: (messages, agent, api, ctx) =>
       rt.requestCodexCompaction(
         target.models,
@@ -344,6 +353,7 @@ export async function installTools(
         api,
         ctx,
         target.followed.get(String(api.conversationId)) ?? target.conversation!,
+        transcript(host, owner(target, api.conversationId)),
       ),
   });
   // Hooks never get the agent's env overrides, so it can't change what they load.
@@ -1016,9 +1026,9 @@ export function installHooks(
     for (const extension of extra.extensions) registry.install(extension);
   registry.install(
     rt.createCodexCheckpoints({
-      models: target.models,
       conversation: (_ctx, id) => byId(id),
       report: (event, error) => failureLog(host, cid)(event)(error),
+      transcript: (id) => transcript(host, owner(target, id)),
     }),
   );
   registry.install(rt.replyTimesExtension(byId));

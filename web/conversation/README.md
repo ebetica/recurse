@@ -22,12 +22,20 @@ where the status bar and editor join.
 
 ## Reads and navigation
 
-Switching conversations preserves reading position and fences departed reads;
-deleting cancels reads. Focused reads come first: cancel departed work before
+Save the outgoing reading position before restoring the next draft: a taller
+composer can make the old thread look scrolled up. When Chat is hidden during
+a switch, its next visible layout must restore the position even if the dock
+returns to exactly the same size. Switching fences departed reads; deleting
+cancels reads. Focused reads come first: cancel departed work before
 pane probes or warming a Side frame. App startup supplies the Side pane's
 post-action poll. The thread renders pending actions from conversation metadata
 and history markers from the separately loaded rows. A compaction notice can
 jump to its recorded retained message even without a summary row.
+
+A pending deletion, a damaged history or repeated missing metadata ends the
+focused read without redirecting the user. The focused read confirms a miss
+itself because a slow tree can block the next poll. Reopening the agent tries
+again. The tree still owns removal and selection; saved sends keep their recipients.
 
 ## Streams
 

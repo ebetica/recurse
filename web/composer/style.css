@@ -281,6 +281,13 @@ width: min(300px, calc(100vw - 16px)); }
 #attachments { max-width: 780px; margin: 0 auto; display: flex; flex-wrap: wrap;
   gap: var(--space-3); padding: 0 0 var(--space-3); }
 #attachments:empty { display: none; }
+#pending-comments { max-width: 780px; margin: 0 auto; font-size: 0.84375rem; color: var(--muted); }
+#pending-comments details { max-height: 30dvh; overflow: auto; }
+#pending-comments summary { cursor: pointer; padding-block: var(--space-2); }
+#pending-comments p { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); -webkit-user-select: text; user-select: text; }
+@media (pointer: coarse) {
+  #pending-comments :is(summary, button) { min-height: 44px; }
+}
 .attach-chip { position: relative; width: 60px; height: 60px; border-radius: 10px;
   overflow: hidden; border: 1px solid var(--border); background: var(--panel); }
 .attach-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }

@@ -108,6 +108,7 @@ export function validStateKey(value: string): boolean {
 }
 
 export function paneStateLimit(key: string): number {
+  if (/^(?:guest\.)?(document|changes)-comments$/.test(key)) return 32_000;
   return key === WINDOW_LAYOUT_STATE_KEY
     ? MAX_WINDOW_LAYOUT_CHARS
     : MAX_PLUGIN_STATE_CHARS;

@@ -1,7 +1,11 @@
 // Render each file kind and manage lazy previews and viewer resources.
 import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
-import { canDraw, installImageZoom } from "../image-preview/index.js";
+import {
+  canDraw,
+  imageFailure,
+  installImageZoom,
+} from "../image-preview/index.js";
 import { openFileTab } from "../panes.js";
 import { mountPdf, releasePdfs } from "../pdf-view.js";
 import { state } from "../state.js";
@@ -30,6 +34,7 @@ interface PreviewHooks {
   changed(): void;
   imageLoaded(element: FilePreviewElement): void;
   isActive(element: FilePreviewElement): boolean;
+  openImage(cid: string, file: SessionFile): boolean;
 }
 
 let hooks: PreviewHooks;
@@ -70,6 +75,64 @@ export function iconButton(
   </button>`;
 }
 
+const LOCAL_IMAGE =
+  /^\/api(?:\/backends\/[^/]+)?\/conversations\/[^/]+\/(?:path-image|attachments\/[^/]+\/preview)$/;
+
+/** The parsed href when it is Recurse's own image route, else null. */
+export function localImageRoute(image: string | null): URL | null {
+  if (!image) return null;
+  try {
+    const url = new URL(image, location.href);
+    return url.origin === location.origin && LOCAL_IMAGE.test(url.pathname)
+      ? url
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The thread-sized thumbnail of a Recurse image href, or null. */
+export function thumbnailHref(image: string): string | null {
+  const url = localImageRoute(image);
+  if (!url) return null;
+  if (url.pathname.endsWith("/path-image")) return `${image}&thumbnail=1`;
+  return image.replace(/\/preview$/, "/thumbnail");
+}
+
+// Bounded, so a long session never holds every image address it has shown.
+const LIMIT = 256;
+const aspects = new Map<string, number>();
+const decodedOriginals = new Map<string, number>();
+function remember(src: string, aspect: number, width?: number): void {
+  aspects.delete(src);
+  aspects.set(src, aspect);
+  if (width) decodedOriginals.set(src, width);
+  if (aspects.size > LIMIT) aspects.delete(aspects.keys().next().value!);
+  if (decodedOriginals.size > LIMIT)
+    decodedOriginals.delete(decodedOriginals.keys().next().value!);
+}
+
+/**
+ * Width over height of an image the browser already holds, else null. An
+ * image in the document's list of available images is complete synchronously.
+ */
+function cachedAspect(src: string | null): number | null {
+  if (!src || !localImageRoute(src)) return null;
+  const known = aspects.get(src);
+  if (known) return known;
+  const probe = new Image();
+  probe.src = src;
+  if (!probe.complete || !probe.naturalWidth) return null;
+  const aspect = probe.naturalWidth / probe.naturalHeight;
+  remember(src, aspect);
+  return aspect;
+}
+
+/** Width over height from the original or its thumbnail, when either is held. */
+export function knownAspect(image: string): number | null {
+  return cachedAspect(image) ?? cachedAspect(thumbnailHref(image));
+}
+
 export function previewTemplate(
   cid: string,
   file: SessionFile,
@@ -81,26 +144,55 @@ export function previewTemplate(
   if (image) {
     // Invariant: The list shows the thread-sized thumbnail; detail views load
     // the original, which box comments, crops and drawing measure.
+    // Invariant: The detail frame takes its aspect and backdrop from a held
+    // thumbnail, so the original never paints at a guessed size.
+    const thumb = thumbnailHref(image);
+    const aspect = detail ? knownAspect(image) : null;
+    const decoded = decodedOriginals.has(image);
+    const vector =
+      /\.svgz?$/i.test(file.name) || !!file.media_type?.includes("svg");
+    const natural = !vector && decodedOriginals.get(image);
     const img = html`<img
-      class="files-image"
+      class=${`files-image${detail && !decoded && !aspect ? " pending" : ""}`}
       alt=${file.name}
-      src=${detail ? image : image.replace(/\/preview$/, "/thumbnail")}
+      src=${detail ? image : (thumb ?? image)}
       loading=${detail ? "eager" : "lazy"}
       decoding="async"
       referrerpolicy="no-referrer"
       @load=${(event: Event) => {
         if (detail) {
-          const image = event.target as HTMLImageElement;
-          if (element?.contains(image) && hooks.isActive(element))
+          const loaded = event.target as HTMLImageElement;
+          if (element?.contains(loaded) && hooks.isActive(element))
             hooks.imageLoaded(element);
-          image
-            .closest<HTMLElement>(".files-image-frame")
-            ?.style.setProperty(
-              "--image-aspect",
-              String(image.naturalWidth / image.naturalHeight),
+          const aspect = loaded.naturalWidth / loaded.naturalHeight;
+          remember(image, aspect, loaded.naturalWidth);
+          loaded.classList.remove("pending");
+          const frame = loaded.closest<HTMLElement>(".files-image-frame");
+          if (!vector)
+            frame?.style.setProperty(
+              "--image-natural-width",
+              `${loaded.naturalWidth}px`,
             );
-          installImageZoom(image);
+          frame?.classList.remove("loading");
+          frame?.style.setProperty("--image-aspect", String(aspect));
+          frame?.style.removeProperty("background-image");
+          installImageZoom(loaded);
         }
+      }}
+      @error=${(event: Event) => {
+        if (!detail) return;
+        (event.target as HTMLElement).hidden = true;
+        // The global fallback may have detached a path image; its path still has the frame.
+        const frame = event
+          .composedPath()
+          .find(
+            (node): node is HTMLElement =>
+              node instanceof HTMLElement &&
+              node.classList.contains("files-image-frame"),
+          );
+        frame?.classList.remove("loading");
+        if (frame && !frame.querySelector(".artifact-failed-image"))
+          frame.append(imageFailure(file.name));
       }}
     />`;
     // Invariant: Box marks are appended beside the image, so another file gets
@@ -109,7 +201,20 @@ export function previewTemplate(
       ? keyed(
           file.key,
           html`<div class="image-zoom-viewport">
-            <div class="files-image-frame report-doc report-box-frame">
+            <div
+              class=${`files-image-frame report-doc report-box-frame${decoded ? "" : " loading"}`}
+              style=${[
+                aspect || decoded
+                  ? `--image-aspect: ${aspects.get(image) ?? aspect}`
+                  : "",
+                thumb && aspect && !decoded
+                  ? `background-image: url("${thumb}")`
+                  : "",
+                natural ? `--image-natural-width: ${natural}px` : "",
+              ]
+                .filter(Boolean)
+                .join("; ")}
+            >
               ${img}
             </div>
           </div>`,
@@ -221,11 +326,13 @@ function markdownPreview(
         ? (imageHref(cid, sibling)?.replace(/\/preview$/, "/thumbnail") ?? null)
         : downloadHref(cid, sibling),
     open: (sibling, fragment) =>
-      openFileTab("files", JSON.stringify([cid, sibling.key]), {
-        cid,
-        file: sibling,
-        fragment,
-      }),
+      imageHref(cid, sibling)
+        ? hooks.openImage(cid, sibling)
+        : openFileTab("files", JSON.stringify([cid, sibling.key]), {
+            cid,
+            file: sibling,
+            fragment,
+          }),
   });
 }
 

@@ -563,7 +563,8 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
   timeout = Math.min(Math.max(timeout, 0), 15);
   const outcome = await waitForSpawn(cid, timeout);
   stdout += permissionLines(granted);
-  const picked = effort ? ` at effort level ${effort}` : "";
+  const picked =
+    effort && granted.narrowed === null ? ` at effort level ${effort}` : "";
   const wtnote =
     (workdir !== null ? ` in ${workdir}` : "") +
     (typeof environment === "string" ? ` on ${environment}` : "");
@@ -671,15 +672,21 @@ async function cmdSend(parsed: Parsed, stdout: string): Promise<string> {
 async function cmdInterrupt(parsed: Parsed, stdout: string): Promise<string> {
   const cid = parsed.positional[0]!;
   const conv = await loadConv(cid);
-  const target = activeRunId(conv);
-  if (conv.status !== "running" || !target) {
+  const target = conv.status === "running" ? activeRunId(conv) : null;
+  if (conv.status !== "idle" && !target) {
     return `${stdout}Agent ${cid} has no running turn to interrupt (status: ${conv.status ?? "unknown"}).\n`;
   }
   const backend = backendFor(cid);
-  await api("POST", backend.path(`/api/conversations/${backend.id}/deliver`), {
-    run_id: target,
-    stop_id: crypto.randomUUID().replaceAll("-", ""),
-  });
+  const result = await api(
+    "POST",
+    backend.path(`/api/conversations/${backend.id}/deliver`),
+    {
+      run_id: target,
+      stop_id: crypto.randomUUID().replaceAll("-", ""),
+    },
+  );
+  if (!target || result.status === "stopped_processes")
+    return `${stdout}Background stop accepted for agent ${cid}; no turn interrupted.\n`;
   return `${stdout}Interrupt accepted for agent ${cid}, run ${codePointSlice(String(target), 8)}; status: stopping. Background cleanup completion/failure will appear as a platform record in the target thread; no replacement turn starts.\n`;
 }
 

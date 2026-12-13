@@ -6,6 +6,7 @@ import type { Response } from "playwright";
 import { runBrowserTests, type BrowserTest } from "./harness";
 import { gotoRoot, openSettingsPanel, startNewAgent } from "./app_page";
 import { closeDetails, openDetail } from "./settings_support";
+import { checkedHitPoint, checkedTap, expectHitCorners } from "./page_checks";
 
 export const tests: BrowserTest[] = [
   // Regression: #3799 the new agent moves from Inbox to Active when its run starts after the row first appears; #2744 the sent message may paint after its new row is current. (also #2480 j moves the cursor without opening another conversation.; #2480 the displayed agent's trash cannot confirm another cursor's delete.; #2480 a vanished armed cursor must not confirm deletion of the displayed agent.; #3797 a vanished open agent leaves Delete disarmed.)
@@ -664,7 +665,7 @@ export const tests: BrowserTest[] = [
     expect(bounded.collapsed).toBeNull();
     await page.close();
   },
-  // Feature: #4030 Settings chooses how many subagent levels the sidebar opens automatically.
+  // Feature: #4030 Settings chooses how many subagent levels the sidebar opens automatically; selection lists its subagents until focus moves.
   async function test_open_levels_setting_controls_automatic_folds(
     browser,
     base,
@@ -679,6 +680,7 @@ export const tests: BrowserTest[] = [
     const parent = await create(null);
     const child = await create(parent);
     const grandchild = await create(child);
+    const sibling = await create(parent);
     const other = await create(null);
     const otherChild = await create(other);
     const takenOver = await create(otherChild);
@@ -694,8 +696,11 @@ export const tests: BrowserTest[] = [
     ).toBe(true);
     await setup.close();
     for (const width of [1280, 412]) {
+      const phone = width === 412;
       const context = await browser.newContext({
         viewport: { width, height: 800 },
+        hasTouch: phone,
+        isMobile: phone,
       });
       await context.addInitScript(() =>
         (globalThis as any).localStorage.removeItem(
@@ -713,8 +718,8 @@ export const tests: BrowserTest[] = [
         .locator(`.agent[data-id="${child}"][aria-current="page"]`)
         .waitFor();
       await shown(
-        [parent, child, other, third],
-        [grandchild, otherChild, takenOver, thirdChild],
+        [parent, child, grandchild, other, otherChild, takenOver, third],
+        [thirdChild],
       );
       await openSettingsPanel(page);
       await page
@@ -732,12 +737,58 @@ export const tests: BrowserTest[] = [
           path: `${directory}/open-levels-${width}.png`,
         });
       await levels.selectOption("1");
-      await shown([grandchild, otherChild, takenOver], [thirdChild]);
-      await levels.selectOption("2");
       await shown([thirdChild], []);
+      await levels.selectOption("2");
+      await shown([thirdChild, grandchild], []);
       await levels.selectOption("0");
-      await shown([parent, child], [grandchild, otherChild, thirdChild]);
+      await shown([parent, child, grandchild], [thirdChild]);
       await closeDetails(page);
+      const closeSettings = async () => {
+        await page.locator("#settings-close").click();
+        await page.locator("#settings-close").waitFor({ state: "hidden" });
+      };
+      await closeSettings();
+      const tap = async (id: string) => {
+        if (phone) {
+          await expectHitCorners(row(id), 44, {
+            horizontalInset: 3,
+            verticalInset: 3,
+          });
+          await checkedTap(row(id));
+        } else {
+          const { x, y } = await checkedHitPoint(row(id));
+          await page.mouse.click(x, y);
+        }
+        await row(id).and(page.locator('[aria-current="page"]')).waitFor();
+        if (phone) {
+          await page.locator("#sidebar[inert]").waitFor({ state: "attached" });
+          await page.locator("#menu-btn").tap();
+          await page.locator("#sidebar.open").waitFor();
+        }
+      };
+      await tap(third);
+      await shown([third, thirdChild], [child, grandchild]);
+      await tap(parent);
+      await shown([parent, child, sibling], [thirdChild, grandchild]);
+      await tap(child);
+      await shown([grandchild, sibling], [thirdChild]);
+      await tap(sibling);
+      await shown([child, sibling], [grandchild]);
+      await openSettingsPanel(page);
+      await page
+        .getByRole("button", { name: "Appearance", exact: true })
+        .click();
+      await openDetail(page, /^Sidebar/);
+      await levels.selectOption("1");
+      await closeDetails(page);
+      await closeSettings();
+      await shown([child, thirdChild], [grandchild]);
+      await tap(third);
+      await shown([child, thirdChild], [grandchild]);
+      await tap(child);
+      await shown([grandchild, thirdChild], []);
+      await tap(third);
+      await shown([child, thirdChild], [grandchild]);
       await context.close();
     }
   },

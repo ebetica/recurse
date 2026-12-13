@@ -99,7 +99,7 @@ export function agentRowT(
   const n = e.n!;
   const takenOver = isTakenOver(n);
   const agentState = presentAgentState(
-    n.status,
+    n.error && n.status === "idle" ? "error" : n.status,
     n.restart_parked,
     takenOver,
     state.pendingStops[n.id] === true,

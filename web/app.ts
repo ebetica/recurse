@@ -3,6 +3,10 @@
 // Auth/generation reload defers while browser-only work cannot survive.
 // Capture dispatch precedes local input handlers; unclaimed keys stay native.
 import { startMainThreadTiming } from "./main-thread-timing.js";
+import {
+  navigate as navigateTo,
+  verifyNavigationSteps,
+} from "./navigation/index.js";
 import { installPhonePaneHistory, phoneListEntry } from "./phone-nav.js";
 import * as threadState from "./row-thread-state.js";
 import { rowThreads } from "./row-thread-state/index.js";
@@ -23,7 +27,6 @@ import { startInteractionTiming } from "./interaction-timing.js";
 import { installTouchPressFeedback } from "./touch-press.js";
 import {
   configureAgentFocus,
-  focusAgentTree,
   restoreAgentFocus,
   restoringMovedListControl,
 } from "./sidebar/focus.js";
@@ -52,11 +55,8 @@ configureDisclosure(threadState, threadState.loadOlder);
 threadState.configureRowFileUpdates(files);
 configureOperatorSendScroll(prepareOperatorSendScroll);
 configureSidePane(poll);
-configureSidebarActions({
-  refreshTree: poll,
-  startDraft: startNewAgent,
-  openAgent: selectAgent,
-});
+configureSidebarActions({ refreshTree: poll, startDraft: startNewAgent });
+verifyNavigationSteps();
 $("#panes")!.addEventListener("keydown", (event) => {
   const pane = paneForTarget(event.target);
   if (pane) handleCommentShortcut(event, pane);
@@ -95,6 +95,7 @@ import {
 } from "../src/shared/keyboard_target.js";
 import {
   insertTextAtSelection,
+  isPrintableKey,
   isDialogTarget,
   shouldTypeToCompose,
 } from "./type_to_compose.js";
@@ -122,7 +123,6 @@ import {
   renderSidebar,
   moveCursor,
   openLastAgent,
-  selectAgent,
   treeAscendOrCollapse,
   treeExpandIfCollapsed,
 } from "./sidebar.js";
@@ -172,7 +172,7 @@ installPhonePaneHistory(
   () => closeFocusedPaneFromKeyboard(undefined, true, true),
   restorePhonePane,
 );
-import { guardLeaveComments, pendingCommentCount } from "./comments.js";
+import { hasUnsavedComments } from "./comments.js";
 import { closeSettings, settingsOpen } from "./settings.js";
 import { closePrompt, promptOpen } from "./prompt.js";
 import {
@@ -208,7 +208,6 @@ import { showExternalImage } from "./image-preview/references.js";
 import {
   agentFinderOpen,
   closeAgentFinder,
-  configureAgentFinderNavigation,
   openAgentFinderNavigate,
 } from "./agent-finder/ui.js";
 import {
@@ -227,6 +226,7 @@ import * as files from "./files.js";
 import { explorerSearchOwnsKey, hasUnsaved } from "./explorer/index.js";
 import {
   closeSelectionCommentFromKeyboard,
+  focusSelectionComment,
   handleCommentShortcut,
   hasStagedCommentsIn,
   offerBoxComment,
@@ -236,6 +236,7 @@ import { UI_STATUS_EVENT } from "./ui-events.js";
 import "./selection-comments.js";
 import "./comments/touch-selection-edge.js";
 import "./tips/pane.js";
+import "./navigation-steps.js";
 
 document.addEventListener("click", handleDownloadClick, true);
 document.addEventListener("click", showExternalImage);
@@ -281,15 +282,6 @@ function syncVisibleHeight(): void {
 window.visualViewport?.addEventListener("resize", syncVisibleHeight);
 window.visualViewport?.addEventListener("scroll", syncVisibleHeight);
 syncVisibleHeight();
-
-configureAgentFinderNavigation(function openFound(id: string): boolean {
-  if (!state.nodes[id]) return false;
-  if (id !== state.selectedId && !guardLeaveComments(() => openFound(id)))
-    return false;
-  selectAgent(id);
-  focusAgentTree();
-  return true;
-});
 
 let keyState: KeymapState = initialKeymapState();
 let keyTimer = 0;
@@ -406,7 +398,6 @@ function closeLocalLayer(): void {
   let closed =
     closeSafetyConfirmation() ||
     closeDrawingFromKeyboard() ||
-    files.closeImageFromKeyboard() ||
     closeArtifactVersionMenuKeyboardLayer() ||
     cancelRename() ||
     closeSettings() ||
@@ -507,10 +498,8 @@ function navigate(command: "next" | "previous"): void {
 function openCursor(): void {
   if (treeExpandIfCollapsed()) return;
   if (!state.nodes[state.cursorId]) return;
-  if (state.cursorId !== state.selectedId && !guardLeaveComments(openCursor))
-    return;
   keepSubagentsOpen(state.cursorId);
-  selectAgent(state.cursorId);
+  navigateTo({ kind: "open", agent: state.cursorId, via: "cursor" });
 }
 
 async function toggleCursorTakeover(): Promise<void> {
@@ -731,8 +720,6 @@ function dispatchKey(event: KeyboardEvent, target?: KeyTarget): boolean {
   if (result.handled) {
     event.preventDefault();
     event.stopPropagation();
-    if (result.command !== "comment" && result.command !== "cancel-local")
-      files.closeImageFromKeyboard();
   }
   setKeyState(result.state);
   execute(result.command);
@@ -837,16 +824,6 @@ document.addEventListener(
     }
     // Invariant: The drawing editor owns its keys; idle Escape still closes.
     if (drawingEditorOwnsKey(event)) return;
-    if (
-      event.key === "Escape" &&
-      event.target instanceof Element &&
-      event.target.closest("dialog.image-popout[open]")
-    ) {
-      event.preventDefault();
-      event.stopPropagation();
-      files.handleImageEscape();
-      return;
-    }
     if (
       event.key === "Escape" &&
       (!isTextEditorTarget(event.target) ||
@@ -1016,6 +993,17 @@ document.addEventListener(
         ["ArrowLeft", "ArrowRight"].includes(event.key))
     ) {
       cancelKeyPrefix();
+      return;
+    }
+    if (
+      target === "pane" &&
+      paneElement &&
+      !higherLayerOpen &&
+      isPrintableKey(event) &&
+      focusSelectionComment(paneElement)
+    ) {
+      cancelKeyPrefix();
+      event.stopPropagation();
       return;
     }
     if (dispatchKey(event, target)) return;
@@ -1204,7 +1192,7 @@ window.addEventListener("recurse:update-ready", (event: Event) => {
   if (
     hasUnsentComposerWork() ||
     hasUnsaved() ||
-    pendingCommentCount() > 0 ||
+    hasUnsavedComments() ||
     stopPublicationPending()
   )
     event.preventDefault();
@@ -1213,14 +1201,13 @@ window.addEventListener("recurse:auth-expired", (event: Event) => {
   if (
     hasUnsentComposerWork() ||
     hasUnsaved() ||
-    pendingCommentCount() > 0 ||
+    hasUnsavedComments() ||
     stopPublicationPending()
   )
     event.preventDefault();
 });
 window.addEventListener("recurse:login-requested", (event: Event) => {
-  if (pendingCommentCount() > 0 || !preserveUnsentForLogin())
-    event.preventDefault();
+  if (hasUnsavedComments() || !preserveUnsentForLogin()) event.preventDefault();
 });
 
 // Recovery starts at boot; navigation waits for current tree/thread reads.

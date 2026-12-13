@@ -15,7 +15,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FffWorker } from "../../../../src/extensions/extra/fff/fff_worker.ts";
+import { usableCpus } from "../../../../src/extensions/extra/fff/usable_cpus.ts";
+import { MAX_SEARCH_CPUS } from "../../../../src/extensions/extra/fff/child_bounds.ts";
 import { createFffExtension } from "../../../../src/extensions/extra/fff/fff.ts";
+import { recordMessage } from "../../../../src/observability/runtime_logging.ts";
 import {
   fauxHost,
   until,
@@ -331,7 +334,7 @@ test.skipIf(process.platform !== "linux")(
 );
 
 // Regression: #3036 repeated searches must reuse indexes instead of rescanning.
-test("main and external indexes reuse snapshots until the refresh interval", () =>
+test("main and external grep indexes reuse snapshots until the refresh interval", () =>
   fixture(async (root) => {
     const workspace = path.join(root, "workspace");
     const external = path.join(root, "external");
@@ -345,11 +348,11 @@ test("main and external indexes reuse snapshots until the refresh interval", () 
         ...flags(root, "refresh"),
         "fff-refresh-interval-ms": "2000",
       });
-      const find = bundle.definitions.find((tool) => tool.name === "find")!;
+      const grep = bundle.definitions.find((tool) => tool.name === "grep")!;
       const search = (target?: string) =>
-        find.execute(
+        grep.execute(
           "refresh",
-          { pattern: "*.txt", ...(target ? { path: target } : {}) },
+          { pattern: "needle", ...(target ? { path: target } : {}) },
           undefined,
           undefined,
           ctx(workspace),
@@ -768,6 +771,100 @@ test(
       } finally {
         clearInterval(timer);
         await service.close();
+      }
+    }),
+  60000,
+);
+
+// Regression: #4087 a search child on a shared host used every CPU and reread all files on each find.
+test.skipIf(process.platform !== "linux")(
+  "search child runs niced on few CPUs, reports usage, and repeat finds read no files",
+  () =>
+    fixture(async (root) => {
+      const content = "text line\n".repeat(100 * 1024);
+      for (let i = 0; i < 64; i++)
+        await writeFile(path.join(root, `file-${i}.txt`), content);
+      const { Connection, localDaemon } =
+        await import("@earendil-works/pi-env");
+      const environment = new Connection({ command: [localDaemon()] });
+      const logs: { event: string; fields: Record<string, unknown> }[] = [];
+      const service = new FffWorker(process.env, {
+        environment: async () => environment,
+        log: (event, fields) => {
+          recordMessage(event, fields);
+          logs.push({ event, fields });
+        },
+      });
+      try {
+        const bundle = await service.open(root, {
+          ...flags(root, "bounds"),
+          "fff-refresh-interval-ms": "1",
+        });
+        const find = bundle.definitions.find((tool) => tool.name === "find")!;
+        const search = () =>
+          find.execute(
+            "bounds",
+            { pattern: "*.txt", limit: 100 },
+            undefined,
+            undefined,
+            ctx(root),
+          );
+        expect((await search()).details).toMatchObject({ totalMatched: 64 });
+        const pid = threadOf(service).pid;
+        const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+        expect(stat.split(") ")[1]!.split(" ")[16]).toBe("10");
+        const names = await Promise.all(
+          (await readdir(`/proc/${pid}/task`)).map((tid) =>
+            readFile(`/proc/${pid}/task/${tid}/comm`, "utf8").catch(() => ""),
+          ),
+        );
+        expect(
+          names.filter((name) => name.startsWith("fff-search-")).length,
+        ).toBeLessThanOrEqual(MAX_SEARCH_CPUS);
+        expect(
+          names.filter((name) => name.startsWith("fff-bg-")).length,
+        ).toBeLessThanOrEqual(MAX_SEARCH_CPUS / 2);
+        await until(() =>
+          logs.some((log) => log.event === "file_search_usage"),
+        );
+        const usage = logs.find(
+          (log) => log.event === "file_search_usage",
+        )!.fields;
+        expect(usage.cpus as number).toBeLessThanOrEqual(await usableCpus());
+        expect(usage).toMatchObject({
+          pid,
+          cpu_ms: expect.any(Number),
+          rss_bytes: expect.any(Number),
+          threads: expect.any(Number),
+          read_bytes: expect.any(Number),
+          indexed_files: expect.any(Number),
+          scan_ms: expect.any(Number),
+        });
+        const read = async () =>
+          Number(
+            (await readFile(`/proc/${pid}/io`, "utf8")).match(
+              /^rchar:\s+(\d+)/m,
+            )![1],
+          );
+        const quiet = async () => {
+          let stable = 0;
+          let last = await read();
+          await until(async () => {
+            const now = await read();
+            stable = now === last ? stable + 1 : 0;
+            last = now;
+            return stable >= 20;
+          }, 30_000);
+          return last;
+        };
+        const before = await quiet();
+        for (let i = 0; i < 3; i++)
+          expect((await search()).details).toMatchObject({ totalMatched: 64 });
+        expect((await quiet()) - before).toBeLessThan(content.length);
+        await bundle.close();
+      } finally {
+        await service.close();
+        environment.close();
       }
     }),
   60000,

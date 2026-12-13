@@ -41,7 +41,7 @@ interface ForestProjectionOptions {
   collapsed?: ReadonlySet<string>;
   /** Agents explicitly opened by the operator, even after selection moves. */
   expanded?: ReadonlySet<string>;
-  /** Levels opened automatically; 0 opens only the selection's ancestors. */
+  /** Levels below each root always open; the selection opens regardless. */
   openLevels?: number;
   maxDepth?: number;
   maxRows?: number;
@@ -68,16 +68,14 @@ export function projectAgentForest(
 
   const manuallyCollapsed = options.collapsed || new Set<string>();
   const openLevels = Math.max(0, options.openLevels ?? 0);
-  const autoCollapseDepth = Math.max(0, openLevels - 1);
   const maxDepth = Math.max(0, options.maxDepth ?? DEFAULT_MAX_DEPTH);
   const maxRows = Math.max(1, options.maxRows ?? DEFAULT_MAX_ROWS);
   const out: ProjectedTreeEntry[] = [];
   const emitted = new Set<string>();
   const hiddenRoots = new Set<string>();
 
-  // Invariant: Automatic folding always spares the selection's ancestors; from
-  // one open level, also the selection and ancestors of taken-over agents.
-  // Manual folds and caps still win.
+  // Invariant: Automatic folding always spares the selection, its ancestors and
+  // the ancestors of taken-over agents. Manual folds and caps still win.
   const autoExpanded = new Set<string>();
   const keepLineageOpen = (id: string) => {
     while (id && !autoExpanded.has(id)) {
@@ -85,11 +83,9 @@ export function projectAgentForest(
       id = byId.get(id)?.parent || "";
     }
   };
-  if (openLevels > 0) {
-    keepLineageOpen(selectedId);
-    for (const node of nodes)
-      if (node.taken_over === true) keepLineageOpen(node.parent || "");
-  } else keepLineageOpen(byId.get(selectedId)?.parent || "");
+  keepLineageOpen(selectedId);
+  for (const node of nodes)
+    if (node.taken_over === true) keepLineageOpen(node.parent || "");
 
   const visit = (node: TreeNode, depth: number): void => {
     if (out.length >= maxRows || emitted.has(node.id)) return;
@@ -99,7 +95,7 @@ export function projectAgentForest(
     const capped = hasChildren && depth >= maxDepth;
     const autoCollapsed =
       hasChildren &&
-      depth >= autoCollapseDepth &&
+      depth >= openLevels &&
       !autoExpanded.has(node.id) &&
       !options.expanded?.has(node.id);
     const collapsed =

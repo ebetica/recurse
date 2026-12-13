@@ -49,8 +49,11 @@ access or change authentication.
 Find and grep share one host-owned child process and bounded native pools.
 Each conversation opens its cwd index lazily. Indexes have no filesystem watcher,
 content-index build, or mmap warmup: file churn does no work between searches.
-Fresh searches request a background metadata refresh when the index is at least
-five minutes old; searches and pagination use the available snapshot without
+Fresh greps request a background refresh when the index is at least five
+minutes old. Filename searches (find, Explorer, mentions) never refresh:
+FFF 0.11.0 rereads every text file to classify it on each scan, even with
+content indexing off, so their index refreshes only when a grep refreshes it
+or 30 idle minutes release it. Searches and pagination use the available snapshot without
 waiting for that refresh. Initial scans and refreshes share one native scan slot
 across conversations, including scans that exceed the initial wait timeout.
 Cwd changes replace the main index, 30 minutes without searches releases all
@@ -70,7 +73,13 @@ Callers can override refresh and idle intervals through
 [FffFlags](extra/fff/fff_tools.ts); defaults remain unchanged. All memory mapping
 stays disabled, and grep skips files of 256 KiB or more. A native crash rejects
 pending searches with “File search crashed; retry”; the next request starts a
-new child and rebuilds indexes lazily. The child runs as a pi-env process on
+new child and rebuilds indexes lazily. FFF sizes its native thread pools from
+the CPUs a process may use, so on Linux the child limits itself to
+[at most four CPUs](extra/fff/child_bounds.ts), fewer when the
+[container quota](extra/fff/usable_cpus.ts) is tighter, before the library loads; it runs at
+`nice 10` and, where `ionice` exists, the lowest best-effort I/O priority. It
+logs `file_search_usage` (CPU time, RSS, threads, bytes read, indexed files,
+scan time) at start and at most once a minute while it uses CPU. The child runs as a pi-env process on
 the environment's daemon and speaks JSON lines on stdin and
 stdout; host shutdown drains searches, closes its stdin and then stops it. The
 daemon kills its process group if the server goes away.
@@ -98,10 +107,11 @@ Signed-in ChatGPT (Codex) models always use server compaction, saving an encrypt
 server item instead of generating a readable summary.
 The thread shows “Conversation compacted on the server.”; earlier messages remain
 visible. Request capture exposes the encrypted item as a block. If the item is
-unavailable after a model/account change or a rejection,
-the next request generates a readable summary lazily from retained history. Forks
+unavailable after a model/account change or a rejection, the next request
+replaces it with a notice naming the full transcript, so a switch costs no model
+call. Forks
 inherit items and history; the same matching and fallback rules apply. Promotion
-remaps retained-history boundaries and uses a lazy summary in the new session. A failed
+remaps retained-history boundaries and sends the notice in the new session. A failed
 server compaction uses the normal readable-summary path. Rejections fail the
 current turn without retrying it. Other providers use readable summaries.
 

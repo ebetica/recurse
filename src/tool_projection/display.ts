@@ -428,7 +428,9 @@ export class TurnStats {
   }
 
   private recordShellAction(action: unknown, result: unknown): void {
-    if (action === "subagent_create") this.agents += 1;
+    if (action === "subagent_create")
+      this.agents +=
+        resultText(result).match(/^Spawn accepted: /gm)?.length ?? 0;
     else if (action === "subagent_send") this.agentMessages += 1;
     else if (action === "subagent_rm") this.agentReaps += 1;
     if (action === "pr_create" || action === "pr_merge")

@@ -11,6 +11,10 @@ A failed desktop windows load leaves Chat usable and asks the shared
 [connection monitor](connection.ts) to check for an update. The fallback
 reload action uses the same unsent-work guard as automatic updates.
 
+The [Context window](context-viewer.ts) shows a snapshot for the open agent so
+incoming messages can refresh the composer meter without disturbing a selection
+or scroll position in the dialog.
+
 ## Source files
 
 - Chat: [conversation](conversation/README.md), [composer](composer/README.md),
@@ -21,6 +25,9 @@ reload action uses the same unsent-work guard as automatic updates.
   [selection comments](selection-comments.ts), which quote native selections into the composer.
 - Navigation: [sidebar](sidebar/README.md), [agent finder](agent-finder/),
   [deep links](deep-link.ts), [pane finder](pane-finder.ts) and [keys](keymap.ts).
+  Every agent switch runs the steps that [navigation](navigation/location.ts) orders
+  and [navigation-steps.ts](navigation-steps.ts) implements, so no caller
+  reorders confirming, saving, reading and painting.
   The [shared script contracts](../src/shared/sidebar_script/README.md) validate
   [custom](sidebar/script.ts) and [built-in](sidebar/default_sidebar.js) sections.
 - Panes: [lifecycle](panes.ts) and [helpers](panes/README.md), [desktop windows](dock/README.md),
@@ -54,6 +61,9 @@ controls, and boot calls no route a guest is refused. Explorer and Changes stay
 read-only. A guest whose link stops working sees the link-ended page.
 
 ## Navigation and keys
+
+Without a link or remembered agent, [startup](polling/poll.ts) follows the
+first visible row so pinned agents and section folds determine what opens.
 
 [Phone navigation](phone-nav.ts) starts at the agent list (New agent, Settings).
 Opening adds a conversation history step; switching replaces it. Back/title
@@ -104,11 +114,14 @@ Selecting text stages the same quote-and-line comments as Files and Artifacts.
 Comments include the opened file's absolute path and go through the shared
 submission outbox. Loading more text preserves existing marks and line offsets.
 File tabs show the path and Download; their Files button is phone-only. On
-desktop, `h` focuses Explorer without discarding a file tab's notes. Phones ask
-before replacing an annotated preview. Escape preserves the annotated body in
-the bounded pane cache. Reopening resolves the current working folder but
-reuses that body and its notes. Conversation changes use the shared
-unsent-comment guard.
+desktop, `h` focuses Explorer without discarding a file tab's notes. Escape preserves the annotated body in the bounded pane cache. Reopening resolves
+the current working folder but reuses that body and its notes.
+
+[Staged comments](comments.ts) belong to the conversation, not the pane.
+The [session store](conversation-ui-state/store.ts) retains Changes and
+document notes through navigation and reload in the same tab. A summary above
+the composer keeps their original text available even after the source goes
+away. Only uncommitted editor changes can prompt on navigation.
 
 Filename search debounces and aborts superseded reads through the agent's fff
 service, preserving names and order, including unavailable entries. Matches are

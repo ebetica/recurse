@@ -48,7 +48,10 @@ export function buildSidebarSection(body: HTMLElement): void {
           </select></label
         >
       </div>
-      <p class="hint">0 shows only top-level agents. On this device only.</p>`,
+      <p class="hint">
+        The selected agent always lists its subagents. 0 shows only top-level
+        agents otherwise. On this device only.
+      </p>`,
     levels,
   );
   const label = document.createElement("p");

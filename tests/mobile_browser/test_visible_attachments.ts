@@ -1,3 +1,4 @@
+import { closeImageTab } from "./files_support";
 import { expect } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { expect as browserExpect } from "playwright/test";
@@ -130,11 +131,9 @@ export const tests: BrowserTest[] = [
         "",
       );
       await published.click();
-      await page.locator("dialog.image-popout .files-detail img").waitFor();
-      await page
-        .getByRole("button", { name: "Close image", exact: true })
-        .click();
-      await page.locator("dialog.image-popout").waitFor({ state: "hidden" });
+      await page.locator(".image-view .files-detail img").waitFor();
+      await closeImageTab(page);
+      await page.locator(".image-view").waitFor({ state: "hidden" });
       await postFixture(base, "seed-model-selection-error", {
         agent: "filename-markdown",
         model: "fauxordinary/faux-1",
@@ -491,7 +490,7 @@ export const tests: BrowserTest[] = [
       expect(requested).toEqual(["thumbnail"]);
       const original = ending("/preview");
       await thread.click();
-      const full = page.locator(".image-popout .files-detail img");
+      const full = page.locator(".image-view .files-detail img");
       await full.waitFor();
       await full.evaluate((image: any) => image.decode());
       const large = await original;
@@ -500,17 +499,7 @@ export const tests: BrowserTest[] = [
         (await large.body()).byteLength,
       );
       expect(requested).toEqual(["thumbnail", "preview"]);
-      await page
-        .locator("dialog.image-popout")
-        .getByRole("button", { name: "Open in Files" })
-        .click();
-      const detail = page.locator(
-        ".pane-col.file-tab:visible .files-detail img",
-      );
-      await page.waitForFunction(
-        `document.querySelector(".pane-col.file-tab .files-detail img")?.naturalWidth === 800`,
-      );
-      expect(await detail.getAttribute("src")).toMatch(/\/preview$/);
+      expect(await full.getAttribute("src")).toMatch(/\/preview$/);
       const older = await browser.newPage({
         viewport: { width: 1280, height: 800 },
       });

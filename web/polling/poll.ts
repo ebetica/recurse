@@ -41,14 +41,10 @@ import {
   snapshotRemovalSelection,
 } from "../selection.js";
 import { COLD_TREE, coldStage } from "../show-timing.js";
-import { renderSidebar, selectAgent } from "../sidebar.js";
-import { clearSelectionState, refreshUpBtn } from "../agent-controls.js";
-import {
-  asHistoryCorrection,
-  bootAgentLink,
-  canonicalizeAgentUrl,
-  finishBootLink,
-} from "../agent-history.js";
+import { renderSidebar } from "../sidebar.js";
+import { navigate } from "../navigation/index.js";
+import { refreshUpBtn } from "../agent-controls.js";
+import { bootAgentLink, finishBootLink } from "../agent-history.js";
 import {
   applyPendingDeleteMasks,
   applyPendingReparentMasks,
@@ -155,11 +151,8 @@ function rememberedAgent(): string | null {
     return null;
   }
 }
-function clearSelectionForEmptyList(): void {
-  retargetFocusedEvents(null);
-  clearSelectionState();
-  canonicalizeAgentUrl();
-}
+const clearSelectionForEmptyList = () =>
+  navigate({ kind: "correct", cause: "empty", agent: "" });
 function restoreBootSelection(): void {
   if (lastAgentRestored) return;
   if (
@@ -185,6 +178,7 @@ function restoreBootSelection(): void {
   }
   const fallback =
     sharedTrees?.find(visibleAgent) ||
+    visibleRows()[0]?.id ||
     Object.values(state.nodes)[0]?.id ||
     null;
   const boot = resolveBootSelection(
@@ -197,7 +191,7 @@ function restoreBootSelection(): void {
       : null,
   );
   if (boot.select)
-    asHistoryCorrection(() => selectAgent(boot.select!, !embedded));
+    navigate({ kind: "correct", cause: "boot", agent: boot.select });
   else if (!fallback) clearSelectionForEmptyList();
   else preloadSkills();
   // Invariant: Whatever happened, the address bar now names the view on screen:
@@ -502,7 +496,7 @@ function commitTree(label: string, read: TreeRead | null): boolean {
       const moved =
         !!target &&
         runPollUi("Conversation selection", () =>
-          asHistoryCorrection(() => selectAgent(target, false)),
+          navigate({ kind: "correct", cause: "reclaim", agent: target }),
         );
       if (!target && !Object.keys(state.nodes).length)
         runPollUi("Empty agent list", clearSelectionForEmptyList);

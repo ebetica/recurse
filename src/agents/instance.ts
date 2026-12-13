@@ -764,16 +764,25 @@ export async function buildInstance(options: InstanceOptions) {
       conversationPrs.refresh(cid, "run_end");
       // Invariant: The stamp is flushed before the report cursor advances, so
       // a crash re-reports an unstamped run; a re-reported run keeps its stamp.
-      await conversations.stampReply(cid, report.key, now());
+      const replied = !!report.finalText || report.replyAt !== undefined;
+      const failed = report.error !== null;
+      await conversations.stampReply(
+        cid,
+        report.key,
+        now(),
+        failed || replied ? { error: failed } : undefined,
+      );
       const outcome = await delivery.reportDurableRun(cid, report);
       const row = conversations.metadataSnapshot(cid);
-      const notify =
+      const reportsToOperator =
         outcome === "done" &&
-        !report.queued &&
-        notifiedRuns.get(cid) !== report.key &&
         row !== null &&
         typeof row.side_of !== "string" &&
-        (!row.parent || row.taken_over === true) &&
+        (!row.parent || row.taken_over === true);
+      const notify =
+        reportsToOperator &&
+        !report.queued &&
+        notifiedRuns.get(cid) !== report.key &&
         durable.reportHolds.settled(cid) &&
         nodes.pendingCount(cid) === 0 &&
         durable.shells(cid).active_count === 0 &&
@@ -785,12 +794,7 @@ export async function buildInstance(options: InstanceOptions) {
               nodes.pendingCount(child) === 0 &&
               durable.shells(child).active_count === 0,
           );
-      if (
-        outcome === "done" &&
-        row &&
-        typeof row.side_of !== "string" &&
-        (report.finalText || report.replyAt !== undefined)
-      ) {
+      if (reportsToOperator && replied) {
         const viewedAt = conversations.viewedAt(cid);
         const unread =
           !notifications.hasViewer(cid) &&

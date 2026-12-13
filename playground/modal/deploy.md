@@ -114,6 +114,22 @@ the log's path on the Volume and its last 40 lines. Full logs of the last 20
 deploys stay in `data/deploy-state/logs/` on the Volume; `modal app logs NAME`
 shows the running app.
 
+If the web logs say “Waiting for confirmation that the previous server stopped”,
+a replacement has no proof the old server stopped writing. A late clean exit
+can still supply that proof; retry the web URL. Otherwise **independently verify
+all web containers are gone, including starting or lost replacements**, before
+running this from another instance or machine:
+
+```sh
+python3 playground/modal/deploy.py unblock myrecurse
+```
+
+The command refuses if any containers are listed or a replacement claimed the
+handoff but did not finish starting. An empty list is not proof: a lost server
+may still write, and a paused replacement may resume. Use `--force` only after
+ruling out both, even if the only listed containers appear unrelated. Retry the
+web URL after confirmation. The command does not redeploy.
+
 Nothing redeploys automatically. To go back, redeploy the last good commit the
 status shows: `python3 playground/modal/deploy.py deploy NAME --ref SHA`. A redeploy cannot undo Volume
 or schema migrations.

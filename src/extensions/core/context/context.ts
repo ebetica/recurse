@@ -27,6 +27,7 @@ interface ContextOptions {
   report(event: string, error: unknown): void;
   idleCompactionCacheMiss?(id: Conversation["id"]): void;
   providerCompaction?: DurableCompactionHost["providerCompaction"];
+  transcript?: DurableCompactionHost["transcript"];
 }
 
 /** Cap the registered window; the provider still serves its own window. */
@@ -146,6 +147,7 @@ export function createContext(options: ContextOptions) {
           );
         },
         report: options.report,
+        transcript: options.transcript,
         ...(options.providerCompaction
           ? { providerCompaction: options.providerCompaction }
           : {}),

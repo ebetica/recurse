@@ -1,7 +1,7 @@
 // Signed-in Codex models always compact on the server into encrypted items.
 // Items match a retained-history marker, model and account; capture shows the
-// item as a block. Unusable or rejected items fall back lazily on the next
-// request, without retrying a rejected generation.
+// item as a block. Unusable or rejected items become a transcript notice on the
+// next request, without retrying a rejected generation.
 import { createHash } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import type {
@@ -109,6 +109,17 @@ function withCheckpoint(
   return next;
 }
 
+/** The Codex model whose saved item holds the head summary, if any. */
+function writer(
+  messages: readonly Message[],
+  saved: readonly Checkpoint[] | undefined,
+): string | undefined {
+  const head = messages.find((message) => message.role === "user");
+  const hashed = summaryHash(textOf(head));
+  const entry = saved?.find((doc) => doc.summaryHash === hashed);
+  return entry && `${CODEX_PROVIDER}/${entry.model}`;
+}
+
 function toItem(item: unknown): Item | undefined {
   if (!record(item) || item.type !== "compaction") return undefined;
   if (typeof item.encrypted_content !== "string") return undefined;
@@ -194,6 +205,7 @@ export async function requestCodexCompaction(
   api: HookApi,
   context: Context,
   conversation: Conversation,
+  transcript?: string,
 ): Promise<ProviderCompaction | undefined> {
   const ref = agent.model;
   if (ref?.provider !== CODEX_PROVIDER) return undefined;
@@ -208,13 +220,10 @@ export async function requestCodexCompaction(
   const marked = withCheckpoint(prepared, saved?.saved, ref.modelId, account);
   const history =
     marked === prepared
-      ? await readableCompactionMessages(
-          models,
-          conversation,
-          prepared,
-          agent,
-          context,
-        )
+      ? await readableCompactionMessages(conversation, prepared, context, {
+          model: writer(prepared, saved?.saved),
+          transcript,
+        })
       : marked;
   let reply: Promise<string> | undefined;
   const message: AssistantMessage = await models.completeSimple(
@@ -271,9 +280,10 @@ export async function requestCodexCompaction(
 }
 
 interface CodexCheckpointHost {
-  models: Models;
   conversation(context: Context, id: Conversation["id"]): Promise<Conversation>;
   report(event: string, error: unknown): void;
+  /** The conversation's full transcript, named in server compaction notices. */
+  transcript?(id: Conversation["id"]): string | undefined;
 }
 
 /** Send saved items on Codex requests; drop an item Codex rejects. */
@@ -305,11 +315,13 @@ export function createCodexCheckpoints(host: CodexCheckpointHost) {
               marked !== messages
                 ? [...marked]
                 : await readableCompactionMessages(
-                    host.models,
                     await host.conversation(context, api.conversationId),
                     messages,
-                    agent,
                     context,
+                    {
+                      model: writer(messages, doc?.saved),
+                      transcript: host.transcript?.(api.conversationId),
+                    },
                   ),
           };
         },

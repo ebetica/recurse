@@ -65,6 +65,9 @@ the layout. Each route module's header states its own contract, and the
   model change need operator authentication and refuse agent markers; agents
   reach those models only through a saved effort level. Spawn receipts keep
   server-owned model authorization that request bodies cannot grant.
+- **Worktree spawns.** [Permission checks](permission_checks.ts) pin the checked
+  environment before queuing. A later directory change by the parent or sibling
+  creator cannot move a checkout to a different machine.
 - **Tree deltas.** A client opts in with `X-Recurse-Tree-Base: snapshot`, then
   sends the exact weak ETag it holds. It gets changed rows, deletions, order if
   changed, or an unchanged marker; a missing base or a larger patch returns the
@@ -213,7 +216,8 @@ filtered to the subtree, with its root shown as top level, and never answered
 as a delta, because the delta history is shared by every reader. Guest
 streams recheck the link before each frame, end within a minute or at the
 link's expiry, have their own cap, follow no remotes and never mark an agent
-viewed. An invalid, revoked or expired guest
+viewed. Both guest pages and streams withhold provider error details because
+the provider can echo private request content. An invalid, revoked or expired guest
 cookie gets 401 `guest_link_invalid` and is cleared; the shell then shows
 "This link has expired or was revoked." instead of the password form. A
 signed-in proxy identity that is not the operator becomes the
@@ -224,5 +228,8 @@ every id. Its script removes the secret from the address bar and POSTs it as
 JSON to `/shared/<id>/session`, which refuses cross-site and header-less
 requests, is throttled per
 client like password sign-in, and answers an unknown id and a wrong secret
-alike. The operator gets no guest cookie there, only the address to open. In
+alike. The operator gets no guest cookie there, only the address to open. That
+address is always under the link's root agent; a link whose query names an
+Artifact (`?artifact=…&page=…&section=…`, as the Artifact pane's Copy link
+makes) opens that Artifact-only view, and any other query is ignored. In
 open mode everyone is the operator, so a link is only a deep link.

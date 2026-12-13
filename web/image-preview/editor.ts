@@ -222,7 +222,7 @@ function closeLoading(s: Session): void {
 }
 
 /** Discards the open drawing, if any. */
-export function closeDrawingEditor(): void {
+function closeDrawingEditor(): void {
   const s = session;
   if (!s) return;
   session = null;

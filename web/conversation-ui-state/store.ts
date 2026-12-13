@@ -403,6 +403,12 @@ export class ConversationUiStateStore implements UiStateStoreState {
     } catch {}
   }
 
+  hasUnpersistedPaneState(key: string): boolean {
+    for (const keys of this.dirtySessionPaneStates.values())
+      if (keys.has(key)) return true;
+    return false;
+  }
+
   hasUnpersistedComposerWork(): boolean {
     this.flush();
     for (const id of this.dirtySession)

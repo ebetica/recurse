@@ -1,6 +1,5 @@
 export {
   configureSidebarActions,
-  openAgent,
   refreshSidebarTree,
   startDraft,
 } from "./action-handlers.js";

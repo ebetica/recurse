@@ -4,7 +4,11 @@
 // Embedded apps never schedule discovery, including reads settling after parking.
 import { currentUiOwnerId, DRAFT, embedded, state } from "./state.js";
 import { isTextEditorTarget } from "../src/shared/keyboard_target.js";
-import { phoneListEntry, openLinkedPhonePane } from "./phone-nav.js";
+import {
+  dropLinkedPhonePane,
+  phoneListEntry,
+  openLinkedPhonePane,
+} from "./phone-nav.js";
 import {
   DELETE_ICON,
   SHARE_ICON,
@@ -133,8 +137,7 @@ const desktopDock = new DesktopDock(panesEl, {
   prepare: (ids) => fileTabs.prepare(ids),
   restore: (ids) => {
     const extra = [...open].filter((id) => !ids.includes(id));
-    if (extra.length && (selectionCommentOwner() || pendingCommentCount()))
-      return false;
+    if (extra.length && selectionCommentOwner()) return false;
     for (const id of extra) closePane(id);
     for (const id of ids) {
       open.add(id);
@@ -390,7 +393,7 @@ export function openFileTab(
   );
 }
 
-/** Show a different file in this tab without moving or opening a window. */
+/** Activate the destination tab if open, otherwise replace this tab in place. */
 export function replaceFileTab(
   body: HTMLElement,
   key: string,
@@ -402,6 +405,8 @@ export function replaceFileTab(
   const focused = column.contains(document.activeElement);
   const next = fileTabs.replace(id, key, initial, () => forgetPaneState(id));
   if (!next) return null;
+  if (next.pane.id !== id)
+    return openPane(next.pane.id) ? (bodies.get(next.pane.id) ?? null) : null;
   column.replaceChildren();
   const replacement = ensureColumn(id, buildCtx(), column);
   noteUserPaneAction(id, true);
@@ -443,6 +448,9 @@ function capturePaneState(id: string): void {
   );
 }
 
+// The phone pane a linked pane last replaced keeps its rendered body for Back.
+let heldForBack: string | null = null;
+
 function paneCacheScope(
   id: string,
   ownerId: string,
@@ -451,7 +459,9 @@ function paneCacheScope(
 ) {
   if (!definition.cache) return null;
   try {
-    const instanceKey = definition.cache.key(context);
+    const instanceKey =
+      definition.cache.key(context) ??
+      (heldForBack === id ? `back:${context.agentId}` : null);
     return typeof instanceKey === "string" &&
       instanceKey.length > 0 &&
       instanceKey.length <= 256
@@ -537,6 +547,8 @@ interface OpenPaneOptions {
   // Keyboard opens focus the body; mobile modal opens focus the heading.
   focusTarget?: "heading" | "body";
   focusEntry?: boolean; // Desktop: new opens focus [data-pane-entry].
+  // Phones keep the replaced pane's unsent comments for Back to restore.
+  preserveComments?: boolean;
 }
 
 function usableFocusOrigin(
@@ -581,12 +593,26 @@ export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
     return false;
   const focusHeading = options.focusHeading !== false;
   const userInitiated = options.userInitiated !== false;
+  // Phones replace the open pane, so it may refuse as it would a close.
+  if (isMobile() && userInitiated)
+    for (const openId of open) {
+      const pane = paneDefinitions().find((pane) => pane.id === openId);
+      const body = bodies.get(openId);
+      if (
+        openId !== id &&
+        pane?.guardClose &&
+        body &&
+        !pane.guardClose(body, true, () => openPane(id, options))
+      )
+        return false;
+    }
   // Invariant: Replacing a comment-capable pane is a leave action just like
   // closing it. Do not clear its attention/visit state until the operator
   // accepts the existing shared comment guard.
   if (
     isMobile() &&
     userInitiated &&
+    !options.preserveComments &&
     [...open].some((openId) => openId !== id) &&
     !guardLeaveComments(() => openPane(id, options))
   ) {
@@ -619,7 +645,12 @@ export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
   desktopDock.opening(id, !focusHeading);
   if (isMobile()) {
     open.clear();
-    for (const paneId of Array.from(bodies.keys())) forgetPaneState(paneId);
+    for (const paneId of Array.from(bodies.keys())) {
+      const def = paneDefinitions().find((pane) => pane.id === paneId);
+      if (options.preserveComments && paneId !== id && def?.cache)
+        heldForBack = paneId;
+      forgetPaneState(paneId);
+    }
     panesEl.innerHTML = "";
     mobileActive = id;
   }
@@ -658,6 +689,7 @@ function closePane(
   }
   capturePaneState(id);
   if (userInitiated) noteUserPaneAction(id, false);
+  else dropLinkedPhonePane(id);
   const origin = focusOrigins.get(id);
   open.delete(id);
   forgetPaneState(id);
@@ -670,9 +702,21 @@ function closePane(
   if (paneVisitAgentId === state.selectedId)
     renderRail(availableFor(buildCtx()));
   if (restoreFocus) {
+    // The opener's own tab comes back to the front, as Back would show it.
+    const owner = origin?.closest<HTMLElement>(".pane-col")?.dataset.pane;
+    if (!isMobile() && owner && open.has(owner)) desktopDock.show(owner);
     const prior = document.activeElement;
-    requestAnimationFrame(() => {
-      if (document.activeElement !== prior) return;
+    // Closing the last tab beside Chat leaves Chat in the dock's hidden
+    // parking until Dockview's next layout re-adopts it; wait up to 3 frames
+    // so focus returns to the opener inside Chat, not the rail.
+    const restore = (frames: number): void => {
+      const now = document.activeElement;
+      // Focus inside the closed pane falls to body when the pane hides.
+      if (now !== prior && now !== document.body) return;
+      if (frames && origin?.closest(".dock-parking")) {
+        requestAnimationFrame(() => restore(frames - 1));
+        return;
+      }
       const fallback = isMobile()
         ? fabEl
         : railEl.querySelector<HTMLElement>(
@@ -683,7 +727,8 @@ function closePane(
       // target.
       const target = usableFocusOrigin(origin) ? origin : fallback;
       target?.focus();
-    });
+    };
+    requestAnimationFrame(() => restore(3));
   }
   return true;
 }
@@ -696,7 +741,7 @@ export function closeOpenPane(id: string): boolean {
 export function restorePhonePane(id: string, file?: unknown): boolean | null {
   if (file && !fileTabs.has(id) && !fileTabs.restore(id, { file })) return null;
   if (!paneDefinitions().some((pane) => pane.id === id)) return null;
-  return open.has(id) || openPane(id);
+  return open.has(id) || openPane(id, { preserveComments: true });
 }
 
 /** Whether pane `id` is offered for the open agent. */
@@ -976,6 +1021,7 @@ function ensureColumn(
   );
   col.setAttribute("aria-labelledby", `pane-title-${id}`);
   const scope = paneCacheScope(id, ownerId, ctx, p);
+  if (heldForBack === id) heldForBack = null;
   const cached =
     scope && p.cache ? paneInstances.take(scope, ctx, p.cache) : null;
   const body = cached || document.createElement("div");

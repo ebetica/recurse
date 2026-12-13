@@ -5,7 +5,7 @@ imports nothing from here. Usage: [deploy.md](deploy.md).
 
 - [modal_app.py](modal_app.py): the Modal app. Its image clones Recurse at a
   pinned commit, builds it and serves it with `bun src/local.ts --prebuilt`.
-- [deploy.py](deploy.py): the tool. `deploy`, `status` and `settings-save`
+- [deploy.py](deploy.py): the tool. `deploy`, `status`, `unblock` and `settings-save`
   commands, plus the small `NAME-deployer` app that runs each deploy.
 - [test_deploy.py](test_deploy.py): offline tests with a fake Modal SDK
   ([tests/modal.py](tests/modal.py)); `python3 playground/modal/test_deploy.py`,
@@ -25,15 +25,24 @@ the `NAME-web` label, so redeploys keep the web address (Modal may qualify it
 with a region; nothing compares the address string). `RECURSE_MODAL_WEB_EXTRA_SECRETS`
 lists existing web-only secrets.
 
-The web container reloads the Volume, then starts Bun in its own process group
+Modal commits the Volume in the background without locking out other writers.
+Even with one container configured, a lost server may still be writing when its
+replacement starts. Before reloading the Volume or starting Bun, a replacement
+must atomically claim the previous writer's stop receipt in the sleep-check Dict.
+Failed startup releases its claim if Bun never spawned. Once spawned, only a
+clean group exit and successful final commit earn a receipt. Otherwise startup
+requires [manual confirmation](deploy.md#when-a-deployment-fails).
+A live writer can look absent after seven days without keepalive reads (disabled
+or prolonged outage), or 30 days after writing in Dicts created before 2025-05-20.
+
+The web container starts Bun in its own process group
 with `RECURSE_SLEEP_WHEN_IDLE=1`: when nobody uses the instance it tells
 connected homes to stop polling for an hour, so the container gets no requests
 and stops after its 10-minute `scaledown_window`
 ([src/backends/README.md](../../src/backends/README.md)).
 Its exit hook allows 15 seconds for TERM, 3 for forced cleanup, 8 for the
-Volume commit and 3 for the sleep check-in state: 29 of Modal's
+final Volume commit and 3 for the receipt and sleep check-in: 29 of Modal's
 [30-second exit grace](https://modal.com/docs/guide/lifecycle-functions#exit).
-It commits only after the whole group exited cleanly.
 
 ## Sleep check-in
 
@@ -76,8 +85,8 @@ use worktrees or memory for durable work, not either scratch space.
 ## Deploying
 
 There is one primitive: `modal deploy --strategy recreate` of `modal_app.py` at a
-pinned 40-hex commit. Recreate stops the old containers, whose exit hooks commit
-the Volume, before the new version serves. First install, update and recovery
+pinned 40-hex commit. Recreate requests shutdown of the old containers before
+the new version serves. First install, update and recovery
 all run it the same way, so redeploying a commit is safe to repeat.
 
 `deploy.py deploy NAME` first checks, from the checkout it runs in, that the

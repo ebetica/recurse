@@ -311,23 +311,11 @@ async function runOne(spec: Case): Promise<{
   }
 }
 
-// Feature: #3172 CLI and HTTP moves preserve the subtree and worktree when returning an agent to top level. (also Regression #3741 opposite concurrent moves both passed the cycle check and formed a parent cycle.)
+// Regression: #4121 a private server on port zero sent the CLI to 8787. Also #3172 subtree moves and #3741 cycle prevention.
 test("subagent move returns a live agent to top level", async () => {
   const root = await mkdtemp(join(tmpdir(), "subagent-move-"));
   const data = join(root, "data");
-  const probe = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: () => new Response(),
-  });
-  const port = probe.port!;
-  await probe.stop(true);
-  if (!port || port === 8000)
-    throw new Error("An explicit free test port is required");
-  const env = privateEnv(root, data, {
-    RECURSE_AGENT_ID: "",
-    PORT: String(port),
-  });
+  const env = privateEnv(root, data, { RECURSE_AGENT_ID: "" });
   await mkdir(join(root, "repo"), { recursive: true });
   await mkdir(data, { recursive: true });
   let owned: { pid: number; exited: Promise<number> } | undefined;
@@ -335,15 +323,16 @@ test("subagent move returns a live agent to top level", async () => {
     const server = await startPrivateServer({
       env,
       logFile: join(root, "server.log"),
-      port,
+      port: 0,
       owned: (pid, exited) => {
         owned = { pid, exited };
       },
       signal: new AbortController().signal,
     });
-    const { token } = JSON.parse(
+    const { token, port } = JSON.parse(
       await readFile(join(data, "server.json"), "utf8"),
     );
+    expect(port).toBe(Number(new URL(server.base).port));
     const headers = {
       cookie: server.cookie,
       "x-loopback-token": token,

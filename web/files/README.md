@@ -5,7 +5,7 @@
 - [`../files.ts`](../files.ts): list, selection and viewer navigation.
 - [`collection.ts`](collection.ts): metadata paging, file routes and text-preview LRU.
 - [`preview.ts`](preview.ts): file-kind rendering, lazy previews and shared viewer controls.
-- [`image-viewer.ts`](image-viewer.ts): image dialog, history, gallery and sharing.
+- [`image-viewer.ts`](image-viewer.ts): the image tab, its gallery and sharing.
 - [`swipe.ts`](swipe.ts): shared touch and wheel stepping.
 - [`comments.ts`](comments.ts): comment marks and drafts across Files viewers.
 - [`model.ts`](model.ts): file identity, version grouping and the settled-turn observer.
@@ -25,7 +25,8 @@ beside Chat through [`../panes/file-tabs.ts`](../panes/file-tabs.ts). The Files
 list stays separate. Reopening selects the current conversation's existing tab
 and retains its viewer and notes. The version menu still opens a separate file
 tab. Previous and Next (including keyboard and gestures) step between available
-files in the current tab, even if another tab already shows the destination.
+files in the current tab unless the destination is already open. In that case
+they select its tab so both documents keep their reading positions.
 Staged notes stay with their file when stepping. Headers retain actions but no
 Back control. The desktop metadata row stays below those actions while file
 content scrolls, with an opaque background. Its shared row height also reserves
@@ -37,11 +38,29 @@ live turn temporarily leaves it as the latest settled turn. Once baselined,
 observation follows the latest turn and never falls back to an older file while
 that turn is live. Later settled turns remain eligible when their attachment
 metadata arrives in a subsequent frame. Phones retain
-in-place details, image dialogs and Back navigation. Markdown sibling links open
+in-place details and Back navigation. Markdown sibling links open
 file views with a Back step on phones; fragments scroll the opened document.
 Markdown siblings opened from Artifacts use the same reading padding as published
 Markdown files. Figures use the [shared image viewer](../image-preview/README.md),
-independent of tab navigation. [Markdown tables](../util.ts) share layout with Artifacts and
+independent of tab navigation. Every image, from a reply, the Files list,
+Markdown or Explorer, opens in one image tab: a dock tab on desktop and a
+pane on phones. The tab fills its pane and is the whole viewer; the pane's
+fullscreen control enlarges it. Its back/forward walk the conversation's
+images in history order, uploads included, with live path publications shown
+and downloaded through the checked `path-image` route, unless the caller
+passes its own gallery, as Explorer does for a folder. Stepping replaces the
+image in the same tab, and opening another image reuses it, so images never
+pile up as tabs. Its controls are the same for every image, so repeated clicks
+on Next never land on another button. A step waits until the next image's
+frame can be sized from its held thumbnail or original, keeping the previous
+image up; the thumbnail is the backdrop, with a small spinner, until the
+original decodes, and the neighbours' originals are fetched ahead. The tab key
+names the image by attachment id or absolute path, so saved layouts reopen it;
+Files tabs saved for an image before the image tab existed stay closed.
+Escape, or Back on phones, closes the tab. After stepping, focus follows the
+last image if its thumbnail or row is still in the opening view. Otherwise the
+pane restores its normal focus target. Path images get zoom, stepping, Download, drawing and box comments
+keyed by path, as Explorer files are. SVG files count as images everywhere. [Markdown tables](../util.ts) share layout with Artifacts and
 chat: long cells wrap, and tables scroll only when their columns cannot fit.
 
 Uploaded and published HTML and Explorer HTML use the Artifact app isolation.
@@ -61,20 +80,18 @@ Files larger than 256 KiB open as source with the first 256 KiB and a Download
 action for the rest. If HTML is too complex to prepare safely, Preview is
 unavailable and the file opens as Source.
 
-Modified clicks and unsupported types retain browser navigation. Inline image enlargement
-retains its dialog on both layouts. Single-key shortcuts close image dialogs
-before acting; `i` focuses the composer. Left/Right still step images. The
+Modified clicks and unsupported types retain browser navigation. `i` focuses
+the composer. Left/Right step fitted images and pan zoomed images. The
 contextual `c` shortcut keeps its image comment editor open. Text-entry exclusions and native
 Enter/Space activation share [../../src/shared/keyboard_target.ts](../../src/shared/keyboard_target.ts)
 with the app and Artifact relay. Document and HTML file previews do not relay
 keys; modal editors keep their local keys.
 
-Desktop image tabs fit the remaining content area below the file header, in
-both docked and fullscreen windows. Images preserve their aspect ratio, center
-on both axes and upscale small originals, matching the phone dialog. The fitted
-frame stays the same size as the image so zoom, drawing and normalized comment
-marks share the original image coordinates. Staged comments use a bounded
-scrolling list below the image, keeping Send visible.
+Image tabs fit the remaining content area below the image toolbar, in both
+docked and fullscreen windows. Images preserve their aspect ratio, center on
+both axes and cap small raster images at natural size. The fitted frame stays the same size as
+the image so zoom, drawing and normalized comment marks share the original
+image coordinates.
 [Image sharing](../image-preview/README.md) falls back to an ordinary download
 when Web Share is unavailable. Shares retain the admitted file media type;
 local-path images use the byte-checked response type.
@@ -113,9 +130,11 @@ changes cancel pending discovery; browser window placement and persistence stay
 owned by the shared pane and dock lifecycle.
 
 Live file views use per-element rendering, comments, Markdown cancellation,
-preview observation and drawing targets. The list and image dialog reuse those
-same rendering functions. Closing a file checks only that document's pending
-comments; its detached annotated body uses the existing pane cache. Resuming
+preview observation and drawing targets. The list and image tab reuse those
+same rendering functions. The image tab groups staged boxes by file and version so Submit can queue
+one message for the gallery without reading another image’s pixels from the
+current frame. Closing a file keeps staged comments in the conversation's session state;
+its detached annotated body uses the existing pane cache. Resuming
 restores preview observers and document/PDF resources even when the content needs
 no repaint. File tabs
 share the eight-open/32-definition bounds with Explorer and the existing

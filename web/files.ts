@@ -76,11 +76,9 @@ import {
   releaseViewers,
   revalidate,
   scheduleFetch,
-  stepImage,
   syncComments,
   syncDrawButton,
   visibleFiles,
-  visitImageViewer,
   type CacheEntry,
   type FileCommentElement,
   type FilePreviewElement,
@@ -98,10 +96,9 @@ import {
 import type { PaneContext, PaneNavigation, Turn } from "./types.js";
 
 export {
-  closeImageFromKeyboard,
   enlargeFileImage,
-  handleImageEscape,
   invalidateFiles,
+  openPathImage,
 } from "./files/index.js";
 
 const phone = matchMedia("(max-width: 700px)");
@@ -168,11 +165,12 @@ export async function showFileInPane(
 ): Promise<void> {
   const file = await attachmentFile(cid, attachmentId);
   if (cid !== state.selectedId) return;
+  if (file && imageHref(cid, file))
+    return openImage(cid, file, null, userInitiated);
   if (file && !phone.matches && file.id) {
     selectFile(cid, { key: file.key }, userInitiated);
     return;
   }
-  if (file && imageHref(cid, file)) return openImage(cid, file);
   selections.set(cid, { id: attachmentId });
   if (paneOpen(cid)) {
     paneEl!._filesHash = undefined;
@@ -197,6 +195,9 @@ function selectFile(
   viewer = paneEl,
 ): void {
   const file = selection && selectedFile(allFiles(entry(cid)), selection);
+  // Invariant: Images open only in the image tab, at every width.
+  if (file && imageHref(cid, file))
+    return openImage(cid, file, null, userInitiated, "files");
   if (file && !phone.matches && file.id) {
     const value = entry(cid);
     const held = annotatedInlineFile(cid, allFiles(value));
@@ -221,7 +222,6 @@ function selectFile(
     if (value.notice) openPane(PANE_ID);
     return;
   }
-  if (file && imageHref(cid, file)) return openImage(cid, file);
   const returnKey =
     paneEl?.querySelector<HTMLElement>(".files-detail")?.dataset.fileKey;
   if (selection) selections.set(cid, selection);
@@ -251,12 +251,23 @@ function fileTabGroups(cid: string, files: SessionFile[]): SessionFile[][] {
   );
 }
 
+/** The files Previous/Next step through; images step in the image tab. */
+function steppableGroups(
+  cid: string,
+  files: SessionFile[],
+  tab: boolean,
+): SessionFile[][] {
+  return (tab ? fileTabGroups(cid, files) : versionGroups(files)).filter(
+    ([file]) => !(file && imageHref(cid, file)),
+  );
+}
+
 /** Navigate oldest to newest; return false at either end. */
 function stepFile(cid: string, delta: -1 | 1, element?: FilesEl): boolean {
   const all = allFiles(entry(cid));
   const held = element && fileViews.get(element);
   const tab = held && !phone.matches;
-  const groups = (tab ? fileTabGroups(cid, all) : versionGroups(all)).reverse();
+  const groups = steppableGroups(cid, all, !!tab).reverse();
   const selection = held ? { key: held.file.key } : selections.get(cid);
   const index = selection
     ? groups.findIndex((group) => selectedFile(group, selection))
@@ -314,10 +325,6 @@ document.addEventListener("keydown", (event) => {
     isTextEditorTarget(target)
   )
     return;
-  if (stepImage(event.key === "ArrowLeft" ? -1 : 1)) {
-    event.preventDefault();
-    return;
-  }
   if (
     !target?.closest?.(
       '.pane-col[data-pane="files"], .pane-col.file-tab:has(.files-detail)',
@@ -362,6 +369,7 @@ configureFilePreviews({
   imageLoaded: syncDrawIn,
   isActive: (element) =>
     element === paneEl || isImageViewer(element) || fileViews.has(element),
+  openImage: (cid, file) => (openImage(cid, file), true),
 });
 
 configureFileComments(fileViews, (element, cid) => {
@@ -369,18 +377,7 @@ configureFileComments(fileViews, (element, cid) => {
     repaint();
 });
 
-configureImageViewer({
-  closed: repaint,
-  showAttachment: showFileInPane,
-  openInFiles(cid, file) {
-    if (phone.matches) {
-      selections.set(cid, { key: file.key });
-      if (paneEl) paneEl._filesHash = undefined;
-      repaint();
-      openPane(PANE_ID);
-    } else selectFile(cid, { key: file.key });
-  },
-});
+configureImageViewer({ showAttachment: showFileInPane });
 
 document.addEventListener("recurse:file-deleted", (event) => {
   const { cid, key } = (event as CustomEvent<{ cid: string; key: string }>)
@@ -448,7 +445,10 @@ function unavailableLabel(file: SessionFile): string | null {
 
 function metaLine(file: SessionFile, extra: string[]): string {
   return [
-    fileTypeLabel(file.name, file.media_type ?? ""),
+    fileTypeLabel(
+      file.name,
+      file.preview === "image" ? "image/" : (file.media_type ?? ""),
+    ),
     typeof file.size === "number" && file.size > 0
       ? attachmentSize(file.size)
       : "",
@@ -516,7 +516,7 @@ function rowTemplate(
       : html`<span class="files-kind" aria-hidden="true"
           >${unsafeHTML(ATTACHMENT_FILE_ICON)}</span
         >`}
-    ${file.path
+    ${file.path && !imageHref(cid, file)
       ? html`<a
           class="files-open"
           href=${endpoint(cid, "GET /api/conversations/{cid}/tree/raw", {
@@ -769,6 +769,7 @@ function renderPane(element: FilesEl, id: string): void {
         : nothing;
   const errorBanner = fileErrorBanner(id, value);
   if (selections.has(id)) {
+    const steps = steppableGroups(id, all, false);
     render(
       shown
         ? html`${errorBanner}${detailTemplate(
@@ -778,10 +779,10 @@ function renderPane(element: FilesEl, id: string): void {
             groups.find((group) => group.includes(shown)) ?? [shown],
             {
               index:
-                groups.length -
+                steps.length -
                 1 -
-                groups.findIndex((group) => group.includes(shown)),
-              total: groups.length,
+                steps.findIndex((group) => group.includes(shown)),
+              total: steps.length,
             },
           )}`
         : value.error
@@ -883,7 +884,7 @@ function renderFile(element: FilesEl, cid: string, file: SessionFile): void {
   const value = entry(cid);
   const preview = value.previews.get(file.key);
   const all = allFiles(value);
-  const groups = phone.matches ? versionGroups(all) : fileTabGroups(cid, all);
+  const groups = steppableGroups(cid, all, !phone.matches);
   const versions = groups.find((group) =>
     group.some((item) => item.key === file.key),
   ) ?? [file];
@@ -1049,7 +1050,11 @@ registerFileTabSource("files", (key, id) => {
           while (!pending.cancelled && state.selectedId === cid) {
             const file = value.files.get(fileKey);
             if (file || value.complete || value.error) {
-              pending.file = file && !file.unavailable ? file : null;
+              // Saved tabs from before the image tab close; images open there.
+              pending.file =
+                file && !file.unavailable && !imageHref(cid, file)
+                  ? file
+                  : null;
               if (pending.file) pane.title = pending.file.name;
               break;
             }
@@ -1151,7 +1156,6 @@ registerPane({
   available,
   visit(agentId) {
     settledTurnFile.beginVisit(agentId);
-    visitImageViewer(agentId);
   },
   autoOpenGeneration,
   autoOpened(ctx) {

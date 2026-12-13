@@ -37,7 +37,7 @@ import {
   clearPatches,
   collapseAllViews,
   commentMap,
-  comments,
+  saveComments,
   composeMessage,
   createTargetChooser,
   dropViews,
@@ -357,24 +357,16 @@ function followNewestPr(id: string): void {
     !reviewing(id) &&
     !targetChooser.busy(id)
   )
-    switchDiffTarget(id, newest, true, true);
+    switchDiffTarget(id, newest, true);
 }
 
 function switchDiffTarget(
   id: string,
   pr: CurrentPr | null,
-  confirmed = false,
   automatic = false,
 ): void {
   const e = entry(id);
-  const n = pendingCount(id);
-  if (
-    !confirmed &&
-    !confirmDiscard(n, () => switchDiffTarget(id, pr, true, automatic))
-  )
-    return;
   if (!automatic) e.chosen = true;
-  comments.delete(id);
   dropViews(id);
   heldSummaries.delete(id);
   heldSummaries.delete(id + LOCAL);
@@ -398,7 +390,7 @@ function applyTargetBase(agentId: string): void {
   // the cached patches and forcing open views to redraw is comment-safe.
   clearPatches(agentId);
   forceViewRefresh.add(agentId);
-  if (entry(agentId).selectedPr) switchDiffTarget(agentId, null, true);
+  if (entry(agentId).selectedPr) switchDiffTarget(agentId, null);
   else void maybeFetch(agentId, true);
 }
 
@@ -626,7 +618,8 @@ function submitBarTemplate(agentId: string): TemplateResult {
       : "Submit comment";
 
   const drop = () => {
-    comments.delete(agentId);
+    commentMap(agentId).clear();
+    saveComments(agentId);
     dropViews(agentId);
     submitFailed = false;
     repaintShell();
@@ -659,12 +652,10 @@ function submitBarTemplate(agentId: string): TemplateResult {
       // Invariant: Remove only the exact comments submitted. Notes edited or
       // added while the request was in flight stay pending instead of being
       // lost.
-      const live = comments.get(agentId);
-      if (live) acknowledgeComments(live, submitted);
-      if (!live?.size) {
-        comments.delete(agentId);
-        dropViews(agentId);
-      }
+      const live = commentMap(agentId);
+      acknowledgeComments(live, submitted);
+      saveComments(agentId);
+      if (!live.size) dropViews(agentId);
       submitFailed = false;
     } else submitFailed = true;
     repaintShell();
@@ -914,10 +905,14 @@ function update(el0: DiffEl, ctx: { agentId: string }): void {
 
 registerCommentSource({
   count: () => pendingCount(state.selectedId),
+  preview: () => composeMessage(state.selectedId),
   discard: () => {
     const id = state.selectedId;
-    comments.delete(id);
+    if (!pendingCount(id)) return;
+    commentMap(id).clear();
+    saveComments(id);
     dropViews(id);
+    repaintShell();
   },
 });
 

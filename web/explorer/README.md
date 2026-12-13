@@ -12,9 +12,14 @@ the same viewer.
   guard. Its `Viewer` keeps the selected path, preview and save state. The inline
   viewer reads the browser’s root; a tab uses the root from its key. Markdown
   uses the [document renderer](../document-markdown.ts) so relative images use
-  the same checked path route as Files. Images, PDFs, Office documents, audio and video reuse
-  the [Files renderers](../files/preview.ts), reading the checked image route or
-  the raw bytes, so box comments work as on published images.
+  the same checked path route as Files. PDFs, Office documents, audio and video reuse
+  the [Files renderers](../files/preview.ts), reading the raw bytes. Image files
+  open in the [image tab](../files/image-viewer.ts), the one image viewer,
+  whose back/forward step through the images listed in the same folder, in
+  listed order, and box comments keep their path key. Escape returns to the
+  folder and focuses the last image viewed if its row is still listed. A missing image path still opens a tab that says so. Saved Explorer
+  tabs that hold an existing image stay closed, because the tab probe reports
+  image files unavailable.
 - [tab.ts](tab.ts) owns the Explorer file-tab source, saved keys, and availability
   probes. Tabs have a `Viewer` but no `Browser`.
 - [pane.ts](pane.ts) registers the pane and handles reply links. [index.ts](index.ts)
@@ -27,8 +32,8 @@ the same viewer.
   extending a preview.
 - Keep editor drafts in memory. Saves use the opened version unless the operator
   chooses Overwrite, and tell the agent the path, not the draft. Both the pane and
-  tab use the viewer’s discard guard; their existing comment and cache policies
-  stay separate.
+  tab use the viewer’s discard guard for editor changes. Staged comments stay
+  in [conversation state](../comments.ts) even when a preview leaves the cache.
 - Keep the viewer independent of the browser. The inline viewer gets its root,
   the visible file order and a repaint callback from the browser. Tab navigation
   can return focus to the browser without moving its tree state into the tab.

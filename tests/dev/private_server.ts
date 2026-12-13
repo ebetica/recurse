@@ -118,6 +118,19 @@ export async function startPrivateServer(options: {
     (!Number.isFinite(lifetimeSeconds) || lifetimeSeconds <= 0)
   )
     throw new Error("server lifetime must be positive and finite");
+  // The server publishes PORT to bundled tools before it starts listening.
+  let port = options.port;
+  if (port === 0) {
+    const probe = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(),
+    });
+    port = probe.port!;
+    await probe.stop(true);
+  }
+  if (!port || port === 8000)
+    throw new Error("An explicit free test port is required");
   await writeFile(options.logFile, "");
   signal.throwIfAborted();
   const started = performance.now();
@@ -137,11 +150,11 @@ export async function startPrivateServer(options: {
       "--host",
       "127.0.0.1",
       "--port",
-      String(options.port),
+      String(port),
     ],
     {
       cwd: ROOT,
-      env: options.env,
+      env: { ...options.env, PORT: String(port) },
       stdout: Bun.file(options.logFile),
       stderr: Bun.file(options.logFile),
       detached: true,

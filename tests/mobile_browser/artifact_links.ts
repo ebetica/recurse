@@ -3,18 +3,18 @@ import { expect as browserExpect } from "playwright/test";
 import { join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import * as artifacts from "../../src/artifacts";
-import { rectanglePdf } from "./server/media";
+import { navigationPng, rectanglePdf } from "./server/media";
 import {
   captureErrors,
+  screenshot,
   rootAgentId,
   postFixture,
   type BrowserTest,
 } from "./harness";
-import { checkedTap, expectHitCorners, answerDialog } from "./page_checks";
+import { checkedTap, expectHitCorners } from "./page_checks";
 import { dispatchArtifactSelection } from "./artifact_support";
-import { PNG_1X1 } from "./server/media";
 
-// Regression: #3363 #3397 #3674 #4008 Sibling Markdown stays in the Artifact pane, supports browser history, and keeps focus while the list refreshes.
+// Regression: #4099 Box drags lost editor focus. #3363 #3397 #3674 #4008 Sibling Markdown stays in the Artifact pane, supports browser history, and keeps focus while the list refreshes.
 export const artifactLinks: BrowserTest = async (browser, base, data) => {
   const store = {
     artifactsDir: join(data, "data", "artifact_repos"),
@@ -39,7 +39,7 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
   await writeFile(join(repo, "sub", "architecture.md"), historicalMarkdown);
   await writeFile(join(repo, "sub", "code.ts"), "export const sibling = 42;\n");
   await writeFile(join(repo, "sub", "data.csv"), "name,value\nArtifact,42\n");
-  await writeFile(join(repo, "diagram.png"), PNG_1X1);
+  await writeFile(join(repo, "diagram.png"), navigationPng([80, 160, 180], 2));
   await writeFile(join(repo, "review.pdf"), rectanglePdf(1));
   const version = String(
     (await artifacts.publish(store, owner, String(artifact.id))).version,
@@ -337,7 +337,8 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
     await popover.locator(".report-comment-popover-submit").click();
     if (phone) {
       await pane.getByRole("link", { name: "Overview", exact: true }).click();
-      await answerDialog(page, "Keep comments");
+      await overview.waitFor();
+      await page.goBack();
       expect(context.pages().length).toBe(1);
       await page
         .getByRole("heading", { name: "System architecture", exact: true })
@@ -370,32 +371,47 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
     await page.locator(".file-tab img").waitFor();
     expect(context.pages().length).toBe(1);
     if (!phone) {
+      const tab = page.locator(".file-tab:visible");
+      const draw = async () => {
+        const frame = (await tab.locator(".report-box-frame").boundingBox())!;
+        await page.mouse.move(
+          frame.x + frame.width * 0.2,
+          frame.y + frame.height * 0.2,
+        );
+        await page.keyboard.down("Control");
+        await page.mouse.down();
+        await page.mouse.move(
+          frame.x + frame.width * 0.6,
+          frame.y + frame.height * 0.6,
+          { steps: 8 },
+        );
+        await page.mouse.up();
+        await page.keyboard.up("Control");
+      };
+      const box = page.locator("body > .report-comment-popover:not([hidden])");
+      const input = box.locator("textarea");
+      await tab
+        .locator("img.files-image")
+        .evaluate((img: HTMLImageElement) => img.decode());
+      await draw();
+      await page.keyboard.type("Typed at once");
+      await browserExpect(input).toHaveValue("Typed at once");
+      await screenshot(page, "panes-artifacts/box-focus");
+      await box.getByRole("button", { name: "Cancel" }).click();
+      await overview.click();
+      await browserExpect(pane).toBeFocused();
       await page.getByRole("link", { name: "PDF", exact: true }).click();
-      const pdf = page.locator(".file-tab:visible");
-      await pdf.locator('canvas[data-drawn="true"]').waitFor();
-      const frame = (await pdf.locator(".report-box-frame").boundingBox())!;
-      await page.mouse.move(
-        frame.x + frame.width * 0.2,
-        frame.y + frame.height * 0.2,
-      );
-      await page.keyboard.down("Control");
-      await page.mouse.down();
-      await page.mouse.move(
-        frame.x + frame.width * 0.6,
-        frame.y + frame.height * 0.6,
-        { steps: 8 },
-      );
-      await page.mouse.up();
-      await page.keyboard.up("Control");
-      const box = page.locator(".report-comment-popover:not([hidden])");
-      await box.locator("textarea").fill("Keep the PDF box anchor");
+      await tab.locator('canvas[data-drawn="true"]').waitFor();
+      await draw();
+      await page.keyboard.type("Keep the PDF box anchor");
+      await browserExpect(input).toHaveValue("Keep the PDF box anchor");
       await box.locator(".report-comment-popover-submit").click();
-      await pdf.locator("mark.report-cbox").waitFor();
+      await tab.locator("mark.report-cbox").waitFor();
       await page.keyboard.press("Escape");
       await page.getByRole("link", { name: "PDF", exact: true }).click();
-      await pdf.locator(".report-comment").waitFor();
-      await pdf.locator("mark.report-cbox").waitFor();
-      await pdf.locator(".report-comment-del").click();
+      await tab.locator(".report-comment").waitFor();
+      await tab.locator("mark.report-cbox").waitFor();
+      await tab.locator(".report-comment-del").click();
     }
     expect(errors).toEqual([]);
     await context.close();

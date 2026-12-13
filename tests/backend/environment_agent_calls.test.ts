@@ -74,7 +74,7 @@ const gone = (path: string) =>
     () => true,
   );
 
-test("an agent on an environment calls back with its own token, runs its hooks and MCP servers there, and reap removes its folder", async () => {
+async function environmentApp() {
   const environmentDir = await mkdtemp(
     join(tmpdir(), "agent-calls-environment-"),
   );
@@ -106,6 +106,94 @@ test("an agent on an environment calls back with its own token, runs its hooks a
   });
   expect(added.status).toBe(200);
   const serverId = app.instance.durable.environments!.serverId;
+  return {
+    app,
+    faux,
+    running,
+    environment,
+    environmentDir,
+    serverId,
+    clock,
+    data,
+  };
+}
+
+// Regression: #4092 Interrupt left an idle agent's background shell running on its environment.
+test("interrupt stops only the idle target's environment process group", async () => {
+  const { app, faux, environmentDir, serverId } = await environmentApp();
+  const host = app.instance.durable;
+  async function launch(title: string) {
+    const cid = String(
+      (
+        await app.instance.create.create({
+          title,
+          muted: true,
+          environment: LONG_LABEL,
+        })
+      ).id,
+    );
+    const opened = await host.open(cid);
+    await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
+    faux.setResponses([
+      step("bash", {
+        command: "ps -o pgid= -p $$ > group && mv group pgid; exec sleep 120",
+        background: true,
+      }),
+      fauxAssistantMessage("started"),
+    ]);
+    await host.send(cid, "start", "start-" + cid);
+    const file = join(
+      environmentDir,
+      "servers",
+      serverId,
+      "agents",
+      cid,
+      "pgid",
+    );
+    await until(
+      async () => host.metadata(cid).status === "idle" && !(await gone(file)),
+      30_000,
+    );
+    const pgid = Number(await readFile(file, "utf8"));
+    expect(process.kill(-pgid, 0)).toBe(true);
+    return { cid, pgid };
+  }
+  const target = await launch("Target");
+  const caller = await launch("Caller");
+  const tool = resolve(import.meta.dir, "../../tools/subagent.ts");
+  let output = "";
+  faux.setResponses([
+    step("bash", { command: `bun ${tool} interrupt ${target.cid}` }),
+    (context) => {
+      output = textOf(context.messages.at(-1)!.content);
+      return fauxAssistantMessage("done");
+    },
+  ]);
+  await host.send(caller.cid, "interrupt", "interrupt");
+  await until(() => output !== "", 30_000);
+  expect(output).toContain("Background stop accepted");
+  await until(() => {
+    try {
+      process.kill(-target.pgid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  }, 30_000);
+  expect(process.kill(-caller.pgid, 0)).toBe(true);
+});
+
+test("an agent on an environment calls back with its own token, runs its hooks and MCP servers there, and reap removes its folder", async () => {
+  const {
+    app,
+    faux,
+    running,
+    environment,
+    environmentDir,
+    serverId,
+    clock,
+    data,
+  } = await environmentApp();
   const cid = String(
     (
       await app.instance.create.create({
@@ -315,6 +403,7 @@ test("after a server restart, a shell left on an environment is stopped there, n
   }, 30_000);
 });
 
+// Regression: #4094 Remote worktree children started in their agent folder.
 test("Recurse tools on an environment that is not home make worktrees there, keep a worktree child there, delete without the data folder and revive where the agent runs", async () => {
   const environmentDir = await mkdtemp(join(tmpdir(), "away-tools-"));
   const environment = await environmentAt(environmentDir);
@@ -380,7 +469,7 @@ test("Recurse tools on an environment that is not home make worktrees there, kee
   const steps = [
     () =>
       step("bash", {
-        command: `git init -q repo && cd repo && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init; bun ${tool} create --title kid --worktree wt "hi"; echo "create=$?"; bun ${worktreeTool} enter mine; echo "enter=$?"; bun ${tool} create --title far --environment local --worktree far "hi"; echo "far=$?"; bun ${tool} rm ${victim}; echo "rm=$?"`,
+        command: `git init -q repo && cd repo && echo checkout > a.txt && git add a.txt && git -c user.name=t -c user.email=t@t commit -q -m init; bun ${tool} create --title kid --worktree wt --worktree-source "$PWD" "hi"; echo "create=$?"; bun ${worktreeTool} enter mine; echo "enter=$?"; bun ${tool} create --title far --environment local --worktree far "hi"; echo "far=$?"; bun ${tool} rm ${victim}; echo "rm=$?"`,
       }),
     async (context: { messages: unknown[] }) => {
       record(context);
@@ -401,14 +490,24 @@ test("Recurse tools on an environment that is not home make worktrees there, kee
       return fauxAssistantMessage("done");
     },
   ];
-  const respond = (context: { messages: unknown[] }) =>
-    textOf(
-      (context.messages as { role: string; content: unknown }[]).find(
-        (message) => message.role === "user",
-      )!.content,
-    ).includes("work on m1")
-      ? steps.shift()!(context)
-      : fauxAssistantMessage("kid done");
+  const childResults: string[] = [];
+  const childSteps = [
+    step("bash", { command: "pwd" }),
+    step("read", { path: "a.txt" }),
+  ];
+  const respond = (context: { messages: unknown[] }) => {
+    if (
+      textOf(
+        (context.messages as { role: string; content: unknown }[]).find(
+          (message) => message.role === "user",
+        )!.content,
+      ).includes("work on m1")
+    )
+      return steps.shift()!(context);
+    const last = context.messages.at(-1) as { role: string; content: unknown };
+    if (last.role === "toolResult") childResults.push(textOf(last.content));
+    return childSteps.shift() ?? fauxAssistantMessage("kid done");
+  };
   faux.setResponses(Array.from({ length: 12 }, () => respond));
   await app.instance.durable.send(cid, "work on m1", "r1");
   await until(
@@ -442,6 +541,10 @@ test("Recurse tools on an environment that is not home make worktrees there, kee
     () => app.instance.durable.metadata(String(kid.id)).status === "idle",
     30_000,
   );
+  expect(childResults.map((result) => result.split("\n")[0])).toEqual([
+    join(worktrees, "wt"),
+    "checkout",
+  ]);
   const marker = join(worktrees, ".markers", "wt.json");
   const held = JSON.parse(await readFile(marker, "utf8"));
   expect(Object.keys(held.holders)).toEqual([String(kid.id)]);

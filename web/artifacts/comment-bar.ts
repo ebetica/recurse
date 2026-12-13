@@ -17,7 +17,7 @@ import {
   artifactRestoreUrl,
   isFullVersion,
 } from "./model.js";
-import { confirmDiscard } from "../comments.js";
+import { guardLeaveComments } from "../comments.js";
 import { reviewDocument } from "../document-review.js";
 import { DRAFT, state } from "../state.js";
 import {
@@ -42,6 +42,7 @@ import {
   notifyCommentChange,
   orderedComments,
   pendingFor,
+  editorHasChanges,
   reanchor,
   stageSelectionForSend,
   syncSelectionDraft,
@@ -57,6 +58,7 @@ import { artifactMount } from "./artifact-state.js";
 import type {
   ArtifactEl,
   Comment,
+  CommentDoc,
   CommentPane,
   CommentRendering,
 } from "./artifact-state.js";
@@ -81,12 +83,24 @@ function cardT(pane: CommentPane, comment: Comment): TemplateResult {
     else syncSelectionDraft();
     notifyCommentChange(pane);
   };
+  const stale = comment.version !== displayedInfo(pane)?.version;
   const shortQuote =
     comment.quote.length > 80
       ? `${comment.quote.slice(0, 77)}…`
       : comment.quote;
   return html`<div class="report-comment" data-cid=${comment.cid}>
-    ${canEditPendingComment(pane, comment)
+    ${stale
+      ? html`<span class="report-comment-quote"
+          >Original version unavailable here. Copy the comment to Chat or return
+          to that version.</span
+        >`
+      : null}
+    ${comment.box?.image && !comment.crop
+      ? html`<span class="report-comment-quote"
+          >Original crop unavailable. Only coordinates will be sent.</span
+        >`
+      : null}
+    ${!stale && canEditPendingComment(pane, comment)
       ? html`<button
           type="button"
           class="btn report-comment-edit"
@@ -158,11 +172,19 @@ export function renderComments(pane: CommentPane): void {
   if (!list) return;
   const ordered = orderedComments(currentCommentKey(pane), commentRoot(pane));
   render(
-    html`${repeat(
-      ordered,
-      (comment) => comment.cid,
-      (comment) => cardT(pane, comment),
-    )}`,
+    [
+      repeat(
+        ordered,
+        (comment) => comment.cid,
+        (comment) => cardT(pane, comment),
+      ),
+      ...otherImages(pane).map(
+        ({ doc, notes }) =>
+          html`<button class="btn quiet" @click=${doc.open}>
+            View ${doc.title} (${notes.length})
+          </button>`,
+      ),
+    ],
     list,
   );
   renderBar(pane);
@@ -227,19 +249,35 @@ function markedRange(root: Element, cid: string): Range | null {
   range.setEnd(last, last.textContent?.length ?? 0);
   return range;
 }
+function otherImages(pane: CommentPane) {
+  const rs = pane._rs;
+  if (!rs.galleryDocs || !displayedInfo(pane)) return [];
+  return rs.galleryDocs.flatMap((doc) => {
+    const key = commentKey(rs.agentId, doc.id);
+    if (!key || !pendingFor(key)) return [];
+    const notes = orderedComments(key, null).filter(
+      (note) => note.box && note.version === doc.version && note.text.trim(),
+    );
+    return notes.length ? [{ key, doc, notes }] : [];
+  });
+}
+function staged(pane: CommentPane, others = otherImages(pane)) {
+  const doc = displayedInfo(pane),
+    key = currentCommentKey(pane);
+  const notes = orderedComments(key, commentRoot(pane)).filter(
+    (note) => note.text.trim() && note.version === doc?.version,
+  );
+  return [
+    ...(doc?.version && key && notes.length ? [{ key, doc, notes }] : []),
+    ...others,
+  ];
+}
 function composeMessage(
   pane: CommentPane,
-  crops = new Map<string, { filename: string; url: string }>(),
-  snapshot?: Comment[],
+  displayed: CommentDoc,
+  notes: Comment[],
+  crops?: Map<string, { filename: string; url: string }>,
 ): string {
-  const displayed = displayedInfo(pane);
-  if (!displayed) return "";
-  const notes =
-    snapshot ??
-    orderedComments(currentCommentKey(pane), commentRoot(pane)).filter(
-      (comment) => comment.text.trim() && comment.version === displayed.version,
-    );
-  if (!notes.length) return "";
   const workingPath = artifactWorkingPath(
     displayed.owner_agent_id ?? parseConversationId(pane._rs.agentId!).cid,
     displayed.id,
@@ -255,14 +293,14 @@ function composeMessage(
     const { box } = note;
     if (box) {
       boxNumber++;
-      const crop = crops.get(note.cid);
+      const crop = crops?.get(note.cid);
       const source = box.page
         ? ` (page ${box.page})`
         : box.image
           ? ` (image ${box.image})`
           : "";
       lines.push(
-        `- box ${boxNumber}${source}, ${commentBoxCoordinates(box, note.crop?.pixels)}${crop ? `, attached as ${crop.filename}` : snapshot ? " (crop unavailable; coordinates only)" : ""}:`,
+        `- box ${boxNumber}${source}, ${commentBoxCoordinates(box, note.crop?.pixels)}${crop ? `, attached as ${crop.filename}` : crops ? " (crop unavailable; coordinates only)" : ""}:`,
         note.text.trim(),
         ...(crop ? [`![${crop.filename}](${crop.url})`] : []),
         "",
@@ -272,9 +310,8 @@ function composeMessage(
     let prefix: string | null = null;
     try {
       const root = commentRoot(pane);
-      const location = root
-        ? locateComment(root, markedRange(root, note.cid) ?? note.range)
-        : null;
+      const range = root && markedRange(root, note.cid);
+      const location = root && range ? locateComment(root, range) : null;
       if (location)
         prefix = `- line ${location.line}, chars ${location.start}-${location.end}:`;
     } catch {
@@ -296,14 +333,21 @@ function commentTarget(): string | null {
 export function renderBar(pane: CommentPane): void {
   const bar = pane.querySelector<HTMLElement>(".report-bar");
   if (!bar) return;
-  const rs = pane._rs,
-    total = pendingFor(currentCommentKey(pane)),
-    target = commentTarget();
+  const rs = pane._rs;
+  const local = pendingFor(currentCommentKey(pane));
+  const others = otherImages(pane);
+  const total = others.reduce((sum, { notes }) => sum + notes.length, local);
+  const target = commentTarget();
   const editing = editingPendingComment(pane);
-  const ready = !editing && !!composeMessage(pane);
+  const ready =
+    !editing &&
+    staged(pane, others).length > 0 &&
+    (!rs.galleryDocs || target === rs.agentId);
   const sidebar = pane.querySelector(".image-comment-sidebar");
   if (!total) sidebar?.classList.remove("comments-open");
-  const countLabel = total === 1 ? "1 comment" : `${total} comments`;
+  const countLabel =
+    (total === 1 ? "1 comment" : total + " comments") +
+    (others.length ? " total" : "");
   const commentHint = imageCommentHint(pane.dataset.imagePointer);
   const toggleList = () => {
     sidebar?.classList.toggle("comments-open");
@@ -317,82 +361,82 @@ export function renderBar(pane: CommentPane): void {
     renderComments(pane);
     notifyCommentChange(pane);
   };
-  const send = async () => {
-    if (!stageSelectionForSend(pane)) return;
-    const recipient = commentTarget(),
-      artifactId = rs.selId;
-    const artifactKey = currentCommentKey(pane),
-      displayed = displayedInfo(pane);
-    const message = composeMessage(pane);
-    const displayedVersion = displayed?.version;
-    const submitted = orderedComments(artifactKey, commentRoot(pane))
-      .filter(
-        (comment) =>
-          comment.text.trim() && comment.version === displayedVersion,
-      )
-      .map((comment) => ({ ...comment }));
+  const send = () => {
+    const recipient = commentTarget();
     if (
       !recipient ||
-      !artifactId ||
-      !artifactKey ||
-      !displayed ||
-      !displayedVersion ||
-      !message ||
-      !submitted.length
+      (rs.galleryDocs &&
+        (recipient !== rs.agentId ||
+          !pane.isConnected ||
+          !displayedInfo(pane) ||
+          !commentRoot(pane))) ||
+      !stageSelectionForSend(pane)
     )
       return;
-    const stem =
-      displayed.title
-        .replace(/\.[^.]+$/, "")
-        .replace(/[^a-zA-Z0-9_-]/g, "-")
-        .slice(0, 100) || "file";
-    const placeholders = new Map<string, { filename: string; url: string }>();
+    const submitted = staged(pane).map(({ key, doc, notes }) => ({
+      key,
+      doc,
+      notes: notes.map((note) => ({ ...note })),
+    }));
+    if (!submitted.length) return;
     const prepared: Array<{
       token: string;
       filename: string;
       crop: ReturnType<typeof prepareCommentCrop>;
     }> = [];
     let boxNumber = 0;
-    for (const note of submitted) {
-      if (!note.box) continue;
-      const filename = `${stem}-box-${++boxNumber}.jpg`;
-      const token = `recurse-comment-crop-${note.cid}`;
-      placeholders.set(note.cid, { filename, url: token });
-      prepared.push({
-        token,
-        filename,
-        crop:
-          note.crop ??
-          prepareCommentCrop(findBoxFrame(pane, note.box), note.box),
-      });
-    }
-    const snapshot = composeMessage(pane, placeholders, submitted);
-    const sinceOffset = newestCommittedOffset(recipient);
-    const clientMessageId = newClientMessageId();
+    const snapshot = submitted
+      .map(({ doc, notes }) => {
+        const stem =
+          doc.title
+            .replace(/\.[^.]+$/, "")
+            .replace(/[^a-zA-Z0-9_-]/g, "-")
+            .slice(0, 100) || "file";
+        const placeholders = new Map<
+          string,
+          { filename: string; url: string }
+        >();
+        for (const note of notes) {
+          if (!note.box) continue;
+          const filename = stem + "-box-" + ++boxNumber + ".jpg";
+          const crop =
+            note.crop ??
+            (!note.box.image && doc.id === rs.selId
+              ? prepareCommentCrop(findBoxFrame(pane, note.box), note.box)
+              : null);
+          if (!crop) continue;
+          const token = "recurse-comment-crop-" + note.cid;
+          placeholders.set(note.cid, { filename, url: token });
+          prepared.push({ token, filename, crop });
+        }
+        return composeMessage(pane, doc, notes, placeholders);
+      })
+      .join("\n\n");
     const queued = queueComments(
       {
         recipient,
-        text: message,
+        text: submitted
+          .map(({ doc, notes }) => composeMessage(pane, doc, notes))
+          .join("\n\n"),
         snapshot,
-        count: submitted.length,
-        clientId: clientMessageId,
-        sinceOffset,
+        count: submitted.reduce((sum, item) => sum + item.notes.length, 0),
+        clientId: newClientMessageId(),
+        sinceOffset: newestCommittedOffset(recipient),
         crops: prepared.map(({ token, filename }) => ({ token, filename })),
       },
       prepared.map(({ crop }) => crop),
     );
-    if (!queued) {
-      rs.sendFailed = true;
-      renderBar(pane);
-      return;
-    }
-    rs.sendFailed = false;
-    reviewDocument(commentRoot(pane));
-    const map = comments.get(artifactKey);
-    for (const sent of submitted) {
-      if (map?.get(sent.cid)?.text === sent.text) {
+    rs.sendFailed = !queued;
+    if (!queued) return renderBar(pane);
+    for (const { key, notes } of submitted) {
+      const local = key === currentCommentKey(pane);
+      if (local) reviewDocument(commentRoot(pane));
+      const map = comments.get(key);
+      for (const sent of notes) {
+        if (map?.get(sent.cid)?.text !== sent.text) continue;
         map.delete(sent.cid);
-        for (const root of commentRoots(pane)) unmark(root, sent.cid);
+        if (local)
+          for (const root of commentRoots(pane)) unmark(root, sent.cid);
       }
     }
     renderComments(pane);
@@ -432,10 +476,12 @@ export function renderBar(pane: CommentPane): void {
       <button
         class="btn quiet report-sendbar-clear"
         @click=${clear}
-        aria-label="Clear comments"
-        ?disabled=${!total || rs.sending || rs.deleting}
+        aria-label=${others.length ? "Clear this image" : "Clear comments"}
+        ?disabled=${!local || rs.sending || rs.deleting}
       >
-        Clear<span class="report-sendbar-long"> comments</span>
+        ${others.length
+          ? "Clear this image"
+          : html`Clear<span class="report-sendbar-long"> comments</span>`}
       </button>
       <button
         class="btn primary report-sendbar-send"
@@ -461,23 +507,10 @@ export function renderBar(pane: CommentPane): void {
   );
 }
 
-/** True when nothing is pending; otherwise asks, and Discard drops, then `retry`. */
+/** Only a floating, uncommitted edit can be lost when the viewer changes. */
 export function discardCurrent(pane: CommentPane, retry: () => void): boolean {
-  const id = currentCommentKey(pane);
-  const drop = () => {
-    cancelSelectionComment(pane);
-    if (id) dropComments(id);
-    for (const root of commentRoots(pane)) unmarkAll(root);
-    notifyCommentChange(pane);
-  };
-  if (
-    !confirmDiscard(pendingFor(id), () => {
-      drop();
-      retry();
-    })
-  )
-    return false;
-  drop();
+  if (editorHasChanges(pane) && !guardLeaveComments(retry)) return false;
+  cancelSelectionComment(pane);
   return true;
 }
 
@@ -585,13 +618,11 @@ export async function deleteSelected(pane: ArtifactEl): Promise<void> {
     !rs.agentId
   )
     return;
-  const pendingComments = pendingFor(currentCommentKey(pane));
-  const commentWarning = pendingComments
-    ? ` and ${pendingComments} unsent ${pendingComments === 1 ? "comment" : "comments"}`
-    : "";
   if (
     !(await askToConfirm({
-      title: `Delete every version of “${info.title}”${commentWarning}?`,
+      title: editorHasChanges(pane)
+        ? `Discard your comment edit and delete every version of “${info.title}”?`
+        : `Delete every version of “${info.title}”?`,
       keep: "Cancel",
       confirm: "Delete",
     })) ||
@@ -653,12 +684,6 @@ export async function deleteSelected(pane: ArtifactEl): Promise<void> {
     contentCache.invalidateArtifact(requestedAgent, requestedId);
     const cache = entry(requestedAgent);
     cache.list = cache.list.filter((item) => item.id !== requestedId);
-    const artifactKey = commentKey(requestedAgent, requestedId);
-    if (artifactKey)
-      for (const key of comments.keys()) {
-        if (key === artifactKey || key.startsWith(`${artifactKey}\n`))
-          dropComments(key);
-      }
     if (!currentRequest()) {
       await refreshList(requestedAgent, true);
       return;

@@ -1,6 +1,10 @@
 import { afterAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { DamagedConversationStore } from "../../src/agents/durable/host";
+import { damageTaskPage } from "./fixtures/durable_sqlite/damaged_page";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -19,6 +23,34 @@ import { WARNING } from "../../src/observability/runtime_logging.ts";
 
 const root = mkdtempSync(join(tmpdir(), "durable-store-upgrade-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+// Regression: #4103 A sealed Pi session wraps the storage error that blocked cleanup.
+test("retiring a failed Harness recognizes damage through Pi's SessionFailed", async () => {
+  const data = mkdtempSync(join(root, "sealed-"));
+  const { host, faux } = fauxHost(data);
+  const path = host.storagePath("c1");
+  faux.setResponses([fauxAssistantMessage("saved")]);
+  await host.send("c1", "first", "test");
+  await until(idle(host));
+  await host.close();
+  const { damaged, id } = damageTaskPage(path);
+  writeFileSync(path, damaged);
+  const restarted = fauxHost(data);
+  try {
+    const { harness } = await restarted.host.open("c1");
+    expect(
+      await harness.getTask(id, BACKGROUND_CONTEXT).catch((e) => e),
+    ).toMatchObject({ code: "SQLITE_CORRUPT" });
+    restarted.records.c1!.reap_deferred = true;
+    const outcome = await restarted.host.retire("c1").catch((e) => e);
+    await harness.closed;
+    await restarted.host.recovering.get("c1");
+    expect(outcome).toBeInstanceOf(DamagedConversationStore);
+    expect(existsSync(path)).toBe(true);
+  } finally {
+    await restarted.host.close();
+  }
+});
 
 const schemaVersion = (path: string) => {
   const db = new Database(path, { readonly: true });

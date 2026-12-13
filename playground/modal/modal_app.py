@@ -2,7 +2,7 @@
 
 Secrets and the Volume must already exist; image builds never change data.
 deploy.py (beside it) deploys this file with `--strategy recreate`. On exit the
-web container stops Bun's whole process group before committing the Volume.
+web container stops Bun's whole process group before its final Volume commit.
 `sleep_check` answers sleeping homes' hourly check-ins from a Dict, without
 starting the web container."""
 
@@ -338,6 +338,20 @@ def _start_sleep_check(token: str) -> str:
     return modal.Function.from_name(APP_NAME, "sleep_check").get_web_url()
 
 
+def _claim_writer(token: str) -> bool:
+    """Only one replacement can claim a stop receipt, even on concurrent starts."""
+    previous = sleep_dict.get("writer")
+    if previous is None:
+        return sleep_dict.put("writer", token, skip_if_exists=True)
+    receipt = sleep_dict.get(f"stopped:{previous}")
+    if not receipt or not sleep_dict.put(f"claimed:{receipt}", token, skip_if_exists=True):
+        return False
+    if sleep_dict.get("writer") != previous:
+        return False
+    sleep_dict.put("writer", token)
+    return True
+
+
 def _stop_web(child) -> bool:
     """Wait for process group exit; return false if a forced kill was needed."""
     for termination, seconds in ((signal.SIGTERM, 15), (signal.SIGKILL, 3)):
@@ -374,10 +388,25 @@ class Web:
     @modal.web_server(PORT, startup_timeout=300, label=f"{APP_NAME}-web")
     def web(self) -> None:
         """Start Bun in its own process group on the latest committed Volume."""
+        self.sleep_token = secrets.token_hex(16)
+        if not _claim_writer(self.sleep_token):
+            message = ("Waiting for confirmation that the previous server stopped. "
+                       "Only after verifying all web containers, including starting or lost "
+                       f"replacements, are gone, run deploy.py unblock {APP_NAME}.")
+            print(f"[web] {message}", flush=True)
+            raise RuntimeError(message)
+        try:
+            self._start_bun()
+        except Exception:
+            # Failed startup may not get an exit hook. No child means no writer.
+            if not hasattr(self, "child"):
+                sleep_dict.put(f"stopped:{self.sleep_token}", self.sleep_token)
+            raise
+
+    def _start_bun(self) -> None:
         volume.reload()
         print(f"[web] supervisor start pin={IMAGE_PIN} time={time.time()}", flush=True)
         extra = {"RECURSE_SLEEP_WHEN_IDLE": "1"}
-        self.sleep_token = secrets.token_hex(16)
         pool = ThreadPoolExecutor(1)
         try:
             # Before Bun starts, so check-ins send homes here while it runs.
@@ -393,23 +422,24 @@ class Web:
 
     @modal.exit()
     async def stop(self) -> None:
-        """Commit the Volume only after Bun's process group exits cleanly."""
+        """Confirm clean exit and final commit; background commits also run while awake."""
         child = getattr(self, "child", None)
         if not child:
             return
         if not await asyncio.to_thread(_stop_web, child):
-            raise RuntimeError("Forced group cleanup; Volume not committed")
+            raise RuntimeError("Forced group cleanup; skipping final Volume commit")
         if child.returncode != 0:
-            raise RuntimeError("Bun did not exit cleanly; Volume not committed")
+            raise RuntimeError("Bun did not exit cleanly; skipping final Volume commit")
         await asyncio.wait_for(volume.commit.aio(), timeout=8)
         print("[web] process group stopped; Volume commit complete", flush=True)
-        keys = sleep_state_for(DATA_DIR)
-        if keys is not None and getattr(self, "sleep_token", None):
-            try:
-                await asyncio.wait_for(sleep_dict.put.aio(
-                    "asleep", {"token": self.sleep_token, "keys": keys}), timeout=3)
-            except Exception as exc:
-                print(f"[web] sleep check-in state not saved: {exc!r}", flush=True)
+        token = self.sleep_token
+        updates = {f"stopped:{token}": token}
+        try:
+            keys = sleep_state_for(DATA_DIR)
+            if keys is not None:
+                updates["asleep"] = {"token": token, "keys": keys}
+        finally:
+            await asyncio.wait_for(sleep_dict.update.aio(updates), timeout=3)
 
 _WARM_TURN_MAX_AGE_SECONDS = 15 * 60
 _SCAN_CAP = 2000
@@ -560,6 +590,12 @@ def _warm_reason() -> str | None:
 )
 def keepalive() -> str | None:
     """Keep the web container warm with HTTP requests while work remains."""
+    # Dict entries expire after seven days without reads or writes.
+    try:
+        if writer := sleep_dict.get("writer"):
+            sleep_dict.get(f"stopped:{writer}")
+    except Exception as exc:
+        print(f"[keepalive] cannot refresh writer state: {exc!r}", flush=True)
     volume.reload()
     reason = _warm_reason()
     if not reason:

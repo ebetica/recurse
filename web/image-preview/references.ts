@@ -87,7 +87,12 @@ export function referenceImageUrl(
 }
 
 export function originalPathImage(source: string): string | null {
-  const url = new URL(source, location.href);
+  let url: URL;
+  try {
+    url = new URL(source, location.href);
+  } catch {
+    return null;
+  }
   if (url.origin !== location.origin || !PATH_IMAGE_ROUTE.test(url.pathname))
     return null;
   url.searchParams.delete("thumbnail");
@@ -107,12 +112,41 @@ export function externalImageButton(
   return button;
 }
 
-export function imageFailure(source: string): HTMLElement {
+/** Replace the generic message with the server's reason for a 413. */
+async function explainRefusal(source: string, failed: HTMLElement) {
+  const response = await fetch(source).catch(() => null);
+  if (response?.status !== 413) return void response?.body?.cancel();
+  const body = (await response.json().catch(() => null)) as {
+    detail?: unknown;
+  } | null;
+  if (typeof body?.detail === "string") failed.textContent = body.detail;
+}
+
+/** Name a source for an error without ever showing an API URL. */
+function failureLabel(source: string): string {
+  const api = (text: string) => /(^|\/)api\//.test(text);
+  if (source.startsWith("data:")) return "inline data image";
+  if (!api(source)) return source || "unknown path";
+  try {
+    const path = new URL(source, location.href).searchParams.get("path");
+    return path && !api(path) ? path : "image";
+  } catch {
+    return "image";
+  }
+}
+
+/**
+ * Render an inert failure for any source string. Only a failed, admitted
+ * path image passes `failedPathImage`, which asks the server why once.
+ */
+export function imageFailure(
+  source: string,
+  failedPathImage?: string,
+): HTMLElement {
   const failed = document.createElement("span");
   failed.className = "artifact-blocked-image artifact-failed-image";
-  const label = source.startsWith("data:")
-    ? "inline data image"
-    : source || "unknown path";
+  const label = failureLabel(source);
+  if (failedPathImage) void explainRefusal(failedPathImage, failed);
   failed.textContent = `Image not found: ${label.length > 180 ? label.slice(0, 180) + "…" : label}`;
   failed.title = label;
   failed.style.overflowWrap = "anywhere";

@@ -3,12 +3,9 @@ export {
   installFrameZoom,
   installImageWheelNavigation,
   installImageZoom,
+  panZoomedImage,
 } from "./zoom.js";
 export { canDraw, drawOn } from "./drawing.js";
-export {
-  closeDrawingEditor,
-  closeDrawingFromKeyboard,
-  drawingEditorOpen,
-} from "./editor.js";
+export { closeDrawingFromKeyboard } from "./editor.js";
 export { installImageCommentLayout } from "./comments-layout.js";
-export { installReferenceImageViewer } from "./references.js";
+export { imageFailure, installReferenceImageViewer } from "./references.js";

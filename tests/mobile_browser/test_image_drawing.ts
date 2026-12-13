@@ -79,7 +79,7 @@ const drawing: BrowserTest = async (browser, base) => {
       buffer: Buffer.from(original, "base64"),
     });
     const detail = page.locator(
-      '.image-popout .files-detail[aria-label="original.png"]',
+      '.image-view .files-detail[aria-label="original.png"]',
     );
     const editor = page.locator(".drawing-editor");
     const draw = page.getByRole("button", { name: "Draw", exact: true });
@@ -124,18 +124,8 @@ const drawing: BrowserTest = async (browser, base) => {
     expect(await toolbar.locator(".files-name").getAttribute("title")).toBe(
       "original.png",
     );
-    expect(await toolbar.locator(".files-position").count()).toBe(0);
     expect(
-      await toolbar.getByRole("button", { name: "Previous image" }).count(),
-    ).toBe(0);
-    expect(
-      await toolbar.getByRole("button", { name: "Next image" }).count(),
-    ).toBe(0);
-    expect(
-      await toolbar.getByRole("button", { name: "Open in Files" }).isVisible(),
-    ).toBeTrue();
-    expect(
-      await page.locator(".image-popout .report-sendbar-send").innerText(),
+      await page.locator(".image-view .report-sendbar-send").innerText(),
     ).toBe("Submit");
     expect(await loaded()).toEqual([]);
     await detail.locator("img").dblclick();
@@ -200,7 +190,8 @@ const drawing: BrowserTest = async (browser, base) => {
       await page.locator(".drawing-editor .excalidraw.theme--dark").count(),
     ).toBe(0);
     await stroke();
-    await page.goBack();
+    if (mobile) await page.goBack();
+    else await page.keyboard.press("Escape");
     const keep = page.getByRole("button", {
       name: "Keep editing",
       exact: true,
@@ -260,8 +251,7 @@ const drawing: BrowserTest = async (browser, base) => {
     const shown = await screen();
     await page.getByRole("button", { name: "Done", exact: true }).click();
     await editor.waitFor({ state: "detached" });
-    expect(await page.locator(".image-popout").count()).toBe(0);
-    await page.waitForFunction(`!history.state?.imagePopout`);
+    expect(await page.locator(".image-view").count()).toBe(0);
     expect(await page.locator("#attachments .attach-chip").count()).toBe(2);
     await page.waitForFunction(
       `(() => { const images = document.querySelectorAll('#attachments .preview img'); const image = images[images.length - 1]; return images.length === 2 && image.complete && image.naturalWidth > 0; })()`,
@@ -318,7 +308,7 @@ const drawing: BrowserTest = async (browser, base) => {
       const outsideShown = fraction(await screen());
       await page.getByRole("button", { name: "Done", exact: true }).click();
       await editor.waitFor({ state: "detached" });
-      expect(await page.locator(".image-popout").count()).toBe(0);
+      expect(await page.locator(".image-view").count()).toBe(0);
       await page.waitForFunction(
         `(() => { const image = [...document.querySelectorAll('#attachments .preview img')].at(-1); return image.complete && image.naturalWidth > 0 && document.querySelectorAll('#attachments .preview img').length === 3; })()`,
       );

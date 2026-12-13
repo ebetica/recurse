@@ -40,8 +40,11 @@ export let renderedConvId: string | null = null;
 export let renderedLogGeneration = 0;
 export let topCursor = 0;
 export const rowReadStatus = new Map<string, string>();
-/** The server's message when a conversation's saved data cannot be opened. */
-export const rowReadFailure = new Map<string, string>();
+interface RowFailure {
+  message: string;
+  damaged: boolean;
+}
+export const rowReadFailure = new Map<string, RowFailure>();
 const rowReadVersion = new Map<string, symbol>();
 export const rowThreadOlder = new Map<string, boolean>();
 const liveTails = new Map<string, { owner: string; turn: string }>();
@@ -141,6 +144,7 @@ export function applyFocusedEventPage(
   const status = page?.status === "ready" ? "ready" : "unavailable";
   rowReadStatus.set(id, status);
   rowReadVersion.set(id, Symbol());
+  if (status === "ready") rowReadFailure.delete(id);
   pruneRowCaches(id);
   if (!page) return false;
   const fold = foldRowThread(previous, page);
@@ -302,7 +306,12 @@ async function readRowThread(id: string): Promise<boolean> {
           } | null
         )?.detail;
         if (typeof detail?.message === "string" && detail.code)
-          failure = detail.message;
+          failure = {
+            message: detail.message,
+            damaged:
+              typeof detail.code === "string" &&
+              /^SQLITE_(CORRUPT|NOTADB)/.test(detail.code),
+          };
         return null;
       }
       return (await response.json()) as ViewPage;
@@ -310,7 +319,7 @@ async function readRowThread(id: string): Promise<boolean> {
       return null;
     }
   };
-  let failure: string | undefined;
+  let failure: RowFailure | undefined;
   const page = await read();
   // Invariant: A confirmed Clear dropped this thread while the read was in
   // flight: the response describes pre-Clear history and must not repopulate
@@ -335,7 +344,7 @@ async function readRowThread(id: string): Promise<boolean> {
   rowReadStatus.set(id, status);
   rowReadVersion.set(id, Symbol());
   pruneRowCaches(id);
-  const failed = rowReadFailure.get(id) !== failure;
+  const failed = rowReadFailure.get(id)?.message !== failure?.message;
   if (failure) rowReadFailure.set(id, failure);
   else rowReadFailure.delete(id);
   if (!page) return failed || priorStatus !== status;

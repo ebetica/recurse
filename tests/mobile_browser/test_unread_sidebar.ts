@@ -148,7 +148,7 @@ export const tests: BrowserTest[] = [
         }
         await postFixture(base, "save-sidebar-script", {
           script:
-            'export default rows => [{title: "Finished", rows: rows.filter(r => r.unread)}, {title: "Viewed", rows: rows.filter(r => !r.unread)}];',
+            'export default rows => [{title: "Finished", rows: rows.filter(r => r.unread && !r.error)}, {title: "Viewed", rows: rows.filter(r => !r.unread)}];',
           by: "operator",
         });
         await page.reload();

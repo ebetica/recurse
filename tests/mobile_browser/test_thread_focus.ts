@@ -1,3 +1,4 @@
+import { closeImageTab } from "./files_support";
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import {
@@ -165,23 +166,7 @@ export const tests: BrowserTest[] = [
           (el: any) => getComputedStyle(el).userSelect,
         );
         console.log("image drag reproduction", width, dragged);
-        await page
-          .getByRole("button", { name: "Open in Files", exact: true })
-          .click();
-        const pane = page.locator(
-          width === 412
-            ? '.pane-col[data-pane="files"]'
-            : ".pane-col.file-tab:visible",
-        );
-        await pane.locator(".files-detail").waitFor();
-        if (width === 412)
-          await page.getByRole("button", { name: "Close Files" }).click();
-        else {
-          const id = await pane.getAttribute("data-pane");
-          const tab = page.locator(`.dv-tab[data-dock-panel="${id}"]`);
-          await tab.hover();
-          await tab.getByRole("button", { name: /^Close / }).click();
-        }
+        await closeImageTab(page);
         await page.locator("#scroll").focus();
         if (shots)
           await page.screenshot({ path: `${shots}/thread-focus-${width}.png` });

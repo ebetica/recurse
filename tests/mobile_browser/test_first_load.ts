@@ -7,6 +7,7 @@ import {
   ROOT,
   closeWithRoutes,
   openPage,
+  postFixture,
   screenshot,
   startServer,
   stopServer,
@@ -650,6 +651,30 @@ export const tests: BrowserTest[] = [
     } finally {
       releaseDock();
       await context.close();
+    }
+  },
+  // Regression: #4117 a fresh browser opened the newest worker instead of the first visible agent.
+  async function test_first_visible_agent(browser, base) {
+    const { fresh } = await postFixture(base, "seed-sidebar-sections");
+    for (const width of [1280, 412]) {
+      const page = await browser.newPage({
+        viewport: { width, height: 900 },
+        isMobile: width === 412,
+        hasTouch: width === 412,
+      });
+      try {
+        const pinned = await page.request.post(`${base}api/sidebar/tags`, {
+          data: { ids: [fresh], set: { pinned: null } },
+        });
+        expect(pinned.ok()).toBeTrue();
+        await page.goto(base);
+        const first = page.locator("#agent-list .agent").first();
+        await browserExpect(first).toHaveAttribute("data-id", fresh);
+        await browserExpect(first).toHaveAttribute("aria-current", "page");
+        await screenshot(page, `first-visible-${width}`);
+      } finally {
+        await page.close();
+      }
     }
   },
 ];

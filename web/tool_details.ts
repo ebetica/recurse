@@ -248,9 +248,14 @@ const copyLinkTimers = new WeakMap<HTMLElement, number>();
 export async function copyLink(
   href: string,
   notice: HTMLElement,
+  done = "Link copied",
 ): Promise<void> {
-  const copied = await copyText(href);
-  notice.textContent = copied ? "Link copied" : "Could not copy link";
+  flashNotice(notice, (await copyText(href)) ? done : "Could not copy link");
+}
+
+/** Show a short notice beside a copy button, then hide it. */
+export function flashNotice(notice: HTMLElement, text: string): void {
+  notice.textContent = text;
   notice.hidden = false;
   clearTimeout(copyLinkTimers.get(notice));
   copyLinkTimers.set(

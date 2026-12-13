@@ -8,6 +8,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -337,6 +338,38 @@ test("pages order accepted files, and deletion removes metadata and preview acce
     ).toBeNull();
     const afterDelete = await listPage(local.snapshot, local.context);
     expect(afterDelete.files.some((file) => file.id === deleted)).toBe(false);
+    const photo = "1".repeat(32);
+    const huge = "2".repeat(32);
+    for (const [id, name, size] of [
+      [photo, "photo.png", 20 * 1024 * 1024],
+      [huge, "huge.png", 25 * 1024 * 1024 + 1],
+    ] as const) {
+      addUpload(
+        local.collection,
+        id,
+        "page-owner",
+        name,
+        new Uint8Array(),
+        SOURCE_PUBLICATION,
+        `call-${name}`,
+      );
+      truncateSync(join(local.collection, `${id}.blob`), size);
+      const path = join(local.collection, `${id}.json`);
+      const image = JSON.parse(readFileSync(path, "utf8"));
+      image.inline_media_type = "image/png";
+      image.size = size;
+      writeFileSync(path, JSON.stringify(image));
+    }
+    const previews = new Map(
+      (await listPage(local.snapshot, local.context)).files.map((file) => [
+        file.id,
+        file.preview,
+      ]),
+    );
+    expect([previews.get(photo), previews.get(huge)]).toEqual([
+      "image",
+      "none",
+    ]);
   } finally {
     local.cleanup();
   }

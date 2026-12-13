@@ -16,7 +16,7 @@ test("a save that cannot refresh the tree logs the failure and keeps the old row
   try {
     await conversations.save({ id: "a", title: "before", updated: 1 });
     expect(treeView.serve()).toMatchObject([{ id: "a", title: "before" }]);
-    await conversations.save({ id: "a", title: "malformed", last: 5 });
+    await conversations.save({ id: "a", title: "malformed", parent: 5 });
 
     expect(records).toContainEqual(
       expect.objectContaining({

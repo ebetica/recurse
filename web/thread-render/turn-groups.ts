@@ -9,6 +9,7 @@ import {
 } from "./activity-boundary.js";
 import {
   isAgentActivityMessage,
+  isAgentMessage,
   isNoticeOnlyAssistant,
   isPlatformInterruption,
   visibleAssistant,
@@ -120,6 +121,36 @@ export function activityCardItems(
     } else rows.push(...notices);
   }
   return rows;
+}
+
+/** Only summarize folded inputs. Opening activity restores delivery order. */
+export function foldedReports(
+  group: TurnGroup,
+  parent: string | null,
+): MessageEntry[][] {
+  const reports = new Map<string, MessageEntry[]>();
+  for (const item of group.items) {
+    const entries =
+      item.kind === "turn"
+        ? item.boundary.slices.flatMap((slice) => slice.segment.user)
+        : item.kind === "users"
+          ? item.entries
+          : [];
+    for (const entry of entries) {
+      if (
+        !isAgentMessage(entry) ||
+        entry.from === parent ||
+        isPlatformInterruption(entry) ||
+        hasUserAttachments(entry)
+      )
+        continue;
+      const sender = entry.from!.trim();
+      const batch = reports.get(sender) ?? [];
+      batch.push(entry);
+      reports.set(sender, batch);
+    }
+  }
+  return [...reports.values()];
 }
 
 function groupSummary(items: readonly TurnGroupItem[]): string {

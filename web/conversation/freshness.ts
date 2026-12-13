@@ -1,14 +1,9 @@
 // Tracks whether cached content is refreshing or a cold switch is loading.
-// Failed reads end refreshing, but cold switches wait for a correct thread.
-// Owns focused read state; chrome.ts paints its indicator and dimming.
+// Transient failures retry; terminal failures stay until the next selection.
 
-type FreshnessPhase = "fresh" | "refreshing" | "loading";
-
-interface FreshnessState {
-  /** The conversation the phase describes; null once nothing is pending. */
-  readonly id: string | null;
-  readonly phase: FreshnessPhase;
-}
+type FreshnessState =
+  | { id: string | null; phase: "fresh" | "refreshing" | "loading" }
+  | { id: string; phase: "unavailable"; message: string };
 
 export const FRESH: FreshnessState = { id: null, phase: "fresh" };
 
@@ -17,6 +12,13 @@ export const focusedRead: {
   /** Stop stays detached until the focused read applies. */
   stopReadAuthoritativeId: string | null;
 } = { freshness: FRESH, stopReadAuthoritativeId: null };
+
+export function unavailableReason(id: string): string | null {
+  const current = focusedRead.freshness;
+  return current.id === id && current.phase === "unavailable"
+    ? current.message
+    : null;
+}
 
 /** Opening `id`, having painted (or not) its cached thread. */
 export function conversationSwitched(
@@ -48,6 +50,6 @@ export function noteRefreshApplied(id: string): void {
 export function phaseFor(
   current: FreshnessState,
   selectedId: string,
-): FreshnessPhase {
+): FreshnessState["phase"] {
   return current.id === selectedId ? current.phase : "fresh";
 }

@@ -1,7 +1,7 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import { idleConv, row, tree, mockConversation } from "./conversation_mock";
-import { runBrowserTests, type BrowserTest } from "./harness";
+import { postFixture, runBrowserTests, type BrowserTest } from "./harness";
 import { gotoRoot, waitForLayout } from "./app_page";
 import {
   checkedTap,
@@ -247,5 +247,98 @@ const codeHeaderClearOfCode: BrowserTest = async (browser, base) => {
   }
 };
 
-export const tests = [threadEdges, codeHeaderClearOfCode];
+// Regression: #4098 restoring another agent's tall draft saved a bottom reader as scrolled up.
+const returnToThread: BrowserTest = async (browser, base) => {
+  for (const width of [1280, 390]) {
+    const mobile = width === 390;
+    const context = await browser.newContext({
+      viewport: { width, height: 844 },
+      isMobile: mobile,
+      hasTouch: mobile,
+    });
+    const page = await context.newPage();
+    const { agent } = await postFixture(base, "seed-scroll-pin");
+    const { agent: other } = await postFixture(base, "seed-scroll-pin", {
+      history: false,
+    });
+    const open = async (id: string) => {
+      const row = page.locator(`.agent[data-id="${id}"]`);
+      if (mobile) {
+        await checkedTap(page.locator("#menu-btn"));
+        await page.waitForFunction(
+          `document.querySelector('#sidebar').getBoundingClientRect().x === 0`,
+        );
+        await expectHitCorners(row);
+        await checkedTap(row);
+      } else await row.click();
+      await waitForLayout(page);
+    };
+    await page.goto(`${base}#agent=${other}`);
+    const input = page.locator("#input");
+    const draft = "Draft line\n".repeat(20);
+    await input.fill(draft);
+    await input.blur();
+    await open(agent);
+    await page.getByText("History question 5").waitFor();
+    await input.fill("Begin");
+    await page.locator("#send").click();
+    await page.getByText("Short reply.").waitFor();
+    await waitForLayout(page);
+    const thread = page.locator("#scroll");
+    const gap = () =>
+      thread.evaluate((s) => s.scrollHeight - s.clientHeight - s.scrollTop);
+    await thread.evaluate((s) => (s.scrollTop -= s.clientHeight));
+    await waitForLayout(page);
+    expect(await gap()).toBeGreaterThan(140);
+    await thread.evaluate((s) => (s.scrollTop = s.scrollHeight));
+    await waitForLayout(page);
+    expect(await gap()).toBeLessThanOrEqual(1);
+    await open(other);
+    await browserExpect(input).toHaveValue(draft);
+    await postFixture(base, "release", { agent, gate: "reply" });
+    await open(agent);
+    await page
+      .getByText(/First paragraph 10/)
+      .first()
+      .waitFor();
+    await waitForLayout(page);
+    expect(await gap()).toBeLessThanOrEqual(1);
+    const top = await thread.evaluate((s) => (s.scrollTop -= s.clientHeight));
+    await open(other);
+    if (mobile) await open(agent);
+    else {
+      await page.keyboard.press("g");
+      await page.keyboard.press("a");
+    }
+    await page
+      .getByText(/First paragraph 10/)
+      .first()
+      .waitFor();
+    await waitForLayout(page);
+    expect(await thread.evaluate((s) => s.scrollTop)).toBe(top);
+    if (!mobile) {
+      await open(other);
+      await input.fill("");
+      await page.locator('.rail-btn[data-pane="explorer"]').click();
+      await page.locator('.pane-col[data-pane="explorer"]').waitFor();
+      await open(agent);
+      await thread.evaluate((s) => (s.scrollTop = s.scrollHeight));
+      await waitForLayout(page);
+      await page.evaluate(
+        ({ agent, other }) => {
+          for (const id of [other, agent])
+            document
+              .querySelector<HTMLElement>(`.agent[data-id="${id}"]`)!
+              .click();
+        },
+        { agent, other },
+      );
+      await waitForLayout(page);
+      expect(await gap()).toBeLessThanOrEqual(1);
+    }
+    await context.close();
+  }
+};
+
+export const tests = [threadEdges, codeHeaderClearOfCode, returnToThread];
 if (import.meta.main) await runBrowserTests([["thread-edges", tests]]);

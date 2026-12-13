@@ -11,8 +11,9 @@ import {
   navigateBrowser,
   renderBrowser,
 } from "./browser.js";
-import { endpoint, read } from "./io.js";
-import { guardViewerClose } from "./viewer.js";
+import { absolutePath, endpoint, read } from "./io.js";
+import { guardViewerClose, isImagePath } from "./viewer.js";
+import { openPathImage } from "../files/index.js";
 import "./tab.js";
 
 export { explorerSearchOwnsKey } from "./browser.js";
@@ -50,6 +51,10 @@ async function openFilePath(
       AbortSignal.timeout(30_000),
     );
     if (!preview.path) throw new Error("This path is a folder.");
+    if (isImagePath(preview.path) && preview.kind !== "missing") {
+      const absolute = absolutePath(preview.root, preview.path);
+      return await openPathImage(cid, absolute, absolute.split("/").at(-1)!);
+    }
     if (
       !openFileTab("explorer", JSON.stringify([preview.root, preview.path]), {
         cid,

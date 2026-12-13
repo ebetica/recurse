@@ -25,6 +25,7 @@ import { checkFiles as shadows } from "./shadow_check.ts";
 import { checkFiles as sharedBoundary } from "./shared_boundary_check.ts";
 import { checkFiles as shellCompletions } from "./shell_completion_check.ts";
 import { checkFiles as safetyOffReads } from "./safety_off_check.ts";
+import { checkFiles as selectionWrites } from "./selection_write_check.ts";
 import { checkFiles as silentCatches } from "./silent_catch_check.ts";
 import { sourceSizes } from "./size_check.ts";
 import { checkFiles as spacing } from "./space_check.ts";
@@ -266,6 +267,7 @@ const banned = bans().concat(
   ),
   lookbehinds(scripts),
   agentLinkReads(scripts),
+  selectionWrites(scripts),
   browserApiPaths(scripts.filter(({ file }) => file.startsWith("web/"))),
 );
 for (const error of banned) console.error(`ERROR: ${error}`);

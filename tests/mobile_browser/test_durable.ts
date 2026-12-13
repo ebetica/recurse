@@ -34,6 +34,28 @@ async function startSleepingTurn(page: Page, base: string, agent: string) {
 }
 
 export const tests: BrowserTest[] = [
+  // Regression: #4110 activity counted create commands instead of accepted spawns.
+  async function test_accepted_spawns(browser, base) {
+    const { agent } = await postFixture(base, "seed-spawn-counts");
+    for (const width of [1280, 412]) {
+      const page = await browser.newPage({
+        viewport: { width, height: 900 },
+        hasTouch: width === 412,
+        isMobile: width === 412,
+      });
+      try {
+        await page.goto(`${base}#agent=${agent}`);
+        await page.getByText("The level was invalid.").waitFor();
+        await browserExpect(page.locator(".activity-group-toggle")).toHaveText([
+          "Created 3 agents",
+          "Ran 1 command",
+        ]);
+        await screenshot(page, `accepted-spawns-${width}`);
+      } finally {
+        await page.close();
+      }
+    }
+  },
   // Feature: #3331 Imported Pi history keeps recorded times and inline tool details.
   async function test_imported_pi_history(browser, base) {
     const { agent } = await postFixture(base, "import-recorded-pi");
@@ -500,8 +522,7 @@ export const tests: BrowserTest[] = [
       await waiting.waitFor();
       expect(await waiting.getAttribute("aria-expanded")).toBe("false");
       expect(await waiting.innerText()).toContain("Waiting…");
-      expect(await waiting.innerText()).not.toContain("CHILD_REPORT");
-      expect(await waiting.locator(".agent-message-preview").count()).toBe(0);
+      expect(await waiting.innerText()).toContain("CHILD_REPORT");
       expect(await waiting.innerText()).not.toContain("turn started");
       expect(await page.locator(".msg.user.pending").count()).toBe(0);
       expect(await page.locator(".status-bar-box.is-queued").count()).toBe(0);
@@ -546,6 +567,109 @@ export const tests: BrowserTest[] = [
       expect(errors).toEqual([]);
     } finally {
       await page.close();
+    }
+  },
+
+  // Regression: #4134 a progress update displaced a worker’s final report.
+  async function test_worker_finding(browser, base) {
+    const { agent } = await postFixture(base, "worker-finding");
+    const previews = [];
+    for (const width of [1280, 412]) {
+      const page = await browser.newPage({
+        viewport: { width, height: 900 },
+        isMobile: width === 412,
+        hasTouch: width === 412,
+      });
+      await page.goto(`${base}#agent=${agent}`);
+      const report = page.locator(".worker-report .agent-message-row");
+      if (width === 1280) {
+        await browserExpect(report).toHaveText("Warm reads took 12 ms.");
+        await postFixture(base, "worker-finding", { update: true });
+      }
+      await report.getByText("2 messages").waitFor();
+      previews.push(await report.locator("span").innerText());
+      await screenshot(page, `finding-${width}`);
+      await page.close();
+    }
+    expect(previews).toEqual([
+      "Warm reads took 12 ms.",
+      "Warm reads took 12 ms.",
+    ]);
+  },
+
+  // Regression: #4120 #4109 attached messages from removed workers looked like operator bubbles.
+  async function test_worker_reports(browser, base) {
+    const { agent } = await postFixture(base, "seed-worker-reports");
+    for (const width of [1280, 412]) {
+      const touch = width === 412;
+      const page = await browser.newPage({
+        viewport: { width, height: 900 },
+        isMobile: touch,
+        hasTouch: touch,
+      });
+      try {
+        if (!touch)
+          expect(
+            (await page.request.delete(`${base}api/conversations/audit`)).ok(),
+          ).toBeTrue();
+        await page.goto(`${base}#agent=${agent}`);
+        await page.getByText("Publish the results?").waitFor();
+        const reports = page.locator(".worker-report");
+        await browserExpect(reports).toHaveCount(3);
+        await browserExpect(reports.locator(".report-sender")).toHaveText([
+          "Benchmarks",
+          "Review",
+          "Cache audit (removed)",
+        ]);
+        await browserExpect(reports.locator(".agent-message-row")).toHaveText([
+          "Warm reads are faster. 2 messages",
+          "Cache invalidation looks correct.",
+          "No stale entries found.",
+        ]);
+        await browserExpect(
+          reports.last().locator(".report-sender a"),
+        ).toHaveCount(0);
+        await browserExpect(page.locator(".msg.user .bubble")).toHaveText([
+          "Check the cache changes.",
+        ]);
+        await browserExpect(
+          page.locator(".activity-group-toggle"),
+        ).toContainText("3 agent messages");
+        const removed = reports.last().getByRole("button", {
+          name: "Show message from Cache audit: No stale entries found.",
+        });
+        const link = reports.getByRole("link", { name: "Benchmarks" });
+        const toggle = reports.first().getByRole("button", {
+          name: /2 messages from Benchmarks: Warm reads are faster/,
+        });
+        if (touch) {
+          await expectHitCorners(link);
+          await expectHitCorners(toggle);
+          await expectHitCorners(removed);
+        }
+        await screenshot(page, `reports-${width}`);
+        if (touch) await toggle.tap();
+        else await toggle.press("Enter");
+        await browserExpect(
+          reports.locator(".agent-message-content"),
+        ).toHaveText([
+          /^Warm reads are faster\.\nThe median fell from 80 ms to 12 ms\.$/,
+          "The cold run finished.",
+        ]);
+        await screenshot(page, `reports-open-${width}`);
+        await toggle.click();
+        await browserExpect(toggle).toHaveAttribute("aria-expanded", "false");
+        await removed.click();
+        await browserExpect(
+          reports.last().locator(".agent-message-content"),
+        ).toContainText("No stale entries found.");
+        await link.click();
+        await browserExpect(page.locator("#conv-title")).toHaveText(
+          "Benchmarks",
+        );
+      } finally {
+        await page.close();
+      }
     }
   },
 
@@ -771,14 +895,67 @@ export const tests: BrowserTest[] = [
     }
   },
 
+  // Regression: #4108 failed turns had no error marker in the agent list; #4123 failure notes showed only an HTTP status.
   async function test_durable_refused_turn_is_left_out_and_resent(
     browser,
     base,
   ) {
-    for (const kind of ["refusal", "overloaded"]) {
+    for (const [kind, marker, errorMessage, expected] of [
+      [
+        "bad-request",
+        "400:",
+        '400: {"message":"Invalid project (scripted)","headers":{"x-private":"omit"}}',
+        "400: Invalid project (scripted)",
+      ],
+      [
+        "auth",
+        "",
+        '401: {"message":"Invalid session for alice@example.com"}',
+        "Provider durable-rejected-auth rejected the API key. Check it in Settings.",
+      ],
+      [
+        "wrapped-auth",
+        "",
+        "400: OpenAI API error (401) for alice@example.com",
+        "Provider durable-rejected-wrapped-auth rejected the API key. Check it in Settings. Pick an effort level again for this conversation.",
+      ],
+      [
+        "wrapped-bad-request",
+        "",
+        '401: {"message":"OpenAI API error (400) for alice@example.com"}',
+        "The configured API key was rejected. Check it in Settings.",
+      ],
+      [
+        "detail-limit",
+        "400:",
+        `400: {"padding":"${"🌐".repeat(500)}","message":"Outside the tooltip"}`,
+        "400:",
+      ],
+      [
+        "credentials",
+        "400:",
+        '400: {"message":"Invalid token example123"}',
+        "400:",
+      ],
+      [
+        "api-key",
+        "400:",
+        '400: {"message":"API key example123 is invalid."}',
+        "400:",
+      ],
+      [
+        "no-status",
+        "",
+        '{"error":{"message":"Project unavailable. Contact support."}}',
+        "Project unavailable.",
+      ],
+      ["refusal", "refused"],
+      ["overloaded", "(4 attempts)"],
+    ] as const) {
       const { agent } = await postFixture(base, "seed-durable-rejected", {
         agent: `durable-rejected-${kind}`,
         kind,
+        errorMessage,
       });
       const page = await browser.newPage({
         viewport: { width: 1280, height: 800 },
@@ -800,9 +977,9 @@ export const tests: BrowserTest[] = [
       await page.locator("#conv-status.running").waitFor({ state: "detached" });
       await send(`${kind}-2`, "Rejected question");
       const note = page.locator(".msg.assistant .error-note");
-      await note
-        .filter({ hasText: kind === "overloaded" ? "(4 attempts)" : "refused" })
-        .waitFor({ timeout: 30_000 });
+      await note.filter({ hasText: marker }).waitFor({ timeout: 30_000 });
+      const row = page.locator(`#agent-list .agent[data-id="${agent}"]`);
+      await browserExpect(row.locator(".agent-state.error")).toBeVisible();
       expect(await note.count()).toBe(1);
       expect(await page.getByText("the model will see it").count()).toBe(0);
       if (kind === "refusal") {
@@ -819,15 +996,18 @@ export const tests: BrowserTest[] = [
           0,
         );
         expect(await note.innerText()).toBe(
-          `Provider ${agent} returned a server error. Try again. (4 attempts)`,
+          expected ??
+            `Provider ${agent} returned a server error. Try again. (4 attempts)`,
         );
       }
+      if (kind === "bad-request")
+        await browserExpect(note).toHaveAttribute("title", errorMessage);
       for (const [name, options] of [
         ["desktop", { viewport: { width: 1280, height: 800 } }],
         [
           "phone",
           {
-            viewport: { width: 390, height: 844 },
+            viewport: { width: 412, height: 844 },
             isMobile: true,
             hasTouch: true,
           },
@@ -863,6 +1043,11 @@ export const tests: BrowserTest[] = [
         await page.locator("#input").fill("Next question");
       } else await page.locator("#input").fill("Next question");
       await page.locator("#input").press("Enter");
+      try {
+        await browserExpect(row.locator(".agent-state.running")).toBeVisible();
+      } finally {
+        await postFixture(base, "release", { agent });
+      }
       await page
         .getByText(
           kind === "refusal"
@@ -871,12 +1056,14 @@ export const tests: BrowserTest[] = [
           { exact: true },
         )
         .waitFor({ timeout: 10_000 });
+      await browserExpect(row.locator(".agent-state.idle")).toBeVisible();
+      await browserExpect(row.locator(".agent-state.error")).toHaveCount(0);
       expect(errors).toEqual([]);
       await page.close();
     }
   },
 
-  // Regression: #2357 running controls remain above Thinking with no usage through live updates. (also #2357 and #3115 older backends retain the last count and reserved width during a usage refresh.)
+  // Regression: #4095 replies closed the Context window; #2357 running controls stay above Thinking without usage; #3115 older backends retain the count and width during refresh.
   async function test_durable_turn_streams_and_reloads(browser, base) {
     const { agent } = await postFixture(base, "seed-durable");
     const page = await browser.newPage({
@@ -1016,6 +1203,14 @@ export const tests: BrowserTest[] = [
     expect(samples).toEqual(
       samples.map(() => ({ controls: true, usage: false, above: true })),
     );
+    const point = await checkedHitPoint(contextButton);
+    await page.mouse.click(point.x, point.y);
+    const totals = page.locator("#context-body .turn-usage-totals");
+    await totals.waitFor();
+    const selected = await totals.evaluate((node) => {
+      window.getSelection().selectAllChildren(node);
+      return node.textContent;
+    });
     await postFixture(base, "release", { agent, gate: "reply" });
     await page
       .getByText("Durable answer: the command", { exact: false })
@@ -1074,6 +1269,15 @@ export const tests: BrowserTest[] = [
         "This sentence streams slowly so the live answer shows.",
     );
     await page.locator("#conv-status.running").waitFor({ state: "detached" });
+    await browserExpect(totals).toBeVisible();
+    expect(await page.evaluate(() => window.getSelection().toString())).toBe(
+      selected,
+    );
+    if (shots)
+      await page.screenshot({ path: `${shots}/context-reply-412.png` });
+    const close = await checkedHitPoint(page.locator("#context-close"));
+    await page.mouse.click(close.x, close.y);
+    await browserExpect(totals).toBeHidden();
     const block = page
       .locator("#messages > .activity-boundary")
       .filter({ hasText: "Durable answer" });

@@ -77,6 +77,106 @@ export function routes(fx: Fixture): Routes {
       ]);
       return { agent: "durable-demo" };
     },
+    "seed-spawn-counts": async () => {
+      const agent = `spawn-counts-${hex(4)}`;
+      await create(agent, "Start workers");
+      const createWorker = 'bun "$RECURSE_SRC/tools/subagent.ts" create';
+      const run = (command: string) =>
+        fauxAssistantMessage([fauxToolCall("bash", { command })], {
+          stopReason: "toolUse",
+        });
+      await sayDurable(agent, "Start three workers.", "The workers started.", [
+        run(
+          `for i in 1 2 3; do ${createWorker} --taken-over --title worker-$i 'Reply Done.'; done`,
+        ),
+      ]);
+      await sayDurable(
+        agent,
+        "Try an invalid level.",
+        "The level was invalid.",
+        [run(`${createWorker} --effort 99 --title invalid 'Reply Done.'`)],
+      );
+      return { agent };
+    },
+    "worker-finding": async ({ update }) => {
+      const agent = "comparison";
+      const worker = "measurements";
+      if (update) {
+        await submitDurable(
+          agent,
+          `[recurse-origin: agent]\n[recurse-from: ${worker}]\nGot it. I’ll check again.`,
+        );
+      } else {
+        await create(agent, "Compare timings");
+        await create(worker, "Measurements", agent);
+        script(agent).setResponses([
+          fauxAssistantMessage("Noted."),
+          fauxAssistantMessage("Checking the next sample."),
+        ]);
+        await sayDurable(
+          worker,
+          "Measure warm reads.",
+          "Warm reads took 12 ms.",
+          [
+            fauxAssistantMessage(
+              [
+                fauxText("Got it."),
+                fauxToolCall("bash", {
+                  command: "printf '12 ms'",
+                  background: true,
+                }),
+              ],
+              { stopReason: "toolUse" },
+            ),
+            fauxAssistantMessage(fauxToolCall("wait", {}), {
+              stopReason: "toolUse",
+            }),
+          ],
+        );
+      }
+      return { agent };
+    },
+    "seed-worker-reports": async () => {
+      const agent = "research";
+      await create(agent, "Research caching");
+      await create("benchmarks", "Benchmarks", agent);
+      await create("review", "Review", agent);
+      await create("audit", "Cache audit");
+      await sayDurable(
+        agent,
+        "Check the cache changes.",
+        "I’ll compare the results.",
+      );
+      const reports = [
+        ["benchmarks", "The cold run finished."],
+        ["review", "Cache invalidation looks correct."],
+        [
+          "benchmarks",
+          "Warm reads are faster.\nThe median fell from 80 ms to 12 ms.",
+        ],
+      ];
+      script(agent).setResponses(
+        reports.map(() => fauxAssistantMessage("Got it.")),
+      );
+      for (const [sender, body] of reports)
+        await submitDurable(
+          agent,
+          `[recurse-origin: agent]\n[recurse-from: ${sender}]\n(turn started by your message)\n${body}`,
+        );
+      const file = await seedUpload(
+        agent,
+        new TextEncoder().encode("Passed"),
+        "audit.txt",
+      );
+      script(agent).setResponses([
+        fauxAssistantMessage("Publish the results?"),
+      ]);
+      await submitDurable(
+        agent,
+        `[recurse-origin: agent]\n[recurse-from: audit]\n[recurse-from-name: Cache audit]\nNo stale entries found.\n[audit.txt](/api/conversations/${agent}/attachments/${file.id})`,
+      );
+      return { agent };
+    },
     "seed-activity-card": async ({ isolated, agentWake }) => {
       const agent = `activity-card-${hex(4)}`;
       await create(
@@ -416,10 +516,11 @@ export function routes(fx: Fixture): Routes {
     "seed-durable-rejected": async (body) => {
       const agent = body.agent;
       const failure =
-        body.kind === "overloaded"
+        body.kind !== "refusal"
           ? fauxAssistantMessage("", {
               stopReason: "error",
               errorMessage:
+                body.errorMessage ??
                 '529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
             })
           : {
@@ -430,18 +531,21 @@ export function routes(fx: Fixture): Routes {
               rawStopReason: "refusal",
             };
       await create(agent, "Durable rejected");
+      const retry = hold(agent);
       script(agent).setResponses([
         fauxAssistantMessage("First answer."),
         ...Array.from(
           { length: body.kind === "overloaded" ? 4 : 1 },
           () => failure,
         ),
-        (context) =>
-          fauxAssistantMessage(
+        async (context) => {
+          await retry;
+          return fauxAssistantMessage(
             JSON.stringify(context.messages).includes("Rejected question")
               ? "The rejected question is in my context."
               : "The rejected question is not in my context.",
-          ),
+          );
+        },
       ]);
       return { agent };
     },

@@ -126,15 +126,18 @@ export class FileTabs {
   descriptor(id: string): FileTabDescriptor | undefined {
     return this.entries.get(id)?.descriptor;
   }
+  private matching(source: string, key: string) {
+    return [...this.entries.values()].filter(
+      (entry) =>
+        entry.descriptor.source === source && entry.descriptor.key === key,
+    );
+  }
   private find(
     source: string,
     key: string,
     ownerId: string,
   ): FileTabPane | undefined {
-    const matches = [...this.entries.values()].filter(
-      (entry) =>
-        entry.descriptor.source === source && entry.descriptor.key === key,
-    );
+    const matches = this.matching(source, key);
     return (
       matches.find(({ pane }) => this.opened.has(pane.id)) ||
       matches.find(({ pane }) => this.wanted.has(pane.id)) ||
@@ -180,6 +183,10 @@ export class FileTabs {
     const current = this.entries.get(id);
     if (!current || !this.opened.has(id) || current.descriptor.key === key)
       return null;
+    const open = this.matching(current.descriptor.source, key).find(
+      ({ pane }) => this.opened.has(pane.id),
+    );
+    if (open) return open;
     const descriptor = fileTabDescriptor(id, {
       file: { source: current.descriptor.source, key },
     });

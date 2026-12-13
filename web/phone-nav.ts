@@ -24,7 +24,6 @@ const settings = $("#settings-btn")!;
 const menu = $("#menu-btn")!;
 const listActions = $("#agent-list-actions")!;
 let pendingSelection: { view: HistoryView; url: string } | null = null;
-let imageVisit: { writeSelection?: () => void } | null = null;
 let syncPaneSelection = () => {};
 let closeViewer: (() => void) | undefined;
 let viewerStep:
@@ -180,23 +179,6 @@ function paneDepth(): number {
     : Number(!!pane);
 }
 
-/** Pop the image and any phone pane steps the conversation is leaving. */
-export function popImageVisitHistory(): void {
-  const panes =
-    phoneNavigation() && history.state?.phonePane && !history.state?.settings
-      ? paneDepth() + (history.state?.artifactView?.depth || 0)
-      : 0;
-  imageVisit = {};
-  history.go(-1 - panes);
-}
-
-/** Write the selection only after its outgoing image and pane have popped. */
-export function deferImageVisitSelectionHistory(write: () => void): boolean {
-  if (!imageVisit) return false;
-  imageVisit.writeSelection = write;
-  return true;
-}
-
 /** Linked files add a Back step above the currently open phone pane. */
 export function openLinkedPhonePane(
   id: string,
@@ -225,6 +207,42 @@ export function openLinkedPhonePane(
   return true;
 }
 
+/** Leave phone pane `id` as Back does, returning to the pane it was opened from. */
+export function leavePhonePane(id: string): boolean {
+  const pane = history.state?.phonePane;
+  if (!phoneNavigation() || pane?.id !== id) return false;
+  history.back();
+  return true;
+}
+
+/**
+ * A linked phone pane that closes by itself gives up its Back step, and the
+ * entries below name the conversation now selected, never a deleted one.
+ */
+export function dropLinkedPhonePane(id: string): void {
+  const pane = history.state?.phonePane;
+  if (!phoneNavigation() || pane?.id !== id || paneDepth() < 2) return;
+  dropping = { panes: [], steps: paneDepth() };
+  history.back();
+}
+// Panes below the dropped one, read on the way down and pushed back in order.
+let dropping: { panes: unknown[]; steps: number } | null = null;
+addEventListener("popstate", (event) => {
+  if (!dropping) return;
+  event.stopImmediatePropagation();
+  dropping.steps -= 1;
+  if (history.state?.phonePane && dropping.steps > 0) {
+    dropping.panes.unshift(history.state.phonePane);
+    history.back();
+    return;
+  }
+  const { panes } = dropping;
+  dropping = null;
+  dispatchEvent(new Event("recurse:selection-history"));
+  for (const pane of panes)
+    history.pushState({ ...history.state, phonePane: pane }, "", location.href);
+});
+
 /** Back closes the phone pane first; a refused close restores its entry. */
 export function installPhonePaneHistory(
   close: () => boolean,
@@ -246,7 +264,6 @@ export function installPhonePaneHistory(
     else if (
       !open &&
       !pendingSelection &&
-      !imageVisit &&
       history.state?.phonePane &&
       !history.state?.settings
     )
@@ -290,12 +307,6 @@ phone.addEventListener("change", () => {
   sync();
 });
 window.addEventListener("popstate", (event) => {
-  if (imageVisit) {
-    const { writeSelection } = imageVisit;
-    imageVisit = null;
-    writeSelection?.();
-    syncPaneSelection();
-  }
   if (consumesViewerTraversal(event)) {
     event.stopImmediatePropagation();
     return;

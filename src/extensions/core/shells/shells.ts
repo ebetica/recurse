@@ -18,6 +18,7 @@ import {
   type Extension,
   InboxDoc,
   type Harness,
+  type HarnessInspection,
   type SubmissionId,
   type JsonObject,
   type TaskId,
@@ -1074,8 +1075,9 @@ export async function stopConversationShells(
   harness: Harness,
   conversationId: ConversationId,
   context: Context,
+  inspection?: HarnessInspection,
 ): Promise<{ stopped: number; pending: string[] }> {
-  const tasks = (await harness.inspect(context)).tasks
+  const tasks = (inspection ?? (await harness.inspect(context))).tasks
     .map((task) => task.record)
     .filter(
       (record) =>

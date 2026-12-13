@@ -75,6 +75,7 @@ const DURABLE_METADATA_KEYS: ReadonlySet<string> = new Set([
   "operator_message_at",
   "replied_at",
   "replied_run",
+  "reply_outcome",
   "finished_run",
   "unread",
   "tags",
@@ -814,7 +815,6 @@ export class ConversationStore {
     // provenance for read-only legacy history.
     if (!("backend" in record)) record.backend = LEGACY_BACKEND;
     if (!("msg_count" in record)) record.msg_count = 0;
-    if (!("last" in record)) record.last = null;
     if (withPending) {
       record.pending = dedupePendingRows(this.hooks.inbox(cid)).map(
         stripPendingKeys,
@@ -914,13 +914,26 @@ export class ConversationStore {
    * Persist when run `key` was first reported (epoch s); a repeated report of
    * the same run keeps its first stamp.
    */
-  async stampReply(cid: string, key: string, at: number): Promise<void> {
+  async stampReply(
+    cid: string,
+    key: string,
+    at: number,
+    outcome?: { error: boolean },
+  ): Promise<void> {
     const current = this.projection.get(cid);
     if (!current) return;
     // Invariant: A retried report flushes again: its stamp may be admitted
     // but unpersisted.
     const fresh = current.replied_run !== key;
-    if (fresh && !this.patch(cid, { replied_at: at, replied_run: key })) return;
+    if (
+      fresh &&
+      !this.patch(cid, {
+        replied_at: at,
+        replied_run: key,
+        ...(outcome && { reply_outcome: outcome }),
+      })
+    )
+      return;
     if (!(await this.agentStore.flush(cid)))
       throw new Error("reply stamp flush failed");
   }
@@ -1083,6 +1096,7 @@ export class ConversationStore {
           "prs",
           "replied_at",
           "replied_run",
+          "reply_outcome",
           "finished_run",
           "unread",
           "tags",

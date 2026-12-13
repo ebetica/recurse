@@ -40,6 +40,7 @@ import {
 
 import { placeFinder } from "../finder-placement.js";
 import { LazyResults } from "../lazy-results.js";
+import { navigate } from "../navigation/index.js";
 
 const LIST_ID = "agent-menu";
 const shellFinderEl = document.querySelector<HTMLElement>("#agent-finder");
@@ -71,7 +72,6 @@ let active = 0;
 let composing = false;
 let menuPointerDown = false;
 let focusOrigin: HTMLElement | null = null;
-let navigate: (id: string) => boolean = () => false;
 // Revive mode retains completed rows until a newer response replaces them.
 let archived: ArchivedAgentRow[] = [];
 const archiveResults = new LazyResults();
@@ -95,12 +95,6 @@ const GROUP_LABELS: Record<MentionGroup, string> = {
   siblings: "Siblings",
   other: "Other agents",
 };
-
-export function configureAgentFinderNavigation(
-  open: (id: string) => boolean,
-): void {
-  navigate = open;
-}
 
 function anchor() {
   return agentFinderAnchor(
@@ -224,7 +218,7 @@ function choose(result: AgentMentionResult): void {
     inputEl.focus();
     return;
   }
-  if (mode === "navigate" && navigate(result.id)) {
+  if (mode === "navigate" && openFoundAgent(result.id)) {
     closeAgentFinder(false);
     queryEl.blur();
   }
@@ -420,9 +414,11 @@ export function openAgentFinderRevive(
   return true;
 }
 
-/** Open an agent the way a navigate-mode choice does. */
+/** Open a listed agent the way a navigate-mode choice does. */
 export function openFoundAgent(id: string): boolean {
-  return navigate(id);
+  return (
+    !!state.nodes[id] && navigate({ kind: "open", agent: id, focus: "list" })
+  );
 }
 
 function refreshAgentAutocomplete(): void {

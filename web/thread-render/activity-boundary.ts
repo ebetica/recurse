@@ -350,6 +350,7 @@ const FIELDS = [
   "removed",
   "write_files",
   "agents",
+  "spawn_commands",
   "agent_messages",
   "agent_reaps",
   "searches",

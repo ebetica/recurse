@@ -64,7 +64,8 @@ const MAX_REFS_PER_MESSAGE = 50_000;
 const MAX_REFERENCE_LINE_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT_FILE_BYTES = 256 * 1024;
 const MAX_TEXT_PREVIEW_BYTES = 64 * 1024;
-const MAX_IMAGE_PREVIEW_BYTES = 5 * 1024 * 1024;
+// Same as the thumbnail limit, so every thumbnailed image opens.
+const MAX_IMAGE_PREVIEW_BYTES = 25 * 1024 * 1024;
 
 const UPLOAD_ID_RE = base.FILE_ID_REGEX;
 const PUBLISHED_ID_RE = base.ID_REGEX;
@@ -947,7 +948,11 @@ export async function listPage(
                     ...(typeof info.machine === "string" &&
                     /^[a-z0-9][a-z0-9-]{0,63}$/u.test(info.machine)
                       ? { machine: info.machine }
-                      : {}),
+                      : typeof info.inline_media_type === "string" ||
+                          base.inlineMediaType(safeName(info.name)) ===
+                            "image/svg+xml"
+                        ? { preview: "image" as const }
+                        : {}),
                   }
                 : publishedRecord(itemId, item, info);
           if (!("id" in record)) continue;

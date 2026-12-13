@@ -31,6 +31,14 @@ function svgSnapshot(data: Uint8Array, location: string): boolean {
   }
 }
 
+/** Name the size and limit; when both round to the same MB, say "over". */
+function tooLarge(size: number, limit: number): string {
+  const mb = (bytes: number) => Math.round(bytes / (1024 * 1024));
+  return mb(size) > mb(limit)
+    ? `Too large to preview (${mb(size)} MB; the limit is ${mb(limit)} MB)`
+    : `Too large to preview (over the ${mb(limit)} MB limit)`;
+}
+
 /** Read a regular file through a nonblocking handle and validate its bytes. */
 export async function readPathImage(
   cwd: string,
@@ -47,7 +55,7 @@ export async function readPathImage(
     const before = await handle.stat();
     if (!before.isFile()) throw new HttpError(404, "image not found");
     if (before.size > maxBytes)
-      throw new HttpError(413, "image too large (max 25 MB)");
+      throw new HttpError(413, tooLarge(before.size, maxBytes));
     const buffer = new Uint8Array(before.size + 1);
     let length = 0;
     while (length < buffer.length) {

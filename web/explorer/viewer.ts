@@ -35,6 +35,7 @@ import { commentMount } from "../comments/selection-draft/index.js";
 import { installBoxComments } from "../comments/box/index.js";
 import {
   mountViewers,
+  openImage,
   previewTemplate,
   releaseViewers,
 } from "../files/index.js";
@@ -158,7 +159,52 @@ export function guardViewerClose(
   );
 }
 
+const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
+
+/** Images open in the image tab, never in an Explorer view. */
+export const isImagePath = (path: string): boolean => IMAGE_FILE.test(path);
+
+function imageFile(view: Viewer, relative: string): SessionFile {
+  const path = absolutePath(view.root, relative);
+  return {
+    key: path,
+    storage: "path",
+    path,
+    name: relative.split("/").at(-1)!,
+    media_type: "application/octet-stream",
+    preview: "image",
+    references: 1,
+    sources: [],
+    download_url: endpoint(
+      view.cid,
+      "GET /api/conversations/{cid}/tree/raw",
+      pinned(view, { path }),
+    ),
+    image_url: backendFor(view.cid).url(
+      apiPath("GET /api/conversations/{cid}/path-image", {
+        params: { cid: view.cid },
+        query: { path },
+      }),
+    ),
+  };
+}
+
+/** Back/forward walk the images listed in the same folder, in listed order. */
+function openImageFile(view: Viewer, path: string): void {
+  const folder = path.slice(0, path.lastIndexOf("/") + 1);
+  const listed = (view.file ? view.filePaths : view.listedPaths()).filter(
+    (item) =>
+      isImagePath(item) &&
+      item.startsWith(folder) &&
+      !item.slice(folder.length).includes("/"),
+  );
+  const paths = listed.includes(path) ? listed : [path];
+  const gallery = paths.map((item) => imageFile(view, item));
+  openImage(view.cid, gallery[paths.indexOf(path)]!, gallery, true, { folder });
+}
+
 export async function openFile(view: Viewer, path: string): Promise<void> {
+  if (isImagePath(path)) return openImageFile(view, path);
   if (phone.matches) return loadFile(view, path);
   view.previewRequest?.abort();
   const controller = new AbortController();
@@ -441,17 +487,15 @@ function binaryFile(view: Viewer): SessionFile | null {
   const item = view.preview;
   if (item?.kind !== "binary") return null;
   const name = item.path.split("/").at(-1)!;
-  const kind = /\.(?:png|jpe?g|gif|webp|svg)$/i.test(name)
-    ? "image"
-    : /\.pdf$/i.test(name)
-      ? "pdf"
-      : /\.(?:docx|xlsx|xls|ods|pptx)$/i.test(name)
-        ? "document"
-        : /\.(?:mp3|m4a|wav|ogg|oga|opus|flac)$/i.test(name)
-          ? "audio"
-          : /\.(?:mp4|m4v|webm|ogv|mov)$/i.test(name)
-            ? "video"
-            : null;
+  const kind = /\.pdf$/i.test(name)
+    ? "pdf"
+    : /\.(?:docx|xlsx|xls|ods|pptx)$/i.test(name)
+      ? "document"
+      : /\.(?:mp3|m4a|wav|ogg|oga|opus|flac)$/i.test(name)
+        ? "audio"
+        : /\.(?:mp4|m4v|webm|ogv|mov)$/i.test(name)
+          ? "video"
+          : null;
   if (!kind) return null;
   const path = absolutePath(item.root, item.path);
   return {
@@ -474,16 +518,6 @@ function binaryFile(view: Viewer): SessionFile | null {
             view.cid,
             "GET /api/conversations/{cid}/tree/raw",
             pinned(view, { path, media: "1" }),
-          ),
-        }
-      : {}),
-    ...(kind === "image"
-      ? {
-          image_url: backendFor(view.cid).url(
-            apiPath("GET /api/conversations/{cid}/path-image", {
-              params: { cid: view.cid },
-              query: { path },
-            }),
           ),
         }
       : {}),

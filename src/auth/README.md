@@ -68,4 +68,5 @@ a link refuses its guests at once. Links that let visitors message need a
 guest-safe permission set and safety review on, because visitors' reads of the
 host are not safety reviewed. Operators manage links with
 [`./recurse share-link`](share_links_cli.ts) or the
-[Settings routes](../web/share_links.ts).
+[Settings routes](../web/share_links.ts), and the Artifact pane's Copy link mints a
+read-only link to the Artifact's agent.

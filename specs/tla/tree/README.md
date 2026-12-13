@@ -111,6 +111,6 @@ counterexample is the create, not a move.
 Update the model, its code steps and controls when the lease's admission
 order, the fence, the deletion marks, the topology epoch or the create and
 move checks change, and add a named control for each removed guard. Keep
-[the deletion race test](../../../tests/backend/instance.test.ts) and
+[the deletion race test](../../../tests/backend/tree_lifecycle.test.ts) and
 [the move test](../../../tests/backend/subagent.test.ts); the trace check covers
 the recorded runs, not every run.

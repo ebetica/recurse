@@ -1,5 +1,4 @@
 import { expect } from "bun:test";
-import { answerDialog } from "./page_checks";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -225,7 +224,7 @@ export const tests: BrowserTest[] = [
             await page
               .getByRole("button", { name: "Close Explorer", exact: true })
               .click();
-            await answerDialog(page, "Keep comments");
+            await file.waitFor({ state: "hidden" });
           } else {
             await page.locator(".dv-tab", { hasText: "Chat" }).click();
           }

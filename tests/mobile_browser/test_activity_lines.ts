@@ -26,22 +26,31 @@ async function expectSingleSpacedActivity(rows: Locator) {
     )!;
     const replyPitch = Number.parseFloat(getComputedStyle(reply).lineHeight);
     const measured = buttons.map((button) => ({
-      row: button.getBoundingClientRect(),
+      row: (button.closest(".worker-report") ?? button).getBoundingClientRect(),
+      message: button.matches(".worker-report > button"),
       labelTop: button.lastElementChild!.getBoundingClientRect().top,
     }));
     return measured.slice(1).map(({ row, labelTop }, index) => {
       const previous = measured[index]!;
       return {
         rowGap: row.top - previous.row.bottom,
-        pitchDifference: labelTop - previous.labelTop - replyPitch,
+        expectedGap: previous.message
+          ? Number.parseFloat(
+              getComputedStyle(reply).getPropertyValue("--space-3"),
+            )
+          : 0,
+        pitchDifference: previous.message
+          ? null
+          : labelTop - previous.labelTop - replyPitch,
       };
     });
   });
-  for (const { rowGap, pitchDifference } of spacing) {
+  for (const { rowGap, expectedGap, pitchDifference } of spacing) {
     expect(
-      Math.abs(rowGap),
+      Math.abs(rowGap - expectedGap),
       "gap between collapsed activity rows",
     ).toBeLessThanOrEqual(2);
+    if (pitchDifference === null) continue;
     expect(
       Math.abs(pitchDifference),
       "activity row pitch versus reply line pitch",
@@ -80,7 +89,7 @@ export const testExpandedActivityCard: BrowserTest = async (browser, base) => {
       ":scope > :is(.agent-message, .turn-thinking, .turn-series) > button",
     );
     await browserExpect(wakeRows).toHaveText([
-      /^\s*Message from Sample reviewer\s*child agent\s*$/,
+      "I compared both samples.",
       /^\s*Thought for \d+s\s*$/,
       "Poked 1 agent",
     ]);
@@ -103,7 +112,9 @@ export const testExpandedActivityCard: BrowserTest = async (browser, base) => {
     expect(
       await messageBody.evaluate(
         (body) =>
-          body.parentElement!.nextElementSibling!.getBoundingClientRect().top -
+          body
+            .closest(".agent-message")!
+            .nextElementSibling!.getBoundingClientRect().top -
           body.getBoundingClientRect().bottom,
       ),
     ).toBeGreaterThan(2);

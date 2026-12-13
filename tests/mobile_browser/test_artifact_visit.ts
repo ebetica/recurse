@@ -105,12 +105,15 @@ export const tests: BrowserTest[] = [
       if (phone) await copy.tap();
       else await copy.press("Enter");
       await browserExpect(
-        page.locator(".artifact-copy-status", { hasText: "Link copied" }),
+        page.locator(".artifact-copy-status", {
+          hasText: "Share link copied (view only, 7 days)",
+        }),
       ).toBeInViewport();
       const copied = await page.evaluate(() => navigator.clipboard.readText());
-      expect(copied).toBe(
-        `${base}#agent=${agent}&artifact=${id}&view=artifact`,
+      expect(copied).toMatch(
+        new RegExp(`^${base}shared/[^/?#]+\\?artifact=${id}#[^#]+$`),
       );
+      const landing = `${base}#agent=${agent}&artifact=${id}&view=artifact`;
       const recipient = await browser.newContext(options);
       const linked = await recipient.newPage();
       const listGate = Promise.withResolvers<void>();
@@ -120,6 +123,7 @@ export const tests: BrowserTest[] = [
       });
       try {
         await linked.goto(copied);
+        await linked.waitForURL(landing);
         await linked
           .locator(`.agent.selected[data-id="${agent}"]`)
           .waitFor({ state: "attached" });
@@ -141,7 +145,7 @@ export const tests: BrowserTest[] = [
         .getByText("Find the browser control examples below.", { exact: true })
         .waitFor();
       const section = await recipient.newPage();
-      await section.goto(`${copied}&section=browser-control-first-1`);
+      await section.goto(`${landing}&section=browser-control-first-1`);
       await inScroller(
         section
           .locator(".report-doc")

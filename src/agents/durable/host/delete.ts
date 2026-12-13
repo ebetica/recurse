@@ -1,8 +1,9 @@
 // Delete a conversation's Durable state when it is reaped. A main
 // conversation's Harness closes with verified cleanup before its storage is
-// archived and retired; a failed or slow close defers retirement to a retry.
+// archived and retired. SQLite damage pauses deletion; other failures retry.
 // A side conversation's fork is withdrawn from its parent's Harness.
 import { join } from "node:path";
+import { SessionFailed } from "@earendil-works/pi-durable";
 import { retirePath } from "../../../utils/trash-sweep";
 import { revokeAgentToken } from "../../../auth/agent_token/index.ts";
 import { modelStep } from "../../../utils";
@@ -10,6 +11,15 @@ import type { DurableHost } from "./host.ts";
 import { closeHarness } from "./close.ts";
 import type { Opened } from "./open.ts";
 import { runtime } from "./load.ts";
+
+/** The failed Harness wraps the original SQLite error on subsequent reads. */
+export class DamagedConversationStore extends Error {
+  constructor() {
+    super(
+      "Deletion paused: damaged conversation database. Cleanup is unverified. Files kept. Retry deletion after restoring storage.",
+    );
+  }
+}
 
 /** Reap refuses new opens and sends, aborts the run and retires closed
  * storage; false defers retirement for a later retry. */
@@ -42,14 +52,25 @@ export async function retire(
       () => true,
       (error) => {
         host.deps.log("durable_close_failed", { cid, error: String(error) });
+        const cause = error instanceof SessionFailed ? error.cause : error;
+        if (
+          cause?.name === "SQLiteError" &&
+          [
+            "SQLITE_CORRUPT",
+            "SQLITE_CORRUPT_INDEX",
+            "SQLITE_CORRUPT_SEQUENCE",
+            "SQLITE_CORRUPT_VTAB",
+            "SQLITE_NOTADB",
+          ].includes(cause.code)
+        )
+          throw new DamagedConversationStore();
         return false;
       },
     ),
     new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(false), timeoutMs);
     }),
-  ]);
-  clearTimeout(timer);
+  ]).finally(() => clearTimeout(timer));
   // Invariant: Storage retires only after the Harness verifiably closed.
   if (!closed) return false;
   host.opened.delete(cid);

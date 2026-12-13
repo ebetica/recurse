@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { expect as browserExpect } from "playwright/test";
 import { EventEmitter, once } from "node:events";
 import type { Page, Route } from "playwright";
 import {
@@ -102,6 +103,138 @@ async function layerAt(page: any, at: string | [number, number]) {
 }
 
 export const tests: BrowserTest[] = [
+  // Regression: #4101 a child awaiting deletion kept the parent's messages under a permanent loading notice.
+  async function test_deferred_removal_ends_loading(browser, base) {
+    const { parent, child, damaged } = await postFixture(
+      base,
+      "seed-deferred-removal",
+    );
+    const metadata = `${base}api/conversations/${child}?focused=1`;
+    for (const width of [412, 1280]) {
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 900 },
+        touch: width === 412,
+      });
+      await page.goto(`${base}#agent=${parent}`);
+      const messages = page.locator("#messages");
+      await browserExpect(messages).toContainText("Parent thread only");
+      const input = page.locator("#input");
+      await input.fill("Parent draft");
+      const missing = page.waitForResponse(metadata);
+      await page.goto(`${base}#agent=${child}`);
+      expect((await missing).status()).toBe(404);
+      await browserExpect(page.locator("#conv-title")).toHaveText(
+        "Interrupted child",
+      );
+      await browserExpect(
+        page.getByRole("alert").filter({ hasText: "deletion" }),
+      ).toBeVisible();
+      await browserExpect(messages).not.toContainText("Parent thread only");
+      await browserExpect(page.locator("#thread-loading")).toBeHidden();
+      await browserExpect(input).toBeDisabled();
+      await browserExpect(input).toHaveValue("");
+      await screenshot(page, `deferred-removal-${width}`);
+      const reads: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.url() === metadata ||
+          request.url().startsWith(`${base}api/conversations/${child}/view`)
+        )
+          reads.push(request.url());
+      });
+      const tree = page.waitForResponse(`${base}api/tree*`);
+      await page.evaluate("dispatchEvent(new Event('focus'))");
+      await tree;
+      expect(reads).toEqual([]);
+      await page.locator("#up-top").click();
+      await browserExpect(messages).toContainText("Parent thread only");
+      await browserExpect(input).toBeEnabled();
+      await browserExpect(input).toHaveValue("Parent draft");
+      await page.goto(`${base}#agent=${damaged}`);
+      await browserExpect(
+        page.getByRole("alert").filter({ hasText: "SQLITE_NOTADB" }),
+      ).toBeVisible();
+      await browserExpect(input).toBeDisabled();
+      await browserExpect(messages).not.toContainText("Parent thread only");
+      expect(errors).toEqual([]);
+      await context.close();
+    }
+  },
+  // Regression: #4101 a send waiting for startup could follow navigation away from an unavailable agent.
+  async function test_waiting_send_keeps_first_selection(browser, base) {
+    const { child, parent } = await postFixture(base, "seed-deferred-removal", {
+      fencedOnly: true,
+    });
+    const { context, page } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
+    const deliveries: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/deliver")) deliveries.push(request.url());
+    });
+    const first = Promise.withResolvers<void>();
+    const rest = Promise.withResolvers<void>();
+    const pageShow = Promise.withResolvers<void>();
+    const metadata = `${base}api/conversations/${child}?focused=1`;
+    let treeGate = first;
+    await page.route("**/api/tree", async (route) => {
+      const gate = treeGate;
+      treeGate = rest;
+      await gate.promise;
+      await route.continue();
+    });
+    await page.route("**/static/brand/mark.svg", async (route) => {
+      await pageShow.promise;
+      await route.continue();
+    });
+    await page.route(metadata, async (route) => {
+      await page.waitForLoadState("load");
+      await route.continue();
+    });
+    try {
+      await page.goto(`${base}#agent=${child}`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page.locator("#input").fill("Only for the child");
+      await page.locator("#send").click();
+      const status = page.locator("#send-status");
+      await browserExpect(status).toContainText("Waiting");
+      const opening = page.waitForRequest(metadata);
+      const missing = page.waitForResponse(metadata);
+      first.resolve();
+      await opening;
+      pageShow.resolve();
+      expect((await missing).status()).toBe(404);
+      await browserExpect(page.locator("#messages")).toContainText(
+        "Reopen this agent",
+      );
+      await page.route(
+        `${base}api/conversations/${parent}?focused=1`,
+        (route) => route.fulfill({ status: 404 }),
+        { times: 1 },
+      );
+      await page.locator("#up-top").click();
+      await browserExpect(page.locator("#messages")).toContainText(
+        "Parent thread only",
+      );
+      await browserExpect(status).toContainText("Waiting");
+      rest.resolve();
+      await browserExpect(status).toContainText("Retry now");
+      const online = page.waitForResponse(`${base}api/tree`);
+      await page.evaluate("dispatchEvent(new Event('online'))");
+      await online;
+      expect(deliveries).toEqual([]);
+      await status.click();
+      await browserExpect
+        .poll(() => deliveries)
+        .toEqual([`${base}api/conversations/${child}/deliver`]);
+    } finally {
+      first.resolve();
+      pageShow.resolve();
+      rest.resolve();
+      await closeWithRoutes(context);
+    }
+  },
   async function test_phone_list_is_root_and_conversations_replace(
     browser,
     base,
@@ -467,6 +600,108 @@ export const tests: BrowserTest[] = [
     await page.locator("#sidebar.open").waitFor();
     expect(await layerAt(page, [100, 600])).toBe("sidebar");
     expect(await layerAt(page, [400, 600])).toBe("sidebar");
+    await context.close();
+  },
+  // Regression: #4130 switching agents asked to discard staged Changes comments.
+  async function test_changes_comments_follow_their_agent(browser, base) {
+    const {
+      ids: [root],
+    } = await postFixture(base, "seed-shared-trees");
+    const { cid } = await postFixture(base, "seed-changes-base", {
+      parent: root,
+    });
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 844 },
+    });
+    const rowOf = (id: string) => page.locator(`.agent[data-id="${id}"]`);
+    const dialog = page.getByRole("dialog", {
+      name: "Discard 1 unsent comment?",
+    });
+    await page.goto(`${base}#agent=${root}`);
+    await rowOf(root).waitFor();
+    await page.goto(`${base}#agent=${cid}`);
+    await rowOf(cid).waitFor();
+    await page.locator('.rail-btn[data-pane="diff"]').click();
+    await page.locator(".diff-row.add .diff-add-comment").first().click();
+    const note = page.locator(".diff-line-input");
+    await note.fill("Keep this note");
+    await page.locator(".diff-sendbar.on").waitFor();
+    await rowOf(cid).click();
+    await browserExpect(dialog).toHaveCount(0);
+    const rootTitle = await rowOf(root).locator(".title").innerText();
+    const roundTrip = async (open: () => Promise<void>) => {
+      await open();
+      await browserExpect(dialog).toHaveCount(0);
+      await browserExpect(page).toHaveURL(`${base}#agent=${root}`);
+      await browserExpect(page.locator(".diff-sendbar.on:visible")).toHaveCount(
+        0,
+      );
+      await page.goBack();
+      await browserExpect(page).toHaveURL(`${base}#agent=${cid}`);
+      await browserExpect(note).toHaveValue("Keep this note");
+    };
+    const openFinder = async () => {
+      await rowOf(cid).focus();
+      await page.keyboard.press("f");
+      await page.locator("#agent-finder.on").waitFor();
+      await page.locator("#agent-finder-query").fill(rootTitle);
+      await page
+        .locator("#agent-menu .agent-option")
+        .filter({ has: page.getByText(rootTitle, { exact: true }) })
+        .click();
+    };
+    await roundTrip(() => rowOf(root).click());
+    await roundTrip(() => page.locator("#up-top").click());
+    await roundTrip(async () => {
+      await rowOf(cid).focus();
+      await page.keyboard.press("g");
+      await page.keyboard.press("a");
+    });
+    await roundTrip(openFinder);
+    await page.reload();
+    await browserExpect(note).toHaveValue("Keep this note");
+    await page.locator(".diff-sendbar-send").click();
+    await browserExpect(
+      page.locator(".msg.user", { hasText: "Keep this note" }),
+    ).toBeVisible();
+    await page.reload();
+    await page.locator(".diff-row.add .diff-add-comment").first().waitFor();
+    await browserExpect(note).toHaveCount(0);
+    expect(errors).toEqual([]);
+    await context.close();
+  },
+  // Regression: #4127 a first visit to an agent's working folder sent its skills fetch before the agent's focused read.
+  async function test_focused_read_goes_out_before_skills(browser, base) {
+    const {
+      ids: [root],
+    } = await postFixture(base, "seed-shared-trees");
+    const { cid } = await postFixture(base, "seed-changes-base", {
+      parent: root,
+    });
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 844 },
+    });
+    await page.goto(`${base}#agent=${root}`);
+    const row = page.locator(`.agent[data-id="${cid}"]`);
+    await row.waitFor();
+    const sent: string[] = [];
+    page.on("request", (request) => {
+      const { pathname, search } = new URL(request.url());
+      if (pathname === `/api/conversations/${cid}/skills`) sent.push("skills");
+      else if (
+        pathname === `/api/conversations/${cid}` &&
+        search.includes("focused=1")
+      )
+        sent.push("focused");
+    });
+    const skills = page.waitForRequest(
+      (request) =>
+        new URL(request.url()).pathname === `/api/conversations/${cid}/skills`,
+    );
+    await row.click();
+    await skills;
+    expect(sent.slice(0, 2)).toEqual(["focused", "skills"]);
+    expect(errors).toEqual([]);
     await context.close();
   },
   async function test_mobile_sidebar_parent_control(browser, base) {

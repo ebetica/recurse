@@ -1,6 +1,6 @@
-import { unlink, writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   type AssistantMessage,
   type UserMessage,
@@ -66,6 +66,27 @@ export function routes(fx: Fixture): Routes {
   };
 
   return {
+    "seed-deferred-removal": async ({ fencedOnly }) => {
+      const parent = hex(12);
+      const child = hex(12);
+      await create(parent, "Parent", null);
+      await sayDurable(parent, "Which thread?", "Parent thread only");
+      await create(child, "Interrupted child", parent);
+      instance.nodes.node(child).beginReap();
+      if (fencedOnly) return { parent, child };
+      await save({
+        ...load(child)!,
+        status: "interrupted",
+        reap_deferred: true,
+        reap_deferred_reason: "agent deletion failed: RuntimeError",
+      });
+      const damaged = hex(12);
+      await create(damaged, "Unreadable history", parent);
+      const path = instance.durable.storagePath(damaged);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, "x".repeat(4096), { flag: "wx" });
+      return { parent, child, damaged };
+    },
     "seed-stale-thread": async () => {
       const cid = rootAgentId();
       await waitTurn(cid);

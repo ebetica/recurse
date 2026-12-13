@@ -18,6 +18,7 @@ import {
   openListedFile,
   openReplyFile,
   renderedText,
+  closeImageTab,
 } from "./files_support";
 
 export const tests: BrowserTest[] = [
@@ -248,9 +249,7 @@ export const tests: BrowserTest[] = [
           { steps: 12 },
         );
         await page.mouse.up();
-        expect(
-          await page.getByRole("dialog", { name: "Image viewer" }).count(),
-        ).toBe(0);
+        expect(await page.locator(".image-view").count()).toBe(0);
         const popover = page.locator(".report-comment-popover:not([hidden])");
         await popover
           .locator("textarea")
@@ -260,7 +259,7 @@ export const tests: BrowserTest[] = [
           .click();
       }
       await picture.click();
-      const viewer = page.getByRole("dialog", { name: "Image viewer" });
+      const viewer = page.locator(".image-view");
       await viewer.waitFor();
       await viewer
         .locator("img.files-image")
@@ -269,13 +268,8 @@ export const tests: BrowserTest[] = [
         await viewer.locator("img.files-image").getAttribute("src"),
       ).toContain(`/api/artifacts/${id}/file?`);
       await screenshot(page, `artifact-image-viewer-${width}`);
-      await viewer
-        .getByRole("button", { name: "Close image", exact: true })
-        .click();
+      await closeImageTab(page);
       await viewer.waitFor({ state: "detached" });
-      await page.waitForFunction(
-        () => !(globalThis as any).history.state?.imagePopout,
-      );
       if (width === 1280) {
         expect(await report.locator(".report-comment-text").textContent()).toBe(
           "Preserve the picture selection",
@@ -294,13 +288,8 @@ export const tests: BrowserTest[] = [
         .locator('.report-doc img[alt="File picture"]:not([hidden])')
         .click();
       await viewer.waitFor();
-      await viewer
-        .getByRole("button", { name: "Close image", exact: true })
-        .click();
+      await closeImageTab(page);
       await viewer.waitFor({ state: "detached" });
-      await page.waitForFunction(
-        () => !(globalThis as any).history.state?.imagePopout,
-      );
       expect(errors).toEqual([]);
       await context.close();
     }
@@ -512,7 +501,9 @@ export const tests: BrowserTest[] = [
           ) => {
             await target.scrollIntoViewIfNeeded();
             await screenshot(page, shot.replace("image-", "document-"));
-            const viewer = page.getByRole("dialog", { name: "Image viewer" });
+            const viewer = page.locator(".image-view");
+            const targetSrc = (await target.getAttribute("src"))!;
+            const targetAlt = await target.getAttribute("alt");
             await target.click();
             if (!artifact) {
               expect(await viewer.count()).toBe(0);
@@ -524,7 +515,7 @@ export const tests: BrowserTest[] = [
             const original = new URL((await shown.getAttribute("src"))!, base);
             expect(original.pathname).not.toEndWith("/thumbnail");
             expect(original.searchParams.has("thumbnail")).toBeFalse();
-            const expected = new URL((await target.getAttribute("src"))!, base);
+            const expected = new URL(targetSrc, base);
             expected.pathname = expected.pathname.replace(
               /\/thumbnail$/,
               "/preview",
@@ -534,7 +525,7 @@ export const tests: BrowserTest[] = [
             expect(await shown.getAttribute("alt")).toBe(
               local
                 ? original.searchParams.get("path")!.split("/").pop()!
-                : await target.getAttribute("alt"),
+                : targetAlt,
             );
             await screenshot(page, shot);
             const downloading = page.waitForEvent("download");
@@ -544,9 +535,6 @@ export const tests: BrowserTest[] = [
             expect(await (await downloading).failure()).toBeNull();
             await page.keyboard.press("Escape");
             await viewer.waitFor({ state: "detached" });
-            await page.waitForFunction(
-              () => !(globalThis as any).history.state?.imagePopout,
-            );
           };
           await enlarge(image, "markdown-image-files-desktop");
           await enlarge(
@@ -612,14 +600,12 @@ export const tests: BrowserTest[] = [
           expect(remote).toEqual([]);
         } else {
           await image.tap();
-          const viewer = page.getByRole("dialog", { name: "Image viewer" });
+          const viewer = page.locator(".image-view");
           await viewer
             .locator("img.files-image")
             .evaluate((image: any) => image.decode());
           await screenshot(page, "markdown-image-files-phone");
-          await viewer
-            .getByRole("button", { name: "Close image", exact: true })
-            .click();
+          await closeImageTab(page);
           await viewer.waitFor({ state: "detached" });
         }
         expect(errors).toEqual([]);
@@ -644,14 +630,18 @@ export const tests: BrowserTest[] = [
       await page
         .locator("#conv-title", { hasText: "Published media" })
         .waitFor();
-      let detail = await openReplyFile(page, "chart.svg");
-      const svg = detail.locator(".files-detail img");
+      await page
+        .locator("#messages")
+        .getByRole("button", { name: "Open chart.svg", exact: true })
+        .click();
+      const svg = page.locator(".image-view .files-detail img");
       await svg.waitFor();
       await page.waitForFunction(
         (el: any) => el.complete && el.naturalWidth === 40,
         await svg.elementHandle(),
       );
-      detail = await openReplyFile(page, "tone.wav");
+      await closeImageTab(page);
+      let detail = await openReplyFile(page, "tone.wav");
       const audio = detail.locator("audio.files-media");
       await audio.waitFor();
       await page.waitForFunction(

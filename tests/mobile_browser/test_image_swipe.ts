@@ -1,3 +1,5 @@
+import { expectHitCorners } from "./page_checks";
+import { closeImageTab } from "./files_support";
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import {
@@ -9,6 +11,250 @@ import {
 declare const requestAnimationFrame: any;
 
 export const tests: BrowserTest[] = [
+  // Feature: #4091 images open in one image tab whose gallery steps in place, sized from the cached thumbnail.
+  async function test_image_tab_gallery(browser, base) {
+    const fixture = (await postFixture(base, "seed-mixed-image-gallery")) as {
+      demo: string;
+    };
+    const shots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
+    for (const phone of [false, true]) {
+      const context = await browser.newContext(
+        phone
+          ? {
+              viewport: { width: 390, height: 844 },
+              isMobile: true,
+              hasTouch: true,
+            }
+          : { viewport: { width: 1280, height: 800 } },
+      );
+      const page = await context.newPage();
+      const errors = captureErrors(page);
+      await page.goto(`${base}#agent=${fixture.demo}`, {
+        waitUntil: "domcontentloaded",
+      });
+      const previews = page.locator("#messages .agent-attachment-preview");
+      await previews.nth(4).waitFor();
+      expect(await previews.count()).toBe(5);
+      for (const name of ["chart.svg", "diagram.svg"])
+        await page
+          .getByRole("button", { name: `Open ${name}`, exact: true })
+          .waitFor();
+      for (const image of await previews.locator("img").all()) {
+        await image.scrollIntoViewIfNeeded();
+        await image.evaluate((element: any) => element.decode());
+      }
+      await page.evaluate(() => {
+        const view = globalThis as any;
+        view.frames_ = [];
+        view.document.addEventListener(
+          "load",
+          (event: any) => {
+            const image = event.target;
+            if (!image.closest?.(".image-view .files-detail")) return;
+            const frame = image.closest(".files-image-frame");
+            view.frames_.push({
+              aspect: Number(frame.style.getPropertyValue("--image-aspect")),
+              natural: image.naturalWidth / image.naturalHeight,
+              backdrop: frame.style.backgroundImage,
+              hidden: image.classList.contains("pending"),
+            });
+          },
+          true,
+        );
+      });
+      await previews.first().click();
+      const viewer = page.locator(".image-view");
+      await viewer.locator(".files-position", { hasText: "1 of 5" }).waitFor();
+      const next = viewer.getByRole("button", {
+        name: "Next image",
+        exact: true,
+      });
+      const loaded = (count: number) =>
+        page.waitForFunction(
+          (n) => (globalThis as any).frames_.length === n,
+          count,
+        );
+      await loaded(1);
+      const point = await next.evaluate((button: any) => {
+        const rect = button.getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      });
+      const names = [
+        await viewer.locator(".files-detail").getAttribute("aria-label"),
+      ];
+      for (let step = 2; step <= 5; step++) {
+        if (phone) await page.touchscreen.tap(point.x, point.y);
+        else await page.mouse.click(point.x, point.y);
+        await viewer
+          .locator(".files-position", { hasText: `${step} of 5` })
+          .waitFor();
+        names.push(
+          await viewer.locator(".files-detail").getAttribute("aria-label"),
+        );
+        await loaded(step);
+        await expectHitCorners(next, undefined, {
+          scroll: false,
+          horizontalInset: 4,
+          verticalInset: 4,
+        });
+        expect(
+          await page.evaluate(
+            ({ x, y }) =>
+              !!(globalThis as any).document
+                .elementFromPoint(x, y)
+                ?.closest('[aria-label="Next image"]'),
+            point,
+          ),
+        ).toBeTrue();
+      }
+      expect([...names].sort()).toEqual([
+        "chart.svg",
+        "diagram.svg",
+        "square.png",
+        "tall.png",
+        "wide.png",
+      ]);
+      expect(await page.locator(".pane-col.file-tab:visible").count()).toBe(1);
+      const frames = await page.evaluate(() => (globalThis as any).frames_);
+      expect(frames.length).toBe(5);
+      for (const frame of frames) {
+        expect(frame.aspect).toBeCloseTo(frame.natural, 2);
+        expect(frame.hidden).toBeFalse();
+        expect(frame.backdrop).toContain("thumbnail");
+      }
+      if (shots)
+        await page.screenshot({
+          path: `${shots}/image-tab-${phone ? 390 : 1280}.png`,
+        });
+      const viewport = (await viewer
+        .locator(".image-zoom-viewport")
+        .boundingBox())!;
+      if (!phone) {
+        await page.mouse.dblclick(viewport.x + 4, viewport.y + 20);
+        await browserExpect(viewer).toBeVisible();
+        await page.keyboard.press("Escape");
+      } else await page.goBack();
+      await viewer.waitFor({ state: "detached" });
+      await browserExpect(previews.last()).toBeFocused();
+      if (phone) {
+        await page.locator("#pane-fab").click();
+        await page.locator('.pane-menu-item[data-pane="files"]').click();
+      } else await page.locator('.rail-btn[data-pane="files"]').click();
+      const pane = page.locator('.pane-col[data-pane="files"]');
+      await pane.getByText("square.png", { exact: true }).click();
+      await viewer.locator(".files-position", { hasText: "of 5" }).waitFor();
+      expect(
+        await viewer.locator(".files-detail").getAttribute("aria-label"),
+      ).toBe("square.png");
+      if (phone) {
+        await page.goBack();
+        await pane.getByText("square.png", { exact: true }).click();
+        await viewer.locator(".files-detail").waitFor();
+      }
+      const frameBox = (await viewer
+        .locator(".files-image-frame")
+        .boundingBox())!;
+      const from = {
+        x: frameBox.x + frameBox.width * 0.3,
+        y: frameBox.y + frameBox.height * 0.3,
+      };
+      if (phone) {
+        const touch = await context.newCDPSession(page);
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [from],
+        });
+        await viewer.locator("mark.files-box-start").waitFor();
+        for (const offset of [10, 40])
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: from.x + offset, y: from.y + offset }],
+          });
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+      } else {
+        await page.mouse.move(from.x, from.y);
+        await page.keyboard.down("Control");
+        await page.mouse.down();
+        await page.mouse.move(from.x + 60, from.y + 60, { steps: 4 });
+        await page.mouse.up();
+        await page.keyboard.up("Control");
+      }
+      const draft = page.locator(".report-comment-popover textarea");
+      await browserExpect(draft).toBeVisible();
+      await page.keyboard.type("Typed at once");
+      await browserExpect(draft).toHaveValue("Typed at once");
+      if (shots)
+        await page.screenshot({
+          path: `${shots}/image-tab-comment-${phone ? 390 : 1280}.png`,
+        });
+      await closeImageTab(page);
+      await pane.getByText("notes.txt", { exact: true }).click();
+      const notes = page.locator('.files-detail[aria-label="notes.txt"]');
+      await browserExpect(notes.locator(".files-position")).toHaveText(/of 2$/);
+      if (phone) await pane.getByRole("button", { name: "All files" }).tap();
+      await pane.getByText("guide.md", { exact: true }).click();
+      await page
+        .locator(".files-markdown")
+        .getByRole("link", { name: "Diagram link", exact: true })
+        .click();
+      await browserExpect(viewer.locator(".files-detail")).toHaveAttribute(
+        "aria-label",
+        "diagram.svg",
+      );
+      expect(errors).toEqual([]);
+      await context.close();
+    }
+  },
+  // Regression: #4091 an image whose original fails to load showed a blank canvas.
+  async function test_image_tab_failed_original(browser, base) {
+    const fixture = (await postFixture(base, "seed-mixed-image-gallery")) as {
+      demo: string;
+    };
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.route(
+      (url) =>
+        (url.pathname.endsWith("/path-image") &&
+          !url.searchParams.has("thumbnail")) ||
+        url.pathname.endsWith("/preview"),
+      (route) => route.abort(),
+    );
+    await page.goto(`${base}#agent=${fixture.demo}`);
+    await page.locator("#messages .agent-attachment-preview").first().click();
+    const viewer = page.locator(".image-view");
+    for (let step = 1; step <= 5; step++) {
+      await viewer
+        .locator(".files-position", { hasText: `${step} of 5` })
+        .waitFor();
+      const failure = viewer.locator(
+        ".files-image-frame .artifact-failed-image",
+      );
+      await browserExpect(failure).toContainText("Image not found");
+      await browserExpect(
+        viewer.locator(".files-image-frame.loading"),
+      ).toHaveCount(0);
+      const box = (await failure.boundingBox())!;
+      expect(
+        await page.evaluate(
+          ([x, y]) =>
+            !!document
+              .elementFromPoint(x, y)
+              ?.closest(".artifact-failed-image"),
+          [box.x + box.width / 2, box.y + box.height / 2],
+        ),
+      ).toBeTrue();
+      if (step < 5)
+        await viewer
+          .getByRole("button", { name: "Next image", exact: true })
+          .click();
+    }
+    const shots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
+    if (shots) await page.screenshot({ path: `${shots}/image-tab-failed.png` });
+    await context.close();
+  },
   // Regression: #3327 desktop images fill and center in docked and fullscreen panes.
   async function test_desktop_image_fills_pane_and_fullscreen(browser, base) {
     const context = await browser.newContext();
@@ -93,14 +339,19 @@ export const tests: BrowserTest[] = [
             const frame = image.parentElement.getBoundingClientRect();
             const viewport = image.closest(".image-zoom-viewport");
             const area = viewport.getBoundingClientRect();
+            const inset = parseFloat(
+              (globalThis as any).getComputedStyle(viewport).paddingBottom,
+            );
             const body = image.closest(".pane-body").getBoundingClientRect();
             const header = image
-              .closest(".files-detail")
-              .querySelector(".files-detail-bar")
+              .closest(".pane-body")
+              .querySelector(".image-popout-bar")
               .getBoundingClientRect();
+            const height = area.height - inset;
             const scale = Math.min(
               area.width / image.naturalWidth,
-              (body.bottom - header.bottom) / image.naturalHeight,
+              height / image.naturalHeight,
+              1,
             );
             return Math.max(
               Math.abs(rect.left - frame.left),
@@ -112,9 +363,7 @@ export const tests: BrowserTest[] = [
               Math.abs(rect.width - image.naturalWidth * scale),
               Math.abs(rect.height - image.naturalHeight * scale),
               Math.abs(rect.left + rect.width / 2 - area.left - area.width / 2),
-              Math.abs(
-                rect.top + rect.height / 2 - (header.bottom + body.bottom) / 2,
-              ),
+              Math.abs(rect.top + rect.height / 2 - area.top - height / 2),
             );
           });
           measurements.push({
@@ -195,20 +444,6 @@ export const tests: BrowserTest[] = [
       await draft.locator("textarea").press("Control+Enter");
       await draft.waitFor({ state: "hidden" });
     }
-    const comments = pane.locator(".report-comments");
-    expect(
-      await comments.evaluate(
-        (list: any) => list.scrollHeight > list.clientHeight,
-      ),
-    ).toBeTrue();
-    await comments.locator("textarea").last().scrollIntoViewIfNeeded();
-    expect(
-      await comments.evaluate((list: any) => list.scrollTop),
-    ).toBeGreaterThan(0);
-    const imageBox = (await image.boundingBox())!;
-    const commentBox = (await comments.boundingBox())!;
-    expect(imageBox.height).toBeGreaterThan(0);
-    expect(imageBox.y + imageBox.height).toBeLessThanOrEqual(commentBox.y + 1);
     const send = pane.locator(".report-sendbar-send");
     if (process.env.RECURSE_BROWSER_SCREENSHOT_DIR)
       await page.screenshot({
@@ -247,7 +482,7 @@ export const tests: BrowserTest[] = [
       waitUntil: "domcontentloaded",
     });
     await page.locator("#messages .agent-attachment-preview").first().click();
-    const viewer = page.locator(".image-popout");
+    const viewer = page.locator(".image-view");
     await viewer.locator(".files-position", { hasText: "of 30" }).waitFor();
     const previous = viewer.getByRole("button", {
       name: "Previous image",
@@ -260,6 +495,7 @@ export const tests: BrowserTest[] = [
     await viewer
       .getByRole("button", { name: "Next image", exact: true })
       .click();
+    await viewer.locator(".files-position", { hasText: "2 of 30" }).waitFor();
     const secondName = await viewer
       .locator(".files-detail")
       .getAttribute("aria-label");
@@ -299,13 +535,30 @@ export const tests: BrowserTest[] = [
       "aria-label",
       firstName!,
     );
-    await page.mouse.wheel(0, -70);
+    await page.mouse.wheel(0, -100);
     await browserExpect
       .poll(async () => (await image.boundingBox())!.width)
-      .toBeGreaterThan(fitted.width * 2);
+      .toBeCloseTo(fitted.width * 1.2, 0);
+    await page.mouse.wheel(0, 100);
+    await browserExpect
+      .poll(async () => (await image.boundingBox())!.width)
+      .toBeCloseTo(fitted.width, 0);
+    await page.mouse.wheel(0, -16);
+    await browserExpect(viewer.locator(".image-zoom-reset")).toBeVisible();
+    await page.mouse.wheel(0, 16);
+    await browserExpect(viewer.locator(".image-zoom-reset")).toBeHidden();
+    await page.mouse.wheel(0, -400);
+    await browserExpect
+      .poll(async () => (await image.boundingBox())!.width)
+      .toBeCloseTo(fitted.width * 1.2 ** 4, 0);
     const zoomed = (await image.boundingBox())!;
     expect((pointer.x - zoomed.x) / zoomed.width).toBeCloseTo(0.6, 2);
     expect((pointer.y - zoomed.y) / zoomed.height).toBeCloseTo(0.4, 2);
+    await page.keyboard.press("ArrowRight");
+    await browserExpect
+      .poll(async () => (await image.boundingBox())!.x)
+      .toBeCloseTo(zoomed.x - 40, 0);
+    await page.keyboard.press("ArrowLeft");
     await page.mouse.wheel(35, 25);
     await browserExpect
       .poll(async () => (await image.boundingBox())!.x)
@@ -355,66 +608,33 @@ export const tests: BrowserTest[] = [
     }
     await page.clock.resume();
     const pane = page.locator('.pane-col[data-pane="files"]');
-    await viewer
-      .getByRole("button", { name: "Open in Files", exact: true })
-      .click();
-    const file = page.locator(".pane-col.file-tab:visible");
-    await file.locator(".files-detail").waitFor();
-    if (!(await pane.isVisible()))
-      await page.locator('.rail-btn[data-pane="files"]').click();
+    await page.locator('.rail-btn[data-pane="files"]').click();
     await pane.locator(".files-thumb").first().click();
-    await file.locator(".files-image").evaluate((image: any) => image.decode());
-    await file
-      .getByRole("button", { name: "Previous file", exact: true })
-      .click();
-    const previousFile = await file
-      .locator(".files-detail")
-      .getAttribute("aria-label");
-    await file.getByRole("button", { name: "Next file", exact: true }).click();
-    const tabViewport = (await file
-      .locator(".image-zoom-viewport")
-      .boundingBox())!;
-    await page.mouse.move(
-      tabViewport.x + tabViewport.width / 2,
-      tabViewport.y + tabViewport.height / 2,
-    );
-    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
-    for (let event = 0; event < 3; event++) {
-      await page.mouse.wheel(-80, 0);
-      await page.clock.runFor(16);
-    }
-    await browserExpect(file.locator(".files-detail")).toHaveAttribute(
-      "aria-label",
-      previousFile!,
-    );
-    await page.clock.resume();
-    await page.locator('.dv-tab[data-dock-panel="chat"]').click();
-    await page.locator("#messages .agent-attachment-preview").first().click();
     await viewer.locator(".image-zoom-viewport[data-image-zoom]").waitFor();
+    expect(await page.locator(".pane-col.file-tab").count()).toBe(1);
     const box = (await viewer.locator(".image-zoom-viewport").boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.keyboard.down("Control");
     await page.mouse.wheel(0, -70);
     await page.keyboard.up("Control");
     await page.waitForFunction(
-      "new DOMMatrix(getComputedStyle(document.querySelector('.image-popout .files-image-frame')).transform).a > 1.5",
+      "new DOMMatrix(getComputedStyle(document.querySelector('.image-view .files-image-frame')).transform).a > 1.5",
     );
     const url = page.url();
-    await page.keyboard.press("Escape");
-    await viewer.waitFor({ state: "detached" });
+    await closeImageTab(page);
     expect(page.url()).toBe(url);
     await page.setViewportSize({ width: 320, height: 844 });
     await page.locator("#dock").waitFor({ state: "detached" });
-    if (!(await pane.isVisible()))
-      await page
-        .getByRole("button", { name: "All files", exact: true })
-        .click();
+    if (!(await pane.isVisible())) {
+      await page.locator("#pane-fab").click();
+      await page.locator('.pane-menu-item[data-pane="files"]').click();
+    }
     await pane.locator(".files-thumb").first().click();
-    await viewer
-      .getByRole("button", { name: "Close image", exact: true })
+    await viewer.locator(".files-detail").waitFor();
+    await page
+      .locator(".pane-col.file-tab:visible .pane-powerbar > .x")
       .click();
     await viewer.waitFor({ state: "detached" });
-    expect(await pane.locator(".files-card").first().isVisible()).toBeTrue();
     expect(errors).toEqual([]);
     await context.close();
   },
@@ -443,17 +663,16 @@ export const tests: BrowserTest[] = [
     const images = page.locator("#messages .agent-attachment-preview");
     await images.nth(5).waitFor();
     const pane = page.locator('.pane-col[data-pane="files"]');
-    const viewer = page.locator(".image-popout");
+    const viewer = page.locator(".image-view");
     const detail = viewer.locator(".files-detail");
     const position = viewer.locator(".files-position");
     await page.locator('#messages img[alt="operator.png"]').tap();
     await viewer.locator('.files-detail[aria-label="operator.png"]').waitFor();
-    expect(await pane.count()).toBe(0);
-    await viewer
-      .getByRole("button", { name: "Open in Files", exact: true })
-      .tap();
-    await pane.locator('.files-detail[aria-label="operator.png"]').waitFor();
-    await pane.getByRole("button", { name: "All files" }).tap();
+    expect(await position.textContent()).toMatch(/ of 7$/);
+    await page.goBack();
+    await viewer.waitFor({ state: "detached" });
+    await page.locator("#pane-fab").click();
+    await page.locator('.pane-menu-item[data-pane="files"]').click();
     await pane.locator(".files-card").nth(6).waitFor();
     const order = await pane
       .locator(".files-card")
@@ -466,7 +685,6 @@ export const tests: BrowserTest[] = [
       "published-2.png",
       "next-reply.png",
     ]);
-    order.splice(order.indexOf("operator.png"), 1);
     order.reverse();
     await pane.getByRole("button", { name: "Close Files" }).tap();
     await pane.waitFor({ state: "detached" });
@@ -477,7 +695,7 @@ export const tests: BrowserTest[] = [
     const start = order.indexOf(opened);
     await viewer.locator(`.files-detail[aria-label="${opened}"]`).waitFor();
     expect(await pane.count()).toBe(0);
-    expect(await position.textContent()).toBe(`${start + 1} of 6`);
+    expect(await position.textContent()).toBe(`${start + 1} of 7`);
     await detail.locator("img[src]").waitFor();
     expect(await detail.locator("img").getAttribute("src")).toBe(
       originalSource!.replace(/\/thumbnail$/, "/preview"),
@@ -486,10 +704,11 @@ export const tests: BrowserTest[] = [
       name: "Download",
       exact: true,
     });
-    expect(await download.isVisible()).toBeTrue();
-    const downloadBox = (await download.boundingBox())!;
-    expect(downloadBox.width).toBeGreaterThanOrEqual(44);
-    expect(downloadBox.height).toBeGreaterThanOrEqual(44);
+    await browserExpect(download).toBeVisible();
+    await expectHitCorners(download, undefined, {
+      horizontalInset: 4,
+      verticalInset: 4,
+    });
     const originalUrl = originalSource!.replace(/\/thumbnail$/, "");
     const original = await (
       await context.request.get(new URL(originalUrl, base).href)
@@ -596,7 +815,7 @@ export const tests: BrowserTest[] = [
     };
     await swipe(-100);
     expect(await shown()).toBe(order[start + 1]);
-    expect(await position.textContent()).toBe(`${start + 2} of 6`);
+    expect(await position.textContent()).toBe(`${start + 2} of 7`);
     await swipe(100);
     expect(await shown()).toBe(order[start]);
     await swipe(0, 100);
@@ -770,8 +989,10 @@ export const tests: BrowserTest[] = [
       expect(await shown()).toBe(order[index]);
     }
     await swipe(-100);
-    expect(await shown()).toBe(order[5]);
-    expect(await position.textContent()).toBe("6 of 6");
+    expect(await shown()).toBe(order.at(-1)!);
+    expect(await position.textContent()).toBe(
+      `${order.length} of ${order.length}`,
+    );
     expect(
       await viewer.getByRole("button", { name: "Next image" }).isDisabled(),
     ).toBeTrue();
@@ -779,11 +1000,9 @@ export const tests: BrowserTest[] = [
       await page.screenshot({
         path: `${process.env.RECURSE_BROWSER_SCREENSHOT_DIR}/files-viewer-phone.png`,
       });
-    await viewer
-      .getByRole("button", { name: "Close image", exact: true })
-      .tap();
+    await swipe(0, 180);
     await viewer.waitFor({ state: "detached" });
-    expect(await images.nth(1).isVisible()).toBeTrue();
+    await browserExpect(images.nth(1)).toBeVisible();
     await images.nth(1).tap();
     await viewer.waitFor();
     await page.goBack();
@@ -798,9 +1017,7 @@ export const tests: BrowserTest[] = [
       .locator(".image-zoom-viewport")
       .boundingBox())!;
     await page.touchscreen.tap(outside.x + 2, outside.y + 2);
-    await viewer.waitFor({ state: "detached" });
-    await images.nth(1).tap();
-    await viewer.locator(".image-zoom-viewport[data-image-zoom]").waitFor();
+    await browserExpect(viewer).toBeVisible();
     const sendBox = (await frame.boundingBox())!;
     const sendFrom = {
       x: sendBox.x + sendBox.width / 2,
@@ -898,7 +1115,7 @@ export const tests: BrowserTest[] = [
       touchPoints: [],
     });
     await page.waitForFunction(
-      "document.querySelector('.image-popout .report-comments').scrollTop > 0",
+      "document.querySelector('.image-view .report-comments').scrollTop > 0",
     );
     await scrollEnded;
     expect(await geometry()).toEqual(fittedGeometry);
@@ -937,6 +1154,17 @@ export const tests: BrowserTest[] = [
     expect(await geometry()).toEqual(zoomedGeometry);
     await popover.getByRole("button", { name: "Comment", exact: true }).tap();
     expect(await geometry()).toEqual(zoomedGeometry);
+    await viewer.getByRole("button", { name: "Next image" }).tap();
+    await browserExpect(count).toHaveText("1 comment total");
+    await count.tap();
+    await browserExpect(
+      list.getByRole("button", { name: /View / }),
+    ).toBeVisible();
+    await count.tap();
+    await dragBox(sendFrom, true);
+    await input.fill("Second photo note");
+    await popover.getByRole("button", { name: "Comment", exact: true }).tap();
+    await browserExpect(count).toHaveText("2 comments total");
     await viewer
       .getByRole("button", { name: "Submit comments", exact: true })
       .tap();
@@ -945,6 +1173,9 @@ export const tests: BrowserTest[] = [
       hasText: "Zoomed mobile image note",
     });
     await sent.waitFor();
+    await browserExpect(sent).toContainText("Second photo note");
+    await browserExpect(sent.locator('img[alt$="-box-1.jpg"]')).toHaveCount(1);
+    await browserExpect(sent.locator('img[alt$="-box-2.jpg"]')).toHaveCount(1);
     await page
       .locator("#messages .msg.assistant", { hasText: "Acknowledged." })
       .waitFor();
@@ -958,7 +1189,7 @@ export const tests: BrowserTest[] = [
       const box = sent?.getBoundingClientRect();
       return box && box.bottom > 0 && box.top < browser.innerHeight;
     });
-    expect(await sent.isVisible()).toBeTrue();
+    await browserExpect(sent).toBeVisible();
     const sentBox = (await sent.boundingBox())!;
     expect(sentBox.y + sentBox.height).toBeGreaterThan(0);
     expect(sentBox.y).toBeLessThan(844);
@@ -967,26 +1198,14 @@ export const tests: BrowserTest[] = [
     await viewer
       .locator('.files-detail[aria-label="published-2.png"]')
       .waitFor();
-    await swipe(-100);
-    expect(await shown()).toBe("published-2.png");
-    await viewer
-      .getByRole("button", { name: "Close image", exact: true })
-      .tap();
+    await page.goBack();
+    await viewer.waitFor({ state: "detached" });
     const crop = sent.locator('img[alt$="-box-1.jpg"]');
     await crop.tap();
-    expect(await shown()).toBe(await crop.getAttribute("alt"));
-    expect(await position.count()).toBe(0);
-    expect(
-      await viewer.getByRole("button", { name: "Previous image" }).count(),
-    ).toBe(0);
-    expect(
-      await viewer.getByRole("button", { name: "Next image" }).count(),
-    ).toBe(0);
-    await swipe(100);
-    await swipe(-100);
-    await page.keyboard.press("ArrowLeft");
-    await page.keyboard.press("ArrowRight");
-    expect(await shown()).toBe(await crop.getAttribute("alt"));
+    await viewer
+      .locator(`.files-detail[aria-label="${await crop.getAttribute("alt")}"]`)
+      .waitFor();
+    expect(await position.textContent()).toMatch(/^\d+ of \d+$/);
     expect(await pane.count()).toBe(0);
     expect(errors).toEqual([]);
     await context.close();

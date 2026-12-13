@@ -106,8 +106,14 @@ const TURN_REPORT = new RegExp(
   `^(.* ended) ${TURN_TRIGGER.source} (with no final message\\.)`,
   "u",
 );
+const LEADING_TRIGGER = new RegExp(`^${TURN_TRIGGER.source}\\n?`, "u");
+
+export function isTurnReply(entry: MessageEntry): boolean {
+  return !entry.text_is_authored && LEADING_TRIGGER.test(userBodyText(entry));
+}
+
 function stripTurnDeliveryChrome(content: string): string {
-  const leading = content.match(new RegExp(`^${TURN_TRIGGER.source}\\n?`, "u"));
+  const leading = content.match(LEADING_TRIGGER);
   const withoutLeading = leading ? content.slice(leading[0].length) : content;
   return withoutLeading.replace(TURN_REPORT, "$1 $2");
 }
@@ -293,7 +299,6 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 const SHELL_ACTION: Record<string, string> = {
-  subagent_create: "Created an agent",
   subagent_send: "Messaged an agent",
   subagent_rm: "Reaped an agent",
   backgrounded: "Backgrounded — still running",
@@ -333,6 +338,8 @@ function statNote(stat: ToolStat): string {
   }
   if (stat.kind === "write")
     return stat.added ? `Added ${lineCount(stat.added)}` : "";
+  if (stat.kind === "shell" && stat.agents)
+    return `Created ${stat.agents} agent${stat.agents === 1 ? "" : "s"}`;
   if (stat.kind === "shell")
     return (stat.action && SHELL_ACTION[stat.action]) || "";
   return "";
@@ -673,8 +680,10 @@ export function summarizeListedTools(
         break;
       case "shell":
         add("shell", count);
-        if (entry.stat?.action === "subagent_create") add("agents", count);
-        else if (entry.stat?.action === "subagent_send")
+        if (entry.stat.agents) {
+          add("agents", entry.stat.agents);
+          add("spawn_commands", count);
+        } else if (entry.stat?.action === "subagent_send")
           add("agent_messages", count);
         else if (entry.stat?.action === "subagent_rm")
           add("agent_reaps", count);

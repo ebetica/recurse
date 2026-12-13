@@ -71,3 +71,13 @@ export interface Fixture {
   empty: string;
   empty_text: string;
 }
+
+export async function closeImageTab(page: Page): Promise<void> {
+  const viewer = page.locator(".image-view");
+  if ((page.viewportSize()?.width ?? 1280) <= 700) await page.goBack();
+  else {
+    await viewer.focus();
+    await page.keyboard.press("Escape");
+  }
+  await viewer.waitFor({ state: "detached" });
+}

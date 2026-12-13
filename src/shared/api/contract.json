@@ -624,6 +624,7 @@
                   "machine?": "string",
                   "name": "string",
                   "path": "string",
+                  "preview?": { "const": "image" },
                   "references": "number",
                   "sources": { "items": "string" },
                   "storage": {

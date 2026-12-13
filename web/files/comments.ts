@@ -44,35 +44,56 @@ export function configureFileComments(
   });
 }
 
+function fileDoc(file: SessionFile) {
+  const id =
+    file.storage === "path" ? file.path && "explorer:" + file.path : file.id;
+  return id
+    ? {
+        noun: "file" as const,
+        id,
+        title: file.name,
+        path: file.storage === "path" ? file.path : undefined,
+        version: file.key,
+      }
+    : null;
+}
+
 // Spec: A shown text preview takes selection comments exactly like an Artifact
 // version: staged in the comment bar, submitted to this conversation.
 export function syncComments(
   element: FileCommentElement,
   cid: string,
   file: SessionFile | null,
+  gallery?: { files: SessionFile[]; open(file: SessionFile): void },
 ) {
   syncSelectionDraft();
   const pending = file && diffPending(cachedEntry(cid)?.previews.get(file.key));
   if (pending) void pending.then(() => diffReady(element, cid));
-  const doc = file?.id && element.querySelector(".report-doc") ? file : null;
+  const doc = element.querySelector(".report-doc") ? file : null;
+  const contentInfo = doc && fileDoc(doc);
+  const id = contentInfo?.id;
   // Invariant: Mutated in place: an in-flight send clears the flags on the
   // object it started with.
   element._rs ??= createCommentState(cid);
   Object.assign(element._rs, {
     agentId: cid,
-    selId: doc?.id ?? null,
-    contentInfo: doc
-      ? { noun: "file", id: doc.id!, title: doc.name, version: doc.key }
-      : null,
+    selId: id || null,
+    contentInfo,
+    galleryDocs: gallery?.files.flatMap((item) => {
+      const info = fileDoc(item);
+      return info && info.id !== id
+        ? [{ ...info, open: () => gallery.open(item) }]
+        : [];
+    }),
   });
   const pane = element as CommentPane;
-  if (!doc) {
+  if (!doc || !id) {
     if (commentMount.current === pane) commentMount.current = null;
     return;
   }
   const source = element.querySelector(".files-source");
   if (source) highlightSource(source, doc.name);
   claimComments(pane, commentRendering);
-  reanchor(pane, doc.id!);
+  reanchor(pane, id);
   commentRendering.renderComments(pane);
 }

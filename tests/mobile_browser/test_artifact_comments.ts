@@ -6,6 +6,7 @@ import {
   openPage,
   rootAgentId,
   runBrowserTests,
+  screenshot,
   type BrowserTest,
 } from "./harness";
 import { gotoRoot } from "./app_page";
@@ -20,7 +21,7 @@ import {
 import { answerDialog } from "./page_checks";
 
 export const tests: BrowserTest[] = [
-  // Regression: #3328 submitting selection comments must not close or hide the Artifact pane.
+  // Regression: #4130 switching agents asked to discard staged Artifact comments; #4122 copying text counted as an unsent comment; #4115 typing sent a stray Chat message; #3328 submitting comments hid the Artifact pane.
   async function test_artifact_comments_keep_pane_open(browser, base, data) {
     const store = {
       artifactsDir: join(data, "data", "artifact_repos"),
@@ -43,7 +44,7 @@ export const tests: BrowserTest[] = [
       );
       await artifacts.publish(store, owner, String(artifact.id));
       const { context, page, errors } = await openPage(browser, {
-        viewport: { width: phone ? 390 : 1280, height: 844 },
+        viewport: { width: phone ? 412 : 1280, height: 844 },
         touch: phone,
       });
       const other = !phone
@@ -65,40 +66,52 @@ export const tests: BrowserTest[] = [
         await page.locator('.rail-btn[data-pane="report"]').click();
       }
       const reply = `Artifact comments accepted ${phone ? "phone" : "desktop"}`;
-      for (let n = 1; n <= 5; n++) {
-        await stageArtifactComment(
-          page,
-          phone ? "touch" : "mouse",
-          `Selection anchor ${n}`,
-          n === 5 ? `Reply only ${reply}` : `Note ${n}`,
-        );
+      await pane.getByText("Selection anchor 1.").click({ clickCount: 3 });
+      const field = page.locator("#report-selection-comment");
+      await field.waitFor();
+      await context.grantPermissions(["clipboard-read"]);
+      await page.keyboard.press("Control+c");
+      expect(
+        await page.evaluate(() => navigator.clipboard.readText()),
+      ).toContain("Selection anchor 1");
+      await page.keyboard.type("Say it explicitly");
+      await page.keyboard.press("Enter");
+      expect(await field.inputValue()).toBe("Say it explicitly\n");
+      expect(await pane.locator(".report-sendbar-label").innerText()).toBe(
+        "1 comment",
+      );
+      await screenshot(page, `selection-comment-${phone ? 412 : 1280}`);
+      await page.keyboard.press("Escape");
+      await field.waitFor({ state: "hidden" });
+      for (let n = 2; n <= 5; n++) {
+        await pane.getByText(`Selection anchor ${n}.`).click({ clickCount: 3 });
+        await field.fill(n === 5 ? `Reply only ${reply}` : `Note ${n}`);
+        await page.locator(".report-comment-popover-submit").click();
       }
-      await page
-        .getByRole("button", { name: "Close Artifacts", exact: true })
-        .click();
-      await answerDialog(page, "Keep comments");
-      expect(await pane.locator(".report-comment").count()).toBe(5);
-      expect(await pane.isVisible()).toBeTrue();
       if (other) {
         await page.locator(`.agent[data-id="${other}"]`).click();
-        await answerDialog(page, "Keep comments");
+        expect(
+          await page.locator("dialog.confirm-dialog").isVisible(),
+        ).toBeFalse();
+        await page.locator(`.agent.selected[data-id="${other}"]`).waitFor();
+        await page.goBack();
+        await pane.getByRole("heading", { name: "Review document" }).waitFor();
         expect(await pane.locator(".report-comment").count()).toBe(5);
-        expect(await pane.isVisible()).toBeTrue();
       }
+      await page.reload();
+      await pane.getByRole("heading", { name: "Review document" }).waitFor();
+      await pane
+        .getByRole("button", { name: "Edit comment: Say it explicitly" })
+        .waitFor();
+      expect(await pane.locator(".report-comment").count()).toBe(5);
+      await pane.locator('.pane-body[aria-busy="false"]').waitFor();
+      if (!phone) await page.locator("#pending-comments summary").click();
+      await screenshot(page, `restored-comments-${phone ? 412 : 1280}`);
       await writeFile(path, "# Revised document\n\nAll anchors removed.");
       await artifacts.publish(store, owner, String(artifact.id));
-      const refreshed = page.waitForResponse(
-        (response) => new URL(response.url()).pathname === "/api/artifacts",
-      );
-      await page.evaluate((agentId) => {
-        const browser = globalThis as any;
-        browser.dispatchEvent(
-          new browser.CustomEvent("recurse:ui-refresh", {
-            detail: { agentId },
-          }),
-        );
-      }, owner);
-      await (await refreshed).finished();
+      await pane
+        .getByText("Newer content is available.", { exact: false })
+        .waitFor();
       expect(await pane.locator(".report-comment").count()).toBe(5);
       expect(
         await pane
@@ -125,7 +138,7 @@ export const tests: BrowserTest[] = [
         expect(await pane.isVisible()).toBeTrue();
         const pending = page.locator("[data-comment-send]");
         await pending.waitFor({ state: "attached" });
-        expect(await pending.textContent()).toContain("Note 1");
+        expect(await pending.textContent()).toContain("Say it explicitly");
         expect(await pending.textContent()).toContain("Selection anchor 5");
       } finally {
         release();
@@ -141,8 +154,13 @@ export const tests: BrowserTest[] = [
       await page.reload();
       await pane.getByRole("heading", { name: "Revised document" }).waitFor();
       expect(await pane.isVisible()).toBeTrue();
+      await pane.getByText("All anchors removed.").click({ clickCount: 3 });
+      await field.waitFor();
+      await screenshot(page, `bare-selection-${phone ? 412 : 1280}`);
+      expect(await pane.locator(".report-sendbar").isVisible()).toBeFalse();
       if (other) {
         await page.locator(`.agent[data-id="${other}"]`).click();
+        await page.locator(`.agent.selected[data-id="${other}"]`).waitFor();
         await page.locator(`.agent[data-id="${owner}"]`).click();
         await pane.getByRole("heading", { name: "Revised document" }).waitFor();
         expect(await pane.isVisible()).toBeTrue();
@@ -235,15 +253,14 @@ export const tests: BrowserTest[] = [
         (globalThis as any).location.hash = `artifact=${id}`;
       }, ARTIFACT.id);
       const pane = page.locator('.pane-col[data-pane="report"]');
-      await pane.locator(".report-doc", { hasText: "Visible body" }).waitFor();
-      await dispatchArtifactSelection(page, phone ? "touch" : "mouse");
+      await pane.getByText("Visible body.").click({ clickCount: 3 });
       const popover = page.locator(".report-comment-popover:not([hidden])");
       await popover.waitFor();
       await popover.locator("textarea").fill("bar placement");
       await popover.locator(".report-comment-popover-submit").click();
       const bar = page.locator(".report-sendbar.on");
       await bar.waitFor();
-      await dispatchArtifactSelection(page, phone ? "touch" : "mouse");
+      await pane.getByText(paragraphs[0]!).click({ clickCount: 3 });
       await popover.waitFor();
       await popover.locator("textarea").fill("second comment");
       await popover.locator(".report-comment-popover-submit").click();

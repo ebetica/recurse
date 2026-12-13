@@ -7,6 +7,7 @@ import os
 import shutil
 from pathlib import Path
 import sys
+import threading
 from types import SimpleNamespace
 
 ROOT = Path(os.environ["FAKE_MODAL_ROOT"])
@@ -57,8 +58,8 @@ class _Call:
     def __init__(self, call):
         self.call = call
 
-    def __call__(self, *args):
-        return self.call(*args)
+    def __call__(self, *args, **kwargs):
+        return self.call(*args, **kwargs)
 
     async def aio(self, *args):
         return self.call(*args)
@@ -70,8 +71,17 @@ class Dict:
 
     def __init__(self):
         self.data = {}
-        self.put = _Call(self.data.__setitem__)
+        self.lock = threading.Lock()
+        self.put = _Call(self._put)
+        self.update = _Call(self.data.update)
         self.get = _Call(lambda key, default=None: self.data.get(key, default))
+
+    def _put(self, key, value, *, skip_if_exists=False):
+        with self.lock:
+            if skip_if_exists and key in self.data:
+                return False
+            self.data[key] = value
+            return True
 
     @classmethod
     def from_name(cls, name, **kwargs):

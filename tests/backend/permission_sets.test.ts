@@ -235,6 +235,19 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     await idle(effort.id);
     expect(record(effort.id).level).toBe(3);
 
+    const capped = await cli(
+      grandchild,
+      "--effort",
+      "6",
+      "--permissions",
+      "permissive",
+      "task",
+    );
+    expect(capped.exitCode, capped.stderr.toString()).toBe(0);
+    const receipt = capped.stdout.toString();
+    expect(receipt).toContain("effort: 6 (yours: maxEffort 3)");
+    expect(receipt).not.toContain("at effort level 6");
+
     const inline = await cli(
       parent,
       "--permissions-json",

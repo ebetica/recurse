@@ -17,30 +17,6 @@ import {
   setCurrentGroupLog,
 } from "./group_log";
 
-function showSelectedSubagents(browser: Browser): void {
-  const levels = () => {
-    const page = globalThis as any;
-    if (page.window !== page.window.top) return;
-    try {
-      const storage = page.localStorage;
-      if (storage.getItem("recurse.sidebarOpenLevels") === null)
-        storage.setItem("recurse.sidebarOpenLevels", "1");
-    } catch {}
-  };
-  const newContext = browser.newContext.bind(browser);
-  browser.newContext = async (...args) => {
-    const context = await newContext(...args);
-    await context.addInitScript(levels);
-    return context;
-  };
-  const newPage = browser.newPage.bind(browser);
-  browser.newPage = async (...args) => {
-    const page = await newPage(...args);
-    await page.context().addInitScript(levels);
-    return page;
-  };
-}
-
 export type BrowserTest = (
   browser: Browser,
   base: string,
@@ -114,7 +90,6 @@ export async function runBrowserTests(
           });
           activeCleanup = cleanup;
           coverage?.instrument(browser);
-          showSelectedSubagents(browser);
           recordPageSnapshots(browser);
           for (const test of tests) {
             if (interrupted) break;

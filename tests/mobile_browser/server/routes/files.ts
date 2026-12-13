@@ -38,6 +38,7 @@ export function routes(fx: Fixture): Routes {
     PNG_1X1,
     NAVIGATION_IMAGES,
     navigationPng,
+    sizedPng,
     rectanglePdf,
     japanesePdf,
     silentWav,
@@ -61,7 +62,7 @@ export function routes(fx: Fixture): Routes {
       );
       const image = await seedUpload(
         "files-demo",
-        PNG_1X1,
+        sizedPng(80, 60, [50, 100, 210]),
         "browser-image.png",
       );
       const emptyText = await seedUpload(
@@ -529,6 +530,34 @@ export function routes(fx: Fixture): Routes {
             ]),
           ),
           { reply: "Both drafts are published." },
+        );
+      });
+      return { demo: cid };
+    },
+    "seed-mixed-image-gallery": async () => {
+      const cid = "mixed-image-gallery";
+      const svg = (width: number, height: number) =>
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="#3a6"/></svg>`;
+      await once({ agent: cid }, async () => {
+        await create(cid, "Mixed image gallery");
+        await publishFiles(
+          cid,
+          {
+            "wide.png": sizedPng(1200, 300, [200, 60, 60]),
+            "tall.png": sizedPng(300, 900, [60, 160, 90]),
+            "chart.svg": svg(400, 800),
+          },
+          { live: true, reply: "Live images." },
+        );
+        await publishFiles(
+          cid,
+          {
+            "square.png": sizedPng(600, 600, [60, 90, 200]),
+            "diagram.svg": svg(800, 400),
+            "notes.txt": "notes",
+            "guide.md": "# Guide\n\n[Diagram link](diagram.svg)\n",
+          },
+          { reply: "Copied images." },
         );
       });
       return { demo: cid };

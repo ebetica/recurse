@@ -520,11 +520,17 @@ async function openRoot(
   timing: OpenTiming,
 ): Promise<Conversation> {
   const { conv, model, effort } = target;
+  const worktreeEnvironment = conv.worktree_environment;
   const harness = target.harness!;
   timing.begin("root_conversation");
   const conversation = await awaitedSpan("pi_root", target.cid, () =>
     harness.root(context, {
       agent: { model, thinkingLevel: effort as never, cwd: target.cwd },
+      init: async (tx, id) => {
+        if (typeof worktreeEnvironment === "string")
+          (await tx.doc(rt.EnvironmentsDoc, id)).cwds[worktreeEnvironment] =
+            target.cwd;
+      },
     }),
   );
   target.conversation = conversation;

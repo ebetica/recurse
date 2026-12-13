@@ -1,4 +1,4 @@
-import { availableParallelism } from "node:os";
+import { usableCpus } from "../../src/extensions/extra/fff/usable_cpus";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { runBrowserTests, type BrowserTest } from "./harness";
@@ -42,8 +42,10 @@ async function processTree(pid: number, kill: boolean): Promise<void> {
   }
 }
 
+const defaultWorkers = Math.min(8, await usableCpus());
+
 export function browserArguments(args: string[]) {
-  let workers = Math.min(8, availableParallelism());
+  let workers = defaultWorkers;
   const names: string[] = [];
   for (let index = 0; index < args.length; index++) {
     if (args[index] === "--workers") {

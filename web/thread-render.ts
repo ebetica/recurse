@@ -8,12 +8,14 @@ import { resendText } from "./composer/index.js";
 import { refusedNoteT } from "./thread-render/refused.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { state } from "./state.js";
+import { agentLinkUrl } from "./deep-link.js";
 import { summaryWithoutRunningCommands } from "./thread-render/turn-summary.js";
 import {
   activityCardItems,
   blockSections,
   completedShells,
   expandedTurnGroups,
+  foldedReports,
   shellCompletionCount,
   turnGroups,
   type TurnGroupItem,
@@ -36,7 +38,7 @@ import {
   agentAttachmentLayout,
   agentAttachmentView,
 } from "./agent-attachments.js";
-import { enlargeFileImage, showFileInPane } from "./files.js";
+import { enlargeFileImage, openPathImage, showFileInPane } from "./files.js";
 import {
   activityHasUsage,
   activityUsageLabel,
@@ -50,6 +52,7 @@ import {
   EXPAND_ALL_ICON,
   EYE_ICON,
   HIDE_ICON,
+  MESSAGE_ICON,
   TOKENS_ICON,
 } from "./icons.js";
 import { copyButtonT } from "./conversation/copy-button/index.js";
@@ -71,6 +74,7 @@ import {
   isInternalNoticeOnly,
   isNoticeOnlyAssistant,
   isPlatformInterruption,
+  isTurnReply,
   userBodyText,
   toolExpansion,
   codemodeCallBlockReason,
@@ -152,7 +156,6 @@ function foldedMessageHeaderT({
   open,
   bodyId,
   toggle,
-  attributed = false,
   preview,
 }: {
   lead: string;
@@ -160,11 +163,10 @@ function foldedMessageHeaderT({
   open: boolean;
   bodyId: string;
   toggle: (event?: Event) => void;
-  attributed?: boolean;
   preview?: string;
 }): TemplateResult {
   return html`<button
-    class="agent-message-row${attributed ? " attributed-agent-row" : ""}"
+    class="agent-message-row"
     type="button"
     @click=${toggle}
     aria-expanded=${open ? "true" : "false"}
@@ -373,92 +375,115 @@ function userEntryT(
   </div>`;
 }
 
-// Keeps attributed agent headers visible while their bodies fold separately.
-// Provenance-less delivery notices fold as backend text, not agent words; other
-// automatic inputs arrive only when response activity is open.
+// Folded batches and individual deliveries share the same sender and disclosure.
 export function activityMessageT(
   conv: Conversation,
-  entry: MessageEntry,
+  input: MessageEntry | MessageEntry[],
   alwaysVisible = false,
   inspectable = true,
   waitingControl?: TemplateResult | typeof nothing,
 ): TemplateResult | typeof nothing {
+  const batch = Array.isArray(input);
+  const entries = batch ? input : [input];
+  const entry = entries.at(-1)!;
   const platform = isPlatformInterruption(entry);
-  const view = platform ? null : agentMessageHeader(entry, conv, state.nodes);
-  const notice = !platform && !view ? isInternalNoticeOnly(entry) : false;
-  const lead = platform
-    ? "Platform message"
-    : view
-      ? `Message from ${view.senderName}`
-      : "Agent activity";
+  const sender = platform ? null : agentMessageHeader(entry, conv, state.nodes);
+  const body = activityBodyText(
+    batch ? (entries.findLast(isTurnReply) ?? entry) : entry,
+  );
+  if (!body && !platform && !sender) return nothing;
   const waiting = waitingControl !== undefined;
+  const kind = batch ? "report" : waiting ? "pending-agent" : "agent";
+  const identity = `${kind}:${renderedLogGeneration}:${messageDisclosureIdentity(entries[0]!)}`;
+  const collapsible =
+    !alwaysVisible &&
+    !entry.error &&
+    (platform ||
+      sender ||
+      isInternalNoticeOnly(entry) ||
+      entry.origin === "agent");
+  const open = !collapsible || messageDisclosures.isOpen(conv.id, identity);
+  const bodyId = disclosureId("agent-message", conv.id, identity);
+  const toggle = messageToggle(conv.id, identity);
+  const preview = userBubbleParts(body).text.trim().split("\n", 1)[0];
+  const lead = platform ? "Platform message" : "Agent activity";
   const sub = waiting
     ? "Waiting…"
     : platform
       ? "system activity"
-      : view?.relationship || "agent activity";
-  const identity = `${waiting ? "pending-agent" : "agent"}:${renderedLogGeneration}:${messageDisclosureIdentity(entry)}`;
-  const collapsible =
-    !alwaysVisible &&
-    !entry.error &&
-    (platform || Boolean(view) || notice || entry.origin === "agent");
-  const open = collapsible
-    ? messageDisclosures.isOpen(conv.id, identity)
-    : true;
-  const bodyId = disclosureId(
-    "agent-message",
-    conv.id,
-    messageDisclosureIdentity(entry),
-  );
-  const toggle = messageToggle(conv.id, identity);
-  const preview = view
-    ? undefined
-    : userBubbleParts(activityBodyText(entry))
-        .text.split("\n")
-        .find((line) => line.trim())
-        ?.trim();
-  const header = collapsible
-    ? foldedMessageHeaderT({
-        lead,
-        sub,
-        open,
-        bodyId,
-        toggle,
-        attributed: Boolean(view),
-        preview,
-      })
-    : html`<div class="agent-message-inline-head">
-        <span class="lead">${lead}</span><span class="sub">${sub}</span>
-      </div>`;
-  // Invariant: visible text. A row with nothing left to show (an envelope-only
-  // delivery fragment, an empty agent message) renders no bubble at all:
-  // without a sender it folds away entirely, with one it keeps only its header
-  // line. The thread never shows an empty bubble.
-  const body = activityBodyText(entry);
-  if (!body && !platform && !view) return nothing;
+      : "agent activity";
+  const count = entries.length > 1 ? `${entries.length} messages` : "message";
+  const header = sender
+    ? html`
+        <span class="report-sender" title=${sender.relationship}>
+          ${unsafeHTML(MESSAGE_ICON)}
+          ${sender.available
+            ? html`<a
+                href=${agentLinkUrl(location.href, sender.senderId, false)}
+                >${sender.senderName}</a
+              >`
+            : html`<span>${sender.senderName}</span>`}
+          ${sender.relationship === "removed agent"
+            ? html`<small> (removed)</small>`
+            : nothing}
+        </span>
+        ${collapsible
+          ? html`<button
+              class="agent-message-row"
+              type="button"
+              aria-controls=${bodyId}
+              aria-expanded=${open}
+              aria-label=${`${open ? "Hide" : "Show"} ${count} from ${sender.senderName}${waiting ? ", waiting" : ""}: ${preview || "View message"}`}
+              @click=${toggle}
+            >
+              <span>${open ? `Hide ${count}` : preview || "View message"}</span>
+              ${waiting
+                ? html`<small>Waiting…</small>`
+                : !open && batch && entries.length > 1
+                  ? html`<small>${count}</small>`
+                  : nothing}
+            </button>`
+          : nothing}
+      `
+    : collapsible
+      ? foldedMessageHeaderT({ lead, sub, open, bodyId, toggle, preview })
+      : html`<div class="agent-message-inline-head">
+          <span class="lead">${lead}</span><span class="sub">${sub}</span>
+        </div>`;
   return html`<section
-    class="agent-message inline${platform ? " platform-interruption" : ""}"
-    data-message-offset=${entry.offset}
-    data-row-id=${entry.id ?? nothing}
+    class="agent-message inline${sender
+      ? " worker-report"
+      : platform
+        ? " platform-interruption"
+        : ""}"
+    data-message-offset=${batch ? nothing : entry.offset}
+    data-row-id=${batch ? nothing : (entry.id ?? nothing)}
   >
     ${header}${waitingControl ?? nothing}
-    ${open && body
-      ? html`<div class="agent-message-body" id=${bodyId}>
-          <div class="agent-message-content">${userBubble(body)}</div>
-          ${inspectable
-            ? html`<button
-                class="agent-message-inspect"
-                type="button"
-                title="Show message details"
-                aria-label="Show message details"
-                @click=${() => openTurnPromptModal(conv.id, entry.offset)}
-              >
-                ${unsafeHTML(EYE_ICON)}
-              </button>`
-            : nothing}
+    ${open
+      ? html`<div class="report-history" id=${bodyId}>
+          ${entries.toReversed().map((message) => {
+            const text = activityBodyText(message);
+            return text
+              ? html`<div class="agent-message-body">
+                  <div class="agent-message-content">${userBubble(text)}</div>
+                  ${inspectable
+                    ? html`<button
+                        class="agent-message-inspect"
+                        type="button"
+                        title="Show message details"
+                        aria-label="Show message details"
+                        @click=${() =>
+                          openTurnPromptModal(conv.id, message.offset)}
+                      >
+                        ${unsafeHTML(EYE_ICON)}
+                      </button>`
+                    : nothing}
+                </div>`
+              : nothing;
+          })}
         </div>`
-      : nothing}
-    ${open ? nothing : userBubble(body, true)}
+      : userBubble(body, true)}
   </section>`;
 }
 
@@ -510,14 +535,29 @@ function assistantAttachments(
           <span class="agent-attachment-state">${view.state}</span>
         </div>`;
       }
+      if (view.kind === "path" && view.previewHref) {
+        const { id, path, name } = view;
+        return html`<div class="agent-attachment-item image">
+          <button
+            class="agent-attachment-preview"
+            type="button"
+            title=${path}
+            aria-label=${`Open ${name}`}
+            @click=${() => openPathImage(cid, path, name, id)}
+          >
+            <img
+              src=${view.previewHref}
+              alt=${name}
+              loading="lazy"
+              decoding="async"
+            /><span class="image-filename" title=${name}>${name}</span>
+          </button>
+        </div>`;
+      }
       if (view.kind === "path") {
-        return html`<div
-          class=${`agent-attachment-item ${view.previewHref ? "image" : "file"}`}
-        >
+        return html`<div class="agent-attachment-item file">
           <a
-            class=${view.previewHref
-              ? "agent-attachment-preview"
-              : "agent-attachment"}
+            class="agent-attachment"
             href=${view.href}
             data-file-path=${view.path}
             data-file-environment=${view.machine}
@@ -525,18 +565,7 @@ function assistantAttachments(
             title=${view.path}
             aria-label=${`Open ${view.name}`}
           >
-            ${view.previewHref
-              ? html`<img
-                    src=${view.previewHref}
-                    alt=${view.name}
-                    loading="lazy"
-                    decoding="async"
-                  /><span class="image-filename" title=${view.name}
-                    >${view.name}</span
-                  >`
-              : html`${fileIcon}<span class="agent-attachment-name"
-                    >${view.name}</span
-                  >`}
+            ${fileIcon}<span class="agent-attachment-name">${view.name}</span>
           </a>
         </div>`;
       }
@@ -1234,13 +1263,18 @@ function turnGroupItemsT(
                   : nothing}
               </div>`
             : nothing;
+        const reports = open ? [] : foldedReports(item, conv.parent ?? null);
         // Invariant: One template either way, so the row's buttons keep focus
         // on toggle.
         return html`${open
           ? nothing
-          : html`${turnGroupItemsT(conv, boundary, shown)}${foldedReplyImagesT(
-              item.items,
-            )}`}${row}`;
+          : html`${turnGroupItemsT(conv, boundary, shown)}${reports.length
+              ? html`<div class="worker-reports">
+                  ${reports.map((entries) =>
+                    activityMessageT(conv, entries, false, false),
+                  )}
+                </div>`
+              : nothing}${foldedReplyImagesT(item.items)}`}${row}`;
       }
     }
   })}`;

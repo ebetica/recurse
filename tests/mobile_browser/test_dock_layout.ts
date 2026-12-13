@@ -166,7 +166,7 @@ export const tests: BrowserTest[] = [
   },
   // Regression: #3557 Closing a desktop tab focuses its neighbour without stealing focus for inactive tabs.
   async function test_tab_close_focuses_neighbour(browser, base) {
-    const { demo } = await postFixture(base, "seed-image-navigation");
+    const { demo } = await postFixture(base, "seed-published-media");
     const page = await browser.newPage({
       viewport: { width: 1280, height: 900 },
     });
@@ -176,14 +176,12 @@ export const tests: BrowserTest[] = [
         page.locator(`.dv-tab[aria-label="${title}"]`);
       const chat = tab("Chat");
       const group = page.locator(".dv-groupview").filter({ has: chat });
-      const middle = tab("nav-1.png");
-      const right = tab("nav-2.png");
-      const openImage = async (name: string) => {
+      const middle = tab("tone.wav");
+      const right = tab("clip.webm");
+      const openFile = async (name: string) => {
         await chat.click();
-        await page.locator(`#messages img[alt="${name}"]`).click();
         await page
-          .locator("dialog.image-popout")
-          .getByRole("button", { name: "Open in Files" })
+          .getByRole("button", { name: `Open ${name} in Files`, exact: true })
           .click();
         await page
           .locator(`.files-detail[aria-label="${name}"]:visible`)
@@ -207,17 +205,17 @@ export const tests: BrowserTest[] = [
             focused: !!panel?.contains(doc.activeElement),
           };
         });
-      await openImage("nav-1.png");
-      await openImage("nav-2.png");
+      await openFile("tone.wav");
+      await openFile("clip.webm");
       await browserExpect(group.locator(".dv-tab")).toHaveText([
         "Chat",
-        "nav-1.png",
-        "nav-2.png",
+        "tone.wav",
+        "clip.webm",
       ]);
 
       await chat.click();
       await middle.click();
-      await closeButton("nav-1.png");
+      await closeButton("tone.wav");
       await waitForLayout(page);
       const middleClosed = await result();
 
@@ -227,34 +225,34 @@ export const tests: BrowserTest[] = [
       await waitForLayout(page);
       const lastClosed = await result();
 
-      await openImage("nav-1.png");
-      await openImage("nav-2.png");
-      await closeButton("nav-1.png");
+      await openFile("tone.wav");
+      await openFile("clip.webm");
+      await closeButton("tone.wav");
       await waitForLayout(page);
       const inactiveClosed = await result();
       expect({ middleClosed, lastClosed, inactiveClosed }).toEqual({
-        middleClosed: { tab: "nav-2.png", focused: true },
+        middleClosed: { tab: "clip.webm", focused: true },
         lastClosed: { tab: "Chat", focused: true },
-        inactiveClosed: { tab: "nav-2.png", focused: true },
+        inactiveClosed: { tab: "clip.webm", focused: true },
       });
 
-      await openImage("nav-1.png");
+      await openFile("tone.wav");
       await middle.click({ button: "middle" });
       await browserExpect(middle).toHaveCount(0);
       await browserExpect
         .poll(result)
-        .toEqual({ tab: "nav-2.png", focused: true });
+        .toEqual({ tab: "clip.webm", focused: true });
 
-      await openImage("nav-1.png");
+      await openFile("tone.wav");
       await right.click();
       const chatRail = page.locator('.rail-btn[data-pane="chat"]');
       await chatRail.focus();
       await browserExpect(chatRail).toBeFocused();
-      await closeButton("nav-1.png");
+      await closeButton("tone.wav");
       await browserExpect(right).toHaveClass(/dv-active-tab/);
       await browserExpect(chatRail).toBeFocused();
 
-      await openImage("nav-1.png");
+      await openFile("tone.wav");
       const focusedRead = Promise.withResolvers<void>();
       const releaseRead = Promise.withResolvers<void>();
       await page.route(
@@ -271,17 +269,17 @@ export const tests: BrowserTest[] = [
         await page.reload({ waitUntil: "domcontentloaded" });
         await focusedRead.promise;
         await browserExpect(middle).toHaveClass(/dv-active-tab/);
-        await closeButton("nav-1.png");
+        await closeButton("tone.wav");
         await browserExpect(right).toHaveClass(/dv-active-tab/);
         await browserExpect(
-          page.locator('.files-detail[aria-label="nav-2.png"]'),
+          page.locator('.files-detail[aria-label="clip.webm"]'),
         ).toHaveCount(0);
       } finally {
         releaseRead.resolve();
       }
       await browserExpect
         .poll(result)
-        .toEqual({ tab: "nav-2.png", focused: true });
+        .toEqual({ tab: "clip.webm", focused: true });
     } finally {
       await page.close();
     }

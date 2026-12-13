@@ -159,7 +159,8 @@ exec ${Bun.$.escape(realGit)} "$@"
       }
       return { checkout: "cross-repo-checkout", plain: "cross-repo-plain" };
     },
-    "seed-changes-base": async () => {
+    "seed-changes-base": async (body) => {
+      const { parent = rootAgentId() } = (body ?? {}) as { parent?: string };
       const cwd = await mkdtemp(join(tmpdir(), "changes-base-"));
       await git(cwd, "init", "-q", "-b", "main");
       await writeFile(join(cwd, "a.txt"), "base\n");
@@ -179,8 +180,9 @@ exec ${Bun.$.escape(realGit)} "$@"
         "base\nbranch line\nuncommitted line\n",
       );
       const cid = "changes-base";
-      await once({ agent: cid }, () => create(cid, cid, rootAgentId()));
+      await once({ agent: cid }, () => create(cid, cid, parent));
       const conv = load(cid)!;
+      conv.parent = parent;
       conv.workdir = cwd;
       await save(conv);
       await seedHistory(cid, [user("Show the branch's changes")], {

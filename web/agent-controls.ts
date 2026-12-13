@@ -3,29 +3,21 @@
 // with its hold tip, and choosing a surviving selection after an accepted
 // delete. Opens agents and repaints the list through the sidebar hooks.
 import { conversationUiState } from "./conversation-ui-state/index.js";
-import { renderEmptyAgentList } from "./conversation/index.js";
-import {
-  asHistoryCorrection,
-  canonicalizeAgentUrl,
-  currentParent,
-  goUp,
-  syncHistoryToSelection,
-} from "./agent-history.js";
+import { currentParent, goUp } from "./agent-history.js";
 import { treeLinkUrl } from "./deep-link.js";
 import { $, titleEl } from "./dom.js";
 import { can } from "./access.js";
 import { attachHoldTip } from "./hold-tip.js";
-import { phoneListEntry } from "./phone-nav.js";
+import { navigate } from "./navigation/index.js";
 import { resolveConfirmedRemovalSelection } from "./selection.js";
 import {
   announceNode,
   deleteAgent,
   focusAgentTree,
-  openAgent,
   renderAgentList,
   type PendingDelete,
 } from "./sidebar/index.js";
-import { DRAFT, LAST_AGENT_KEY, state, visibleAgent } from "./state.js";
+import { DRAFT, state, visibleAgent } from "./state.js";
 import { copyLink } from "./tool_details.js";
 
 let deleteArmed = false;
@@ -36,18 +28,6 @@ let treeSnapshotKnown = false;
 /** Whether the delete chord is armed for the cursor row. */
 export function isDeleteArmed(): boolean {
   return deleteArmed;
-}
-
-/** Forgets the selection once the agent list is empty. */
-export function clearSelectionState(): void {
-  state.selectedId = "";
-  state.cursorId = "";
-  state.currentConv = null;
-  state.openConvHash = "";
-  try {
-    localStorage.removeItem(LAST_AGENT_KEY);
-  } catch {}
-  renderEmptyAgentList();
 }
 
 // Arms then confirms modifier-X deletion of the painted cursor target. Any
@@ -123,19 +103,12 @@ function settleRemovalSelection(op: PendingDelete): void {
       state.selectedId,
       new Set(Object.keys(state.nodes)),
     );
-    if (target) {
-      if (phoneListEntry()) asHistoryCorrection(() => openAgent(target));
-      else openAgent(target);
-    } else if (
+    if (target) navigate({ kind: "correct", cause: "delete", agent: target });
+    else if (
       selection?.selectedId === state.selectedId &&
       !Object.keys(state.nodes).length
-    ) {
-      clearSelectionState();
-      renderAgentList();
-      if (phoneListEntry()) canonicalizeAgentUrl();
-      else syncHistoryToSelection();
-      refreshUpBtn();
-    }
+    )
+      navigate({ kind: "correct", cause: "delete", agent: "" });
     renderAgentList();
     if (op.treeFocused) focusAgentTree();
   } finally {

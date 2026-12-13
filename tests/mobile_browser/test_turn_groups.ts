@@ -836,10 +836,7 @@ export const turnGroupTests: BrowserTest[] = [
                   .count(),
               ).toBe(count);
               const agentRow = body.locator(".agent-message-row").first();
-              expect(
-                await agentRow.locator(".agent-message-preview").count(),
-              ).toBe(0);
-              expect(await agentRow.textContent()).not.toContain("Report 1");
+              expect(await agentRow.textContent()).toContain("Report 1");
               await agentRow.click();
               expect(
                 await body.locator(".agent-message-body").first().textContent(),
@@ -926,11 +923,8 @@ export const turnGroupTests: BrowserTest[] = [
       }
     }
   },
-  // Regression: #2514 agent headers are single-line labels without message previews.
-  async function test_agent_headers_are_compact_without_previews(
-    browser,
-    base,
-  ) {
+  // Regression: #2514 #4120 opening activity hid message previews beside agent names.
+  async function test_agent_headers_leave_room_for_previews(browser, base) {
     for (const width of [412, 1280]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
@@ -972,7 +966,7 @@ export const turnGroupTests: BrowserTest[] = [
                 "user",
                 sender === "parent"
                   ? "Parent assignment remains fully visible."
-                  : "Private report preview must not appear",
+                  : "Initial results are ready.",
                 {
                   origin: "agent",
                   sender,
@@ -998,16 +992,12 @@ export const turnGroupTests: BrowserTest[] = [
         await gotoRoot(page, base);
         const group = page.locator(".activity-group").last();
         await group.locator(".activity-group-toggle").click();
-        const header = group.locator(".agent-message-row").first();
-        await header.waitFor();
-        const text = (await header.textContent()) ?? "";
-        const headers = group.locator(
-          ".agent-message-row, .agent-message-inline-head",
+        const previews = group.locator(".agent-message-row");
+        expect(await previews.first().innerText()).toContain(
+          "Initial results are ready.",
         );
+        const headers = group.locator(".report-sender");
         expect(await headers.count()).toBe(5);
-        expect(await group.locator(".agent-message-preview").count()).toBe(0);
-        const activity = group.locator(".turn-series-toggle").first();
-        const activityHeight = (await activity.boundingBox())!.height;
         for (const [index, relationship] of [
           "child agent",
           "parent agent",
@@ -1015,34 +1005,28 @@ export const turnGroupTests: BrowserTest[] = [
           "agent",
           "removed agent",
         ].entries()) {
-          const item = headers.nth(index);
-          expect(await item.locator(".sub").textContent()).toBe(relationship);
-          expect(await item.textContent()).not.toMatch(
-            /Private report|Child ended|created by|supervisor|overseeing|another agent/,
+          expect(await headers.nth(index).getAttribute("title")).toBe(
+            relationship,
           );
-          if (relationship !== "parent agent") {
-            const box = (await item.boundingBox())!;
-            expect(box.height).toBe(activityHeight);
-            const caret = (await item
-              .locator(".disclosure-caret")
-              .boundingBox())!;
-            expect(caret.y + caret.height / 2).toBe(box.y + box.height / 2);
-          }
         }
-        const lead = headers.first().locator(".lead");
         expect(
-          await lead.evaluate(
-            (element) => element.scrollWidth > element.clientWidth,
-          ),
-        ).toBe(width === 412);
-        expect(text).not.toContain(trigger);
+          await group.locator(".report-sender + .report-history").innerText(),
+        ).toContain("Parent assignment remains fully visible.");
+        expect(await previews.last().innerText()).not.toContain(trigger);
+        expect(await headers.last().innerText()).toContain("(removed)");
+        expect(
+          await headers
+            .first()
+            .locator("a")
+            .evaluate((element) => element.scrollWidth > element.clientWidth),
+        ).toBeTrue();
         if (process.env.AGENT_ACTIVITY_SHOTS) {
           await mkdir(process.env.AGENT_ACTIVITY_SHOTS, { recursive: true });
           await page.screenshot({
             path: `${process.env.AGENT_ACTIVITY_SHOTS}/agent-message-${width}.png`,
           });
         }
-        await headers.last().click();
+        await previews.last().click();
         const body = group.locator(".agent-message-body").last();
         expect((await body.textContent()) ?? "").toContain(
           "Child ended with no final message.",

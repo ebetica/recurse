@@ -311,7 +311,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
         durable.owns(conversations.load(cid, { withPending: false })),
       stopStatus: (cid) => durable.stopStatus(cid),
       stop: (cid, expectedRun) => durable.stop(cid, expectedRun),
-      stopProcesses: (cid) => durable.stopProcesses(cid),
+      stopProcesses: (cid) => durable.stopProcesses(cid, { idleOnly: true }),
     },
   );
   const filesDeps: FilesRoutesDeps = {

@@ -193,7 +193,7 @@ describe("owner scoping", () => {
       [source, {}],
       ["path-image.png", {}],
       ["linked.png", {}],
-      [`~/${relative(homedir(), source)}`, {}],
+      [`~/${relative(process.env.HOME || homedir(), source)}`, {}],
       ["picture.png", { document: "documents/report.md" }],
       ["picture.png", { document: join(documents, "report.md") }],
       ["raster.svg", {}],
@@ -243,8 +243,16 @@ describe("owner scoping", () => {
     expect((await fetch(url(fifo))).status).toBe(404);
     const oversized = join(dir, "oversized.png");
     await writeFile(oversized, png);
+    await truncate(oversized, 30 * 1024 * 1024);
+    const tooLarge = await fetch(url(oversized));
+    expect(tooLarge.status).toBe(413);
+    expect(await tooLarge.json()).toEqual({
+      detail: "Too large to preview (30 MB; the limit is 25 MB)",
+    });
     await truncate(oversized, 25 * 1024 * 1024 + 1);
-    expect((await fetch(url(oversized))).status).toBe(413);
+    expect(await (await fetch(url(oversized))).json()).toEqual({
+      detail: "Too large to preview (over the 25 MB limit)",
+    });
     expect((await fetch(url(source, {}, "missing-owner"))).status).toBe(404);
     for (const headers of [
       { "x-loopback-token": app.loopbackToken },

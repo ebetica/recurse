@@ -3,3 +3,4 @@
 export { agentContext, invalidateContextUsage } from "./context_usage";
 export { escapeOriginMarkers, stampMessage } from "./prompt_stamp";
 export { pyTruthy } from "./turn_prep";
+export { transcriptPath } from "./prompts";

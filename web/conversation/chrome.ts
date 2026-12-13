@@ -16,6 +16,7 @@ import {
   conversationSwitched,
   focusedRead,
   phaseFor,
+  unavailableReason,
 } from "./freshness.js";
 import { conversationStatusCopy } from "./chrome/status.js";
 import { $, inputEl, statusBarEl, msgsEl, titleEl } from "../dom.js";
@@ -464,7 +465,7 @@ export function applyFreshness(): void {
       : phase === "refreshing"
         ? "Refreshing conversation"
         : "";
-  freshnessEl.classList.toggle("on", phase !== "fresh");
+  freshnessEl.classList.toggle("on", !!label);
   freshnessLabelEl.textContent = label;
   if (label) freshnessEl.title = label;
   else freshnessEl.removeAttribute("title");
@@ -476,6 +477,12 @@ export function applyFreshness(): void {
   msgsEl.classList.toggle("stale", loading);
   msgsEl.toggleAttribute("inert", loading);
   statusBarEl.classList.toggle("stale", phase === "loading");
+  inputEl
+    .closest("#composer")
+    ?.toggleAttribute(
+      "inert",
+      phase === "unavailable" || !!state.nodes[state.selectedId]?.reap_deferred,
+    );
   paintComposerRunState(state.currentConv);
 }
 
@@ -502,7 +509,7 @@ function clearConversationChrome(id: string): void {
   inputEl.placeholder = "Message this agent…";
 }
 
-// Called by selectAgent with whether showCached painted this agent's thread.
+// Called on each agent switch with whether showCached painted its thread.
 export function noteConversationSwitch(
   id: string,
   paintedFromCache: boolean,
@@ -517,9 +524,32 @@ export function noteConversationSwitch(
   if (!paintedFromCache) renderColdOutbox(id);
 }
 
+export function showUnavailableConversation(id: string, message: string): void {
+  clearPresentedThread();
+  focusedRead.freshness = { id, phase: "unavailable", message };
+  focusedRead.stopReadAuthoritativeId = null;
+  clearConversationChrome(id);
+  inputEl.disabled = true;
+  inputEl.placeholder = "Conversation unavailable";
+  applyFreshness();
+  renderColdOutbox(id);
+  updateScrollBtn();
+}
+
 /** Keep saved sends visible before an offline conversation can be read. */
 export function renderColdOutbox(id: string): void {
   if (!id) return;
+  const reason = unavailableReason(id);
+  if (reason) {
+    render(
+      html`<div class="history-unavailable" role="alert" data-cold-outbox>
+          ${reason}
+        </div>
+        ${outboxBubbles(id)}`,
+      msgsEl,
+    );
+    return;
+  }
   if (!savedSends().some((send) => send.convId === id)) {
     if (msgsEl.querySelector("[data-cold-outbox]")) render(html``, msgsEl);
     return;
@@ -643,12 +673,17 @@ export function completeChromeFromTree(): void {
   updateChrome(conv);
 }
 
-export function renderEmptyAgentList(): void {
+function clearPresentedThread(): void {
   const tdc = takeToolDetailConversation();
   if (tdc) toolDetailStore.closeConversation(tdc);
   closeShellSurface(false);
   closeAgentSurface(false);
   state.currentConv = null;
+  resetThreadView();
+}
+
+export function renderEmptyAgentList(): void {
+  clearPresentedThread();
   focusedRead.freshness = FRESH;
   applyFreshness();
   titleEl.textContent = "No agents";
@@ -667,7 +702,6 @@ export function renderEmptyAgentList(): void {
   paintComposerRunState(null, false);
   inputEl.disabled = true;
   inputEl.placeholder = "Create an agent to start";
-  resetThreadView();
   beginPaneVisit("");
   render(
     html`<div class="draft-hello">
@@ -682,10 +716,7 @@ export function renderEmptyAgentList(): void {
 
 // the blank thread shown for a drafted agent, before it exists on the server
 export function renderDraft(): void {
-  const tdc = takeToolDetailConversation();
-  if (tdc) toolDetailStore.closeConversation(tdc);
-  closeShellSurface(false);
-  closeAgentSurface(false);
+  clearPresentedThread();
   const draft = state.draft;
   focusedRead.freshness = FRESH;
   applyFreshness();
@@ -703,7 +734,6 @@ export function renderDraft(): void {
 
   state.selectedRunning = false;
   paintComposerRunState(null);
-  resetThreadView();
   const d = draft || { parent: null };
   const pending = d.pending || [];
   inputEl.disabled = false;
@@ -743,7 +773,6 @@ export function renderDraft(): void {
     }
   }
   updateScrollBtn();
-  state.currentConv = null;
   // Invariant: A draft is a real navigation boundary even though it has no
   // server-side conversation yet. End the prior agent visit so returning to
   // that agent gets a fresh default-open decision instead of inheriting stale

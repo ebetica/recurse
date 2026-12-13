@@ -1,6 +1,6 @@
 // Keeps browser history and the address bar in step with the open agent:
 // writes entries on selection, replays Back/Forward/hash and boot links into
-// selection, and owns "Up to parent". Opens agents through the openAgent hook.
+// selection, and owns "Up to parent". Opens agents through web/navigation/.
 // The sidebar root registers the popstate/hashchange listeners.
 import { openArtifactLink } from "./artifacts/index.js";
 import { guardLeaveComments } from "./comments.js";
@@ -12,14 +12,10 @@ import {
   type AgentLinkRead,
   type HistoryView,
 } from "./deep-link.js";
-import {
-  deferImageVisitSelectionHistory,
-  phoneListEntry,
-  syncPhoneSelection,
-} from "./phone-nav.js";
+import { phoneListEntry, syncPhoneSelection } from "./phone-nav.js";
 import { reloadChangedTreeLink } from "./shared-trees.js";
+import { navigate } from "./navigation/index.js";
 import {
-  openAgent,
   pendingDeleteParent,
   refreshSidebarTree,
   visibleRows,
@@ -37,9 +33,6 @@ export function bootAgentLink(): AgentLinkRead {
   const link = readAgentLink(location.hash);
   return link.present ? link : openedLink;
 }
-
-// Marks correction rather than reader navigation for historyDisposition.
-let correctingHistory = false;
 
 /** The current history entry's state object, or an empty one. */
 function historyState(): { settings?: unknown; [key: string]: unknown } {
@@ -61,10 +54,7 @@ export function currentParent(): string | null {
 }
 export function goUp(): boolean {
   const target = currentParent();
-  if (!target) return false;
-  if (!guardLeaveComments(() => void goUp())) return false;
-  openAgent(target);
-  return true;
+  return !!target && navigate({ kind: "open", agent: target, via: "up" });
 }
 
 // Desktop keeps each opened view; phones keep one conversation above the list.
@@ -74,13 +64,8 @@ function currentHistoryView(): HistoryView {
   return { agent: state.selectedId, draft: false };
 }
 
-export function syncHistoryToSelection(): void {
-  const correction = correctingHistory;
-  if (!deferImageVisitSelectionHistory(() => writeSelectionHistory(correction)))
-    writeSelectionHistory(correction);
-}
-
-function writeSelectionHistory(correctingHistory: boolean): void {
+/** Writes the open view to history; a correction replaces the entry. */
+export function syncHistoryToSelection(correctingHistory = false): void {
   const next = currentHistoryView();
   const url = agentLinkUrl(location.href, next.agent, correctingHistory);
   if (syncPhoneSelection(next, url, correctingHistory)) return;
@@ -100,20 +85,11 @@ function writeSelectionHistory(correctingHistory: boolean): void {
   } catch {}
 }
 
-// Corrects the current entry without creating an unchosen Back step.
-export function asHistoryCorrection<T>(select: () => T): T {
-  correctingHistory = true;
-  try {
-    return select();
-  } finally {
-    correctingHistory = false;
-  }
-}
-
 // Make the address bar name the current view without navigating.
-export function canonicalizeAgentUrl(): void {
-  asHistoryCorrection(syncHistoryToSelection);
+function canonicalizeAgentUrl(): void {
+  syncHistoryToSelection(true);
 }
+addEventListener("recurse:selection-history", canonicalizeAgentUrl);
 
 // Rejected cold links strip; history replay keeps its entry on transient misses.
 function keepEntryAddressing(view: HistoryView): void {
@@ -190,7 +166,8 @@ export function openHistoryEntry(traversed: boolean, listed = false): void {
     openArtifactLink();
     return;
   }
-  // Invariant: Unsent comments undo refused navigation, never push
+  // Invariant: Staged comments travel with the agent. Only an unsaved
+  // editor can refuse navigation; undo that traversal, never push
   // replacements. Repeated Back must not grow history or discard the original
   // entry.
   if (!guardLeaveComments(() => history.go(traversed ? -1 : 1))) {
@@ -198,7 +175,7 @@ export function openHistoryEntry(traversed: boolean, listed = false): void {
     else history.back();
     return;
   }
-  asHistoryCorrection(() => openAgent(target));
+  navigate({ kind: "correct", cause: "traverse", agent: target });
   if (known) openArtifactLink();
   if (!known) {
     keepEntryAddressing(entry);

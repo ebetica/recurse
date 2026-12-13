@@ -175,6 +175,7 @@ export interface CreateOptions {
   tags?: Tags;
   takenOver?: boolean;
   spawnRequestId?: string | null;
+  spawnWorktree?: string | null;
   effort?: string | null;
   level?: number | null;
   /** The archive id a revive restored (src/agents/supervisor/revive.ts). */
@@ -506,7 +507,9 @@ export class SupervisorCreate {
     )
       throw new ValueError("model_not_allowed");
     let workdir: string;
-    if (o.workdir === undefined) {
+    if (o.spawnWorktree) {
+      workdir = o.spawnWorktree;
+    } else if (o.workdir === undefined) {
       if (parentConv !== null) {
         // Invariant: effectiveWorkdir falls back to the cached spawn default
         // for a workdir-less parent: refresh first so Git is asked fresh.
@@ -529,6 +532,15 @@ export class SupervisorCreate {
     // worktree, so a refusal leaks neither.
     if (spawnRequestId !== null && !fullmatch(CID_RE, spawnRequestId))
       throw new ValueError("unsafe spawn request id");
+    if (
+      o.spawnWorktree &&
+      placed === "local" &&
+      !(await stat(workdir).then(
+        (s) => s.isDirectory(),
+        () => false,
+      ))
+    )
+      throw new ValueError("spawn workdir is not a directory");
     const conv: ConversationRecord = {
       id: cid,
       title: o.title ?? null,
@@ -540,7 +552,6 @@ export class SupervisorCreate {
       tmp_key: await this.deps.agentTemp.newAgentTempKey(cid),
       session_id: null,
       msg_count: 0,
-      last: null,
       draft: null,
       latest_context_usage: null,
       status: "idle",
@@ -550,7 +561,10 @@ export class SupervisorCreate {
       created: this.deps.now(),
     };
     if (o.tags) conv.tags = o.tags;
-    if (placed !== "local") conv.machine = placed;
+    if (placed !== "local") {
+      conv.machine = placed;
+      if (o.spawnWorktree) conv.worktree_environment = placed;
+    }
     // Invariant: the set is copied here and never re-read by name.
     if (
       granted &&

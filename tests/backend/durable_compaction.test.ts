@@ -636,8 +636,8 @@ const codexCompaction = (item?: Rec) => ({
   ],
 });
 
-// Regression: #3535 Send GPT-6.2+ instructions as cacheable input after any checkpoint; #3988 a live copy target wrote a note mid-copy.
-test("Codex compaction skips readable summaries, shows a server marker, chains across restarts and lazily summarizes unusable items", async () => {
+// Regression: #3535 Send GPT-6.2+ instructions as cacheable input after any checkpoint; #3988 a live copy target wrote a note mid-copy; #4111 a switch after chained server compactions sent one summary call per compaction.
+test("Codex compaction skips readable summaries, shows a server marker, chains across restarts and replaces unusable items with a transcript notice", async () => {
   const w = world();
   mkdirSync(join(w.dataDir, "config"), { recursive: true });
   const legacySetting = join(
@@ -959,6 +959,7 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     await host.send("c1", "again", "k3");
     await answered(host, "reply 3");
     expect(inputWithoutTools(4)[1]).toEqual(first);
+    const compactedBy = ` by ${model}`;
     model = "openai-codex/gpt-6.1-sol";
     await host.send("c1", "on another Codex model", "k3b");
     await answered(host, "other model");
@@ -968,24 +969,30 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     await host.send("c1", "from another account", "k3c");
     await answered(host, "other account");
     apiKey = key("test-account");
+    const transcript = `the full transcript \`${join(w.dataDir, "conversations", "c1", "durable", "transcript.txt")}\``;
+    const notice = (by: string) =>
+      JSON.stringify(
+        `Earlier context was compacted on the server${by}; the current model can't read it.\nBefore continuing, read the newest part of ${transcript} to recover`,
+      ).slice(1, -1);
     for (const n of [5, 6]) {
-      expect(JSON.stringify(inputWithoutTools(n))).toContain("<summary>");
+      expect(JSON.stringify(inputWithoutTools(n))).toContain(
+        notice(compactedBy),
+      );
       expect(JSON.stringify(inputWithoutTools(n))).not.toContain(
         '"type":"compaction"',
       );
     }
-    expect(summaries).toHaveLength(1);
-    expect(summaries[0]).toContain("go word");
+    expect(summaries).toHaveLength(0);
     model = "faux/faux-1";
     await host.send("c1", "from another model", "k4");
     await answered(host, "faux reply");
-    expect(fauxRequests.at(-1)).toContain("RECURSE SUMMARY");
+    expect(fauxRequests.at(-1)).toContain(notice(compactedBy));
     expect(fauxRequests.at(-1)).not.toContain("codex-compaction-item");
     model = "openai-codex/gpt-6.2-sol";
     await host.send("c1", `more ${tokens(21_000)}`, "k5");
     await answered(host, "reply 4");
     await compacted(host, 2);
-    expect(summaries).toHaveLength(1);
+    expect(summaries).toHaveLength(0);
     const chainedInput = body().input as Rec[];
     expect(chainedInput[0]).toEqual(first);
     expect(chainedInput.at(-1)).toEqual({ type: "compaction_trigger" });
@@ -1000,14 +1007,12 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     await host.send("c1", "rejected", "k7");
     await until(() => logs.includes("durable_codex_checkpoint_rejected"));
     await until(idle(host));
-    expect(summaries).toHaveLength(1);
+    expect(summaries).toHaveLength(0);
     expect(inputWithoutTools(10)[1]).toEqual(second);
     await host.send("c1", "retry", "k8");
     await answered(host, "reply 8");
-    expect(summaries).toHaveLength(2);
-    expect(summaries[1]).toContain("RECURSE SUMMARY");
-    expect(summaries[1]).toContain("on another Codex model");
-    expect(JSON.stringify(inputWithoutTools(11))).toContain("<summary>");
+    expect(summaries).toHaveLength(0);
+    expect(JSON.stringify(inputWithoutTools(11))).toContain(notice(""));
     expect(JSON.stringify(inputWithoutTools(11))).not.toContain(
       '"type":"compaction"',
     );
@@ -1015,7 +1020,8 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     await answered(host, "reply 9");
     await compacted(host, 3);
     expect(logs).toContain("durable_provider_compaction_fallback");
-    expect(summaries).toHaveLength(3);
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toContain(notice(""));
     expect(textOf((await ofKind(host, "pi.compaction")).at(-1))).toContain(
       "RECURSE SUMMARY",
     );
@@ -1036,7 +1042,7 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
       ),
     ).toEqual(third);
     await compacted(host, 5);
-    expect(summaries).toHaveLength(3);
+    expect(summaries).toHaveLength(1);
     const sourceHead = (await ofKind(host, "pi.compaction")).at(-1)!;
     const sourceMarker = textOf(sourceHead).match(
       /<summary>\n([\s\S]*)\n<\/summary>/,
@@ -1077,11 +1083,11 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
       await promoted.send("c1", "promoted fallback", "promoted");
       await until(() => fauxRequests.length > before);
       await until(idle(promoted));
-      expect(summaries).toHaveLength(5);
-      expect(summaries[3]).toContain("RECURSE SUMMARY");
-      expect(summaries[4]).toContain("cold one");
+      expect(summaries).toHaveLength(1);
       expect(fauxRequests.at(-1)).toContain("promoted fallback");
-      expect(fauxRequests.at(-1)).toContain("RECURSE SUMMARY");
+      expect(fauxRequests.at(-1)).toContain(
+        "Earlier context was compacted on the server; the current model can't read it.",
+      );
       expect(fauxRequests.at(-1)).not.toContain("recurse-server-compaction");
     } finally {
       await promoted.close();

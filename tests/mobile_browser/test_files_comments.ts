@@ -9,12 +9,13 @@ import {
   screenshot,
 } from "./harness";
 import { waitForLayout } from "./app_page";
-import { answerDialog, expectHitCorners } from "./page_checks";
+import { expectHitCorners } from "./page_checks";
 import { dispatchArtifactSelection } from "./artifact_support";
 import {
   filesSurface,
   showFilesList,
   openListedFile,
+  closeImageTab,
   type Fixture,
 } from "./files_support";
 
@@ -308,12 +309,9 @@ export const tests: BrowserTest[] = [
         await popover.getByRole("button", { name: "Comment" }).click();
         await showFilesList(page);
         await openListedFile(page, "browser-image.png");
-        const imageTab = page.locator(".pane-col.file-tab").filter({
-          has: page.getByRole("article", { name: "browser-image.png" }),
-        });
-        const id = await imageTab.getAttribute("data-pane");
-        pane = page.locator(`.pane-col[data-pane="${id}"]`);
-        await pane.getByRole("button", { name: "Previous file" }).click();
+        await closeImageTab(page);
+
+        pane = page.locator(`.pane-col[data-pane="${originalTabId}"]`);
         await browserExpect(pane.locator("mark.report-cmark")).toHaveText([
           "bounded",
           longLine,
@@ -338,11 +336,9 @@ export const tests: BrowserTest[] = [
         );
       expect(notes).toEqual(expectedNotes);
       if (!mobile) {
-        await page
-          .locator(`.dv-tab[data-dock-panel="${originalTabId}"]`)
-          .click();
-        pane = page.locator(`.pane-col[data-pane="${originalTabId}"]`);
-        await browserExpect(pane).toBeVisible();
+        await showFilesList(page);
+        await openListedFile(page, "browser-notes.txt");
+        pane = page.locator(".pane-col.file-tab:visible");
       }
       await browserExpect(pane.locator(".report-comment")).toHaveCount(0);
       await browserExpect(pane.locator("mark.report-cmark")).toHaveCount(0);
@@ -467,10 +463,6 @@ export const tests: BrowserTest[] = [
           await pane
             .getByRole("button", { name: "Open scrollable.png", exact: true })
             .tap();
-          await page
-            .locator("dialog.image-popout")
-            .getByRole("button", { name: "Open in Files" })
-            .tap();
           await page.waitForFunction(
             "document.querySelector('.files-detail img')?.naturalHeight === 1400",
           );
@@ -480,7 +472,9 @@ export const tests: BrowserTest[] = [
             .first()
             .waitFor();
         }
-        const frame = pane.locator(".report-box-frame").first();
+        const surface =
+          kind === "image" ? page.locator(".pane-col.file-tab:visible") : pane;
+        const frame = surface.locator(".report-box-frame").first();
         const scroll = await frame.evaluateHandle((element) => {
           for (let at: any = element.parentElement; at; at = at.parentElement)
             if (
@@ -500,12 +494,12 @@ export const tests: BrowserTest[] = [
           y: Math.min(tap.y + tap.height / 2, 500),
         };
         await page.touchscreen.tap(at.x, at.y);
-        await pane.locator(".files-box-hint").waitFor();
-        expect(await pane.locator("mark.report-cbox").count()).toBe(0);
+        await surface.locator(".files-box-hint").waitFor();
+        expect(await surface.locator("mark.report-cbox").count()).toBe(0);
         await screenshot(page, `files-${kind}-tap-hint`);
-        await pane.locator(".files-box-hint").waitFor({ state: "detached" });
+        await surface.locator(".files-box-hint").waitFor({ state: "detached" });
         await page.mouse.click(at.x, at.y);
-        expect(await pane.locator(".files-box-hint").count()).toBe(0);
+        expect(await surface.locator(".files-box-hint").count()).toBe(0);
         await page.evaluate(
           `document.addEventListener('pointerdown', event => window.__filesHoldPointer = event.pointerId, { once: true });`,
         );
@@ -528,11 +522,10 @@ export const tests: BrowserTest[] = [
           type: "touchEnd",
           touchPoints: [],
         });
-        expect(await pane.locator("mark.report-cbox").count()).toBe(0);
+        expect(await surface.locator("mark.report-cbox").count()).toBe(0);
         if (kind === "image") {
-          expect((await frame.boundingBox())!.height).toBeLessThanOrEqual(
-            844 * 0.65,
-          );
+          const fitted = (await frame.boundingBox())!;
+          expect(fitted.y + fitted.height).toBeLessThanOrEqual(844);
           expect(await page.evaluate<number>("visualViewport.scale")).toBe(1);
           await scroll.dispose();
           continue;
@@ -557,7 +550,7 @@ export const tests: BrowserTest[] = [
           await scroll.evaluate((element: any) => element.scrollTop),
         ).toBeGreaterThan(before + 50);
         expect(await detail.getAttribute("aria-label")).toBe(name);
-        expect(await pane.locator("mark.report-cbox").count()).toBe(0);
+        expect(await surface.locator("mark.report-cbox").count()).toBe(0);
         await screenshot(page, `files-${kind}-touch-scroll`);
         const zoomed = page.evaluate(
           "new Promise((done) => visualViewport.addEventListener('scrollend', done, { once: true }))",
@@ -585,7 +578,7 @@ export const tests: BrowserTest[] = [
         expect(
           await page.evaluate<number>("visualViewport.scale"),
         ).toBeGreaterThan(1.5);
-        expect(await pane.locator("mark.report-cbox").count()).toBe(0);
+        expect(await surface.locator("mark.report-cbox").count()).toBe(0);
         const { left, top } = await page.evaluate<{
           left: number;
           top: number;
@@ -614,7 +607,7 @@ export const tests: BrowserTest[] = [
         expect(
           await page.evaluate<boolean[]>("window.__filesGestureTargets"),
         ).toEqual([true, true, true, true]);
-        expect(await pane.locator("mark.report-cbox").count()).toBe(0);
+        expect(await surface.locator("mark.report-cbox").count()).toBe(0);
         expect(
           await page.locator(".report-comment-popover:visible").count(),
         ).toBe(0);
@@ -679,32 +672,11 @@ export const tests: BrowserTest[] = [
     await pane
       .locator('.files-detail[aria-label="browser-image.png"]')
       .waitFor();
-    await pane.locator(".report-comment-input").waitFor();
+    await pane.locator(".report-sendbar-count").click();
     expect(await pane.locator(".report-comment-input").inputValue()).toBe(
       "Unsent draft",
     );
     await pane.locator(".report-comment-del").click();
-    await drawImageBox();
-    await popover.locator("textarea").fill("Unsent draft");
-    await pane.getByRole("button", { name: "Previous file" }).click();
-    await popover.waitFor({ state: "hidden" });
-    await pane.getByRole("button", { name: "Next file" }).click();
-    await pane
-      .locator('.files-detail[aria-label="browser-image.png"]')
-      .waitFor();
-    expect(await popover.isHidden()).toBeTrue();
-    expect(await pane.locator("mark.report-cbox").count()).toBe(1);
-    expect(await pane.locator(".report-comment-input").inputValue()).toBe(
-      "Unsent draft",
-    );
-    const originalId = await pane.getAttribute("data-pane");
-    await showFilesList(page);
-    await openListedFile(page, "browser-notes.txt");
-    await pane.getByRole("button", { name: "Next file" }).click();
-    await browserExpect(pane.locator("mark.report-cbox")).toHaveCount(1);
-    await pane.locator(".report-comment-del").click();
-    await page.locator(`.dv-tab[data-dock-panel="${originalId}"]`).click();
-    await browserExpect(pane).toHaveAttribute("data-pane", originalId!);
     await browserExpect(pane.locator("mark.report-cbox")).toHaveCount(0);
     await drawImageBox();
     await popover.waitFor();
@@ -713,18 +685,10 @@ export const tests: BrowserTest[] = [
     expect(await pane.locator(".report-comment blockquote").textContent()).toBe(
       "Box on image",
     );
-    await pane.getByRole("button", { name: "Previous file" }).click();
-    await pane
-      .locator('.files-detail[aria-label="browser-notes.txt"]')
-      .waitFor();
-    expect(await pane.locator("mark.report-cbox").count()).toBe(0);
     await page.locator(`.agent[data-id="${fixture.empty}"]`).click();
-    await page
-      .getByRole("dialog", { name: "Discard 1 unsent comment?" })
-      .waitFor();
-    await answerDialog(page, "Keep comments");
+    await browserExpect(page).toHaveURL(`${base}#agent=${fixture.empty}`);
+    await page.goBack();
     await browserExpect(page).toHaveURL(`${base}#agent=${fixture.demo}`);
-    await pane.getByRole("button", { name: "Next file" }).click();
     await pane.locator(".files-image-frame mark.report-cbox").waitFor();
     await browserExpect(pane.locator(".report-comment-input")).toHaveValue(
       "Crop this",

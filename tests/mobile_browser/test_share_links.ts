@@ -57,16 +57,20 @@ export const tests: BrowserTest[] = [
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     try {
-      const child = (await (
-        await operator("api/conversations", { parent: server.root })
-      ).json()) as { id: string };
-      await operator(`api/conversations/${child.id}/rename`, {
+      const { agent } = (await (
+        await operator("__browser-test/seed-durable-rejected", {
+          agent: "shared-failure",
+          kind: "bad-request",
+          errorMessage: '400: {"message":"Private provider detail"}',
+        })
+      ).json()) as { agent: string };
+      await operator(`api/conversations/${agent}/rename`, {
         title: "Helper",
       });
       const payload = `<img src=x onerror="window.__guestXss=1"> payload`;
       expect(
         (
-          await operator(`api/conversations/${child.id}/deliver`, {
+          await operator(`api/conversations/${agent}/deliver`, {
             content: payload,
           })
         ).ok,
@@ -106,6 +110,20 @@ export const tests: BrowserTest[] = [
           expect(
             await page.evaluate(() => (globalThis as any).__guestXss),
           ).toBeUndefined();
+          if (!phone) {
+            await page.getByText("First answer.", { exact: true }).waitFor();
+            await operator(`api/conversations/${agent}/deliver`, {
+              content: "Rejected question",
+            });
+          }
+          const failure = page.locator(".msg.assistant .error-note");
+          await browserExpect(failure).toHaveText("400:");
+          await browserExpect(failure).toHaveAttribute("title", "400:");
+          const view = await context.request.get(
+            `${server.base}api/conversations/${agent}/view`,
+          );
+          expect(view.ok()).toBeTrue();
+          expect(await view.text()).not.toContain("Private provider detail");
           await openPane(page, width, "explorer");
           await browserExpect(
             page.locator('.pane-col[data-pane="explorer"] .explorer-row', {
@@ -216,6 +234,106 @@ export const tests: BrowserTest[] = [
         await browserExpect(page.locator("#model-trigger")).toHaveCount(0);
         await browserExpect(page.locator("#send-menu")).toHaveCount(0);
         expect(refused).toEqual([]);
+        expect(errors).toEqual([]);
+      } finally {
+        await context.close();
+      }
+    } finally {
+      await stopServer(server);
+    }
+  },
+  // Feature: #4063 an operator's Copy link on an Artifact makes a read-only share link that opens only that Artifact's subtree.
+  async function test_artifact_copy_link_shares_subtree(browser) {
+    const server = await startServer({ auth: true });
+    const operator = (path: string, body: unknown) =>
+      fetch(`${server.base}${path}`, {
+        method: "POST",
+        headers: {
+          cookie: server.cookie,
+          "content-type": "application/json",
+          origin: server.base.slice(0, -1),
+        },
+        body: JSON.stringify(body),
+      });
+    try {
+      const { agent, id } = (await (
+        await operator("__browser-test/seed-artifact-sections", {
+          markdown: "# Shared report\n\nOnly this report is shared.\n",
+        })
+      ).json()) as { agent: string; id: string };
+      const owner = await openPage(browser, {
+        viewport: { width: 1280, height: 844 },
+        permissions: ["clipboard-read", "clipboard-write"],
+      });
+      const [name, value] = server.cookie.split(/=(.*)/s) as [string, string];
+      await owner.context.addCookies([{ name, value, url: server.base }]);
+      let copied = "";
+      try {
+        await owner.page.goto(
+          `${server.base}#agent=${agent}&artifact=${id}&view=artifact`,
+        );
+        await owner.page
+          .getByRole("button", { name: "Copy link", exact: true })
+          .click();
+        await browserExpect(
+          owner.page.locator(".artifact-copy-status", {
+            hasText: "Share link copied (view only, 7 days)",
+          }),
+        ).toBeVisible();
+        copied = await owner.page.evaluate(() =>
+          (globalThis as any).navigator.clipboard.readText(),
+        );
+        expect(owner.errors).toEqual([]);
+      } finally {
+        await owner.context.close();
+      }
+      expect(copied).toMatch(
+        new RegExp(
+          `^${server.base}shared/[a-f0-9]{16}\\?artifact=${id}#[a-f0-9]{64}$`,
+        ),
+      );
+      const listed = (await (
+        await fetch(`${server.base}api/settings/share-links`, {
+          headers: { cookie: server.cookie },
+        })
+      ).json()) as {
+        label: string;
+        agent: { id: string };
+        can_message: boolean;
+      }[];
+      expect(listed).toMatchObject([
+        { label: "Section links", agent: { id: agent }, can_message: false },
+      ]);
+      const landing = `${server.base}#agent=${agent}&artifact=${id}&view=artifact`;
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width: 1280, height: 844 },
+      });
+      try {
+        await page.goto(copied);
+        await page.waitForURL(landing);
+        await browserExpect(
+          page.locator(".report-doc").getByText("Only this report is shared."),
+        ).toBeVisible();
+        await browserExpect(page.locator("#input")).toHaveCount(0);
+        expect(
+          (
+            await page.request.get(
+              `${server.base}api/conversations/${server.root}/view`,
+            )
+          ).status(),
+        ).toBe(404);
+        expect(
+          (
+            await page.request.post(
+              `${server.base}api/conversations/${agent}/deliver`,
+              { data: { content: "hello" } },
+            )
+          ).status(),
+        ).toBe(403);
+        await page.goto(
+          copied.replace("?", `?agent=${server.root}&view=full&`),
+        );
+        await page.waitForURL(landing);
         expect(errors).toEqual([]);
       } finally {
         await context.close();

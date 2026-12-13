@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { expect as browserExpect } from "playwright/test";
 import { assertDocumentLinks } from "./document_links";
 import { REFERENCE_LINKS } from "./fixtures/reference_links";
 import {
@@ -245,19 +246,8 @@ export const tests: BrowserTest[] = [
             }),
         ).toBe(true);
         await page.keyboard.press("h");
-        await answerDialog(page, "Keep comments");
-        expect(await pane.locator(".artifact-list").count()).toBe(0);
-        expect(await pane.locator(".report-comment").count()).toBe(1);
-        expect(
-          await pane
-            .locator(".report-comment .report-comment-quote")
-            .textContent(),
-        ).toBe("Second updated");
-        await page.keyboard.press("h");
-        await answerDialog(page, "Discard");
         await pane.locator(".artifact-list").waitFor();
         expect(await pane.locator(".report-doc").isVisible()).toBe(false);
-        expect(await pane.locator(".report-comment").count()).toBe(0);
         const cursor = pane.locator(".pane-item-cursor");
         await page.keyboard.press("j");
         expect(await cursor.getAttribute("aria-label")).toBe("First");
@@ -297,9 +287,15 @@ export const tests: BrowserTest[] = [
         await body.focus();
         await page.keyboard.press("j");
         await page.keyboard.press("Enter");
-        await page
-          .getByRole("heading", { name: "Second updated", exact: true })
-          .waitFor();
+        await browserExpect(
+          pane.getByRole("heading").filter({ hasText: "Second updated" }),
+        ).toHaveText("Second updated");
+        await pane.locator(".report-comment").waitFor();
+        expect(await pane.locator(".report-comment-quote").textContent()).toBe(
+          "Second updated",
+        );
+        await pane.getByRole("button", { name: "Clear comments" }).click();
+        await body.focus();
         await page.keyboard.press("y");
         await pane.getByText("Link copied.", { exact: true }).waitFor();
         expect(
@@ -352,15 +348,8 @@ export const tests: BrowserTest[] = [
             expect(
               await pane.locator(".report-sendbar-send").isVisible(),
             ).toBeTrue();
-            await pane.locator(".report-doc").focus();
-            await page.keyboard.press("h");
-            await answerDialog(page, "Keep comments");
-            expect(await pane.locator(".report-comment").count()).toBe(1);
-            expect(
-              await pane
-                .locator(".report-comment .report-comment-quote")
-                .textContent(),
-            ).toBe("Second updated");
+            await pane.getByRole("button", { name: "Clear comments" }).click();
+            expect(await pane.locator(".report-comment").count()).toBe(0);
           } else {
             expect(await draft.isVisible()).toBeTrue();
             expect(await draft.locator("textarea").inputValue()).toBe(
@@ -370,7 +359,6 @@ export const tests: BrowserTest[] = [
           }
           await body.focus();
           await page.keyboard.press("h");
-          if (staged) await answerDialog(page, "Discard");
           await pane.locator(".artifact-list").waitFor();
         }
         await pointer.detach();

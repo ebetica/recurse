@@ -589,6 +589,7 @@ export class SupervisorReads {
       since?: number | null;
       instance?: string | null;
       textDeltas?: boolean;
+      operator?: boolean;
     } = {},
   ): Promise<ViewPage> {
     const before = options.before ?? null;
@@ -654,6 +655,7 @@ export class SupervisorReads {
         since: options.since ?? null,
         instance: options.instance ?? null,
         textDeltas: options.textDeltas,
+        operator: options.operator,
       });
     }
     return unavailable(); // Invariant: Unreachable: acquire always yields once.
@@ -664,6 +666,7 @@ export class SupervisorReads {
     cid: string,
     lastEventId: string | null,
     textDeltas = false,
+    operator?: boolean,
   ): Promise<[number, Uint8Array]> {
     const [instance, since] = parseEventCursor(lastEventId);
     const page = await this.readViewWindow(cid, {
@@ -671,6 +674,7 @@ export class SupervisorReads {
       since,
       instance,
       textDeltas,
+      operator,
     });
     if (page.status !== "ready") return [503, new Uint8Array()];
     const snapshot =

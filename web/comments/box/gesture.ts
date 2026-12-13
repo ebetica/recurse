@@ -119,7 +119,7 @@ function boxOf(frame: HTMLElement, a: Point, b: Point): CommentBox {
 /** Let boxes be drawn on every `.report-box-frame` inside `pane`. */
 export function installBoxComments(pane: HTMLElement): void {
   let press: Press | null = null;
-  let drawnImage: HTMLElement | null = null;
+  let drawnFrame: HTMLElement | null = null;
   let hint: HTMLElement | null = null;
   let hintTimer: number | undefined;
   const clearHint = () => {
@@ -156,7 +156,7 @@ export function installBoxComments(pane: HTMLElement): void {
   pane.addEventListener("pointerdown", (event) => {
     clearHint();
     touchDrew = false;
-    drawnImage = null;
+    drawnFrame = null;
     cancel();
     const frame = (event.target as Element).closest<HTMLElement>(
       ".report-box-frame",
@@ -262,19 +262,19 @@ export function installBoxComments(pane: HTMLElement): void {
     if (tooSmall) {
       mark.remove();
       if (box.image && event.pointerType !== "mouse") {
-        drawnImage = frame;
+        drawnFrame = frame;
         showHint(frame, from);
       }
     } else {
-      if (box.image) drawnImage = frame;
+      drawnFrame = frame;
       offerBoxComment(frame, placeBox(frame, box, mark), box);
     }
   });
-  // A drawn area must not also open the image or its wrapping link.
+  // The drag's click must not follow a link or refocus the dock behind the editor.
   pane.addEventListener(
     "click",
     (event) => {
-      if (!event.detail || !drawnImage?.contains(event.target as Node)) return;
+      if (!event.detail || !drawnFrame?.contains(event.target as Node)) return;
       event.preventDefault();
       event.stopPropagation();
     },

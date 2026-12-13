@@ -10,7 +10,8 @@ import {
   openPage,
   screenshot,
 } from "./harness";
-import { filesSurface, showFilesList } from "./files_support";
+import { filesSurface, openListedFile, showFilesList } from "./files_support";
+import { checkedHitPoint } from "./page_checks";
 
 interface ImageNavigationFixture {
   demo: string;
@@ -18,7 +19,38 @@ interface ImageNavigationFixture {
 }
 
 export const tests: BrowserTest[] = [
-  // Regression: #2736 #3552 Files steps toward newer files in the same tab.
+  // Regression: #4132 stepping to an open file duplicated its tab.
+  async function test_step_to_open_file(browser, base) {
+    const { demo } = await postFixture(base, "seed-files-newest-first");
+    const { page, context } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
+    await page.goto(`${base}#agent=${demo}`);
+    await showFilesList(page);
+    await openListedFile(page, "report.md");
+    const report = page.locator(
+      '.file-tab:visible .files-detail[aria-label="report.md"]',
+    );
+    await report.locator("h1").waitFor();
+    await page.keyboard.press("Shift+G");
+    const body = page.locator(".file-tab:visible .pane-body");
+    await page.waitForFunction(
+      (el) => el && el.scrollTop > 0,
+      await body.elementHandle(),
+    );
+    await openListedFile(page, "summary.md");
+    const { x, y } = await checkedHitPoint(
+      page.getByRole("button", { name: "Next file" }),
+    );
+    await page.mouse.click(x, y);
+    await report.waitFor();
+    const tabs = page.locator('.dv-tab[data-dock-panel^="file:"]');
+    expect(await tabs.allTextContents()).toEqual(["report.md", "summary.md"]);
+    expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await screenshot(page, "step-to-open-file");
+    await context.close();
+  },
+  // Regression: #2736 #3552 images step toward newer images in the same tab.
   async function test_files_image_navigation(browser, base) {
     const fixture = (await postFixture(
       base,
@@ -34,11 +66,7 @@ export const tests: BrowserTest[] = [
       .locator("#conv-title", { hasText: "Files image navigation" })
       .waitFor();
     await page.locator('#messages img[alt="nav-2.png"]').click();
-    const viewer = page.locator("dialog.image-popout");
-    await viewer.waitFor();
-    expect(await viewer.locator(".files-position").count()).toBe(0);
-    await viewer.getByRole("button", { name: "Open in Files" }).click();
-    const pane = filesSurface(page);
+    const pane = page.locator(".image-view");
     const detail = pane.locator(".files-detail");
     await pane.locator('.files-detail[aria-label="nav-2.png"]').waitFor();
     const position = pane.locator(".files-position");
@@ -50,7 +78,7 @@ export const tests: BrowserTest[] = [
     await browserExpect(tabs).toHaveCount(1);
     await browserExpect(activeTitle).toHaveText("nav-2.png");
     const originalId = await tabs.getAttribute("data-dock-panel");
-    const previous = pane.getByRole("button", { name: "Previous file" });
+    const previous = pane.getByRole("button", { name: "Previous image" });
     await previous.click();
     await browserExpect(position).toHaveText("1 of 3");
     await browserExpect(tabs).toHaveCount(1);
@@ -63,51 +91,44 @@ export const tests: BrowserTest[] = [
       new RegExp(`/attachments/${fixture.image_ids[0]}(?:/|$)`),
     );
     await image.evaluate((img: HTMLImageElement) => img.decode());
-    await browserExpect(previous).toBeDisabled();
-    const next = pane.getByRole("button", { name: "Next file" });
+    await browserExpect(previous).toHaveAttribute("aria-disabled", "true");
+    const next = pane.getByRole("button", { name: "Next image" });
     await next.focus();
     await page.keyboard.press("Enter");
+    await browserExpect(position).toHaveText("2 of 3");
     await browserExpect(next).toBeFocused();
-    expect(await position.textContent()).toBe("2 of 3");
-    const middle = await detail.getAttribute("aria-label");
     await page.keyboard.press("Enter");
-    expect(await position.textContent()).toBe("3 of 3");
-    const last = await detail.getAttribute("aria-label");
-    expect(last).toBe("nav-3.png");
-    expect(await next.isDisabled()).toBeTrue();
+    await browserExpect(position).toHaveText("3 of 3");
+    expect(await detail.getAttribute("aria-label")).toBe("nav-3.png");
+    await browserExpect(next).toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("ArrowLeft");
     await pane.locator('.files-detail[aria-label="nav-2.png"]').waitFor();
-    expect(await position.textContent()).toBe("2 of 3");
-    expect(await detail.getAttribute("aria-label")).toBe(middle);
     await page.keyboard.press("ArrowRight");
     await pane.locator('.files-detail[aria-label="nav-3.png"]').waitFor();
-    expect(await detail.getAttribute("aria-label")).toBe(last);
     await browserExpect(tabs).toHaveCount(1);
     await browserExpect(activeTitle).toHaveText("nav-3.png");
     await showFilesList(page);
-    await pane.locator(".files-card").nth(2).waitFor();
+    const list = page.locator('.pane-col[data-pane="files"]');
+    await list.locator(".files-card").nth(2).waitFor();
     expect(
-      await pane.locator(".files-card").first().getAttribute("aria-label"),
-    ).toBe(last);
-    await pane.locator(".files-thumb").first().click();
-    expect(await position.textContent()).toBe("3 of 3");
+      await list.locator(".files-card").first().getAttribute("aria-label"),
+    ).toBe("nav-3.png");
+    await list
+      .getByRole("button", { name: "Open nav-2.png", exact: true })
+      .click();
+    await browserExpect(position).toHaveText("2 of 3");
     await page.waitForFunction(
-      "document.querySelector('.files-detail img')?.naturalWidth > 0",
+      "document.querySelector('.image-view .files-detail img')?.naturalWidth > 0",
     );
     await screenshot(page, `files-viewer-desktop`);
     await browserExpect(tabs).toHaveCount(1);
-    await showFilesList(page);
-    await pane
-      .getByRole("button", { name: "Open nav-2.png", exact: true })
-      .click();
-    await browserExpect(tabs).toHaveCount(2);
     await browserExpect(activeTitle).toHaveText("nav-2.png");
     await next.click();
-    await browserExpect(tabs).toHaveCount(2);
     await browserExpect(activeTitle).toHaveText("nav-3.png");
     await page.reload({ waitUntil: "domcontentloaded" });
-    await browserExpect(tabs).toHaveCount(2);
-    await browserExpect(tabs).toHaveText(["nav-3.png", "nav-3.png"]);
+    await browserExpect(tabs).toHaveCount(1);
+    await browserExpect(tabs).toHaveText(["nav-3.png"]);
+    await position.waitFor();
     expect(errors).toEqual([]);
     await context.close();
 
@@ -119,15 +140,14 @@ export const tests: BrowserTest[] = [
       waitUntil: "domcontentloaded",
     });
     await phone.page.locator('#messages img[alt="nav-2.png"]').tap();
-    await phone.page.getByRole("button", { name: "Open in Files" }).tap();
-    const phoneFiles = filesSurface(phone.page);
-    await phoneFiles.getByRole("button", { name: "Previous file" }).tap();
-    await browserExpect(phoneFiles.locator(".files-detail")).toHaveAttribute(
+    const phoneViewer = phone.page.locator(".image-view");
+    await phoneViewer.getByRole("button", { name: "Previous image" }).tap();
+    await browserExpect(phoneViewer.locator(".files-detail")).toHaveAttribute(
       "aria-label",
       "nav-1.png",
     );
-    await phoneFiles.getByRole("button", { name: "Next file" }).tap();
-    await browserExpect(phoneFiles.locator(".files-detail")).toHaveAttribute(
+    await phoneViewer.getByRole("button", { name: "Next image" }).tap();
+    await browserExpect(phoneViewer.locator(".files-detail")).toHaveAttribute(
       "aria-label",
       "nav-2.png",
     );
@@ -170,11 +190,9 @@ export const tests: BrowserTest[] = [
       await phone.locator("#pane-fab").click();
       await phone.locator('.pane-menu-item[data-pane="files"]').click();
       await filesSurface(phone).locator(".files-thumb").first().click();
-      const phoneViewer = phone.getByRole("dialog", { name: "Image viewer" });
+      const phoneViewer = phone.locator(".image-view");
       await phoneViewer.waitFor();
-      await phone.waitForFunction(
-        "history.state?.imagePopout && history.state?.phonePane",
-      );
+      await phone.waitForFunction("history.state?.phonePane");
       expect(
         (await fetch(`${base}api/conversations/${demo}`, { method: "DELETE" }))
           .ok,
@@ -182,10 +200,7 @@ export const tests: BrowserTest[] = [
       await phoneViewer.waitFor({ state: "detached" });
       await saved.waitFor();
       await phone.waitForFunction(
-        (url) =>
-          location.href === url &&
-          history.state?.phonePane &&
-          !history.state?.imagePopout,
+        (url) => location.href === url && history.state?.phonePane,
         rootUrl,
       );
       await phone.goBack();
@@ -206,9 +221,7 @@ export const tests: BrowserTest[] = [
         buffer: image,
       });
       await desktop.getByRole("button", { name: "Open fallback.png" }).click();
-      const desktopViewer = desktop.getByRole("dialog", {
-        name: "Image viewer",
-      });
+      const desktopViewer = desktop.locator(".image-view");
       await desktopViewer.waitFor();
       expect(
         (await fetch(`${base}api/conversations/${root}`, { method: "DELETE" }))
@@ -218,10 +231,7 @@ export const tests: BrowserTest[] = [
         .locator("#conv-title", { hasText: /^No agents$/ })
         .waitFor();
       await desktopViewer.waitFor({ state: "detached" });
-      await desktop.waitForFunction(
-        (url) => location.href === url && !history.state?.imagePopout,
-        base,
-      );
+      await desktop.waitForFunction((url) => location.href === url, base);
     } finally {
       await stopServer(server);
     }

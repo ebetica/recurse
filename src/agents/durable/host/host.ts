@@ -886,12 +886,26 @@ export class DurableHost {
 
   // "Stop processes": stop the conversation's shell groups and scripts in
   // the background and log the outcome; the run, if any, keeps going. False
-  // when the conversation is being deleted.
-  async stopProcesses(cid: string): Promise<boolean> {
+  // when deleting or an idle-only request races a new run.
+  async stopProcesses(
+    cid: string,
+    { idleOnly = false } = {},
+  ): Promise<boolean> {
     if (this.deleting(cid)) return false;
     const { harness, conversation } = await this.open(cid);
-    const { stopConversationShells } = await runtime();
-    void stopConversationShells(harness, conversation.id, context).then(
+    const { LiveDoc, stopConversationShells } = await runtime();
+    const inspection = idleOnly ? await harness.inspect(context) : undefined;
+    if (
+      inspection &&
+      (await harness.snapshot(LiveDoc, conversation.id, context))?.run
+    )
+      return false;
+    void stopConversationShells(
+      harness,
+      conversation.id,
+      context,
+      inspection,
+    ).then(
       (result) => this.deps.log("durable_stop_processes", { cid, ...result }),
       (error) =>
         this.deps.log("durable_stop_processes_failed", {
@@ -1134,7 +1148,8 @@ export class DurableHost {
   searchService(Worker: typeof FffWorker): FffWorker {
     return (this.searchWorker ??= new Worker(process.env, {
       environment: () => this.environment(),
-      log: (fields) => this.deps.log("file_search_crashed", fields, WARNING),
+      log: (event, fields, warning) =>
+        this.deps.log(event, fields, warning ? WARNING : undefined),
     }));
   }
 

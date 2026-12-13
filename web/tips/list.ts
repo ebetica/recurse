@@ -92,9 +92,16 @@ const TIPS: readonly Tip[] = [
     id: "jump",
     area: "Organize",
     title: "Jump to any agent",
-    text: "You don't need the mouse to get around. Press f and type part of a name to jump straight to an agent, use j and k to move up and down the list, and h and l to fold and unfold subagents. Choose how many subagent levels show without opening them in Settings → Appearance → Sidebar.",
+    text: "Press f and type part of an agent’s name. Use j and k to move through the list, h to fold subagents and l to unfold them. Press l on the selected agent to keep its subagents visible when you move on.",
     device: "desktop",
     control: "find-agent",
+  },
+  {
+    id: "sidebar-levels",
+    area: "Organize",
+    title: "Keep subagents in view",
+    text: "Select an agent to see its subagents. In Settings → Appearance → Sidebar, set Subagent levels shown automatically to 1 to see the first level under every top-level agent, or 0 to follow your selection.",
+    control: "settings-appearance",
   },
   {
     id: "effort",
@@ -151,12 +158,18 @@ const TIPS: readonly Tip[] = [
     id: "subagents",
     area: "Agents and skills",
     title: "Split work across subagents",
-    text: "Ask an agent to split a big task, for example “give each item in TODO.md to its own subagent and open a pull request for each”. Ask for a separate copy of the code for each so they can edit independently. Subagents report back to their parent and appear under it in the sidebar.",
+    text: "Ask an agent to split a task across subagents. If they’ll edit code, ask for a separate copy for each so they can work independently.",
     ask: {
       where: "this",
       request:
         "Split this across subagents, one worktree each, and open a pull request for each part.",
     },
+  },
+  {
+    id: "subagent-reports",
+    area: "Agents and skills",
+    title: "Read subagent reports",
+    text: "Check the activity summary to see how many agents started. In the conversation, select the preview beside an agent’s name to read its messages. Select a linked name to open that agent’s conversation.",
   },
   {
     id: "permission-sets",
@@ -205,7 +218,13 @@ const TIPS: readonly Tip[] = [
     id: "box-comments",
     area: "Comments",
     title: "Point at part of an image or PDF",
-    text: "To comment on part of an image in Files or an Artifact document, hold Cmd (Ctrl on Windows and Linux) and drag a box. In a Files PDF, drag without a key. On a phone, hold, then drag. The agent gets the marked region and, when available, a cropped copy.",
+    text: "Hold Cmd (Ctrl on Windows and Linux) and drag a box on an image in the image tab or an Artifact document. In a Files PDF, just drag. On a phone, hold, then drag. In the image tab, Submit sends comments from the whole gallery together, with cropped copies when available.",
+  },
+  {
+    id: "resume-comments",
+    area: "Comments",
+    title: "Return to unsent comments",
+    text: "Switch agents or reload this tab without losing staged comments. Return to the file, Artifact or Changes to send them. If the source is gone, open Unsent comments above the message box to copy your notes.",
   },
   {
     id: "batch-comments",
@@ -218,7 +237,7 @@ const TIPS: readonly Tip[] = [
     id: "artifact-comments",
     area: "Comments",
     title: "Comment on Artifacts",
-    text: "Select text in an Artifact document to comment on that passage. Before sending, select the highlight to edit your comment. Ask the agent to revise the Artifact and use its version menu to compare the result with an earlier version.",
+    text: "Select text in an Artifact document. You can copy it without adding a comment, or start typing to comment. Select a highlight to edit your comment before sending. After a revision, use the version menu to compare drafts.",
   },
   {
     id: "changes",
@@ -301,7 +320,7 @@ const TIPS: readonly Tip[] = [
     id: "artifacts",
     area: "Conversations",
     title: "Artifacts: documents and small apps",
-    text: "Ask an agent to put a report, a design or a small app in an Artifact, then open it from the Artifacts pane. The version menu lets you revisit earlier versions. When a document shows highlights, select Reviewed in the bar at the bottom, beside your comment count, to clear them. You can also ask the agent to delete a published Artifact and all its versions. Copy link shares a link that shows only the Artifact; Open app leads from there to the full app.",
+    text: "Ask an agent to put a report, design or small app in an Artifact. Open it in Artifacts and use the version menu to revisit earlier versions. Select Reviewed to clear change highlights. You can ask the agent to delete the Artifact and all its versions.",
     ask: { where: "this", request: "Put that in an Artifact." },
     control: "artifacts",
   },
@@ -312,10 +331,17 @@ const TIPS: readonly Tip[] = [
     text: "Each code block in a reply has a bar above it showing its language. Use the Copy button there to copy the code, or Expand to read it full screen.",
   },
   {
+    id: "artifact-share",
+    area: "Conversations",
+    title: "Share an Artifact",
+    text: "In Artifacts, Copy link shares the current page for 7 days. Anyone with the link can also read conversations, Explorer files and Changes for the agent and its subagents. Revoke the view-only link in Settings → Remotes → Share links.",
+    control: "artifacts",
+  },
+  {
     id: "artifact-pages",
     area: "Conversations",
     title: "Make an Artifact with several pages",
-    text: "Ask an agent to make a guide in one Artifact, with an overview that links to separate pages. Those pages open in the same pane. Use Overview to return to the first page, browser Back and Forward to retrace your steps, or Copy link to share the page you're on.",
+    text: "Ask an agent for a guide in one Artifact with an overview that links to separate pages. Use Overview to return to the first page or use your browser’s Back and Forward buttons to retrace your steps.",
     ask: {
       where: "this",
       request:
@@ -344,8 +370,20 @@ const TIPS: readonly Tip[] = [
   {
     id: "explorer-file-and-media-previews",
     area: "Conversations",
-    title: "Preview files from replies",
-    text: "Click a file path in a reply to open it. Images, PDFs, Office documents, audio and video show a preview. On an image, Ctrl-drag (Cmd-drag on a Mac) a box to comment on that area; on a phone, hold, then drag.",
+    title: "Open files and images from replies",
+    text: "Select a file path in a reply to open it. Explorer previews PDFs, Office documents, audio and video. Images open in one tab. Use Left and Right or swipe sideways to browse images from the conversation, or from the folder if you opened an image in Explorer.",
+  },
+  {
+    id: "image-zoom",
+    area: "Conversations",
+    title: "Zoom in on an image",
+    text: "Scroll or pinch to zoom, then drag or use the arrow keys to move around. Choose Fit image to browse again. To close the tab, press Escape or, on a phone, swipe up or down while the whole image fits.",
+  },
+  {
+    id: "agent-error",
+    area: "Conversations",
+    title: "Find out why an agent stopped",
+    text: "If an agent shows an error in the sidebar, open its conversation to read what went wrong. On a computer, hover over the note to see more details when available.",
   },
   {
     id: "share",
@@ -430,7 +468,7 @@ const TIPS: readonly Tip[] = [
     id: "finish-notifications",
     area: "Settings",
     title: "Know when an agent has finished",
-    text: "A dot in the agent list means the agent replied while you weren't viewing its conversation. Open the conversation to clear the dot. For browser notifications from top-level agents and subagents you've taken over, turn on Agent finished in Settings → Agents → Notifications. Select a notification to open that conversation.",
+    text: "A dot in the agent list marks a reply you haven't seen from a top-level agent or a subagent you've taken over. Open the conversation to clear the dot. For browser notifications from top-level agents and subagents you've taken over, turn on Agent finished in Settings → Agents → Notifications. Select a notification to open that conversation.",
   },
   {
     id: "check-updates",

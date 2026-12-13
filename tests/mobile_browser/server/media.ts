@@ -37,6 +37,15 @@ export function navigationPng(
     for (let y = y1; y < y2; y++)
       pixels.fill(255, (y * width + x1) * 3, (y * width + x2) * 3);
   }
+  return encodePng(width, height, pixels);
+}
+
+function encodePng(width: number, height: number, pixels: Uint8Array) {
+  const header = new Uint8Array(13);
+  const view = new DataView(header.buffer);
+  view.setUint32(0, width);
+  view.setUint32(4, height);
+  header.set([8, 2, 0, 0, 0], 8);
   const chunk = (type: string, data: Uint8Array): Uint8Array => {
     const result = Buffer.alloc(data.length + 12);
     result.writeUInt32BE(data.length, 0);
@@ -58,14 +67,22 @@ export function navigationPng(
   return new Uint8Array(
     Buffer.concat([
       Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
-      chunk(
-        "IHDR",
-        Uint8Array.from([0, 0, 3, 32, 0, 0, 1, 244, 8, 2, 0, 0, 0]),
-      ),
+      chunk("IHDR", header),
       chunk("IDAT", new Uint8Array(deflateSync(scanlines))),
       chunk("IEND", new Uint8Array()),
     ]),
   );
+}
+
+export function sizedPng(
+  width: number,
+  height: number,
+  background: [number, number, number],
+): Uint8Array {
+  const pixels = new Uint8Array(width * height * 3);
+  for (let offset = 0; offset < pixels.length; offset += 3)
+    pixels.set(background, offset);
+  return encodePng(width, height, pixels);
 }
 
 export const NAVIGATION_IMAGES = [

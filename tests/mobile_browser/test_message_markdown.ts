@@ -1,3 +1,4 @@
+import { closeImageTab } from "./files_support";
 import { expect } from "bun:test";
 import { assertSchemeLinks } from "./document_links";
 import { SCHEME_LINKS } from "./fixtures/reference_links";
@@ -499,18 +500,18 @@ export const tests: BrowserTest[] = [
         await page.screenshot({
           path: `${process.env.RECURSE_BROWSER_SCREENSHOT_DIR}/path-images-${width}.png`,
         });
-      await content.locator('img[alt="Absolute path"]').click();
-      const viewer = page.locator('dialog[aria-label="Image viewer"]');
-      await viewer.locator("img").evaluate((image: any) => image.decode());
-      await browserExpect(
-        viewer.getByRole("button", { name: "Download", exact: true }),
-      ).toBeVisible();
-      expect(await viewer.locator("img").getAttribute("src")).not.toContain(
-        "thumbnail=",
-      );
-      await viewer
-        .getByRole("button", { name: "Close image", exact: true })
-        .click();
+      for (const alt of ["Absolute path", "Relative path"]) {
+        await content.locator(`img[alt="${alt}"]`).click();
+        const viewer = page.locator(".image-view");
+        await viewer.locator("img").evaluate((image: any) => image.decode());
+        await browserExpect(
+          viewer.getByRole("button", { name: "Download", exact: true }),
+        ).toBeVisible();
+        expect(await viewer.locator("img").getAttribute("src")).not.toContain(
+          "thumbnail=",
+        );
+        await closeImageTab(page);
+      }
     }
     const permission = content.getByRole("button", {
       name: "Show image from example.invalid",

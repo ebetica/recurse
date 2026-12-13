@@ -413,8 +413,22 @@ export async function attachmentFile(
   return cid === state.selectedId ? file : null;
 }
 
+/** A live path publication this server can show: its original bytes from disk. */
+function pathImageHref(cid: string, file: SessionFile): string | null {
+  if (file.storage !== "path" || !file.path || file.preview !== "image")
+    return null;
+  return backendFor(cid).url(
+    apiPath("GET /api/conversations/{cid}/path-image", {
+      params: { cid },
+      query: { path: file.path },
+    }),
+  );
+}
+
 export function downloadHref(cid: string, file: SessionFile): string | null {
   if (file.download_url) return file.download_url;
+  const path = pathImageHref(cid, file);
+  if (path) return `${path}&download=1`;
   if (file.image_url)
     return file.image_url.replace(
       /^(\/api\/[^#]*\/path-image\?[^#]*)$/,
@@ -430,6 +444,8 @@ export function downloadHref(cid: string, file: SessionFile): string | null {
 
 export function imageHref(cid: string, file: SessionFile): string | null {
   if (file.image_url) return file.image_url;
+  const path = pathImageHref(cid, file);
+  if (path) return path;
   const base = downloadHref(cid, file);
   if (!base || file.preview !== "image") return null;
   // Invariant: The bytes route forces octet-stream + nosniff (never renders);

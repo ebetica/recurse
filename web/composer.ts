@@ -33,20 +33,16 @@ import {
   consumeComposerStopHold,
   configureSendMenu,
   disarmComposerStop,
-  focusComposerAtEnd,
   pendingSavedRecovery,
   setPendingSavedRecovery,
 } from "./composer/index.js";
 
-import { selectAgent, renderSidebar } from "./sidebar.js";
-import { refreshUpBtn } from "./agent-controls.js";
-import {
-  syncHistoryToSelection,
-  asHistoryCorrection,
-  bootAgentLink,
-} from "./agent-history.js";
+import { navigate } from "./navigation/index.js";
+import "./navigation-steps.js";
+import { bootAgentLink } from "./agent-history.js";
 import { renameConversation } from "./sidebar/index.js";
 import { renderDraft, renderColdOutbox } from "./conversation/chrome.js";
+import { unavailableReason } from "./conversation/index.js";
 import { poll, waitForInitialAuthoritativeRead } from "./polling/index.js";
 import {
   addOptimisticPending,
@@ -67,7 +63,6 @@ import {
 import { guardLeaveComments } from "./comments.js";
 import {
   adoptDraftSkills,
-  preloadSkills,
   refreshSkillAutocomplete,
   setComposerCommandRunner,
 } from "./skills.js";
@@ -117,7 +112,7 @@ import {
   switchComposerOwner,
 } from "./composer/view-state.js";
 import { openAgentFinderRevive, openFoundAgent } from "./agent-finder/ui.js";
-import type { DraftCreator } from "./types.js";
+import type { Draft, DraftCreator } from "./types.js";
 import { snapshotNewSubagentDefaults } from "./settings/draft-defaults/index.js";
 import { newAgentSettings } from "./sidebar/script.js";
 
@@ -310,8 +305,7 @@ function restoreAfterLogin(): void {
     const creator =
       saved.creatorIndex >= 0 ? restored[saved.creatorIndex] : undefined;
     const uiStateId = newDraftUiOwnerId();
-    snapshotComposerOwner(currentUiOwnerId());
-    state.draft = {
+    const draft: Draft = {
       parent: typeof saved.parent === "string" ? saved.parent : null,
       backendLabel: saved.backendLabel,
       uiStateId,
@@ -331,9 +325,6 @@ function restoreAfterLogin(): void {
         .filter((job) => job === creator || job.waitFor === creator)
         .map((job) => ({ role: "user", content: job.content })),
     };
-    state.selectedId = DRAFT;
-    state.cursorId = DRAFT;
-    switchComposerOwner(uiStateId);
     restoreStagedAttachments(
       recovery.attachments.map((item) => ({
         ...item,
@@ -351,7 +342,9 @@ function restoreAfterLogin(): void {
       selectionStart: recovery.selectionStart ?? recovery.input.length,
       selectionEnd: recovery.selectionEnd ?? recovery.input.length,
     });
-    renderDraft();
+    // Invariant: This runs while composer.ts evaluates, before app.ts finishes
+    // importing; composer.ts imports navigation-steps.js to install it first.
+    navigate({ kind: "draft", draft, recovered: true });
   } else {
     // Invariant: Recovered saved-agent work stays visible but unsendable until
     // the first tree validates its exact owner; old-generation payloads may
@@ -695,7 +688,7 @@ function submitComposerCommand(
 }
 
 export function sendBtw(): void {
-  if (pendingSavedRecovery) return;
+  if (pendingSavedRecovery || unavailableReason(state.selectedId)) return;
   submitComposerCommand("btw", state.selectedId, inputEl.value.trim());
 }
 
@@ -707,7 +700,7 @@ if (can("operate"))
 else $("#send-menu")!.remove();
 
 export function send(): void {
-  if (pendingSavedRecovery) return;
+  if (pendingSavedRecovery || unavailableReason(state.selectedId)) return;
   const rename = matchComposerCommand(inputEl.value);
   if (rename?.name === "rename") {
     const convId = state.selectedId;
@@ -952,11 +945,18 @@ async function runJobAttempt(job: SendJob): Promise<void> {
       renderSendStatus();
       await waitForInitialAuthoritativeRead();
       job.waitingForSelection = false;
-      const target = state.selectedId;
-      if (!target || target === DRAFT) {
+      const target = job.convId || state.selectedId;
+      if (
+        !target ||
+        target === DRAFT ||
+        target !== state.selectedId ||
+        unavailableReason(target)
+      ) {
         job.inFlight = false;
         job.failed = true;
-        job.error = "Choose an agent before sending. — Retry now";
+        job.error = job.convId
+          ? `Message not sent to ${state.nodes[target]?.title || target}. — Retry now`
+          : "Choose an agent before sending. — Retry now";
         renderSendStatus();
         return;
       }
@@ -1164,7 +1164,7 @@ function jobSucceeded(job: SendJob): void {
   ) {
     adoptDraftSkills(job.convId);
     pinOperatorSend(job.convId);
-    selectAgent(job.convId, true, true);
+    navigate({ kind: "promote", agent: job.convId });
   }
   state.openConvHash = "";
   poll();
@@ -1213,7 +1213,7 @@ function restoreOutbox(): void {
       const target = jobs.find(
         (job) => job.persisted && job.convId === requested,
       )?.convId;
-      if (target) selectAgent(target, false);
+      if (target) navigate({ kind: "correct", cause: "outbox", agent: target });
     }
     repaintOutbox();
     retryPendingJobs();
@@ -1264,32 +1264,16 @@ function startDraft(spec: DraftSpec): void {
   // so staged Artifacts/Changes comments stay visible when the operator
   // cancels.
   if (!guardLeaveComments(() => startDraft(spec))) return;
-  const outgoingOwner = currentUiOwnerId();
-  snapshotComposerOwner(outgoingOwner);
-  const outgoing = state.selectedId;
-  if (outgoing !== DRAFT)
-    window.dispatchEvent(new Event("recurse:selection-change"));
-  const uiStateId = newDraftUiOwnerId();
-  state.draft = {
-    ...snapshotNewSubagentDefaults(),
-    ...spec,
-    uiStateId,
-  };
-  state.selectedId = DRAFT;
-  state.cursorId = DRAFT;
-  state.openConvHash = "";
-  preloadSkills();
-  // Invariant: A new draft never inherits a saved agent or replaced draft's
-  // text. The latter is unreachable after replacement, so drop its ephemeral
-  // record.
-  switchComposerOwner(uiStateId, outgoing === DRAFT);
-  renderDraft();
-  renderSidebar();
   // Invariant: A draft is its own history entry, addressed by the parent it
   // will be created under, so Back closes it and lands on that parent.
-  syncHistoryToSelection();
-  refreshUpBtn();
-  focusComposerAtEnd();
+  navigate({
+    kind: "draft",
+    draft: {
+      ...snapshotNewSubagentDefaults(),
+      ...spec,
+      uiStateId: newDraftUiOwnerId(),
+    },
+  });
 }
 /** Open a top-level draft immediately, with optional preselected tags. */
 export function startNewAgent(backendLabel = "", tags?: string[]): void {
@@ -1365,6 +1349,10 @@ function fitComposerToPlaceholder(): void {
 fitComposerToPlaceholder();
 
 function refreshRestoredComposer(): void {
+  // Bind boot sends before a slow tree read can outlive the first selection.
+  if (state.selectedId && state.selectedId !== DRAFT)
+    for (const job of jobs)
+      if (job.waitingForSelection && !job.convId) job.convId = state.selectedId;
   closeComposerAutocomplete();
   autosize();
   refreshAttachmentSendState();
@@ -1391,11 +1379,10 @@ window.addEventListener("recurse:tree-authoritative", () => {
   const recoveredInput = inputEl.value;
   const recoveredStart = inputEl.selectionStart ?? recoveredInput.length;
   const recoveredEnd = inputEl.selectionEnd ?? recoveredInput.length;
-  // Invariant: Recovery skips the tree-selected owner's outgoing snapshot.
-  // Unrelated text stays untouched; restoring work corrects current history
-  // instead of adding a view the reader never chose.
+  // Invariant: Unrelated text stays untouched; restoring work corrects current
+  // history instead of adding a view the reader never chose.
   if (target !== state.selectedId)
-    asHistoryCorrection(() => selectAgent(target, false, true, true));
+    navigate({ kind: "correct", cause: "recover", agent: target });
   else switchComposerOwner(target, true);
   if (recovery.owner && target !== recovery.owner)
     abandonStagedAttachments(recovery.uiStateId);

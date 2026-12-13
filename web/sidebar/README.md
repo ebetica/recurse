@@ -65,11 +65,11 @@ migration. Recurse updates may require editing a custom script.
   agent ids, discarding the oldest opens first and deleted home agents after
   an authoritative tree read. The device setting "Subagent levels shown
   automatically" (Settings → Appearance → Sidebar, default 0) sets the
-  automatic folds: with 0, only top-level agents and the selected agent's
-  ancestors show; with 1, selection also reveals the agent's children while
-  selected, and the ancestors of taken-over agents stay open unless manually
-  folded or limited by the tree's size caps; each further level also opens one
-  more level below every top-level agent. Opening another row with l/Right
+  automatic folds. The selected agent always lists its subagents, and its
+  ancestors and those of taken-over agents stay open unless manually folded or
+  limited by the tree's size caps; when selection moves away, that agent folds
+  again. The setting N always shows the first N levels below every top-level
+  agent, whatever is selected; 0 opens nothing else. Opening another row with l/Right
   does not save a reveal. Pressing l/Right on the selected
   agent keeps its children open after leaving. A selected agent's h/Left fold
   lasts until selection changes.
@@ -79,8 +79,10 @@ Side conversations are excluded from both script inputs and stay in the Side
 pane. Rows require no extra record, transcript or GitHub reads. Usage is not in the
 tree snapshot and is omitted. Branch and current directory are optional and only
 included if recorded. Remote rows use qualified ids and set `remote` to true.
-Rows expose `unread: true` when the agent itself sends a new reply while no device
-is viewing its conversation, independently of push notifications. A manual mark
+The state marker shows a failed turn only while the agent is idle, so a retry
+shows as running. Top-level and taken-over agents mark replies unread when
+no device is viewing their conversation, even
+with push notifications off. Other subagents report to their parent instead. A manual mark
 changes the same state on that agent's own backend. The shared row renderer centers an accent dot in place
 of the activity time, preserving its space and tooltip on desktop, phones and the
 active-agent dialog. Row action overlays cover the dot. Section headers have no

@@ -39,7 +39,8 @@ export interface Comment {
   agentId: string;
   artifactId: string;
   version: string;
-  range: Range;
+  page?: string;
+  title: string;
   quote: string;
   /** The full selection in the original document's text, before quote truncation. */
   textRange?: { start: number; end: number };
@@ -94,7 +95,7 @@ export interface ArtifactState {
   /** Set while the shown document highlights what is new. */
   changes?: DocumentChanges | null;
 }
-interface CommentDoc {
+export interface CommentDoc {
   id: string;
   owner_agent_id?: string;
   title: string;
@@ -107,7 +108,12 @@ export interface CommentPane extends HTMLElement {
   _rs: Pick<
     ArtifactState,
     "agentId" | "selId" | "deleting" | "sending" | "sendFailed" | "sendSeq"
-  > & { contentInfo: CommentDoc | null; selectedPage?: string | null };
+  > & {
+    contentInfo: CommentDoc | null;
+    selectedPage?: string | null;
+    /** An image gallery's other images, whose staged comments send with these. */
+    galleryDocs?: (CommentDoc & { open(): void })[];
+  };
 }
 export interface CommentRendering {
   renderBar(pane: CommentPane): void;

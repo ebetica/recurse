@@ -496,7 +496,7 @@ So yes, it’s effectively a **sigmoid-like decay parameterization**. The meanin
         const platform = page.locator(".agent-message.platform-interruption");
         const marker = page.locator(".compacted-activity");
         await marker.waitFor();
-        expect(await agent.count()).toBe(0);
+        expect(await agent.count()).toBe(1);
         const platformRow = platform.locator(".agent-message-row");
         expect(await marker.locator(".disclosure-body").count()).toBe(0);
         const activityBoundary = page
@@ -506,7 +506,7 @@ So yes, it’s effectively a **sigmoid-like decay parameterization**. The meanin
         await activityEye.focus();
         await page.keyboard.press("Enter");
 
-        await page.getByText("Message from Sender agent").waitFor();
+        await page.getByText("Sender agent", { exact: true }).waitFor();
         expect(await marker.locator(".disclosure-body").count()).toBe(0);
         await platform.waitFor();
         expect(await platform.locator(".agent-message-body").count()).toBe(0);
@@ -515,8 +515,7 @@ So yes, it’s effectively a **sigmoid-like decay parameterization**. The meanin
           .locator(".lead")
           .evaluate((element) => getComputedStyle(element).color);
         const agentColor = await agent
-          .locator(".agent-message-row")
-          .locator(".lead")
+          .locator(".agent-message-row span")
           .evaluate((element) => getComputedStyle(element).color);
         expect(platformColor).toBe(agentColor);
         expect(await platformRow.locator(".lead").innerText()).toBe(
@@ -592,9 +591,8 @@ So yes, it’s effectively a **sigmoid-like decay parameterization**. The meanin
           .locator(".activity-boundary:not(.chunk-turn)")
           .filter({ hasText: "latest reply line 0" });
         await boundary.waitFor();
-        expect(await page.getByText("Message from Deleted child").count()).toBe(
-          0,
-        );
+        const sender = page.getByText("Deleted child", { exact: true });
+        expect(await sender.count()).toBe(1);
         expect(
           await boundary
             .locator(".activity-group-summary .turn-summary")
@@ -623,7 +621,7 @@ So yes, it’s effectively a **sigmoid-like decay parameterization**. The meanin
         await boundary.locator(".activity-group-toggle").click();
         const group = boundary.locator(".activity-group").first();
         const eye = group.locator(".activity-group-toggle");
-        await page.getByText("Message from Deleted child").waitFor();
+        await group.getByText("Deleted child", { exact: true }).waitFor();
         const tab = group.getByRole("button", {
           name: "Hide activity",
           exact: true,
@@ -642,9 +640,7 @@ So yes, it’s effectively a **sigmoid-like decay parameterization**. The meanin
         expect(before).not.toBeNull();
         const tabBox = (await tab.boundingBox())!;
         if (process.env.AGENT_ACTIVITY_SHOTS) {
-          await page
-            .getByText("Message from Deleted child")
-            .scrollIntoViewIfNeeded();
+          await sender.scrollIntoViewIfNeeded();
           await page.screenshot({
             path: `${process.env.AGENT_ACTIVITY_SHOTS}/${mobile ? "mobile" : "desktop"}-open.png`,
           });
@@ -664,9 +660,7 @@ So yes, it’s effectively a **sigmoid-like decay parameterization**. The meanin
         const afterScroll = await page
           .locator("#scroll")
           .evaluate((element: any) => element.scrollTop);
-        expect(await page.getByText("Message from Deleted child").count()).toBe(
-          0,
-        );
+        expect(await sender.count()).toBe(1);
         expect(await tab.count()).toBe(0);
         expect(await eye.getAttribute("aria-expanded")).toBe("false");
         expect(

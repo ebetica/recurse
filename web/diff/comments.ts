@@ -1,6 +1,7 @@
 // Owns staged line comments, their editors and the message sent to the agent.
 // Anchors include file, line and side; text stays outside the Git cache.
 // Editors embed by reference so shell repaint cannot steal focus.
+import { stagedComments } from "../comments.js";
 import { can } from "../access.js";
 import { el } from "../dom.js";
 import {
@@ -141,17 +142,35 @@ export function acknowledgeComments<T extends { text: string }>(
     if (live.get(key)?.text === text) live.delete(key);
 }
 
-// Per-agent notes survive Git summary refreshes.
-export const comments = new Map<string, Map<string, Comment>>();
-
-export function commentMap(scope: string): Map<string, Comment> {
-  let m = comments.get(scope);
-  if (!m) {
-    m = new Map();
-    comments.set(scope, m);
-  }
-  return m;
-}
+const notes = stagedComments(
+  "changes-comments",
+  (values) => {
+    const restored = new Map<string, Comment>();
+    for (const value of values) {
+      const c = value as Comment;
+      if (
+        !c ||
+        typeof c.text !== "string" ||
+        typeof c.path !== "string" ||
+        typeof c.group !== "string" ||
+        (c.side !== "old" && c.side !== "new") ||
+        !Number.isInteger(c.line) ||
+        !(c.endLine === null || Number.isInteger(c.endLine)) ||
+        !Array.isArray(c.context) ||
+        !c.context.every((row) => typeof row === "string") ||
+        c.target?.id !== c.group ||
+        !["pr", "worktree"].includes(c.target.kind) ||
+        Object.values(c.target).some((v) => v !== null && typeof v === "object")
+      )
+        continue;
+      restored.set(commentKey(c.group, c.path, c.side, c.line, c.endLine), c);
+    }
+    return restored;
+  },
+  (map) => [...map.values()],
+);
+export const commentMap = notes.get;
+export const saveComments = notes.save;
 
 function setComment(
   scope: string,
@@ -176,10 +195,11 @@ function setComment(
       line,
       endLine,
       text,
-      context: [...context],
+      context: prior?.context ?? context,
       target: prior ? prior.target : { ...target },
     });
   } else m.delete(key);
+  saveComments(scope);
 }
 
 function getComment(
@@ -190,20 +210,18 @@ function getComment(
   line: number,
   endLine: number | null = null,
 ): string {
-  const m = comments.get(scope);
-  const c = m && m.get(commentKey(group, path, side, line, endLine));
+  const c = commentMap(scope).get(commentKey(group, path, side, line, endLine));
   return c ? c.text : "";
 }
 
 export function pendingCount(scope: string): number {
-  const m = comments.get(scope);
-  return m ? m.size : 0;
+  return commentMap(scope).size;
 }
 
 // Build the message posted to the agent from all pending comments, ordered
 // by file, side, line, then range end.
 export function composeMessage(scope: string): string {
-  return commentMessage(comments.get(scope)?.values() || []);
+  return commentMessage(commentMap(scope).values());
 }
 
 export interface CommentCtx {
@@ -304,14 +322,21 @@ function editorBox(
   const box = el("div", "diff-line-comment");
   const ta = el("textarea", "diff-line-input text-field");
   ta.placeholder = "Leave a comment on " + label + "…";
-  ta.value = getComment(
-    scope.agentId,
-    scope.group,
-    scope.path,
-    side,
-    line,
-    endLine,
+  const prior = commentMap(scope.agentId).get(
+    commentKey(scope.group, scope.path, side, line, endLine),
   );
+  ta.value = prior?.text ?? "";
+  if (
+    prior?.context?.length &&
+    prior.context.join("\n") !== context().join("\n")
+  )
+    box.append(
+      el(
+        "div",
+        "diff-expand-note",
+        "This line changed. Your comment will include the original text.",
+      ),
+    );
   ta.setAttribute(
     "aria-label",
     "Comment on " + scope.path + " " + label + " (" + side + " side)",
@@ -438,8 +463,14 @@ export function createLineSelection(opts: {
       paint();
     },
     restore(): void {
-      if (!openKey) return;
       const s = opts.scope();
+      if (!openKey) {
+        const range = [...commentMap(s.agentId).values()].find(
+          (c) => c.group === s.group && c.path === s.path && c.endLine !== null,
+        );
+        if (!range) return;
+        openKey = range;
+      }
       if (
         getComment(
           s.agentId,
@@ -549,8 +580,10 @@ export function commentable(
   row.insertBefore(add, before);
   let editor: { box: HTMLElement; focus: () => void } | null = null;
   function open(focus: boolean) {
-    ctx.selection.clear();
-    ctx.selection.remember(side, line);
+    if (focus) {
+      ctx.selection.clear();
+      ctx.selection.remember(side, line);
+    }
     if (!editor) {
       editor = editorBox(
         side,

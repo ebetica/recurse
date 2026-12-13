@@ -85,7 +85,7 @@ export const tests: BrowserTest[] = [
       });
       await page.goto(`${base}#agent=${demo}`);
       await page.locator('#messages img[alt="quadrants.png"]').click();
-      const pane = page.locator(".image-popout");
+      const pane = page.locator(".image-view");
       const image = pane.locator(".files-detail img");
       await image.evaluate((element: any) => element.decode());
       const fitted = (await image.boundingBox())!;
@@ -227,7 +227,7 @@ export const tests: BrowserTest[] = [
         .locator("#messages")
         .getByRole("button", { name: "Open quadrants.png", exact: true });
       await imagePreview.click();
-      const pane = page.locator(".image-popout");
+      const pane = page.locator(".image-view");
       await pane
         .locator(".files-detail img")
         .evaluate((image: any) => image.decode());
@@ -249,7 +249,7 @@ export const tests: BrowserTest[] = [
       const viewport = (await pane
         .locator(".image-zoom-viewport")
         .boundingBox())!;
-      expect(fitted.width).toBeGreaterThan(400);
+      expect(fitted.width).toBe(400);
       expect(fitted.y + fitted.height).toBeLessThanOrEqual(compact.y);
       expect(fitted.width / fitted.height).toBeCloseTo(400 / 320, 3);
       const cropWorker = page.waitForEvent("worker", {
@@ -299,7 +299,7 @@ export const tests: BrowserTest[] = [
       await escapeDraft.waitFor({ state: "hidden" });
       expect(await pane.isVisible()).toBeTrue();
       await page.waitForFunction(
-        "document.activeElement?.getAttribute('aria-label') === 'Close image'",
+        "!!document.activeElement?.closest('.image-view')",
       );
       expect(await pane.locator(".report-comment-input").inputValue()).toBe(
         "Keep this draft",
@@ -332,7 +332,7 @@ export const tests: BrowserTest[] = [
         fitted.x + fitted.width * 0.9,
         fitted.y + fitted.height * 0.1,
       );
-      await page.mouse.wheel(0, -70);
+      await page.mouse.wheel(0, -400);
       await page.waitForFunction(
         "new DOMMatrix(getComputedStyle(document.querySelector('.files-image-frame')).transform).a > 2",
       );
@@ -422,9 +422,7 @@ export const tests: BrowserTest[] = [
           (element: any) => element === element.ownerDocument.activeElement,
         ),
       ).toBe(true);
-      await pane
-        .getByRole("button", { name: "Close image", exact: true })
-        .focus();
+      await pane.getByRole("button", { name: "Download", exact: true }).focus();
       await page.keyboard.press("c");
       expect(
         await input.evaluate(
@@ -482,7 +480,7 @@ export const tests: BrowserTest[] = [
       await list.hover();
       await page.mouse.wheel(0, 500);
       await page.waitForFunction(
-        "document.querySelector('.image-popout .report-comments').scrollTop > 0",
+        "document.querySelector('.image-view .report-comments').scrollTop > 0",
       );
       expect(await geometry()).toEqual(fixed);
       if (process.env.RECURSE_BROWSER_SCREENSHOT_DIR)
@@ -683,7 +681,7 @@ export const tests: BrowserTest[] = [
       const { demo } = (await seeded.json()) as { demo: string };
       await page.goto(`${base}#agent=${demo}`);
       await page.locator('#messages img[alt="quadrants.png"]').click();
-      const pane = page.locator(".image-popout");
+      const pane = page.locator(".image-view");
       const image = pane.locator(".files-detail img");
       await image.evaluate((element: any) => element.decode());
       const box = (await image.boundingBox())!;
@@ -898,7 +896,7 @@ export const tests: BrowserTest[] = [
           otherDeliveries++;
       });
       await page.locator('#messages img[alt="quadrants.png"]').click();
-      const pane = page.locator(".image-popout");
+      const pane = page.locator(".image-view");
       const image = pane.locator(".files-detail img");
       await image.evaluate((element: any) => element.decode());
       const box = (await image.boundingBox())!;
@@ -1042,7 +1040,7 @@ export const tests: BrowserTest[] = [
       const { demo } = (await seeded.json()) as { demo: string };
       await page.goto(`${base}#agent=${demo}`);
       await page.locator('#messages img[alt="quadrants.png"]').click();
-      const pane = page.locator(".image-popout");
+      const pane = page.locator(".image-view");
       const image = pane.locator(".files-detail img");
       await image.evaluate((element: any) => element.decode());
       const box = (await image.boundingBox())!;
@@ -1111,7 +1109,7 @@ export const tests: BrowserTest[] = [
       const { demo } = (await seeded.json()) as { demo: string };
       await page.goto(`${base}#agent=${demo}`);
       await page.locator('#messages img[alt="quadrants.png"]').click();
-      const pane = page.locator(".image-popout");
+      const pane = page.locator(".image-view");
       const image = pane.locator(".files-detail img");
       await image.evaluate((element: any) => element.decode());
       const box = (await image.boundingBox())!;
@@ -1178,7 +1176,7 @@ export const tests: BrowserTest[] = [
       );
       await page.goto(`${base}#agent=${demo}`);
       await page.locator('#messages img[alt="quadrants.png"]').click();
-      const pane = page.locator(".image-popout");
+      const pane = page.locator(".image-view");
       const image = pane.locator(".files-detail img");
       await image.evaluate((element: any) => element.decode());
       const box = (await image.boundingBox())!;
@@ -1230,7 +1228,7 @@ export const tests: BrowserTest[] = [
       })()`);
       await page.goto(`${base}#agent=${demo}`);
       await page.locator('#messages img[alt="quadrants.png"]').click();
-      const pane = page.locator(".image-popout");
+      const pane = page.locator(".image-view");
       const image = pane.locator(".files-detail img");
       await image.evaluate((element: any) => element.decode());
       const box = (await image.boundingBox())!;
@@ -1286,7 +1284,7 @@ export const tests: BrowserTest[] = [
       const { demo } = (await seeded.json()) as { demo: string };
       await page.goto(`${base}#agent=${demo}`);
       await page.locator('#messages img[alt="quadrants.png"]').click();
-      const pane = page.locator(".image-popout");
+      const pane = page.locator(".image-view");
       const image = pane.locator(".files-detail img");
       await image.evaluate((element: any) => element.decode());
       const box = (await image.boundingBox())!;
@@ -1303,7 +1301,7 @@ export const tests: BrowserTest[] = [
       await page.evaluate(
         `IDBObjectStore.prototype.put = () => { throw new DOMException('Quota exceeded', 'QuotaExceededError'); }`,
       );
-      await pane.getByRole("button", { name: "Close image" }).focus();
+      await pane.getByRole("button", { name: "Download", exact: true }).focus();
       await page.keyboard.press("Control+Enter");
       await pane.waitFor({ state: "detached" });
       await page.locator("[data-comment-send]").getByRole("alert").waitFor();

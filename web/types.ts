@@ -62,6 +62,8 @@ export interface TreeNode {
   unread?: boolean;
   // Restart-interrupted; active parked work may resume automatically.
   restart_parked?: boolean;
+  // Deletion can remain pending even when the last turn says interrupted.
+  reap_deferred?: boolean;
   // The permission set copied at creation; absent means permissive.
   permissions?: { name: string; narrowed: string[] | boolean };
   // Desired review-off state, applies next turn.
@@ -177,6 +179,7 @@ export interface TurnSummary {
   removed: number;
   write_files: number;
   agents: number;
+  spawn_commands?: number;
   // Outgoing subagent send calls; absent on older summaries.
   agent_messages?: number;
   /** subagent rm calls; absent on older stored summaries. */
@@ -231,6 +234,7 @@ export interface ToolStat {
   to?: number;
   added?: number;
   removed?: number;
+  agents?: number;
   action?:
     | "subagent_create"
     | "subagent_send"

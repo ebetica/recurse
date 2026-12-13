@@ -12,6 +12,7 @@ import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Block } from "./entry_rows";
+import { threadFailure } from "./failure_sentences";
 import type { ConversationView } from "./conversation";
 import {
   AsyncJsonlRangeReader,
@@ -889,7 +890,11 @@ export async function thinkingText(
   }
 }
 
-function servedBlock(block: Block, files: readonly JsonObject[] = []): ViewRow {
+function servedBlock(
+  block: Block,
+  files: readonly JsonObject[] = [],
+  operator?: boolean,
+): ViewRow {
   // Invariant: truncateToolDetail returns a result that fits unchanged, reading
   // only a bounded prefix of a long one.
   const result =
@@ -906,12 +911,19 @@ function servedBlock(block: Block, files: readonly JsonObject[] = []): ViewRow {
   const [, sender, senderName] =
     skill?.parts ?? (user ? splitPiUserText(block.text) : []);
   let prLinks: unknown[] = [];
-  const stat = block.stat ?? {};
-  if (stat.action === "pr_create" || stat.action === "pr_merge") {
+  let stat = block.stat;
+  if (
+    stat?.action === "subagent_create" ||
+    stat?.action === "pr_create" ||
+    stat?.action === "pr_merge"
+  ) {
     const summary = new TurnStats();
     summary.record(block.name, block.args, block.result, stat);
-    const links = summary.summary().pr_links;
-    prLinks = Array.isArray(links) ? links : [];
+    if (stat.action === "subagent_create")
+      stat = summary.agents
+        ? { ...stat, agents: summary.agents }
+        : { kind: "shell" };
+    prLinks = summary.prLinks;
   }
   return {
     id: block.id,
@@ -973,14 +985,17 @@ function servedBlock(block: Block, files: readonly JsonObject[] = []): ViewRow {
     ...(block.model_time_ms !== undefined
       ? { model_time_ms: block.model_time_ms }
       : {}),
-    error: block.error,
-    error_detail: block.error_detail,
+    error:
+      block.error && operator !== undefined
+        ? threadFailure(block.error, block.error_detail ?? "", operator)
+        : block.error,
+    error_detail: operator === false ? null : block.error_detail,
     stop_reason: block.stop_reason,
     running: block.running,
     input: withheldCommand ? "Command withheld" : block.input,
     sender: sender ?? null,
     sender_name: senderName ?? null,
-    stat: block.stat,
+    stat,
     // Invariant: Legacy calls publish one file; scripts may publish many.
     attachment:
       block.name === "bash" ||
@@ -1012,6 +1027,7 @@ export function window(
     since?: number | null;
     instance?: string | null;
     textDeltas?: boolean;
+    operator?: boolean;
   } = { caughtUp: false },
 ): ViewPage {
   const { rows } = view;
@@ -1030,13 +1046,19 @@ export function window(
     revision: rows.revision,
     session: inputs.sessionId,
     blocks: page.blocks.map((block) =>
-      servedBlock(block, rows.attachments[block.call_id || block.id]),
+      servedBlock(
+        block,
+        rows.attachments[block.call_id || block.id],
+        options.operator,
+      ),
     ),
     older: page.older || Boolean(view.feed.oldest),
     newer: page.newer,
     removed: page.removed,
     reset: page.reset,
     ...inputs.envelope,
+    ...(options.operator === false &&
+      inputs.envelope.retry_notice && { retry_notice: "Retrying…" }),
   };
 }
 

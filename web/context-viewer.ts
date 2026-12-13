@@ -244,13 +244,14 @@ export async function openContextViewer(): Promise<void> {
   backgroundWork.abandon(backgroundKey(context));
   try {
     const loaded = await fence.load(context.id, fetchContextDetail);
-    if (!loaded || openedFor !== context.id || selected?.key !== context.key)
-      return;
-    cached = { key: context.key, detail: loaded };
-    renderMini(loaded);
+    if (!loaded || openedFor !== context.id) return;
+    if (selected?.key === context.key) {
+      cached = { key: context.key, detail: loaded };
+      renderMini(loaded);
+    }
     renderDetail(loaded);
   } catch {
-    if (openedFor === context.id && selected?.key === context.key) {
+    if (openedFor === context.id) {
       body.replaceChildren(
         el("p", "context-error", "Context details are unavailable."),
       );
@@ -289,12 +290,12 @@ function applyConversationContext(
   if (selected?.id !== next?.id || selected?.key !== next?.key) {
     cached = null;
     warmingKey = null;
-    if (openedFor !== null)
-      closeContextViewer({
-        restore: false,
-        focusTarget: next ? indicator : $<HTMLElement>("#input"),
-      });
   }
+  if (openedFor !== null && openedFor !== conv?.id)
+    closeContextViewer({
+      restore: false,
+      focusTarget: next ? indicator : $<HTMLElement>("#input"),
+    });
   selected = next;
   indicator.classList.toggle("on", next !== null);
   indicator.disabled = next === null;

@@ -565,13 +565,11 @@ export class AgentTree {
   }
 
   /** The holder-registered directory a create --worktree spawn carries. */
-  async explicitSpawnWorkdir(req: Json): Promise<string | null> {
+  explicitSpawnWorkdir(req: Json): string | null {
     const workdir = req.workdir;
     if (workdir === undefined || workdir === null) return null;
     if (typeof workdir !== "string" || !workdir || !isAbsolute(workdir))
       throw new ValueError("spawn workdir must be an absolute path");
-    if (!(await isDir(workdir)))
-      throw new ValueError("spawn workdir is not a directory");
     return workdir;
   }
 
@@ -645,8 +643,7 @@ export class AgentTree {
           extra.environment = creatorConv.machine;
       }
     }
-    const explicit = await this.explicitSpawnWorkdir(req);
-    if (explicit !== null) extra.workdir = explicit;
+    const spawnWorktree = this.explicitSpawnWorkdir(req);
     const effort = req.effort ?? null;
     if (effort !== null) {
       if (!isEffortLevel(effort))
@@ -670,6 +667,7 @@ export class AgentTree {
         permissionStep: req.permission_step as CreateStep | undefined,
       }),
       spawnRequestId: cid,
+      spawnWorktree,
       ...extra,
     };
   }

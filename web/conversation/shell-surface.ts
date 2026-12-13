@@ -27,8 +27,8 @@ import {
   activeAgentSummary,
   activeDescendantCount,
 } from "../active-agents.js";
-import { guardLeaveComments } from "../comments.js";
-import { activeAgentRowT, openAgent } from "../sidebar/index.js";
+import { activeAgentRowT } from "../sidebar/index.js";
+import { navigate } from "../navigation/index.js";
 import type { Conversation } from "../types.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { CLOSE_ICON, PERSON_ICON, TERMINAL_ICON } from "../icons.js";
@@ -389,11 +389,7 @@ function agentSurfaceT(conv: Conversation): TemplateResult | typeof nothing {
   const title = conv.title || conv.id;
   const open = (event: Event, id: string) => {
     event.preventDefault();
-    if (id !== state.selectedId && !guardLeaveComments(() => open(event, id)))
-      return;
-    closeAgentSurface(false);
-    state.cursorId = id;
-    openAgent(id);
+    if (navigate({ kind: "open", agent: id })) closeAgentSurface(false);
   };
   return html`<section
     class="dialog shell-surface agent-surface"

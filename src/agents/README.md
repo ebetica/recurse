@@ -18,7 +18,9 @@ agent's lifetime token counts and folds deleted subagents into their parent;
 conversation records;
 [reconciler.ts](reconciler.ts) retries deferred work;
 [reap_history.ts](reap_history.ts) retains deleted history; and
-[worktree_holders.ts](worktree_holders.ts) tracks worktree holders.
+[worktree_holders.ts](worktree_holders.ts) tracks worktree holders. An explicit
+spawn checkout belongs to the placement environment; an inherited workdir
+alone does not tell a remote agent where to start.
 
 ## Ownership and delivery
 
@@ -42,8 +44,9 @@ The tree projection notifies visible browsers when admitted tags change. Tag
 mutations publish that in-memory change before awaiting their durable flush;
 HTTP success still means the flush completed. Unread replies persist with
 conversation metadata so opening a conversation acknowledges them across devices.
-[Run reports](instance.ts) mark replies unread independently of whether they
-qualify for a push notification. Replaying a report does not mark a read reply unread.
+[Run reports](instance.ts) save the failure flag with the reply timestamp so the tree
+never reads transcripts. Only agents reporting to the operator mark replies unread.
+Replaying a report does not mark a read reply unread.
 [Reply image checks](reply_image_notice.ts) share Markdown and path resolution
 with previews, but never read file contents. While safety review is ON, an idle
 conversation gets one reviewed repair input from Recurse that starts a turn; the
@@ -60,11 +63,14 @@ delivery. See [runtime/agent_node.ts](runtime/agent_node.ts) and
 
 Stop, clear and compact have distinct ordering boundaries. Deletion fences
 admission first, then background teardown quiets the agent, retires its files
-and removes its state. A failure stays visible for retry. Failed history
+and removes its state. A failure stays visible for retry. If SQLite reports a
+damaged conversation database during close, cleanup cannot be verified. The
+agent stays fenced with its files in place. Only another deletion request
+or server startup retries it, not a periodic retry of its parent. Failed history
 archiving logs a native error code and shows it in the latest deletion status;
 exception messages, custom error names and filesystem paths are not exposed.
-Each retry replaces the previous deferral note without dropping its earlier
-status context. Startup gates actions
+A pause replaces stale deletion progress; transient failures retain earlier
+status context and replace the previous deferral note. Startup gates actions
 until the collection is ready; maintenance is separate from request handling.
 Shutdown closes admission and waits for owned tasks and process cleanup.
 [Admission](lifecycle/mutation_guard.ts) tries the in-process reservation before deadline

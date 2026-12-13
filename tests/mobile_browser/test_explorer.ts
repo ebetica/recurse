@@ -1,5 +1,12 @@
 import { expect } from "bun:test";
-import { mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { retire } from "../../src/utils/trash";
 import type { BrowserContext, Locator, Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
@@ -26,7 +33,7 @@ import {
   screenshot,
   type BrowserTest,
 } from "./harness";
-import { expectHitCorners, answerDialog } from "./page_checks";
+import { expectHitCorners } from "./page_checks";
 import { dispatchArtifactSelection } from "./artifact_support";
 
 async function expectCompactHeader(pane: Locator, content: string) {
@@ -635,15 +642,17 @@ export const tests: BrowserTest[] = [
                 exact: true,
               })
               .click();
-            await answerDialog(page, "Keep comments");
+            await pane.waitFor({ state: "detached" });
           } else {
             await pane
               .locator(".explorer-filebar")
               .getByRole("button", { name: "Back to files", exact: true })
               .click();
-            await answerDialog(page, "Keep comments");
           }
-          expect(await pane.locator(".report-comment").isVisible()).toBe(true);
+          await tree
+            .locator('.explorer-row[data-path="src/application.ts"]')
+            .click();
+          await pane.locator(".report-comment").waitFor();
           const cachedBody = await pane.locator(".pane-body").elementHandle();
           const beforeClose = requests.length;
           await pane.locator(".explorer-source").focus();
@@ -990,7 +999,6 @@ export const tests: BrowserTest[] = [
               .locator(".dv-tab", { hasText: "page.html" })
               .getByRole("button", { name: "Close page.html", exact: true })
               .click();
-            await answerDialog(page, "Discard");
             await pane.waitFor({ state: "detached" });
             const notes = await tree
               .locator('.explorer-row[data-path^="notes-"]')
@@ -1032,7 +1040,6 @@ export const tests: BrowserTest[] = [
               .locator(".explorer-filebar")
               .getByRole("button", { name: "Back to files", exact: true })
               .click();
-            await answerDialog(page, "Discard");
           }
           pane = tree;
           if (width === 412) {
@@ -1061,6 +1068,12 @@ export const tests: BrowserTest[] = [
       const text = `# ${title}\n\n**Results** from the sample run. [Run notes](summary.md)\n\n<!--\n${"Sample run notes.\n".repeat(950)}-->\n\n![Sample chart](chart.svg)\n`;
       await mkdir(join(root, "docs"));
       await writeFile(join(root, "docs/summary.md"), "# Run summary\n");
+      const svg = (fill: string) =>
+        `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="${fill}"/></svg>`;
+      await writeFile(join(root, "docs/zeta.svg"), svg("#77c9b6"));
+      await writeFile(join(root, "top.svg"), svg("#1b435a"));
+      await writeFile(join(root, "docs/huge.png"), "");
+      await truncate(join(root, "docs/huge.png"), 30 * 1024 * 1024);
       await writeFile(
         join(root, "docs/chart.svg"),
         `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120"><rect width="320" height="120" rx="8" fill="#1b435a"/><path d="M20 94h280" stroke="#b5d5e7"/><path d="M36 94V72h44v22m24 0V58h44v36m24 0V45h44v49m24 0V26h44v68" fill="#77c9b6"/></svg>`,
@@ -1091,6 +1104,30 @@ export const tests: BrowserTest[] = [
                   has: page.locator(".explorer-filename", { hasText: name }),
                 });
           await activate(row("docs"));
+          const viewer = page.locator(".image-view");
+          const shown = viewer.locator("img.files-image");
+          await activate(row("docs/chart.svg"));
+          await browserExpect(shown).toHaveAttribute("alt", "chart.svg");
+          await browserExpect(viewer.locator(".files-position")).toHaveText(
+            "1 of 3",
+          );
+          await screenshot(page, `explorer/${width}-folder-image`);
+          await activate(viewer.getByRole("button", { name: "Next image" }));
+          await browserExpect(viewer).toContainText(
+            "Too large to preview (30 MB; the limit is 25 MB)",
+          );
+          await browserExpect(viewer).not.toContainText("/api/");
+          await browserExpect(
+            viewer
+              .getByRole("link", { name: /Download/ })
+              .or(viewer.getByRole("button", { name: /Download/ })),
+          ).toBeEnabled();
+          await activate(viewer.getByRole("button", { name: "Next image" }));
+          await browserExpect(shown).toHaveAttribute("alt", "zeta.svg");
+          await page.keyboard.press("Escape");
+          await viewer.waitFor({ state: "detached" });
+          await browserExpect(row("docs/zeta.svg")).toBeFocused();
+          expect(await page.locator(".pane-col.file-tab").count()).toBe(0);
           await activate(row(path));
           const guide = file(path);
           const heading = guide.getByRole("heading", {
@@ -1104,7 +1141,6 @@ export const tests: BrowserTest[] = [
           });
           await browserExpect(image).toBeVisible();
           await browserExpect(image).toHaveAttribute("src", /\/path-image\?/);
-          const viewer = page.getByRole("dialog", { name: "Image viewer" });
           if (phone) await image.tap();
           else {
             await image.click();
@@ -1119,9 +1155,6 @@ export const tests: BrowserTest[] = [
           await screenshot(page, `explorer/${width}-markdown-figure`);
           await page.keyboard.press("Escape");
           await viewer.waitFor({ state: "detached" });
-          await page.waitForFunction(
-            () => !(globalThis as any).history.state?.imagePopout,
-          );
           await browserExpect(
             guide.getByText("Run notes", { exact: true }),
           ).toBeVisible();
@@ -1173,9 +1206,6 @@ export const tests: BrowserTest[] = [
             await page.keyboard.press("Escape");
             await viewer.waitFor({ state: "detached" });
             await browserExpect(image).toBeFocused();
-            await page.waitForFunction(
-              () => !(globalThis as any).history.state?.imagePopout,
-            );
             await activate(source);
             await browserExpect(
               guide.locator(".report-comment-input"),

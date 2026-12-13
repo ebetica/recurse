@@ -372,6 +372,28 @@ def _inventory(kind: str) -> list[dict]:
     return rows
 
 
+def unblock(name: str, force: bool) -> None:
+    """Confirm only the writer observed before inspecting the container list."""
+    state = modal.Dict.from_name(f"{name}-sleep-check")
+    writer = state.get("writer")
+    if not writer:
+        raise SystemExit(f"No recorded writer for {name}.")
+    receipt = state.get(f"stopped:{writer}", writer)
+    # A replacement may have died between claiming the receipt and recording itself.
+    claim = state.get(f"claimed:{receipt}")
+    rows = [row for row in _inventory("container") if row["app_name"] == name]
+    print(f"Containers for {name}: {json.dumps(rows)}", flush=True)
+    if claim and not force:
+        raise SystemExit("A replacement claimed the handoff. Use --force only after independently verifying "
+                         "all web containers, including starting or lost replacements, are gone.")
+    if rows and not force:
+        raise SystemExit("Containers still listed. Use --force only after verifying all web containers are gone.")
+    if state.get("writer") != writer:
+        raise SystemExit("Writer changed during inspection; refusing to unblock.")
+    state.put(f"stopped:{writer}", f"retry:{claim}" if claim else receipt)
+    print(f"Confirmed the previous server stopped. Retry the web URL for {name}.")
+
+
 def source(root: Path, ref: str | None) -> tuple[str, str]:
     """Return the pinned commit and HTTPS origin of clean, pushed source."""
     def git(*args: str) -> str:
@@ -500,6 +522,10 @@ def main(argv: list[str]) -> int:
                     "and NAME-github and saves CHAT_REPO_URL, CHAT_APP_NAME and RECURSE_MODAL_WEB_EXTRA_SECRETS; "
                     "existing apps never create resources and reuse the Volume's saved settings.")
     status_parser = commands.add_parser("status", help="show both apps, the last deploy and its log (read-only)")
+    unblock_parser = commands.add_parser("unblock", help="confirm the previous web server is gone; allow a replacement")
+    unblock_parser.add_argument("name")
+    unblock_parser.add_argument("--force", action="store_true", help="override listed containers or a claimed handoff "
+                                "only after verifying all web containers, including starting or lost replacements, are gone")
     settings_parser = commands.add_parser("settings-save", help="import a settings JSON record; never deploys")
     for sub in (deploy_parser, status_parser, settings_parser):
         sub.add_argument("name")
@@ -515,6 +541,9 @@ def main(argv: list[str]) -> int:
     settings_parser.add_argument("--replace", action="store_true", help="overwrite an existing record")
     options = parser.parse_args(argv)
     name = _name(options.name)
+    if options.command == "unblock":
+        unblock(name, options.force)
+        return 0
     options.explicit_volume = options.volume is not None
     options.volume = _name(options.volume or f"{name}-data")
     if options.command == "status":

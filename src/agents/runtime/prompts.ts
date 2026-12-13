@@ -26,6 +26,10 @@ import { escapeOriginMarkers, formatHiddenMessages } from "./prompt_stamp";
 import { uploadDiskPaths } from "./attachments/published";
 
 export type Conv = Record<string, unknown>;
+
+/** The agent's full transcript, as its Agent context names it. */
+export const transcriptPath = (dataDir: string, cid: string) =>
+  join(dataDir, "conversations", cid, "durable", "transcript.txt");
 const DIGEST_MAX_CHILDREN = 100;
 const CAPTURED_PROMPT_VERSION = 1;
 const CAPTURED_PROMPT_MAX_BYTES = 8 * 1024 * 1024;
@@ -210,7 +214,7 @@ Only with operator authorization, edit \`$PI_CODING_AGENT_DIR/pi-safety.md\` to 
       "# Agent context",
       home === null
         ? "- Full history: kept in the default environment, which has not connected yet."
-        : `- Full history, including compacted parts: use the native read tool on \`${join(dataDir, "conversations", String(cid), "durable", "transcript.txt")}\` (offset and limit are line numbers). Earlier cleared histories: \`${join(dataDir, "agent-archive", `${String(cid)}.clear-*`, "transcript.txt")}\`.`,
+        : `- Full history, including compacted parts: use the native read tool on \`${transcriptPath(dataDir, String(cid))}\` (offset and limit are line numbers). Earlier cleared histories: \`${join(dataDir, "agent-archive", `${String(cid)}.clear-*`, "transcript.txt")}\`.`,
       "- Put disposable files in $RECURSE_AGENT_TMPDIR, your scratch space, cleared when the agent is deleted; TMPDIR/TMP/TEMP is fast local scratch that a restart may clear. Keep durable work in your worktree or memory.",
       `- Your agent id ($RECURSE_AGENT_ID): ${String(cid)}`,
     ].join("\n");

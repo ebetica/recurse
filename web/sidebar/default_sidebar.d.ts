@@ -38,7 +38,7 @@ export interface SidebarRow extends Agent {
 
   /** Experimental: active state, including working/waiting descendants. */
   busy: boolean;
-  /** Experimental: a new reply from this agent not yet viewed on any device. */
+  /** Experimental: marked unread manually or by a new reply to the operator. */
   unread: boolean;
   /** Experimental: ancestry depth; roots are 0. */
   depth: number;
@@ -50,7 +50,7 @@ export interface SidebarRow extends Agent {
   model: string | null;
   /** Experimental: configured effort level, or null for an off-ladder model. */
   effort: number | null;
-  /** Experimental: bounded latest-message or state preview. */
+  /** Experimental: bounded preview of the current status reason. */
   preview: string;
   /** Experimental: whether the last stored turn failed. */
   error: boolean;

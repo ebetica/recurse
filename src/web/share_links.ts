@@ -49,7 +49,7 @@ const status = document.getElementById("status");
 fetch(location.pathname + "/session", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ secret }),
+  body: JSON.stringify({ secret, target: location.search.slice(1) }),
 })
   .then(async (reply) => {
     const body = await reply.json().catch(() => ({}));
@@ -101,8 +101,24 @@ export function registerShareLinkRoutes(
       last_used: link.last_used,
     };
   };
-  const open = (link: ShareLink) =>
-    `/#agent=${encodeURIComponent(link.scope.agents)}`;
+  // A link's query may name an Artifact (artifact, page, section); the address
+  // opened is always a same-origin fragment under the link's own root agent.
+  const open = (link: ShareLink, target: unknown) => {
+    const params = new URLSearchParams({ agent: link.scope.agents });
+    const asked = new URLSearchParams(
+      typeof target === "string" && target.length <= 2048 ? target : "",
+    );
+    const artifact = asked.get("artifact");
+    if (artifact && /^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(artifact)) {
+      params.set("artifact", artifact);
+      for (const key of ["page", "section"]) {
+        const value = asked.get(key);
+        if (value !== null && value.length <= 512) params.set(key, value);
+      }
+      params.set("view", "artifact");
+    }
+    return `/#${params}`;
+  };
 
   router.api("GET /api/settings/share-links", async (ex) => {
     requireOperator(ex);
@@ -209,9 +225,13 @@ export function registerShareLinkRoutes(
     deps.throttle.recordSuccess(client);
     const secure = secureCookie(ex);
     if (isOperator(ex)) {
-      const reply = jsonResponse({ role: "operator", open: open(link) }, 200, {
-        "cache-control": "no-store",
-      });
+      const reply = jsonResponse(
+        { role: "operator", open: open(link, body.target) },
+        200,
+        {
+          "cache-control": "no-store",
+        },
+      );
       reply.headers.append("set-cookie", clearGuestCookie(secure));
       return reply;
     }
@@ -221,7 +241,7 @@ export function registerShareLinkRoutes(
         ? current.guest_id
         : randomBytes(8).toString("hex");
     const { value, maxAge } = await deps.links.cookie(link, guestId, now);
-    return jsonResponse({ role: "guest", open: open(link) }, 200, {
+    return jsonResponse({ role: "guest", open: open(link, body.target) }, 200, {
       "cache-control": "no-store",
       "set-cookie": `${GUEST_COOKIE}=${value}; HttpOnly; Max-Age=${maxAge}; Path=/; SameSite=lax${secure ? "; Secure" : ""}`,
     });

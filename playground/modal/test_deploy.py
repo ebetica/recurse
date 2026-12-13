@@ -4,6 +4,7 @@ Run: python3 playground/modal/test_deploy.py. tests/modal.py stands in for the
 Modal SDK and a shell script for the modal CLI; nothing reaches Modal."""
 import ast
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import http.server
@@ -27,6 +28,7 @@ ORIGIN_URL = "https://example.invalid/recurse.git"
 FAKE_CLI = """#!/bin/sh
 case "$1" in
   app) echo '[{"description": "demo", "state": "deployed"}]' ;;
+  container) echo "$FAKE_CONTAINERS" ;;
   secret) echo '[{"name": "demo-auth"}, {"name": "demo-github"}]' ;;
   volume) echo '[{"name": "demo-data"}]' ;;
   deploy) echo "$* pin=$RECURSE_MODAL_PIN name=$CHAT_APP_NAME" >> "$FAKE_MODAL_ROOT/deploys"
@@ -266,8 +268,10 @@ process.exit(0);
         root = Path(tempfile.mkdtemp(prefix="modal-sleep-"))
         self.addCleanup(shutil.rmtree, root)
         check_url = "https://demo--demo-sleep-check.example.invalid"
-        env = {"RECURSE_MODAL_APP": "demo", "RECURSE_MODAL_PIN": "a" * 40, "FAKE_MODAL_ROOT": str(root),
-               "FAKE_MODAL_WEB_URL": check_url}
+        (root / "modal").write_text(FAKE_CLI)
+        (root / "modal").chmod(0o755)
+        env = {"RECURSE_MODAL_APP": "demo", "RECURSE_MODAL_VOLUME": "demo-data", "RECURSE_MODAL_PIN": "a" * 40,
+               "FAKE_MODAL_ROOT": str(root), "FAKE_MODAL_WEB_URL": check_url, "PATH": f"{root}:{os.environ['PATH']}"}
         environment = mock.patch.dict(os.environ, env)
         environment.start()
         self.addCleanup(environment.stop)
@@ -276,6 +280,7 @@ process.exit(0);
             spec = importlib.util.spec_from_file_location("wrapper", HERE / "modal_app.py")
             wrapper = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(wrapper)
+            import deploy
         laptop, home = "1" * 16, "2" * 16
         secret = {laptop: "a" * 64, home: "b" * 64}
         data = root / "data"
@@ -301,12 +306,33 @@ process.exit(0);
                        "while True: time.sleep(1)\n")
         bun.chmod(0o755)
         wrapper.BUN, wrapper.SNAPSHOT, wrapper.DATA_DIR = str(bun), str(root), str(data)
-        wrapper.volume = SimpleNamespace(reload=lambda: None, commit=SimpleNamespace(aio=commit))
-        web = wrapper.Web()
-        web.web()
-        deadline = time.monotonic() + 30
-        while not Path(f"{bun}.env").exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
+        reloads = []
+        wrapper.volume = SimpleNamespace(reload=lambda: reloads.append(True), commit=SimpleNamespace(aio=commit))
+
+        def start():
+            web = wrapper.Web()
+            web.web()
+            self.addCleanup(lambda: web.child.poll() is None and asyncio.run(web.stop()))
+            deadline = time.monotonic() + 30
+            while not Path(f"{bun}.env").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            return web
+
+        def blocked():
+            count = len(reloads)
+            web = wrapper.Web()
+            try:
+                with self.assertRaisesRegex(RuntimeError, "deploy.py unblock demo"):
+                    web.web()
+                self.assertFalse(hasattr(web, "child"))
+                self.assertEqual(len(reloads), count)
+            finally:
+                if hasattr(web, "child"):
+                    web.child.kill()
+                    web.child.wait()
+
+        web = start()
+        blocked()
         started = json.loads(Path(f"{bun}.env").read_text())
         self.assertEqual((started["RECURSE_SLEEP_CHECK_URL"], started["RECURSE_SLEEP_WHEN_IDLE"]), (check_url, "1"))
         self.assertEqual(wrapper.sleep_dict.get("awake"), web.sleep_token)
@@ -333,10 +359,69 @@ process.exit(0);
         for refused in (key(home, laptop), key("3" * 16, home), None, key(home)[:-1], "Basic " + key(home)[7:]):
             self.assertEqual(call(refused)[0], 401, refused)
         self.assertEqual(call(key(home), "/api/tree")[0], 404)
-        wrapper.sleep_dict.put("awake", "newer container")
+        Path(f"{bun}.env").unlink()
+        barrier = threading.Barrier(2, timeout=10)
+        put = wrapper.sleep_dict.put
+
+        def race(key, value, **kwargs):
+            if key.startswith("claimed:"):
+                barrier.wait()
+            return put(key, value, **kwargs)
+
+        with mock.patch.object(wrapper.sleep_dict, "put", race), ThreadPoolExecutor(2) as pool:
+            attempts = [pool.submit(start) for _ in range(2)]
+            failures = [attempt.exception() for attempt in attempts if attempt.exception()]
+            self.assertEqual(len(failures), 1)
+            self.assertIn("deploy.py unblock demo", str(failures[0]))
+            winner, = [attempt.result() for attempt in attempts if not attempt.exception()]
+        self.assertEqual(len(reloads), 2)
         self.assertEqual(call(key(home))[0], 503)
         self.assertEqual(call(key("3" * 16, home))[0], 503)
         self.assertEqual(call(None)[0], 401)
+
+        (data / "relay-queue.json").write_text("{")
+        asyncio.run(winner.stop())
+        self.assertEqual(call(key(home))[0], 503)
+        Path(f"{bun}.env").unlink()
+        failed = start()
+
+        async def failed_commit():
+            raise OSError("commit failed")
+        wrapper.volume.commit.aio = failed_commit
+        with self.assertRaisesRegex(OSError, "commit failed"):
+            asyncio.run(failed.stop())
+        wrapper.volume.commit.aio = commit
+        blocked()
+        os.environ["FAKE_CONTAINERS"] = '[{"app_name":"demo","container_id":"ta-live"}]'
+        with self.assertRaisesRegex(SystemExit, "Containers still listed"):
+            deploy.main(["unblock", "demo"])
+        blocked()
+        os.environ["FAKE_CONTAINERS"] = '[{"app_name":"demo-deployer"}]'
+        self.assertEqual(deploy.main(["unblock", "demo"]), 0)
+        broken = wrapper.Web()
+        with mock.patch.object(wrapper, "BUN", str(root / "missing-bun")):
+            with self.assertRaises(FileNotFoundError):
+                broken.web()
+        self.assertFalse(hasattr(broken, "child"))
+        Path(f"{bun}.env").unlink()
+        asyncio.run(start().stop())
+
+        def interrupted(key, value, **kwargs):
+            if key == "writer":
+                with self.assertRaisesRegex(SystemExit, "replacement claimed"):
+                    deploy.main(["unblock", "demo"])
+                blocked()
+                raise ConnectionError("lost replacement")
+            return put(key, value, **kwargs)
+
+        with mock.patch.object(wrapper.sleep_dict, "put", interrupted):
+            with self.assertRaisesRegex(ConnectionError, "lost replacement"):
+                start()
+        blocked()
+        os.environ["FAKE_CONTAINERS"] = '[{"app_name":"demo","container_id":"ta-keepalive"}]'
+        self.assertEqual(deploy.main(["unblock", "demo", "--force"]), 0)
+        Path(f"{bun}.env").unlink()
+        asyncio.run(start().stop())
 
         async def unavailable(*args):
             raise ConnectionError("dict down")

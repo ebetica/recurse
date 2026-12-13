@@ -279,7 +279,6 @@ export const tests: BrowserTest[] = [
           (route) => route.abort(),
         );
         await page.setViewportSize({ width: 1280, height: 844 });
-        await answerDialog(page, "Keep comments");
         await page.locator('.rail-btn[data-pane="report"]').click();
         const restoredHighlight = paragraph.getByRole("button", {
           name: "Edit comment: Check the explanation.",

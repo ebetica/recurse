@@ -217,19 +217,7 @@ function buildRow(
     safetyOffActive: boolean;
   },
 ): TreeRow {
-  const last = conv.last;
-  let preview: string;
-  if (isDict(last)) {
-    const raw = last.content;
-    const content = pyTruthy(raw) ? raw : "";
-    if (typeof content !== "string")
-      throw new Error(
-        `tree preview content must be a string, got ${pyType(content)}`,
-      );
-    preview = codePoints(content, 90).replaceAll("\n", " ");
-  } else if (pyTruthy(last)) {
-    throw new Error(`tree last message must be a dict, got ${pyType(last)}`);
-  } else preview = "";
+  const outcome = isDict(conv.reply_outcome) ? conv.reply_outcome : null;
   const updatedRaw = "updated" in conv ? conv.updated : 0;
   if (
     typeof updatedRaw !== "number" &&
@@ -249,6 +237,7 @@ function buildRow(
       : conv.status_reason;
   const statusReason =
     typeof rawReason === "string" ? codePoints(rawReason, 500) : null;
+  let preview = "";
   if (
     (status === "running" || status === "error" || status === "idle") &&
     statusReason
@@ -261,7 +250,7 @@ function buildRow(
     title: (pyTruthy(conv.title) ? conv.title : "New agent") as string,
     status,
     status_reason: statusReason,
-    error: isDict(last) && !!last.error,
+    error: outcome?.error === true,
     model: typeof conv.model === "string" ? conv.model : null,
     effort: typeof conv.level === "number" ? conv.level : null,
     workdir: typeof conv.workdir === "string" ? conv.workdir : null,
@@ -365,7 +354,7 @@ export class TreeView {
 
   constructor(private readonly deps: TreeViewDeps) {}
 
-  /** Observe admitted tag and unread changes before their durable flush. */
+  /** Observe admitted tag, outcome and unread changes before their durable flush. */
   subscribe(wake: () => void): () => void {
     this.listeners.add(wake);
     return () => this.listeners.delete(wake);
@@ -502,22 +491,22 @@ export class TreeView {
       let children = 0;
       for (const p of this.parent.values()) if (p === cid) children += 1;
       const previous = this.rows.get(cid);
-      this.rows.set(
-        cid,
-        buildRow(conv, {
-          base,
-          children,
-          queued: entry.live.queued,
-          skill,
-          muted: entry.live.muted,
-          safetyOff: entry.live.safetyOff,
-          safetyOffActive: entry.live.safetyOffActive,
-        }),
-      );
+      const row = buildRow(conv, {
+        base,
+        children,
+        queued: entry.live.queued,
+        skill,
+        muted: entry.live.muted,
+        safetyOff: entry.live.safetyOff,
+        safetyOffActive: entry.live.safetyOffActive,
+      });
+      this.rows.set(cid, row);
       this.recomputeDerived();
       if (
         previous &&
-        (previous.unread !== (conv.unread === true) ||
+        (previous.preview !== row.preview ||
+          previous.error !== row.error ||
+          previous.unread !== row.unread ||
           !isDeepStrictEqual(previous.tags, conv.tags ?? {}))
       )
         this.changed();

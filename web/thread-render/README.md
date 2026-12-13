@@ -23,6 +23,10 @@ Each summary is its own tap target; extending it vertically would cover the next
 row. Open details keep their separation. Shell completion details stay with the adjacent
 [command series](turn-groups.ts), so output stays available without a duplicate row.
 A completion without an adjacent series keeps its own disclosure.
+[Folded reports](turn-groups.ts) group repeat updates by sender for scanning.
+Their preview prefers the latest turn-ending reply so a direct progress message
+cannot displace a finding. They share the incoming message row with individual
+deliveries so opening activity changes the order, not the identity of the sender.
 
 [Thread styles](style.css) load with the app so transcript layout and image
 controls do not depend on the Files stylesheet. The transcript and message
@@ -34,6 +38,7 @@ Compacted history uses a plain marker; earlier messages and the
 jump-to-first-kept link remain available. History details load on opening.
 Pending actions come from metadata; in-progress and completed compaction
 rows come from the thread history, not a separate compaction flag.
+One shell command can start several agents, so activity counts accepted starts separately from commands.
 `publish` counts files. Prompt-cache refresh adds turn usage, not replies.
 Tree usage matches loaded history. Usage names the served model. The turn usage total adds the recorded conversation and safety review costs; `+` marks a subtotal when some costs are unknown.
 

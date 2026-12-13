@@ -23,9 +23,9 @@ import {
 } from "../panes.js";
 import { panePowerbar, renderPowerbarControls } from "../panes/powerbar.js";
 import { paneItem } from "../panes/navigation.js";
-import { copyLink, copyText } from "../tool_details.js";
+import { copyText } from "../tool_details.js";
+import { copyArtifactShareLink } from "./share-link.js";
 import {
-  artifactOnlyLinkUrl,
   readAgentLink,
   readArtifactLink,
   setArtifactTarget,
@@ -77,12 +77,12 @@ import {
 import {
   cancelSelectionComment,
   claimComments,
-  commentRoots,
   dropAllComments,
-  pendingTotal,
+  stagedNotes,
+  editorHasChanges,
   pendingFor,
+  pendingCommentVersion,
   currentCommentKey,
-  unmarkAll,
 } from "./selection-comments.js";
 
 let linkedAgent: string | null = null;
@@ -138,7 +138,12 @@ function rememberArtifact(
     id: rs.selId,
     depth,
     visit: nextArtifactVisit(),
-    version: rs.selectedVersion,
+    // The staged notes pin their own revision until submission. A history
+    // entry must not keep pinning it after the review has finished.
+    version:
+      rs.followCurrent && pendingFor(currentCommentKey(pane))
+        ? null
+        : rs.selectedVersion,
     followCurrent: rs.followCurrent,
     scrollTop: artifactScroller(pane).scrollTop,
   };
@@ -319,6 +324,7 @@ function openArtifact(
       : !pane._rs.followCurrent)
   ) {
     pane._rs.contentAbort?.abort();
+    pane._rs.contentInfo = null;
     pane._rs.selectedVersion = null;
     pane._rs.followCurrent = true;
     pane._rs.shownKey = null;
@@ -468,16 +474,17 @@ function applyRestoredArtifactSelection(pane: ArtifactEl): boolean {
   rs.restoredArtifactId = undefined;
   const returning = rs.returningVersion;
   rs.returningVersion = undefined;
-  if (returning) {
-    rs.selectedVersion = returning.version;
-    rs.followCurrent = returning.followCurrent;
-  }
-  if (nextId === rs.selId) return true;
-  rs.contentAbort?.abort();
+  const changed = nextId !== rs.selId;
   rs.selId = nextId;
   const next = selectedInfo(pane);
-  rs.selectedVersion = returning?.version ?? next?.version ?? null;
+  // Restore a reviewed revision only on entry, never over an explicit version choice.
+  const version =
+    returning?.version ?? pendingCommentVersion(pane) ?? next?.version ?? null;
+  if (!changed && !returning && rs.contentInfo) return true;
   rs.followCurrent = returning?.followCurrent ?? true;
+  if (!changed && rs.selectedVersion === version) return true;
+  rs.contentAbort?.abort();
+  rs.selectedVersion = version;
   rs.headVersion = next?.version || null;
   rs.contentInfo = null;
   rs.shownKey = null;
@@ -562,7 +569,7 @@ function selectArtifact(
   rs.selectedPage = null;
   rs.selId = id;
   const next = selectedInfo(pane);
-  rs.selectedVersion = next?.version || null;
+  rs.selectedVersion = pendingCommentVersion(pane) ?? next?.version ?? null;
   rs.followCurrent = true;
   rs.headVersion = next?.version || null;
   rs.versionsId = null;
@@ -689,16 +696,13 @@ async function copyArtifactLink(
   const notice = panePowerbar(pane).querySelector<HTMLElement>(
     ".artifact-copy-status",
   )!;
-  await copyLink(
-    artifactOnlyLinkUrl(
-      location.href,
-      agentId,
-      selId,
-      selectedPage,
-      artifactSection(selId, selectedPage),
-    ),
-    notice,
-  );
+  await copyArtifactShareLink(notice, {
+    agent: agentId,
+    artifact: selId,
+    title: listFor(agentId).find((item) => item.id === selId)?.title ?? "",
+    page: selectedPage,
+    section: artifactSection(selId, selectedPage),
+  });
   if (button.isConnected && document.activeElement === document.body)
     button.focus({ preventScroll: true });
 }
@@ -1145,14 +1149,18 @@ function retarget(pane: ArtifactEl, agentId: string): boolean {
 }
 
 registerCommentSource({
-  count: pendingTotal,
-  discard: () => {
-    cancelSelectionComment();
-    dropAllComments();
-    const pane = commentMount.current;
-    if (pane) for (const root of commentRoots(pane)) unmarkAll(root);
-    if (pane) renderComments(pane);
-  },
+  count: () => stagedNotes(state.selectedId).length,
+  preview: () =>
+    stagedNotes(state.selectedId)
+      .map((note) =>
+        [note.title, note.page, note.quote, note.text]
+          .filter(Boolean)
+          .join("\n"),
+      )
+      .join("\n\n"),
+  editing: editorHasChanges,
+  cancel: cancelSelectionComment,
+  discard: () => dropAllComments(state.selectedId),
 });
 
 registerPane({

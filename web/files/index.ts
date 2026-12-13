@@ -32,14 +32,11 @@ export {
   type FilePreviewElement,
 } from "./preview.js";
 export {
-  closeImageFromKeyboard,
   configureImageViewer,
   enlargeFileImage,
-  handleImageEscape,
   isImageViewer,
   openImage,
-  stepImage,
-  visitImageViewer,
+  openPathImage,
 } from "./image-viewer.js";
 export { coarsePointer, installSwipe } from "./swipe.js";
 export {

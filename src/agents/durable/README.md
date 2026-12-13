@@ -100,8 +100,9 @@ compact long idle contexts before cache expiry.
 
 Compaction summarizes older context without deleting stored history. Signed-in
 ChatGPT (Codex) models always use encrypted server compaction. Model/account
-changes and rejected items trigger a lazy readable summary from retained
-history; failed compaction calls use the normal readable-summary path. Other
+changes and rejected items replace the item with a notice naming the full
+transcript instead of summarizing; failed compaction calls use the normal
+readable-summary path. Other
 providers continue to use readable summaries.
 [refusals.ts](refusals.ts) excludes refused runs from later model requests
 while retaining them in history. If a crash interrupts the refusal commit, the
@@ -115,8 +116,8 @@ agent record and live projection. Its tools are guarded even for nested calls;
 only an explicit, reviewed return can send instructions to the parent.
 Promotion copies an idle fork into a child conversation, preserving model
 content except for remapped internal server-compaction history boundaries.
-Promoted server-only markers use the lazy readable-summary fallback because
-encrypted checkpoint documents are not copied. See
+Promoted server-only markers get the transcript notice because encrypted
+checkpoint documents are not copied. See
 [side_conversations.ts](side_conversations.ts), [follow.ts](follow.ts) and
 [promotion](host/promotion.ts).
 

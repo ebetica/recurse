@@ -1,0 +1,103 @@
+// The Artifact pane's Copy link. The operator gets a new read-only share link
+// (src/web/share_links.ts) to the Artifact's agent subtree that opens the
+// Artifact-only view; a guest, who can't create links, gets the plain address.
+import { call } from "../api.js";
+import { can } from "../access.js";
+import { artifactOnlyLinkUrl } from "../deep-link.js";
+import { copyLink, copyText, flashNotice } from "../tool_details.js";
+
+/** The share link's label: the Artifact's title, cut to the 64-character limit. */
+function labelOf(title: string): string {
+  const label = [...title.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim()]
+    .slice(0, 64)
+    .join("")
+    .trim();
+  return label || "Artifact";
+}
+
+export async function copyArtifactShareLink(
+  notice: HTMLElement,
+  target: {
+    agent: string;
+    artifact: string;
+    title: string;
+    page: string | null;
+    section: string | null;
+  },
+): Promise<void> {
+  const { agent, artifact, page, section } = target;
+  if (!can("operate")) {
+    await copyLink(
+      artifactOnlyLinkUrl(location.href, agent, artifact, page, section),
+      notice,
+    );
+    return;
+  }
+  // Invariant: no await before the clipboard write starts, so Safari keeps
+  // the tap's user activation; the URL arrives later as a pending Blob.
+  const minted = mint(agent, target.title, artifact, page, section);
+  const blob = minted.then(
+    ({ url }) => new Blob([url], { type: "text/plain" }),
+  );
+  blob.catch(() => {});
+  const copied =
+    typeof ClipboardItem !== "undefined" && navigator.clipboard?.write
+      ? navigator.clipboard
+          .write([new ClipboardItem({ "text/plain": blob })])
+          .then(
+            () => true,
+            () => false,
+          )
+      : minted.then(
+          ({ url }) => copyText(url),
+          () => false,
+        );
+  const link = await minted.catch((error: Error) => error);
+  if (link instanceof Error) {
+    flashNotice(notice, link.message);
+    return;
+  }
+  if (!(await copied)) {
+    await call("DELETE /api/settings/share-links/{id}", {
+      params: { id: link.id },
+    }).catch(() => null);
+    flashNotice(notice, "Could not copy link");
+    return;
+  }
+  flashNotice(notice, "Share link copied (view only, 7 days)");
+}
+
+async function mint(
+  agent: string,
+  title: string,
+  artifact: string,
+  page: string | null,
+  section: string | null,
+): Promise<{ id: string; url: string }> {
+  const response = await call("POST /api/settings/share-links", {
+    body: {
+      label: labelOf(title),
+      agent,
+      can_message: false,
+      expires_days: 7,
+    },
+  }).catch(() => null);
+  if (!response?.ok) {
+    const data = (await response?.json().catch(() => ({}))) as
+      | { detail?: unknown }
+      | undefined;
+    throw new Error(
+      typeof data?.detail === "string"
+        ? `Could not create link: ${data.detail}`
+        : "Could not create link",
+    );
+  }
+  const reply = (await response.json()) as { id: string; path: string };
+  const [path, secret] = reply.path.split("#", 2).map(String);
+  const query = new URLSearchParams({ artifact });
+  if (page) query.set("page", page);
+  if (section !== null) query.set("section", section);
+  const url = new URL(`${path}?${query}`, location.href);
+  url.hash = secret!;
+  return { id: reply.id, url: url.href };
+}

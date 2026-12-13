@@ -206,7 +206,7 @@ export const tests: BrowserTest[] = [
         await route.continue();
       });
       await page.locator('#messages img[alt="quadrants.png"]').click();
-      const pane = page.locator(".image-popout");
+      const pane = page.locator(".image-view");
       const image = pane.locator(".files-detail img");
       await image.evaluate((element: any) => element.decode());
       const box = (await image.boundingBox())!;

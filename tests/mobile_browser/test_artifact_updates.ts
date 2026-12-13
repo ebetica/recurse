@@ -438,6 +438,18 @@ export const tests: BrowserTest[] = [
           await browserExpect(
             page.getByRole("textbox", { name: `Comment on “${text}”` }),
           ).toHaveValue("Keep this unsent comment");
+          await page.reload();
+          await page
+            .getByText(
+              "Artifact not found. Your unsent comments are still here.",
+            )
+            .waitFor();
+          await browserExpect(
+            page.getByRole("textbox", { name: `Comment on “${text}”` }),
+          ).toHaveValue("Keep this unsent comment");
+          await browserExpect(
+            page.getByRole("button", { name: "Submit comments" }),
+          ).toBeDisabled();
         }
         expect(errors).toEqual([]);
         await page.close();

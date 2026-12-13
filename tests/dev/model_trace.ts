@@ -90,7 +90,7 @@ const MODELS: Record<string, Traced> = {
           "--timeout",
           "30000",
           "tests/backend/mutation_guard.test.ts",
-          "tests/backend/instance.test.ts",
+          "tests/backend/tree_lifecycle.test.ts",
           "tests/backend/http_conversations.test.ts",
           "tests/backend/subagent.test.ts",
           "-t",

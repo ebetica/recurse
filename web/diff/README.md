@@ -23,4 +23,6 @@ file bodies and their line comments.
   response must not rebuild a body with an open editor.
 - Keep file bodies per comparison view and path. Cache patches and contents for
   their summary version; stage comments by the owning conversation. Pull request
-  file bodies show patch hunks only.
+  file bodies show patch hunks only. The [session store](../comments.ts)
+  keeps the original comparison and line context with each note so even a
+  removed line can be reviewed in Chat and submitted from Changes.

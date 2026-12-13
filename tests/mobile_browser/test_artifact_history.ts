@@ -1,5 +1,4 @@
 import { expect } from "bun:test";
-import { answerDialog } from "./page_checks";
 import { expect as browserExpect } from "playwright/test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -120,18 +119,13 @@ export const tests: BrowserTest[] = [
       await popover.locator(".report-comment-popover-submit").click();
       const middleUrl = page.url();
       await page.goBack();
-      await answerDialog(page, "Keep comments");
+      await start.waitFor();
+      await browserExpect(pane.locator(".report-comment")).toHaveCount(0);
+      await page.goForward();
       await page.waitForURL(middleUrl);
-      if (!phone) {
-        await pane.locator(".report-doc").focus();
-        await page.keyboard.press("o");
-        await page.locator("#pane-finder-query").fill("artifact/Trail start");
-        await page
-          .getByRole("option", { name: "artifact/Trail start", exact: true })
-          .click();
-        await answerDialog(page, "Keep comments");
-        expect(page.url()).toBe(middleUrl);
-      }
+      await pane
+        .getByRole("button", { name: "Edit comment: Middle section" })
+        .waitFor();
       await browserExpect
         .poll(() =>
           pane.locator(".report-comment .report-comment-text").textContent(),

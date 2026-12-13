@@ -169,9 +169,13 @@ export async function spawnPermissions(
     throw error;
   }
   // Refused here too, so the caller sees it rather than a failed spawn.
-  const parent = typeof body.parent === "string" ? load(body.parent) : null;
+  const source =
+    body.workdir !== undefined && body.sibling === true
+      ? body.creator
+      : body.parent;
+  const inherited = typeof source === "string" ? load(source) : null;
   const environment =
-    body.environment ?? (parent ? parent.machine : defaultEnvironment);
+    body.environment ?? (inherited ? inherited.machine : defaultEnvironment);
   const placed =
     typeof environment === "string" ? environment : LOCAL_ENVIRONMENT;
   if (!allowsEnvironment(created.record.set, placed))
@@ -188,6 +192,8 @@ export async function spawnPermissions(
       422,
       `create the worktree on ${placed} (chdir there) or omit --environment`,
     );
+  // A queued worktree cannot follow its creator to another environment.
+  if (body.workdir !== undefined) body.environment = placed;
   if (created.effort !== null) body.effort = created.effort;
   body.permission_grant = created.record;
   // The model has no remote actor: a remote create is the operator's with the capped set.

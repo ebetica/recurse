@@ -1,24 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-} from "@earendil-works/pi-ai";
-import { buildInstance, type Instance } from "../../src/agents/instance";
-import { Config } from "../../src/config";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { until } from "./fixtures/durable_host/host";
+import {
+  buildFaux,
+  closeInstances,
+  ready,
+  world,
+} from "./fixtures/instance/world";
 import { buildConversationsApp } from "./http_conversations_app";
-import { seedPiModelList } from "./pi_model_list_fixture";
 
-const roots: string[] = [];
-const live: Instance[] = [];
-afterEach(async () => {
-  while (live.length) await live.pop()!.shutdown();
-  while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true });
-});
+afterEach(closeInstances);
 
 type Counts = Record<"input" | "output" | "cache_read" | "cache_write", number>;
 const zero = (): Counts => ({
@@ -36,38 +28,12 @@ const add = (a: Counts, b: Counts): Counts => ({
 
 // Feature: #3902 lifetime token usage survives Clear and folds deleted subagents into their parent.
 test("token usage keeps own, live, deleted and total counts across Clear and reaping", async () => {
-  const root = mkdtempSync(join(tmpdir(), "token-usage-"));
-  roots.push(root);
-  mkdirSync(join(root, "target"));
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env))
-    if (v !== undefined && k !== "RECURSE_SELF_DEPLOY") env[k] = v;
-  Object.assign(env, {
-    CHAT_DATA_DIR: join(root, "data"),
-    HOME: join(root, "home"),
-    RECURSE_HOME: join(root, "settings"),
-    CHAT_REPO_URL: join(root, "target"),
-    PI_BG_SHELL: "0",
-  });
-  delete env.PI_CODING_AGENT_DIR;
-  delete env.RECURSE_SAFETY_DIR;
-  seedPiModelList(join(root, "data", "config"));
-  const instance = await buildInstance({
-    config: new Config({ env }),
-    sink: { write: () => undefined },
-  });
-  live.push(instance);
-  const faux = fauxProvider({ tokensPerSecond: 20_000 });
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const deps = (instance.durable as unknown as { deps: any }).deps;
-  deps.models = models;
-  deps.settings = () => ["faux/faux-1", "off"];
+  const { root, env } = world();
+  const { instance, faux } = await buildFaux(env);
   faux.setResponses(
     Array.from({ length: 40 }, (_, i) => fauxAssistantMessage(`Reply ${i}`)),
   );
-  await instance.start();
-  await until(() => instance.lifecycle.readinessSnapshot().ready);
+  await ready(instance, 10_000);
   const app = await buildConversationsApp(join(root, "http"), {
     patch: (routes) => {
       routes.reads.readTokenUsage = (cid) => instance.reads.readTokenUsage(cid);

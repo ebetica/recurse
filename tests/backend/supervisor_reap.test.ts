@@ -3,12 +3,13 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { open, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   SupervisorReap,
   SupervisorCreate,
@@ -20,7 +21,7 @@ import { DeferredReaps } from "../../src/agents/lifecycle/retry/retry_schedule";
 import { archiveLiveRecord } from "../../src/agents/reap_history";
 import { TreeLifecycle } from "../../src/agents/lifecycle/mutation_guard";
 import { flockExclusive } from "../../src/utils/flock";
-import { until } from "./fixtures/durable_host/host";
+import { switchoverWorld, until } from "./fixtures/durable_host/host";
 import { buildConversationsApp } from "./http_conversations_app";
 import {
   ProcessCleanupPending,
@@ -353,6 +354,107 @@ test("a failed live archive names its error code, then a retry archives and dele
   expect(
     await readdir(join(history, partition!, archived!, "messages")),
   ).toEqual(["solo.jsonl"]);
+});
+
+// Regression: #4103 A retry of the parent retried its damaged child and discarded the child's files.
+test("a damaged child keeps its files while a transient parent deletion retries", async () => {
+  const parks: string[] = [];
+  const world = await switchoverWorld({
+    write: (record) => {
+      if (record.message.includes("event=agent_reap_deferred"))
+        parks.push(record.conversation_id);
+    },
+  });
+  const { conversations, agentTemp, durable, deferredReaps, reap, seed } =
+    world.instance;
+  try {
+    await conversations.save({ id: "parent", backend: "durable" });
+    await conversations.save({
+      id: "child",
+      backend: "durable",
+      parent: "parent",
+    });
+    const scratch = await agentTemp.ensureAgentTemp(world.load("child")!);
+    await reap.checkConversationCropOwner("child");
+    const broken = durable.storagePath("child");
+    mkdirSync(dirname(broken), { recursive: true });
+    writeFileSync(broken, "not a database");
+    const blocked = durable.storagePath("parent");
+    mkdirSync(blocked, { recursive: true });
+    await reap.requestReap("parent");
+    await reap.requestReap("child");
+    await reap.applyReaps();
+    expect(world.load("child")?.reap_deferred_reason).toContain(
+      "damaged conversation database",
+    );
+    expect(parks).toEqual(["child", "parent"]);
+    expect(deferredReaps.snapshot()).toMatchObject([
+      ["parent", { attempts: 1 }],
+    ]);
+    rmdirSync(blocked);
+    rmSync(broken);
+    await until(
+      () =>
+        Number(deferredReaps.schedule.record("parent")?.next_due) <=
+        Date.now() / 1000,
+    );
+    await reap.applyReaps();
+    expect(world.load("parent")).toBeNull();
+    expect(
+      world.instance.treeView.serve().find((row) => row.id === "child"),
+    ).toMatchObject({
+      reap_deferred: true,
+      status_reason: expect.stringContaining("damaged conversation database"),
+    });
+    expect(world.instance.nodes.ownerAdmits("child")).toBe(false);
+    await expect(reap.checkConversationCropOwner("child")).rejects.toThrow(
+      "attachment owner not found",
+    );
+    expect(existsSync(scratch)).toBe(true);
+    await seed.seedDeferredReapRequests();
+    await reap.applyReaps();
+    expect(world.load("child")).toBeNull();
+    expect(existsSync(scratch)).toBe(false);
+  } finally {
+    await world.close();
+  }
+});
+
+// Regression: #4103 A paused parent left a retired child in the tree until another retry.
+test("a damaged root detaches its retired child before pausing", async () => {
+  const world = await switchoverWorld();
+  const {
+    conversations,
+    agentTemp,
+    durable,
+    deferredReaps,
+    nodes,
+    reap,
+    treeView,
+  } = world.instance;
+  try {
+    await conversations.save({ id: "parent", backend: "durable" });
+    await conversations.save({
+      id: "child",
+      backend: "durable",
+      parent: "parent",
+    });
+    const scratch = await agentTemp.ensureAgentTemp(world.load("child")!);
+    await reap.checkConversationCropOwner("child");
+    const broken = durable.storagePath("parent");
+    mkdirSync(dirname(broken), { recursive: true });
+    writeFileSync(broken, "not a database");
+    await reap.requestReap("parent");
+    await reap.applyReaps();
+    expect(treeView.serve().map((row) => row.id)).toEqual(["parent"]);
+    expect(world.load("child")).toBeNull();
+    expect(nodes.existing("child")).toBeNull();
+    expect(existsSync(scratch)).toBe(false);
+    expect(deferredReaps.snapshot()).toEqual([]);
+    expect(nodes.ownerAdmits("parent")).toBe(false);
+  } finally {
+    await world.close();
+  }
 });
 
 test("a failed taken-over deletion notice is logged, the intent dropped", async () => {

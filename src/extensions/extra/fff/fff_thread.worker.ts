@@ -3,6 +3,7 @@
 // Shutdown destroys finders. Requests arrive as JSON lines on stdin, replies
 // leave on stdout (fff_worker.ts); stdin ending exits with native pools.
 import { jsonLine, stdinLines } from "../json-lines/index.ts";
+import { limitCpus, reportUsage, type Usage } from "./child_bounds.ts";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
   importFff,
@@ -32,7 +33,8 @@ export type SearchValue = FffToolInfo[] | FffResult | undefined;
 export type SearchReply =
   | { id: number; update: FffResult }
   | { id: number; value: SearchValue }
-  | { id: number; error: string };
+  | { id: number; error: string }
+  | { usage: Usage };
 
 // Captured first, so nothing a library does to stdout changes replies.
 const write = process.stdout.write.bind(process.stdout);
@@ -42,6 +44,7 @@ const port = {
     write(jsonLine(reply, prefix));
   },
 };
+reportUsage(await limitCpus(), (usage) => port.postMessage({ usage }));
 type Bundle = Awaited<ReturnType<typeof loadFffTools>>;
 type Connection = {
   cwd: string;

@@ -20,9 +20,15 @@ export function installImageCommentLayout(body: HTMLElement): () => void {
     observer.disconnect();
   };
   const observer = new MutationObserver(measureCompactBar);
+  // A pane body starts below the app bar, so the canvas is measured from its
+  // top once it is laid out; a dialog body starts at zero.
+  let top = 0;
+  let measured = false;
   const update = () => {
-    if (width !== innerWidth) {
+    if (width !== innerWidth || (!measured && body.offsetHeight)) {
       width = innerWidth;
+      measured = !!body.offsetHeight;
+      top = Math.max(0, body.getBoundingClientRect().top);
       height = innerHeight;
       observer.observe(body, {
         childList: true,
@@ -36,18 +42,25 @@ export function installImageCommentLayout(body: HTMLElement): () => void {
     const bottom = viewport
       ? viewport.offsetTop + viewport.height
       : innerHeight;
-    body.style.setProperty("--image-canvas-height", `${height}px`);
+    body.style.setProperty("--image-canvas-height", `${height - top}px`);
     body.style.setProperty("--image-overlay-lift", `${height - bottom}px`);
     body.style.setProperty(
       "--image-visible-height",
-      `${viewport?.height ?? innerHeight}px`,
+      `${(viewport?.height ?? innerHeight) - top}px`,
     );
   };
   window.addEventListener("resize", update, options);
   visualViewport?.addEventListener("resize", update, options);
   visualViewport?.addEventListener("scroll", update, options);
   update();
+  // A pane body is laid out after it mounts; measure it once it has a size.
+  const sized = new ResizeObserver(() => {
+    if (measured) return sized.disconnect();
+    update();
+  });
+  sized.observe(body, { box: "border-box" });
   return () => {
+    sized.disconnect();
     controller.abort();
     observer.disconnect();
   };

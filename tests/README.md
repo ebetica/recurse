@@ -36,6 +36,9 @@ The [reviewer cache check](live/reviewer_cache.ts) uses a private instance so a
 provider-specific run can select its reviewer without changing the operator's
 Settings.
 
+[Private test servers](dev/private_server.ts) choose the listener port before
+startup so bundled tools connect to the same instance as the test.
+
 ## Rules for changes
 
 Follow the [validation workflow](../docs/agents/develop.md#validation) and the standing
