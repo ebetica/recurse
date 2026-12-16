@@ -5,7 +5,7 @@ EXTENDS Naturals, FiniteSets
 \* key: the home's sends to the remote (Out), the remote's messages for the
 \* home (Back), the home's relay polls and check-ins, the remote's sleep
 \* answers, and the key's revocation, explicit successes and the home's
-\* restarts. See README.md for properties, bounds and controls. Code records
+\* restarts. Code records
 \* every action with modelStep("RemoteRelay", ...) under the key's id;
 \* tests/dev/model_trace.ts conforms the traces without hidden steps.
 \* Every action is a code step; none is an environment action.

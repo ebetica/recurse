@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { retire } from "../../src/utils/trash";
@@ -51,7 +51,7 @@ async function openConversation(
 }
 
 export const tests: BrowserTest[] = [
-  // Regression: #3020 plain HTTP supports login, image uploads, copy and cross-tab crop sends without secure-context APIs.
+  // Regression: #4191 reloading restored the image tab over the pending send; #3020 plain HTTP supports login, uploads, copy and cross-tab crops without secure APIs; #4171 saving preserves the final newline.
   async function test_insecure_http_image_send() {
     const server = await startServer({ auth: true });
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -135,7 +135,16 @@ export const tests: BrowserTest[] = [
         hasText: fileText.trim(),
       });
       await file.waitFor();
-      expect(await file.textContent()).toBe(fileText);
+      expect(
+        (await file.locator(".cm-line").allTextContents()).join("\n"),
+      ).toBe(fileText);
+      await file.press("Control+Home");
+      await page.keyboard.insertText("Edited: ");
+      await file.press("Control+s");
+      await page.getByText("Saved.", { exact: true }).waitFor();
+      expect(await readFile(join(fileRoot, "http-file.txt"), "utf8")).toBe(
+        `Edited: ${fileText}`,
+      );
       expect(
         await page.locator(".dv-tab", { hasText: "http-file.txt" }).count(),
       ).toBe(1);
@@ -232,6 +241,7 @@ export const tests: BrowserTest[] = [
       expect(await pending.getByRole("button").count()).toBe(0);
       other.once("dialog", (dialog) => void dialog.accept());
       await other.reload();
+      await other.locator('.dv-tab[data-dock-panel="chat"]').click();
       await pending.getByText("Waiting for another tab…").waitFor();
       expect(await pending.getByRole("button").count()).toBe(0);
       expect(uploads).toBe(1);

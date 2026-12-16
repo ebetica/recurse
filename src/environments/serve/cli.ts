@@ -1,5 +1,5 @@
 // `./recurse serve`: run this computer as an environment for Recurse servers, and
-// its `status`, `forget` and `new-token` subcommands. See ../README.md.
+// its `status`, `forget` and `new-token` subcommands.
 import { access } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
@@ -34,7 +34,10 @@ first connection; after that its own secret identifies it.
 
 environment:
   RECURSE_ENVIRONMENT_TOKEN  use this token (24 characters or more)
-                             instead of a stored one`;
+                             instead of a stored one
+  RECURSE_ENVIRONMENT_TOKEN_ONCE=1
+                             that token pairs one server only, even
+                             after a restart`;
 
 class UsageError extends Error {}
 
@@ -163,6 +166,7 @@ async function main(argv: readonly string[]): Promise<number> {
     tlsKey:
       typeof flags["--tls-key"] === "string" ? flags["--tls-key"] : undefined,
     token: envToken,
+    tokenOnce: process.env.RECURSE_ENVIRONMENT_TOKEN_ONCE === "1",
     release: releaseLabel(await readRelease()),
   });
   console.log(`Recurse environment listening on :${environment.port}`);

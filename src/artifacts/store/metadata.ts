@@ -1,4 +1,5 @@
 // Full and compact Artifact listings share one persisted metadata snapshot.
+import { SLIDES_ENTRY } from "../../shared/slides";
 import type { ArtifactRecord } from "../../shared/artifact_records";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
@@ -129,6 +130,7 @@ async function info(
     owner_agent_id: owner,
     title: await repoTitle(ctx, repo, artifactId),
     format: entry ? formatFor(entry) : "file",
+    ...(entry === SLIDES_ENTRY ? { kind: "slides" as const } : {}),
     status,
     entry,
     filename: entry ? basename(entry) : "",

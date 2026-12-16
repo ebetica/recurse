@@ -98,7 +98,7 @@ export async function buildPage(
   options: { sourceMap?: boolean; maxBytes: number },
 ): Promise<AppBuild> {
   if (!paths.includes(APP_ENTRY))
-    return { ok: false, log: `an app needs ${APP_ENTRY} at the top level` };
+    return { ok: false, log: `an App needs ${APP_ENTRY} at the top level` };
   const scratch = await mkdtemp(join(tmpdir(), "recurse-artifact-build-"));
   try {
     const src = join(scratch, "src");

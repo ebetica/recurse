@@ -12,8 +12,8 @@ import {
 import { backendFor } from "../backends/index.js";
 import { artifactAppStatePath } from "./model.js";
 
-const LOAD_ERROR = "Could not load saved app state";
-const SAVE_ERROR = "Could not save app state";
+const LOAD_ERROR = "Could not load saved App state";
+const SAVE_ERROR = "Could not save App state";
 const POLL_MS = 2000;
 const resetFrame = new WeakMap<HTMLIFrameElement, () => string>();
 
@@ -155,7 +155,7 @@ export function attachAppState(
     const reply = (error?: string) =>
       target.port.postMessage({ type: "saved", error });
     if (!visible()) return reply(SAVE_ERROR);
-    if (saving) return reply("An app state save is already in progress");
+    if (saving) return reply("An App state save is already in progress");
     if (
       json.length > APP_STATE_MAX_BYTES ||
       new TextEncoder().encode(json).byteLength > APP_STATE_MAX_BYTES

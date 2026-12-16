@@ -1,6 +1,10 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
-import { waitForPaneScroll, waitForPaneTransition } from "./pane_layout";
+import {
+  openPhonePane,
+  waitForPaneScroll,
+  waitForPaneTransition,
+} from "./pane_layout";
 import { mkdir } from "node:fs/promises";
 import { tipsForDevice } from "../../web/tips/list";
 import {
@@ -85,8 +89,7 @@ export const tests: BrowserTest[] = [
             .waitFor();
         } else {
           if (width === 412) {
-            await page.locator("#pane-fab").click();
-            await page.locator('.pane-menu-item[data-pane="diff"]').click();
+            await openPhonePane(page, "Changes");
           } else await page.locator('.rail-btn[data-pane="diff"]').click();
           await page
             .locator(
@@ -432,6 +435,79 @@ export const tests: BrowserTest[] = [
         await fits(page, "expanded");
       }
       await context.close();
+    }
+  },
+  // Feature: #4284 Warm Tips after the conversation renders, before the first click.
+  async function test_tips_first_open(browser, base) {
+    const app = await postFixture(base, "seed-artifact-app", {});
+    for (const width of [1280, 412]) {
+      const phone = width === 412;
+      const { context, page } = await openPage(browser, {
+        viewport: { width, height: 900 },
+        touch: phone,
+      });
+      try {
+        await page.addInitScript((selector) => {
+          const observer = new MutationObserver(() => {
+            if (!document.querySelector(selector)?.checkVisibility()) return;
+            performance.mark("reply-rendered");
+            observer.disconnect();
+          });
+          observer.observe(document, { childList: true, subtree: true });
+        }, `a[href="#artifact=${app.id}"]`);
+        await gotoRoot(page, base);
+        const order = await page.waitForFunction(() => {
+          const list = performance
+            .getEntriesByType("resource")
+            .find((entry) => /\/static\/list-[^/]+\.js$/.test(entry.name));
+          if (!list) return;
+          const [reply] = performance.getEntriesByName("reply-rendered");
+          return reply && reply.startTime < list.startTime
+            ? "reply first"
+            : "list first";
+        });
+        expect(await order.jsonValue()).toBe("reply first");
+        if (phone) await page.locator("#pane-fab").tap();
+        const button = page.locator(
+          `${phone ? ".pane-menu-item" : ".rail-btn"}[data-pane="tips"]`,
+        );
+        const firstFrame = page.evaluate(
+          () =>
+            new Promise((resolve) => {
+              window.addEventListener(
+                "click",
+                () =>
+                  requestAnimationFrame(() => {
+                    const title = document.querySelector(
+                      '.pane-col[data-pane="tips"] .tip-title',
+                    );
+                    if (
+                      !title?.checkVisibility({
+                        checkOpacity: true,
+                        checkVisibilityCSS: true,
+                      })
+                    )
+                      return resolve(null);
+                    const { x, y, width, height } =
+                      title.getBoundingClientRect();
+                    const hit = document.elementFromPoint(
+                      x + width / 2,
+                      y + height / 2,
+                    );
+                    resolve(title.contains(hit) ? title.textContent : null);
+                  }),
+                { once: true },
+              );
+            }),
+        );
+        if (phone) await button.tap();
+        else await button.click();
+        expect(await firstFrame).toBe(
+          tipsForDevice(phone ? "phone" : "desktop")[0].title,
+        );
+      } finally {
+        await context.close();
+      }
     }
   },
   // Regression: #3156 one phone tap keeps the Tips draft and its prompt after pane history closes.
@@ -838,6 +914,56 @@ export const tests: BrowserTest[] = [
     expect(badgeStyle.badgeRight <= badgeStyle.buttonRight + 6).toBeTrue();
     expect(errors).toEqual([]);
     await context.close();
+  },
+  // Regression: #4131 a pane discovered while the phone More menu is open must not replace the item the reader is on.
+  async function test_phone_menu_item_survives_pane_discovery(browser, base) {
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 390, height: 844 },
+      touch: true,
+    });
+    const fixture = (await postFixture(base, "seed-files-pane")) as Fixture;
+    let discover!: () => void;
+    const discovered = new Promise<void>((resolve) => (discover = resolve));
+    await page.route(
+      `**/api/conversations/${fixture.demo}/diff*`,
+      async (route) => {
+        await discovered;
+        await route.fulfill({
+          json: {
+            available: true,
+            base: "origin/main",
+            version: "menu-discovery",
+            diff: "diff --git a/fixture.txt b/fixture.txt\nindex 111..222 100644\n--- a/fixture.txt\n+++ b/fixture.txt\n@@ -1 +1 @@\n-old\n+new\n",
+            truncated: false,
+            untracked: [],
+            currentPr: null,
+          },
+        });
+      },
+    );
+    try {
+      await page.goto(`${base}#agent=${fixture.demo}`);
+      await page.locator("#pane-fab").tap();
+      const explorer = await page
+        .getByRole("menuitem", { name: "Explorer" })
+        .elementHandle();
+      const diff = page.getByRole("menuitem", { name: /^Changes\b/ });
+      discover();
+      await page
+        .locator('#pane-rail-panels [data-pane="diff"]')
+        .waitFor({ state: "attached" });
+      await browserExpect(page.getByRole("menu")).toBeVisible();
+      await browserExpect(diff).toBeHidden();
+      expect(await explorer!.evaluate((item) => item.isConnected)).toBe(true);
+      await explorer!.tap();
+      await page.locator('.pane-col[data-pane="explorer"]').waitFor();
+      await page.locator("#pane-fab").tap();
+      await browserExpect(diff).toBeVisible();
+      expect(errors).toEqual([]);
+    } finally {
+      discover();
+      await context.close();
+    }
   },
 ];
 if (import.meta.main) await runBrowserTests([["pane-chrome", tests]]);

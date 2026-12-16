@@ -46,7 +46,12 @@ body #panes.docked.on {
   }
   body.dock-selection-scoped
     :is(.dock-panel, #sidebar):not(.dock-selection-scope)
-    :is(input, textarea, [contenteditable], [contenteditable] *) {
+    :is(
+      input,
+      textarea,
+      [contenteditable]:not([contenteditable="false"]),
+      [contenteditable]:not([contenteditable="false"]) *
+    ) {
     -webkit-user-select: text !important;
     user-select: text !important;
   }
@@ -219,7 +224,7 @@ body #panes.docked.on {
   box-sizing: border-box;
   padding: 0;
   min-width: 0;
-  max-width: none;
+  max-width: 240px;
   flex-shrink: 0;
   font-weight: 400;
   border-radius: var(--dock-tab-radius) var(--dock-tab-radius) 0 0;
@@ -258,7 +263,9 @@ body #panes.docked.on {
   padding: 0 var(--space-2) 0 var(--space-4);
 }
 #dock .dv-default-tab-content {
-  flex: none;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   padding: 0;
   margin: 0;

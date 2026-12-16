@@ -1,4 +1,4 @@
-// What `./recurse serve` keeps under its data folder (README, "Data folder"):
+// What `./recurse serve` keeps under its data folder:
 // the token's scrypt digest, its TLS certificate, and per server a SHA-256
 // secret digest, last contact, command records and the agents' folders. The
 // token and secrets themselves are never written.
@@ -88,6 +88,20 @@ export class EnvironmentStore {
       `${await tokenDigest(token)}\n`,
     );
     return token;
+  }
+
+  async tokenSpent(token: string): Promise<boolean> {
+    return (
+      (await readText(join(this.root, "token-spent.sha256")))?.trim() ===
+      digest(token)
+    );
+  }
+
+  async spendToken(token: string): Promise<void> {
+    await writePrivate(
+      join(this.root, "token-spent.sha256"),
+      `${digest(token)}\n`,
+    );
   }
 
   /** The recorded secret digest of a paired server, or null. */

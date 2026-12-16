@@ -1176,6 +1176,8 @@ export function rowsToTurns(
               .map((user) => user.content)
               .join("\n\n")
           : undefined;
+      const promptBlocked =
+        error && row.stop_reason === "prompt_blocked" ? true : undefined;
       // Invariant: Consecutive tool-only requests share one series until reply
       // text or input separates them. Request timing and thinking ride their
       // tools, so merging the empty assistant rows cannot overwrite that
@@ -1200,6 +1202,7 @@ export function rowsToTurns(
           error,
           error_detail: errorDetail,
           refused_text: refusedText,
+          prompt_blocked: promptBlocked,
           model_time_ms: row.model_time_ms ?? undefined,
           model_responses: row.model_response ? [row.model_response] : [],
         };
@@ -1226,6 +1229,7 @@ export function rowsToTurns(
         held.error = error;
         held.error_detail = errorDetail;
         held.refused_text = refusedText;
+        held.prompt_blocked = promptBlocked;
         if (row.model_time_ms !== null && row.model_time_ms !== undefined)
           held.model_time_ms = row.model_time_ms;
         if (usage) {

@@ -60,7 +60,7 @@ export function registerEnvironmentRoutes(
 ): void {
   router.api(
     "GET /api/v1/environments",
-    operatorOnly(async () => ({ environments: environments.list() })),
+    operatorOnly(() => environments.overview()),
   );
   router.api(
     "POST /api/v1/environments",

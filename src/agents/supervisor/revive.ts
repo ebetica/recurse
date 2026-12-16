@@ -48,6 +48,7 @@ interface ReviveDeps {
   storageDir(cid: string): string;
   load(cid: string): ConversationRecord | null;
   create(options: CreateOptions): Promise<ConversationRecord>;
+  launcherOf?(label: string): string | undefined;
   /** Initial foreign open drops protected env; later operator edits survive. */
   revived(cid: string): Promise<ReviveState | undefined>;
   deliver: SupervisorDelivery["deliver"];
@@ -190,7 +191,13 @@ export class SupervisorRevive {
     const environment =
       parent === null ? null : this.deps.load(parent)?.machine;
     const placed = typeof environment === "string" ? environment : "local";
-    if (!allowsEnvironment(permissions.set, placed))
+    if (
+      !allowsEnvironment(
+        permissions.set,
+        placed,
+        this.deps.launcherOf?.(placed),
+      )
+    )
       throw new ReviveRefused(placementRefusal(permissions, placed), 403);
     const dir = this.deps.storageDir(cid);
     if (!(await this.deps.archive.move(from, dir)))

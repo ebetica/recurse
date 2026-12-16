@@ -26,6 +26,13 @@ import {
   resolveRoots,
 } from "../../src/local_roots";
 import { appWorld } from "./web_app_support";
+import { parseSubscription } from "../../src/push_notifications";
+import {
+  buildFaux,
+  closeInstances,
+  ready,
+  world,
+} from "./fixtures/instance/world";
 import { fauxHost, until } from "./fixtures/durable_host/host";
 
 type Rec = Record<string, unknown>;
@@ -102,21 +109,9 @@ function verifyVapid(header: string, publicKey: string, audience: string) {
   expect(claimed.sub).toBe("mailto:recurse@localhost");
 }
 
-// Regression: #2903 finished notices wait for owned shells, then notify once; #3766 a stopped run keeps an earlier held reply's unread dot; #4108 workers showed unread dots for replies to their parent
-test("finished notices wait for shells and descendants; top-level and taken-over agents push once per device, children and removed devices get none", async () => {
+function pushFixture() {
   const ua = createECDH("prime256v1");
   ua.generateKeys();
-  const rfcUa = createECDH("prime256v1");
-  rfcUa.setPrivateKey(b64("q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94"));
-  expect(
-    decrypt(
-      b64(
-        "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN",
-      ),
-      rfcUa,
-      b64("BTBZMqHH6r4Tts7J_aSIgg"),
-    ),
-  ).toBe("When I grow up, I want to be a watermelon");
   const auth = new Uint8Array(randomBytes(16));
   const pushes: { path: string; headers: Rec; body: Uint8Array }[] = [];
   const pushService = Bun.serve({
@@ -139,6 +134,89 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     },
   });
 
+  return { ua, auth, pushes, pushService, device };
+}
+
+// Regression: #4198 provider error text leaked an email
+test("provider failure sentences protect the thread, parent report and push notification", async () => {
+  const { instance, faux } = await buildFaux(world().env);
+  const { ua, auth, pushes, pushService, device } = pushFixture();
+  try {
+    await ready(instance);
+    await instance.notifications.subscribe(
+      parseSubscription(device("/device"), "https://localhost"),
+    );
+    for (const [prefix, expected] of [
+      [
+        "401: OpenAI API error (400)",
+        "The configured API key was rejected. Check it in Settings.",
+      ],
+      [
+        "400: OpenAI API error (401)",
+        "rejected the API key. Check it in Settings.",
+      ],
+      [
+        "400: OpenAI API error (400)",
+        "400: OpenAI API error (400) for [redacted]",
+      ],
+      ["Request refused", "Request refused for [redacted]"],
+    ] as const) {
+      const errorMessage =
+        prefix +
+        " for alice@example.com token=exampleSecret123 token example123 API key example456";
+      const failure = () =>
+        fauxAssistantMessage("", { stopReason: "error", errorMessage });
+      faux.setResponses([failure, failure]);
+      const parent = String(
+        (await instance.create.create({ title: "Parent" })).id,
+      );
+      const child = String(
+        (await instance.create.create({ title: "Child", parent })).id,
+      );
+      await instance.delivery.deliver(child, "Report back", {
+        origin: "agent",
+        sender: parent,
+      });
+      await until(() => pushes.length > 0);
+      const notice = JSON.parse(decrypt(pushes.shift()!.body, ua, auth));
+      const row = async (operator: boolean) =>
+        (await instance.durable.view(child, { operator })).blocks.find(
+          (row) => row.role === "assistant",
+        );
+      const thread = await row(true);
+      const report = (await instance.durable.view(parent)).blocks.find(
+        (row) => row.sender === child,
+      )?.text;
+      expect(notice.cid).toBe(parent);
+      expect((await row(false))?.error_detail).toBeNull();
+      expect(thread?.error_detail).toContain("alice@example.com");
+      for (const sentence of [thread?.error, report, notice.body]) {
+        expect(sentence).toContain(expected);
+        expect(sentence).not.toMatch(
+          /alice@example\.com|exampleSecret123|example123|example456/,
+        );
+      }
+    }
+  } finally {
+    pushService.stop(true);
+    await closeInstances();
+  }
+}, 30_000);
+
+// Regression: #2903 finished notices wait for owned shells, then notify once; #3766 a stopped run keeps an earlier held reply's unread dot; #4108 workers showed unread dots for replies to their parent
+test("finished notices wait for shells and descendants; top-level and taken-over agents push once per device, children and removed devices get none", async () => {
+  const { ua, auth, pushes, pushService, device } = pushFixture();
+  const rfcUa = createECDH("prime256v1");
+  rfcUa.setPrivateKey(b64("q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94"));
+  expect(
+    decrypt(
+      b64(
+        "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN",
+      ),
+      rfcUa,
+      b64("BTBZMqHH6r4Tts7J_aSIgg"),
+    ),
+  ).toBe("When I grow up, I want to be a watermelon");
   const { root, env } = appWorld();
   const fixture = fauxHost(join(root, "faux"));
   const beta = Promise.withResolvers<void>();

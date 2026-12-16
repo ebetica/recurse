@@ -1,4 +1,9 @@
-import { closeImageTab } from "./files_support";
+import {
+  closeImageTab,
+  filesSurface,
+  openListedFile,
+  showFilesList,
+} from "./files_support";
 import { expect } from "bun:test";
 import { assertSchemeLinks } from "./document_links";
 import { SCHEME_LINKS } from "./fixtures/reference_links";
@@ -7,6 +12,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  openPage,
+  screenshot,
   postFixture,
   rootAgentId,
   runBrowserTests,
@@ -77,7 +84,389 @@ async function expectTableScrolls(wrapper: Locator) {
 }
 
 export const tests: BrowserTest[] = [
-  // Regression: #3568 wrap Markdown tables before scrolling; preserve #3550 diagram zoom and pan; #3737 colour ts code blocks (5ed7717ef: data-source-syntax was unset).
+  // Regression: #4285 Literal disclosure tags in code and prose hid the rest of a streaming reply.
+  async function test_streamed_details_example(browser, base) {
+    for (const width of [1280, 412]) {
+      const { agent } = await postFixture(base, "seed-markdown-reply", {
+        markdown: [
+          "```html\n\n<details><summary>Example</summary>\n```",
+          "After the example.",
+          "<details> is an HTML element.",
+          "After the explanation.",
+        ].join("\n\n"),
+        stream: true,
+      });
+      const { page, context } = await openPage(browser, {
+        viewport: { width, height: 900 },
+        touch: width === 412,
+      });
+      try {
+        await page.goto(`${base}#agent=${agent}`);
+        await page.locator("#input:enabled").fill("Explain this tag.");
+        await page.locator("#send").click();
+        const live = page.locator(".msg.assistant .reveal-chunk");
+        await browserExpect(live.getByText("After the example.")).toBeVisible();
+        await browserExpect(
+          live.getByText("After the explanation."),
+        ).toBeVisible();
+        await screenshot(page, `stream-details-${width}`);
+      } finally {
+        await postFixture(base, "release", { agent });
+        await context.close();
+      }
+    }
+  },
+  // Feature: #4285 Render an agent reply with Doc markup and copy its formatting.
+  async function test_doc_reply(browser, base) {
+    const shell =
+      "$HOME/$USER/bin, cd $REPO/$NAME, $PATH:$HOME, ${HOME}/${USER}, echo $A$B";
+    const energy = "Energy $E=mc^2$. [^1]";
+    const markdown = [
+      "# Survey",
+      energy,
+      "---",
+      shell,
+      '<details open><summary>Results</summary>\n\nSee [data](https://example.org/ "Details").\n\n</details>\nAfter **results**',
+      "~~Old~~ \\(x+y\\)",
+      "- [x] Reviewed",
+      "```ts test\nlet x = 1\n```",
+      "|Key|Value|\n|---|---|\n|a|b|\n|Site|The northern cove is accessible only at low tide. Walk past the dunes to find the entrance to the beach.|\n|c|",
+      "[Report](/report) · [Call](tel:+15551234567) · ![Shore](https://example.org/shore.png)",
+      "[^1]: Source",
+      "<i>literal</i>",
+      "Finish",
+    ].join("\n\n");
+    for (const width of [1280, 412]) {
+      const { agent, id } = await postFixture(base, "seed-markdown-reply", {
+        markdown,
+        stream: true,
+      });
+      const { page, context, errors } = await openPage(browser, {
+        viewport: { width, height: 900 },
+        touch: width === 412,
+        permissions: ["clipboard-read", "clipboard-write"],
+      });
+      await page.goto(`${base}#agent=${agent}`);
+      await page.locator("#input:enabled").fill("Show the results.");
+      await page.locator("#send").click();
+      const content = page.locator(".msg.assistant .content");
+      const summary = content.locator(".doc-toggle-summary");
+      const link = content.locator(".doc-toggle-body a");
+      const streamed = content.locator(".reveal-chunk");
+      await browserExpect(streamed.locator("hr")).toBeVisible();
+      await browserExpect(content.locator(".katex")).toBeVisible();
+      await browserExpect(
+        content.getByText(energy, { exact: true }),
+      ).toBeVisible();
+      await browserExpect(
+        content.getByText(shell, { exact: true }),
+      ).toBeVisible();
+      await browserExpect(summary).toHaveText("Results");
+      await browserExpect(streamed.filter({ hasText: "Finish" })).toBeVisible();
+      const visible = await content.innerText();
+      await postFixture(base, "release", { agent });
+      await browserExpect(streamed).toHaveCount(0);
+      await browserExpect(content).toHaveText(visible, { useInnerText: true });
+      await browserExpect(content.locator("hr")).toBeVisible();
+      const cells = content.locator("tbody tr").last().locator("td");
+      await browserExpect(cells).toHaveText(["c", ""]);
+      await browserExpect(cells.last()).toBeVisible();
+      await browserExpect(
+        content.locator('a[data-file-path="/report"]'),
+      ).toHaveText("Report");
+      await browserExpect(
+        content.locator('a[href="tel:+15551234567"]'),
+      ).toHaveText("Call");
+      await browserExpect(
+        content.getByRole("button", { name: "Show image from example.org" }),
+      ).toBeVisible();
+      await browserExpect(content.getByText("<i>literal</i>")).toBeVisible();
+      await browserExpect(content.locator("strong")).toHaveText("results");
+      await browserExpect(link).toHaveAttribute("href", "https://example.org/");
+      await browserExpect(link).toHaveAttribute("title", "Details");
+      const toggle = () => (width === 412 ? summary.tap() : summary.click());
+      await toggle();
+      await browserExpect(link).toBeHidden();
+      await toggle();
+      await browserExpect(link).toBeVisible();
+      await browserExpect(content.locator(".doc-task")).toBeChecked();
+      await browserExpect(content.locator(".katex")).toBeVisible();
+      await browserExpect(content.locator(".code-head .code-lang")).toHaveText(
+        "TypeScript",
+      );
+      const end = content.locator("p").filter({ hasText: "Finish" });
+      await content.locator("h1").dragTo(end, {
+        sourcePosition: { x: 1, y: 12 },
+        targetPosition: { x: 85, y: 10 },
+      });
+      await page.keyboard.press("Control+c");
+      const html = await page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        return (await item!.getType("text/html")).text();
+      });
+      for (const part of [
+        "<h1>Survey</h1>",
+        '<a href="https://example.org/">data</a>',
+        "<del>Old</del>",
+        "[x]",
+        "<pre><code>let x = 1",
+        "<td>b</td>",
+        "Finish",
+      ])
+        expect(html).toContain(part);
+      expect(html).not.toMatch(
+        /<button|\s(?:style|class|background|data-[\w-]+)=/i,
+      );
+      await page.keyboard.press("ArrowRight");
+      await screenshot(page, `chat-doc-${width}`);
+      if (width === 412) {
+        await page.goto(`${base}#agent=${agent}&artifact=${id}&view=artifact`);
+        const table = page.locator(".report-doc .table-scroll");
+        await browserExpect(table.getByText(/The northern cove/)).toBeVisible();
+        expect(
+          await table.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBe(0);
+      }
+      const refs = await postFixture(base, "seed-markdown-reply", {
+        markdown: [
+          "<details open><summary>S</summary>\n\nSee [x][r]\n\n</details>",
+          "<details><summary><b>S</b></summary>\n\nSee [y][r]\n\n</details>",
+          "[r]: https://r.test",
+        ].join("\n\n"),
+      });
+      await page.goto("about:blank");
+      await page.goto(`${base}#agent=${refs.agent}`);
+      await page.locator("#input:enabled").fill("Show the links.");
+      await page.locator("#send").click();
+      await browserExpect(summary).toHaveText("S");
+      await browserExpect(
+        content.locator('a[href="https://r.test"]'),
+      ).toHaveText(["x", "y"]);
+      expect(errors).toEqual([]);
+      await context.close();
+    }
+  },
+  // Feature: #4220 Copy Markdown formatting without copying theme colours.
+  async function test_copy_rendered_markdown(browser, base) {
+    const markdown =
+      "# Survey\n\nA **bold** [`link`](https://example.com/)\n\n- *First*\n- [x] Second\n\n```js\nlet x = 1\n```\n\n|Key|Value|\n|---|---|\n|a|b|\n\nFinish";
+    const { agent, id } = await postFixture(base, "seed-markdown-reply", {
+      markdown,
+    });
+    const { page, context, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 844 },
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    async function checkCopy(content: Locator) {
+      const end = content.locator("p").filter({ hasText: "Finish" });
+      await end.waitFor();
+      await page.evaluate(() => navigator.clipboard.writeText(""));
+      await content.locator("h1").dragTo(end, {
+        sourcePosition: { x: 1, y: 12 },
+        targetPosition: { x: 85, y: 10 },
+      });
+      await page.keyboard.press("Control+c");
+      const [html, text] = await page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        return Promise.all(
+          ["text/html", "text/plain"].map(async (type) =>
+            (await item!.getType(type)).text(),
+          ),
+        );
+      });
+      expect(html).not.toMatch(/\s(?:style|class|background|data-[\w-]+)=/i);
+      for (const part of [
+        "<h1>Survey</h1>",
+        "<strong>bold</strong>",
+        '<a href="https://example.com/"><code>link</code></a>',
+        "<ul>",
+        "[x]",
+        "<em>First</em>",
+        "<pre><code>let x = 1",
+        "<table>",
+        "<td>b</td>",
+      ])
+        expect(html).toContain(part);
+      expect(text).toContain("A bold link");
+      expect(text).toContain("Finish");
+    }
+    await postFixture(base, "publish-document-review", {
+      agent: "copy-files",
+      text: markdown,
+    });
+    const url = `${base}#agent=${agent}`;
+    await page.goto(url);
+    await page.locator("#input:enabled").fill("Show the report.");
+    await page.locator("#send").click();
+    await checkCopy(
+      page.locator(".msg.assistant .content").filter({ hasText: "Finish" }),
+    );
+    await page.goto(`${url}&artifact=${id}&view=artifact`);
+    await checkCopy(page.locator(".report-doc > .artifact-markdown"));
+    await page.goto(`${url}&artifact=${id}`);
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await checkCopy(page.getByRole("textbox", { name: "Doc text" }));
+    await page.goto(`${base}#agent=copy-files`);
+    await page.locator('.rail-btn[data-pane="files"]').click();
+    await openListedFile(page, "plan.md");
+    await checkCopy(filesSurface(page).locator(".files-markdown"));
+    expect(errors).toEqual([]);
+    await context.close();
+  },
+  // Regression: #4135 bound expansion without refusing long tables and lists; Files changes froze comparing too-complex or long versions; quotes nested past the limit through HTML lines, and fenced minified HTML was refused.
+  async function test_markdown_budget(browser, base) {
+    const table = "| A | B |\n|---|---|\n" + "| 1 | 2 |\n".repeat(1000);
+    const changelog = Array.from(
+      { length: 1000 },
+      (_, i) => `${i + 1}. Fixed bug`,
+    ).join("\n");
+    const tabbed = changelog.replaceAll(". ", ".\t");
+    const bullets = "-\tFixed bug\n".repeat(1000);
+    const normal =
+      "Name | Value\n---|---\na | b\n\n- outer\n  - [inner][x]\n\n[x]: https://example.org/\n\n" +
+      "- **Item**\n".repeat(65) +
+      "\n" +
+      "text `code` ".repeat(300) +
+      "\\(x+y\\) and \\[z\\] ".repeat(65) +
+      "\n\n" +
+      "A short paragraph.\n\n".repeat(300) +
+      "```html\n" +
+      "<div><span>Minified</span></div>".repeat(40) +
+      "\n```\n\n" +
+      "Display math follows.\n\\[E = mc^2\\]";
+    for (const [index, source] of [
+      "<![CDATA[heading]]>" + ">".repeat(160) + "quote",
+      `${">".repeat(60)}<?\n${`?>${">".repeat(59)}<?\n`.repeat(2)}?>quote`,
+      "- ".repeat(65) + "item",
+      "*".repeat(300) + "bold" + "*".repeat(300),
+      "[".repeat(100) + "inner" + "](url)".repeat(100),
+      `${"a|".repeat(500)}\n${"-|".repeat(500)}\n${"a\n".repeat(2000)}`,
+      `[x]: / "${"'".repeat(3000)}"\n\n${"[x] ".repeat(1000)}`,
+      "!".repeat(20000),
+      "`code` ".repeat(3000),
+      table,
+      changelog,
+      tabbed,
+      bullets,
+      normal,
+    ].entries()) {
+      const markdown = `${source}\n\n**End of report** <i>literal</i>`;
+      const width = index === 0 ? 412 : 1280;
+      const { page, context, errors } = await openPage(browser, {
+        viewport: { width, height: 844 },
+        touch: width === 412,
+      });
+      const { agent, id } = await postFixture(base, "seed-markdown-reply", {
+        markdown,
+      });
+      await page.goto(`${base}#agent=${agent}`);
+      await page.locator("#input:enabled").fill("Show the report.");
+      await page.locator("#send").click();
+      for (const selector of [
+        ".msg.assistant .content",
+        ".report-doc > .artifact-markdown",
+      ]) {
+        if (selector === ".report-doc > .artifact-markdown") {
+          await page.goto(
+            `${base}#agent=${agent}&artifact=${id}&view=artifact`,
+          );
+        }
+        const content = page
+          .locator(selector)
+          .filter({ hasText: "End of report" })
+          .last();
+        await content.waitFor();
+        if (source === table) {
+          await browserExpect(content.locator("tbody tr")).toHaveCount(1000);
+        } else if (source === changelog || source === tabbed) {
+          await browserExpect(content.locator("ol li")).toHaveCount(1000);
+        } else if (source === bullets) {
+          await browserExpect(content.locator("ul li")).toHaveCount(1000);
+        } else if (source === normal) {
+          await content.getByRole("cell", { name: "a", exact: true }).waitFor();
+          await content
+            .locator("pre code", {
+              hasText: "<div><span>Minified</span></div>",
+            })
+            .waitFor();
+          await browserExpect(content.locator("li strong")).toHaveCount(65);
+          await browserExpect(content.locator(".katex")).toHaveCount(131);
+          await browserExpect(
+            content.locator(".katex-display .katex"),
+          ).toHaveCount(66);
+          await content
+            .locator("li li a[href='https://example.org/']")
+            .waitFor();
+        } else {
+          await content
+            .getByText("Too complex to format", { exact: true })
+            .scrollIntoViewIfNeeded();
+          expect(await content.textContent()).toContain(
+            "**End of report** <i>literal</i>",
+          );
+          await screenshot(
+            page,
+            `markdown-${index}-${width}-${selector === ".report-doc > .artifact-markdown" ? "document" : "reply"}`,
+          );
+        }
+      }
+      expect(errors).toEqual([]);
+      await context.close();
+    }
+    for (const [agent, text, notice] of [
+      [
+        "markdown-budget-changes",
+        `${"a|".repeat(500)}\n${"-|".repeat(500)}\n${"a\n".repeat(2000)}`,
+        "Too complex to format",
+      ],
+      [
+        "markdown-budget-deep",
+        `${">".repeat(65)} a|a|a|a\n\n\`\`\`html-embed\n<p>embedded</p>\n\`\`\`\n`,
+        "Too complex to format",
+      ],
+      [
+        "markdown-budget-diff",
+        `${"a|".repeat(4000)}\n\n`.repeat(2),
+        "Changes too large to highlight",
+      ],
+    ]) {
+      await postFixture(base, "publish-document-review", { agent, text });
+      const { page, context, errors } = await openPage(browser, {
+        viewport: { width: 1280, height: 844 },
+      });
+      await page.goto(`${base}#agent=${agent}`);
+      await page.locator('.rail-btn[data-pane="files"]').click();
+      const pane = filesSurface(page);
+      const doc = pane.locator(".files-markdown");
+      await openListedFile(page, "plan.md");
+      await doc
+        .getByText(/a\|a\|a/)
+        .first()
+        .waitFor();
+      await postFixture(base, "publish-document-review", {
+        agent,
+        text: text.replaceAll("a", "b"),
+      });
+      await showFilesList(page);
+      await pane
+        .locator('.files-card[aria-label="plan.md"]', { hasText: "2 versions" })
+        .waitFor();
+      await openListedFile(page, "plan.md");
+      await pane.locator(".doc-changes").waitFor();
+      await browserExpect
+        .poll(() => doc.ariaSnapshot())
+        .toContain(`- text: ${notice}`);
+      await doc
+        .getByText(/b\|b\|b/)
+        .first()
+        .waitFor();
+      await browserExpect(doc.locator(".doc-diff-added")).toHaveCount(0);
+      await browserExpect(doc.locator("iframe.report-embed")).toHaveCount(0);
+      expect(errors).toEqual([]);
+      await context.close();
+    }
+  },
+  // Regression: #3568 wrap Markdown tables before scrolling; preserve #3550 diagram zoom and pan, #3737 ts syntax colours and #4171 Doc comments while zooming.
   async function test_mermaid_zoom_in_reply_and_document(browser, base) {
     const directory = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
     if (directory) await mkdir(directory, { recursive: true });
@@ -126,6 +515,7 @@ export const tests: BrowserTest[] = [
       await waitForLayout(page);
       const tables = await expectReadableTables(content);
       const typed = content.locator(".code-wrap pre code.language-ts");
+      await typed.scrollIntoViewIfNeeded();
       await browserExpect(typed).toHaveAttribute(
         "data-source-syntax",
         "highlighted",
@@ -257,7 +647,8 @@ export const tests: BrowserTest[] = [
       await page.goto("about:blank");
       await page.goto(`${base}#agent=${owner}&artifact=${id}`);
       const artifact = page.locator('.pane-col[data-pane="report"]');
-      const doc = artifact.locator(".report-doc");
+      await artifact.getByRole("button", { name: "Edit", exact: true }).click();
+      const doc = artifact.getByRole("textbox", { name: "Doc text" });
       const documentOpen = doc.getByRole("button", { name: "Open diagram" });
       await documentOpen.waitFor();
       await waitForLayout(page);
@@ -275,11 +666,12 @@ export const tests: BrowserTest[] = [
         .locator(".report-comment")
         .getByText("Check the labels before sharing.");
       if (phone) {
+        await artifact.getByRole("button", { name: "Done", exact: true }).tap();
         await dispatchArtifactSelection(
           page,
           "touch",
           "Follow the request from intake through delivery.",
-          doc,
+          artifact.locator(".report-doc"),
         );
         const comment = page.locator(".report-comment-popover:not([hidden])");
         await comment
@@ -287,6 +679,7 @@ export const tests: BrowserTest[] = [
           .fill("Check the labels before sharing.");
         await comment.locator(".report-comment-popover-submit").click();
         await staged.waitFor({ state: "attached" });
+        await artifact.getByRole("button", { name: "Edit", exact: true }).tap();
       }
       await expectTableScrolls(documentTables.last());
       await documentOpen.click();

@@ -18,6 +18,7 @@ import { serverCompactionSource } from "../../extensions/core/context/server-com
 import { SERVER_COMPACTION_MARKER } from "../../shared/server_compaction_marker";
 import { ReportDoc } from "./report";
 import { ReplyTimesDoc } from "./reply_times";
+import { REMOVED_KIND } from "./refusals";
 import { LOST_STOP_REASON, thinkingInfo } from "../view";
 import { ConversationView } from "../view/conversation";
 import { pendingUserFields } from "../view/session_entries";
@@ -298,7 +299,21 @@ export function projectionEntries(
         display: true,
         content: (entry.data as Rec).text,
       });
-    else if (
+    else if (entry.kind === REMOVED_KIND) {
+      const count = Number((entry.data as Rec | undefined)?.messages);
+      out.push({
+        ...base,
+        type: "custom_message",
+        customType: REMOVED_KIND,
+        display: true,
+        content:
+          count > 1
+            ? `Removed the ${count} messages above from context.`
+            : count === 1
+              ? "Removed the message above from context."
+              : "Removed the failed turn above from context.",
+      });
+    } else if (
       entry.kind === "recurse.task-failure" &&
       typeof (entry.data as Rec | undefined)?.text === "string"
     ) {

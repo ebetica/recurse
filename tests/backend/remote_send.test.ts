@@ -213,6 +213,27 @@ test("home agents send text to connected remote agents", async () => {
       "x-recurse-agent": x,
       "x-recurse-bundled-tool": "subagent",
     };
+    const yHeaders = {
+      "x-loopback-token": yToken,
+      "x-recurse-agent": y,
+      "x-recurse-bundled-tool": "subagent",
+    };
+    const viewShows = (app: (typeof apps)[number], id: string, text: string) =>
+      until(async () =>
+        JSON.stringify(await app.instance.durable.view(id)).includes(text),
+      );
+    const connectedTo = (i: number, label?: string) =>
+      until(async () => {
+        const rows = (await (await call(i, "/api/backends")).json()) as {
+          label: string;
+          state: string;
+        }[];
+        return rows.some(
+          (row) =>
+            (label === undefined || row.label === label) &&
+            row.state === "connected",
+        );
+      });
     const settled = (i: number, cid: string) => () =>
       apps[i]!.instance.durable.runningCount() === 0 &&
       apps[i]!.instance.durable.metadata(cid).pending.length === 0;
@@ -220,11 +241,7 @@ test("home agents send text to connected remote agents", async () => {
     await (
       await home!.instance.nodes.node(x).setSafety(true)
     )[1];
-    await until(async () =>
-      JSON.stringify(await home!.instance.durable.view(x)).includes(
-        "home ready",
-      ),
-    );
+    await viewShows(home!, x, "home ready");
     await until(settled(0, x));
     const connected = await call(
       0,
@@ -236,11 +253,7 @@ test("home agents send text to connected remote agents", async () => {
       },
     );
     expect(connected.status).toBe(200);
-    await until(async () =>
-      (
-        (await (await call(0, "/api/backends")).json()) as { state: string }[]
-      ).some((r) => r.state === "connected"),
-    );
+    await connectedTo(0);
     const sectionRead = await call(0, `/api/backends/B/v1/agents/${y}`);
     expect(sectionRead.status).toBe(200);
     expect(await sectionRead.json()).toMatchObject({
@@ -272,16 +285,8 @@ test("home agents send text to connected remote agents", async () => {
       });
       expect(stored!.tags).toEqual(row.tags);
     }
-    for (const headers of [
-      agentHeaders,
-      {
-        "x-loopback-token": yToken,
-        "x-recurse-agent": y,
-        "x-recurse-bundled-tool": "subagent",
-      },
-    ]) {
-      const local =
-        "x-recurse-agent" in headers && headers["x-recurse-agent"] === y;
+    for (const headers of [agentHeaders, yHeaders]) {
+      const local = headers["x-recurse-agent"] === y;
       const refused = await call(
         local ? 1 : 0,
         local ? "/api/v1/agents/tags" : "/api/backends/B/v1/agents/tags",
@@ -291,9 +296,9 @@ test("home agents send text to connected remote agents", async () => {
       expect(refused.status).toBe(403);
     }
     const cliPath = resolve(import.meta.dir, "../../tools/subagent.ts");
-    const cli = async (...args: string[]) => {
+    const runCli = async (world: number, agent: string, ...args: string[]) => {
       const child = Bun.spawn([process.execPath, cliPath, ...args], {
-        env: { ...worlds[0]!.env, RECURSE_AGENT_ID: x },
+        env: { ...worlds[world]!.env, RECURSE_AGENT_ID: agent },
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -301,6 +306,7 @@ test("home agents send text to connected remote agents", async () => {
       const err = await new Response(child.stderr).text();
       return { out, err, code: await child.exited };
     };
+    const cli = (...args: string[]) => runCli(0, x, ...args);
     let reviewEvidence = "";
     fixtures[1]!.faux.setResponses([
       fauxAssistantMessage(
@@ -333,11 +339,7 @@ test("home agents send text to connected remote agents", async () => {
     await home!.instance.delivery.deliver(x, "Send the remote task", {
       origin: "operator",
     });
-    await until(async () =>
-      JSON.stringify(await home!.instance.durable.view(x)).includes(
-        `Delivered to ${y}@B.`,
-      ),
-    );
+    await viewShows(home!, x, `Delivered to ${y}@B.`);
     await until(settled(0, x));
     await until(settled(1, y));
     const keys = await new BackendKeys(worlds[1]!.env.CHAT_DATA_DIR!).list();
@@ -374,11 +376,7 @@ test("home agents send text to connected remote agents", async () => {
       remoteHeaders,
     );
     expect(off.status).toBe(200);
-    await until(async () =>
-      JSON.stringify(await remote!.instance.durable.view(y)).includes(
-        "review-off ready",
-      ),
-    );
+    await viewShows(remote!, y, "review-off ready");
     await until(settled(1, y));
     deliveryGate = Promise.withResolvers<void>();
     fixtures[1]!.faux.setResponses([fauxAssistantMessage("wait received")]);
@@ -432,11 +430,7 @@ test("home agents send text to connected remote agents", async () => {
       err: "",
     });
     expect(outcomeQueries.slice(queriesBefore)).toHaveLength(2);
-    await until(async () =>
-      JSON.stringify(await remote!.instance.durable.view(y)).includes(
-        "wait received",
-      ),
-    );
+    await viewShows(remote!, y, "wait received");
     await until(settled(1, y));
     const c = apps[2]!;
     const z = String(
@@ -446,14 +440,7 @@ test("home agents send text to connected remote agents", async () => {
       (await call(0, "/api/backends", { label: "C", url: servers[2]!.url }))
         .status,
     ).toBe(200);
-    await until(async () =>
-      (
-        (await (await call(0, "/api/backends")).json()) as {
-          label: string;
-          state: string;
-        }[]
-      ).some((r) => r.label === "C" && r.state === "connected"),
-    );
+    await connectedTo(0, "C");
     await until(async () => {
       for await (const path of new Bun.Glob(
         "**/recurse-home-callbacks.json",
@@ -478,11 +465,7 @@ test("home agents send text to connected remote agents", async () => {
       "Reply through the polling home",
       { origin: "operator" },
     );
-    await until(async () =>
-      JSON.stringify(await remote!.instance.durable.view(y)).includes(
-        `Delivered to ${x}@${keys[0]!.name}.`,
-      ),
-    );
+    await viewShows(remote!, y, `Delivered to ${x}@${keys[0]!.name}.`);
     await until(settled(0, x));
     await until(settled(1, y));
     const homePrompt = JSON.stringify(await home!.instance.durable.prompt(x));
@@ -498,11 +481,7 @@ test("home agents send text to connected remote agents", async () => {
             label: "C",
             url: servers[2]!.url,
           },
-          {
-            "x-loopback-token": yToken,
-            "x-recurse-agent": y,
-            "x-recurse-bundled-tool": "subagent",
-          },
+          yHeaders,
         )
       ).status,
     ).toBe(200);
@@ -521,27 +500,21 @@ test("home agents send text to connected remote agents", async () => {
     await remote!.instance.delivery.deliver(y, "Send to C", {
       origin: "operator",
     });
-    await until(async () =>
-      JSON.stringify(await remote!.instance.durable.view(y)).includes(
-        `Delivered to ${z}@C.`,
-      ),
-    );
+    await viewShows(remote!, y, `Delivered to ${z}@C.`);
     await until(settled(1, y));
     await until(settled(2, z));
     expect(JSON.stringify(await c.instance.durable.prompt(z))).toContain(
       `[recurse-from: ${y}@B]`,
     );
     const bCli = async (label: string, content: string) => {
-      const child = Bun.spawn(
-        [process.execPath, cliPath, "send", `${x}@${label}`, content],
-        {
-          env: { ...worlds[1]!.env, RECURSE_AGENT_ID: y },
-          stdout: "pipe",
-          stderr: "pipe",
-        },
+      const { out, code } = await runCli(
+        1,
+        y,
+        "send",
+        `${x}@${label}`,
+        content,
       );
-      const out = await new Response(child.stdout).text();
-      expect(await child.exited).toBe(0);
+      expect(code).toBe(0);
       return out;
     };
     expect(await bCli("absent", "No route")).toBe(
@@ -552,26 +525,19 @@ test("home agents send text to connected remote agents", async () => {
     const bHome = await bKeys.mint("ConflictingHome");
     const aHeaders = { authorization: `Bearer ${aHome.key}` };
     const bHeaders = { authorization: `Bearer ${bHome.key}` };
-    expect(
-      (
-        await call(
-          1,
-          "/api/relay/requests?labels=clash&wait=0",
-          undefined,
-          aHeaders,
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await call(
-          1,
-          "/api/relay/requests?labels=clash&wait=0",
-          undefined,
-          bHeaders,
-        )
-      ).status,
-    ).toBe(200);
+    const checkIn = (
+      labels: string,
+      headers: { authorization: string },
+      wait = 0,
+    ) =>
+      call(
+        1,
+        `/api/relay/requests?labels=${labels}&wait=${wait}`,
+        undefined,
+        headers,
+      );
+    expect((await checkIn("clash", aHeaders)).status).toBe(200);
+    expect((await checkIn("clash", bHeaders)).status).toBe(200);
     const conflict = await bCli("clash", "Ambiguous");
     expect(conflict).toContain(
       `Failed: clash names 2 homes; send to one of: ${x}@${keyedLabel("clash", aHome.id)} (home OtherHome, connected `,
@@ -582,16 +548,7 @@ test("home agents send text to connected remote agents", async () => {
     expect(conflict).toContain(", from 127.0.0.1)");
     const long = "abcdefghijklmnopqrstuvwxyz0123";
     const short = keyedLabel(long, aHome.id).split(".")[0]!;
-    expect(
-      (
-        await call(
-          1,
-          `/api/relay/requests?labels=${long},${short}&wait=0`,
-          undefined,
-          aHeaders,
-        )
-      ).status,
-    ).toBe(200);
+    expect((await checkIn(`${long},${short}`, aHeaders)).status).toBe(200);
     expect(await bCli(keyedLabel(long, aHome.id), "Which label?")).toBe(
       `Failed: ${keyedLabel(long, aHome.id)} matches OtherHome's labels ${long} and ${short}; rename one of them on that home.\n`,
     );
@@ -615,16 +572,7 @@ test("home agents send text to connected remote agents", async () => {
         );
       return (await bKeys.list()).some((k) => k.id === twinId);
     });
-    expect(
-      (
-        await call(
-          1,
-          "/api/relay/requests?labels=clash&wait=0",
-          undefined,
-          aHeaders,
-        )
-      ).status,
-    ).toBe(200);
+    expect((await checkIn("clash", aHeaders)).status).toBe(200);
     const twins = await bCli(keyedLabel("clash", aHome.id), "Which key?");
     expect(twins).toContain(
       `Failed: ${keyedLabel("clash", aHome.id)} could reach several homes whose connection keys start with ${aHome.id.slice(0, 6)}: `,
@@ -633,37 +581,18 @@ test("home agents send text to connected remote agents", async () => {
     expect(twins).toContain("(home OtherHome, connected ");
     expect(twins).toContain("revoke all but one under Settings");
     await bKeys.revoke(twinId);
-    expect(
-      (
-        await call(
-          1,
-          "/api/relay/requests?labels=unsettled&wait=0",
-          undefined,
-          aHeaders,
-        )
-      ).status,
-    ).toBe(200);
+    expect((await checkIn("unsettled", aHeaders)).status).toBe(200);
     const deliveryTimeout = remote!.relayInbox.deliveryTimeoutMs;
     remote!.relayInbox.deliveryTimeoutMs = 1000;
     const unconfirmedCli = bCli("unsettled", "Claim without result");
-    const claim = await call(
-      1,
-      "/api/relay/requests?labels=unsettled&wait=25",
-      undefined,
-      aHeaders,
-    );
+    const claim = await checkIn("unsettled", aHeaders, 25);
     const claims = ((await claim.json()) as { requests: { id: string }[] })
       .requests;
     expect(claims).toHaveLength(1);
     const pendingId = claims[0]!.id;
     setSystemTime(Date.now() + 10_001);
     try {
-      const reoffer = await call(
-        1,
-        "/api/relay/requests?labels=unsettled&wait=0",
-        undefined,
-        aHeaders,
-      );
+      const reoffer = await checkIn("unsettled", aHeaders);
       expect(
         ((await reoffer.json()) as { requests: { id: string }[] }).requests.map(
           (r) => r.id,
@@ -680,11 +609,7 @@ test("home agents send text to connected remote agents", async () => {
       1,
       `/api/relay/messages/${pendingId}`,
       undefined,
-      {
-        "x-loopback-token": yToken,
-        "x-recurse-agent": y,
-        "x-recurse-bundled-tool": "subagent",
-      },
+      yHeaders,
     );
     expect(await result.json()).toMatchObject({
       state: "unconfirmed",
@@ -692,16 +617,7 @@ test("home agents send text to connected remote agents", async () => {
         "the home disconnected before confirming; the message may have arrived",
     });
     const serviceHeaders = { authorization: `Bearer ${serviceToken}` };
-    expect(
-      (
-        await call(
-          1,
-          "/api/relay/requests?labels=denied&wait=0",
-          undefined,
-          serviceHeaders,
-        )
-      ).status,
-    ).toBe(403);
+    expect((await checkIn("denied", serviceHeaders)).status).toBe(403);
     expect(
       (
         await call(
@@ -751,11 +667,7 @@ test("home agents send text to connected remote agents", async () => {
     expect(((await first.json()) as { message_id: string }).message_id).toBe(
       ((await second.json()) as { message_id: string }).message_id,
     );
-    await until(async () =>
-      JSON.stringify(await remote!.instance.durable.view(y)).includes(
-        "Admit exactly once",
-      ),
-    );
+    await viewShows(remote!, y, "Admit exactly once");
     await until(settled(1, y));
     const dedupPrompt = JSON.stringify(
       await remote!.instance.durable.prompt(y),
@@ -770,13 +682,8 @@ test("home agents send text to connected remote agents", async () => {
       rows.filter((r) => JSON.stringify(r).includes("Admit exactly once")),
     ).toHaveLength(1);
     expect(
-      (
-        await call(1, `/api/conversations/${y}/deliver`, payload, {
-          "x-loopback-token": yToken,
-          "x-recurse-agent": y,
-          "x-recurse-bundled-tool": "subagent",
-        })
-      ).status,
+      (await call(1, `/api/conversations/${y}/deliver`, payload, yHeaders))
+        .status,
     ).toBe(403);
     fixtures[1]!.faux.setResponses([fauxAssistantMessage("untitled received")]);
     const untitled = await call(
@@ -790,11 +697,7 @@ test("home agents send text to connected remote agents", async () => {
       keyHeaders,
     );
     expect(untitled.status).toBe(200);
-    await until(async () =>
-      JSON.stringify(await remote!.instance.durable.view(y)).includes(
-        "Untitled relay",
-      ),
-    );
+    await viewShows(remote!, y, "Untitled relay");
     await until(settled(1, y));
     expect(JSON.stringify(await remote!.instance.durable.prompt(y))).toContain(
       `[recurse-from: ${x}@${openAddress}]`,
@@ -905,20 +808,16 @@ test("home agents send text to connected remote agents", async () => {
     expect((await cli("read", `${x}@unknown`)).err).toContain(
       "unknown backend unknown",
     );
-    const pollingRead = Bun.spawn(
-      [process.execPath, cliPath, "read", `${x}@${keys[0]!.name}`],
-      {
-        env: { ...worlds[1]!.env, RECURSE_AGENT_ID: y },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    expect(await new Response(pollingRead.stderr).text()).toContain(
-      `unknown backend ${keys[0]!.name}`,
-    );
-    expect(await pollingRead.exited).not.toBe(0);
+    const pollingRead = await runCli(1, y, "read", `${x}@${keys[0]!.name}`);
+    expect(pollingRead.err).toContain(`unknown backend ${keys[0]!.name}`);
+    expect(pollingRead.code).not.toBe(0);
     let fault = "truncate";
     let echoedCredential = "";
+    const escapeJson = (value: string) =>
+      Array.from(
+        value,
+        (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      ).join("");
     const remoteKeys = new BackendKeys(worlds[1]!.env.CHAT_DATA_DIR!);
     const gateway = Bun.serve({
       hostname: "127.0.0.1",
@@ -935,20 +834,14 @@ test("home agents send text to connected remote agents", async () => {
           return Response.redirect(servers[1]!.url + path, 302);
         if (path.endsWith("/read") && fault === "json-key") {
           echoedCredential = request.headers.get("authorization")!.slice(7);
-          const escaped = Array.from(
-            echoedCredential,
-            (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
-          ).join("");
+          const escaped = escapeJson(echoedCredential);
           return new Response(`{"text":"${escaped}"}`, {
             headers: { "content-type": "application/json", etag: escaped },
           });
         }
         if (path.endsWith("/deliver") && fault === "echo") {
           echoedCredential = request.headers.get("authorization")!.slice(7);
-          const escaped = Array.from(
-            echoedCredential,
-            (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
-          ).join("");
+          const escaped = escapeJson(echoedCredential);
           return new Response(`{"detail":"${escaped}"}`, { status: 422 });
         }
         const response = await fetch(
@@ -982,14 +875,7 @@ test("home agents send text to connected remote agents", async () => {
           })
         ).status,
       ).toBe(200);
-      await until(async () =>
-        (
-          (await (await call(0, "/api/backends")).json()) as {
-            label: string;
-            state: string;
-          }[]
-        ).some((r) => r.label === "uncertain" && r.state === "connected"),
-      );
+      await connectedTo(0, "uncertain");
       fixtures[1]!.faux.setResponses([
         fauxAssistantMessage("uncertain received"),
       ]);
@@ -999,11 +885,7 @@ test("home agents send text to connected remote agents", async () => {
         "Possibly admitted task",
       );
       expect(uncertain.out.startsWith("Not confirmed:")).toBe(true);
-      await until(async () =>
-        JSON.stringify(await remote!.instance.durable.view(y)).includes(
-          "Possibly admitted task",
-        ),
-      );
+      await viewShows(remote!, y, "Possibly admitted task");
       fault = "echo";
       expect(
         (
@@ -1014,14 +896,7 @@ test("home agents send text to connected remote agents", async () => {
           })
         ).status,
       ).toBe(200);
-      await until(async () =>
-        (
-          (await (await call(0, "/api/backends")).json()) as {
-            label: string;
-            state: string;
-          }[]
-        ).some((r) => r.label === "hostile" && r.state === "connected"),
-      );
+      await connectedTo(0, "hostile");
       const echo = await cli("send", `${y}@hostile`, "Refused task");
       expect(echo.out.includes(echoedCredential)).toBe(false);
       expect(echo.out).toBe("Failed: [redacted].\n");
@@ -1125,11 +1000,7 @@ test("home agents send text to connected remote agents", async () => {
     );
     expect(created.code).toBe(0);
     const createdId = created.out.match(/([a-f0-9]{12})@B/)![1]!;
-    await until(async () =>
-      JSON.stringify(await remote!.instance.durable.view(createdId)).includes(
-        "remote created",
-      ),
-    );
+    await viewShows(remote!, createdId, "remote created");
     await until(settled(1, createdId));
     const createdPrompt = JSON.stringify(
       await remote!.instance.durable.prompt(createdId),
@@ -1142,11 +1013,7 @@ test("home agents send text to connected remote agents", async () => {
     await (
       await remote!.instance.nodes.node(createdId).setSafety(true)
     )[1];
-    await until(async () =>
-      JSON.stringify(await remote!.instance.durable.view(createdId)).includes(
-        "reply worker ready",
-      ),
-    );
+    await viewShows(remote!, createdId, "reply worker ready");
     await until(settled(1, createdId));
     fixtures[0]!.faux.setResponses([
       fauxAssistantMessage("creation reply received"),
@@ -1169,11 +1036,7 @@ test("home agents send text to connected remote agents", async () => {
     await remote!.instance.delivery.deliver(createdId, "Reply now", {
       origin: "operator",
     });
-    await until(async () =>
-      JSON.stringify(await remote!.instance.durable.view(createdId)).includes(
-        "creation reply sent",
-      ),
-    );
+    await viewShows(remote!, createdId, "creation reply sent");
     await until(settled(1, createdId));
     await until(settled(0, x));
     const replyView = JSON.stringify(
@@ -1267,54 +1130,39 @@ test("home agents send text to connected remote agents", async () => {
           !line.includes("remote_server_ms=-"),
       ),
     ).toBe(true);
+    const pollB = (labels: string[] = []) =>
+      home!.connectedBackends.poll(
+        "B",
+        labels,
+        new AbortController().signal,
+        0,
+      );
+    const compatB = () =>
+      home!.connectedBackends.list().find((row) => row.label === "B")!;
     advertisedApi = `${API_MAJOR}.0`;
-    await home!.connectedBackends.poll(
-      "B",
-      [],
-      new AbortController().signal,
-      0,
-    );
-    expect(
-      home!.connectedBackends.list().find((row) => row.label === "B"),
-    ).toMatchObject({ compatibility: "older", remote_revision: 0 });
+    await pollB();
+    expect(compatB()).toMatchObject({
+      compatibility: "older",
+      remote_revision: 0,
+    });
     advertisedApi = undefined;
     hideApi = true;
-    await home!.connectedBackends.poll(
-      "B",
-      [],
-      new AbortController().signal,
-      0,
-    );
-    expect(
-      home!.connectedBackends.list().find((row) => row.label === "B"),
-    ).toMatchObject({ compatibility: "older", remote_revision: 0 });
+    await pollB();
+    expect(compatB()).toMatchObject({
+      compatibility: "older",
+      remote_revision: 0,
+    });
     hideApi = false;
     advertisedApi = `${API_MAJOR}.${API_REVISION}`;
-    const oldPoll = home!.connectedBackends.poll(
-      "B",
-      ["latency_overlap"],
-      new AbortController().signal,
-      0,
-    );
+    const oldPoll = pollB(["latency_overlap"]);
     await until(() => !!releasePoll);
     advertisedApi = "999.1";
-    await home!.connectedBackends.poll(
-      "B",
-      [],
-      new AbortController().signal,
-      0,
-    );
-    expect(
-      home!.connectedBackends.list().find((row) => row.label === "B")!
-        .compatibility,
-    ).toBe("incompatible");
+    await pollB();
+    expect(compatB().compatibility).toBe("incompatible");
     releasePoll!();
     await oldPoll;
     releasePoll = undefined;
-    expect(
-      home!.connectedBackends.list().find((row) => row.label === "B")!
-        .compatibility,
-    ).toBe("incompatible");
+    expect(compatB().compatibility).toBe("incompatible");
     const refused = await cli(
       "send",
       `${y}@B`,
@@ -1323,16 +1171,8 @@ test("home agents send text to connected remote agents", async () => {
     expect(refused.out).toContain("Failed:");
     expect(deliveryIds).toHaveLength(deliveriesBefore + 2);
     advertisedApi = `${API_MAJOR}.${API_REVISION}`;
-    await home!.connectedBackends.poll(
-      "B",
-      [],
-      new AbortController().signal,
-      0,
-    );
-    expect(
-      home!.connectedBackends.list().find((row) => row.label === "B")!
-        .compatibility,
-    ).toBe("compatible");
+    await pollB();
+    expect(compatB().compatibility).toBe("compatible");
     advertisedApi = undefined;
     const before = new Set((await bKeys.list()).map((key) => key.id));
     expect(
@@ -1372,14 +1212,7 @@ test("home agents send text to connected remote agents", async () => {
       ),
       fauxAssistantMessage("answered H"),
     ]);
-    await until(async () =>
-      (
-        (await (await call(2, "/api/backends")).json()) as {
-          label: string;
-          state: string;
-        }[]
-      ).some((r) => r.label === "B" && r.state === "connected"),
-    );
+    await connectedTo(2, "B");
     expect(
       (
         await call(
@@ -1390,11 +1223,7 @@ test("home agents send text to connected remote agents", async () => {
         )
       ).status,
     ).toBe(202);
-    await until(async () =>
-      JSON.stringify(await remote!.instance.durable.view(y)).includes(
-        "answered C",
-      ),
-    );
+    await viewShows(remote!, y, "answered C");
     await until(settled(1, y));
     expect(JSON.stringify(await remote!.instance.durable.prompt(y))).toContain(
       `[recurse-from: ${z}@${cAddress}]`,
@@ -1409,11 +1238,7 @@ test("home agents send text to connected remote agents", async () => {
         )
       ).status,
     ).toBe(202);
-    await until(async () =>
-      JSON.stringify(await remote!.instance.durable.view(y)).includes(
-        "answered H",
-      ),
-    );
+    await viewShows(remote!, y, "answered H");
     await until(settled(1, y));
     await until(settled(0, x));
     await until(settled(2, z));

@@ -124,6 +124,10 @@ export interface CreateDeps {
   spawnWorkdir: SpawnWorkdir;
   /** Where top-level agents start: the default environment. */
   defaultEnvironment?: () => string;
+  placeLaunched?: (spec: string, cid: string) => Promise<string>;
+  launcherOf?: (label: string) => string | undefined;
+  environmentKnown?: (label: string) => boolean;
+  settleLaunched?: (cid: string) => void;
   drafts: {
     claimAttachmentDraft(token: unknown, cid: string): Promise<void>;
     transferAttachmentDraft(
@@ -270,13 +274,15 @@ export class SupervisorCreate {
       throw new Error(
         "startup import incomplete; creates refused until it completes",
       );
-    return this.deps.lifecycle.guardAsync(
-      "create",
-      cid,
-      (token) => this.createLocked(cid, options, service, token),
-      undefined,
-      { timeoutSeconds: 3 },
-    );
+    return this.deps.lifecycle
+      .guardAsync(
+        "create",
+        cid,
+        (token) => this.createLocked(cid, options, service, token),
+        undefined,
+        { timeoutSeconds: 3 },
+      )
+      .finally(() => this.deps.settleLaunched?.(cid));
   }
 
   private waitForCreate(
@@ -524,10 +530,30 @@ export class SupervisorCreate {
     const environment =
       o.environment ??
       (parentConv ? parentConv.machine : this.deps.defaultEnvironment?.());
-    const placed = typeof environment === "string" ? environment : "local";
+    let placed = typeof environment === "string" ? environment : "local";
     // Invariant: an agent is never placed on an environment its set leaves out.
-    if (granted && !allowsEnvironment(granted.set, placed))
+    if (
+      granted &&
+      !allowsEnvironment(granted.set, placed, this.deps.launcherOf?.(placed))
+    )
       throw new ValueError(placementRefusal(granted, placed));
+    if (
+      placed.startsWith("new:") ||
+      this.deps.launcherOf?.(placed) !== undefined
+    ) {
+      const spec = placed;
+      try {
+        placed = await (this.deps.placeLaunched?.(spec, cid) ??
+          Promise.reject(new Error("this server has no launchers")));
+      } catch (error) {
+        throw new ValueError((error as Error).message);
+      }
+    } else if (
+      // A box may have been retired while this create waited.
+      placed !== "local" &&
+      this.deps.environmentKnown?.(placed) === false
+    )
+      throw new ValueError(`unknown environment: ${placed}`);
     // Invariant: Validate before creating the node or claiming its managed
     // worktree, so a refusal leaks neither.
     if (spawnRequestId !== null && !fullmatch(CID_RE, spawnRequestId))

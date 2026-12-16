@@ -10,11 +10,6 @@ export interface FileTabDescriptor {
   key: string;
 }
 interface FileTabPane extends PaneDef {
-  guardClose(
-    element: HTMLElement,
-    preserveComments: boolean,
-    retry: () => void,
-  ): boolean;
   prepare?(value: unknown): void;
   release?(): void;
 }

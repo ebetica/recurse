@@ -349,7 +349,7 @@ export const tests: BrowserTest[] = [
           `Level 3: ${recordedLabel}`,
         );
         if (mobile) {
-          await expectHitCorners(range, 44, {
+          await expectHitCorners(range, {
             horizontalInset: 3,
             exact: true,
             scroll: false,

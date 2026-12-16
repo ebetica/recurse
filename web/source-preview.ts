@@ -15,11 +15,15 @@ interface Preview {
   applied?: boolean;
 }
 const previews = new WeakMap<Element, Preview>();
-const pending = new Map<Element, string>();
+interface EditorSyntax {
+  text: string;
+  apply(tokens: SourceToken[]): void;
+}
+const pending = new Map<Element, { name: string; editor?: EditorSyntax }>();
 function resumePending(): void {
-  for (const [element, name] of Array.from(pending)) {
+  for (const [element, { name, editor }] of Array.from(pending)) {
     pending.delete(element);
-    if (element.isConnected) highlightSource(element, name);
+    if (element.isConnected) highlightSource(element, name, editor);
   }
 }
 document.addEventListener("selectionchange", resumePending);
@@ -100,8 +104,12 @@ function decorate(element: Element, tokens: SourceToken[]): void {
 }
 
 /** Add syntax without changing text, comment anchors or a native selection. */
-export function highlightSource(element: Element, name: string): void {
-  const text = element.textContent ?? "";
+export function highlightSource(
+  element: Element,
+  name: string,
+  editor?: EditorSyntax,
+): void {
+  const text = editor?.text ?? element.textContent ?? "";
   let preview = previews.get(element);
   const selection = document.getSelection();
   if (
@@ -110,13 +118,14 @@ export function highlightSource(element: Element, name: string): void {
       !selection.isCollapsed &&
       selection.containsNode(element, true))
   ) {
-    pending.set(element, name);
+    pending.set(element, { name, editor });
     return;
   }
   pending.delete(element);
   if (preview?.text === text && preview.name === name) {
     if (preview.applied || !preview.tokens) return;
-    decorate(element, preview.tokens);
+    if (editor) editor.apply(preview.tokens);
+    else decorate(element, preview.tokens);
     element.setAttribute(
       "data-source-syntax",
       preview.tokens.some((token) => token.scopes.length)
@@ -127,8 +136,9 @@ export function highlightSource(element: Element, name: string): void {
     return;
   }
   cancel(preview?.request);
-  for (const span of element.querySelectorAll(".source-token"))
-    span.replaceWith(...span.childNodes);
+  if (!editor)
+    for (const span of element.querySelectorAll(".source-token"))
+      span.replaceWith(...span.childNodes);
   preview = { text, name };
   previews.set(element, preview);
   element.setAttribute("data-source-syntax", "plain");
@@ -159,7 +169,7 @@ export function highlightSource(element: Element, name: string): void {
     )
       return;
     current.tokens = tokens;
-    highlightSource(element, name);
+    highlightSource(element, name, editor);
   };
   current.request = tokenize(text, name, finish);
 }

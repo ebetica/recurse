@@ -17,24 +17,26 @@ interface OpenIntent {
   kind: "open";
   agent: string;
   focus?: "list";
-  /** After Discard, reopen the live parent or cursor rather than `agent`. */
-  via?: "up" | "cursor";
 }
 
 interface CorrectIntent {
   /** The app moves the reader, usually correcting history without a Back step. */
   kind: "correct";
   /** Why the app moved the reader without them choosing a new view. */
-  cause:
-    | "boot"
-    | "reclaim"
-    | "delete"
-    | "outbox"
-    | "empty"
-    | "traverse"
-    | "recover";
+  cause: "boot" | "reclaim" | "delete" | "outbox" | "empty" | "recover";
   /** "" when no agent is left: an emptied list or deleting the last one. */
   agent: string;
+}
+
+interface TraverseIntent {
+  /** Back, Forward or a hash change already moved the address to `agent`. */
+  kind: "traverse";
+  agent: string;
+}
+
+interface ShowListIntent {
+  /** A phone reader goes back to the agent list; the agent stays selected. */
+  kind: "show-list";
 }
 
 interface DraftIntent {
@@ -60,6 +62,8 @@ interface MoveIntent {
 export type Intent =
   | OpenIntent
   | CorrectIntent
+  | TraverseIntent
+  | ShowListIntent
   | DraftIntent
   | PromoteIntent
   | MoveIntent;
@@ -72,9 +76,8 @@ export interface Transition {
   clears: boolean;
 }
 
-/** Every step in run order; confirm-loss runs only when an open changes agent. */
+/** Every step in run order. */
 export const STEPS = [
-  "confirm-loss",
   "leave",
   "commit",
   "clear",
@@ -101,6 +104,7 @@ const DRAFT_STEPS: readonly Step[] = [
   "chrome",
   "compose",
 ];
+const SHOW_LIST_STEPS: readonly Step[] = ["leave", "history"];
 const RECOVERED_DRAFT_STEPS: readonly Step[] = [
   "leave",
   "commit",
@@ -114,6 +118,8 @@ export function transition(
 ): { to: Location; clears: boolean; steps: Step[] } {
   const draft = intent.kind === "draft";
   const recovered = intent.kind === "draft" && !!intent.recovered;
+  if (intent.kind === "show-list")
+    return { to: from, clears: false, steps: [...SHOW_LIST_STEPS] };
   const to: Location = {
     agent: intent.kind === "draft" ? DRAFT : intent.agent,
     focus: draft
@@ -124,7 +130,6 @@ export function transition(
         ? intent.focus
         : from.focus,
   };
-  const asks = intent.kind === "open" && to.agent !== from.agent;
   // Recovery into an empty tree still hands its text to the empty owner.
   const clears =
     !to.agent && !(intent.kind === "correct" && intent.cause === "recover");
@@ -139,11 +144,7 @@ export function transition(
     to,
     clears,
     steps: STEPS.filter((step) =>
-      step === "confirm-loss"
-        ? asks
-        : only
-          ? only.includes(step)
-          : step !== "clear",
+      only ? only.includes(step) : step !== "clear",
     ),
   };
 }

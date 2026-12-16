@@ -118,6 +118,7 @@ export async function spawnPermissions(
   load: Load,
   defaultEnvironment: string,
   creator: string | null = null,
+  launcherOf: (label: string) => string | undefined = () => undefined,
 ): Promise<{ permissions: string; narrowed: string[] | null }> {
   const request = permissionRequest(body);
   const creatorConv = creator === null ? null : load(creator);
@@ -178,7 +179,7 @@ export async function spawnPermissions(
     body.environment ?? (inherited ? inherited.machine : defaultEnvironment);
   const placed =
     typeof environment === "string" ? environment : LOCAL_ENVIRONMENT;
-  if (!allowsEnvironment(created.record.set, placed))
+  if (!allowsEnvironment(created.record.set, placed, launcherOf(placed)))
     throw new HttpError(403, placementRefusal(created.record, placed));
   // Invariant: a worktree is on the caller's environment, named by the tunnel
   // that carried the call; a direct call may also place it on home, as before.

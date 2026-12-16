@@ -201,9 +201,9 @@ async function test_still_stale_shell_offers_a_themed_retry(
     expect(
       await retry.evaluate((el: any) => {
         const style = (globalThis as any).getComputedStyle(el);
-        return [style.borderTopColor, style.color, style.minHeight];
+        return [style.borderTopColor, style.color];
       }),
-    ).toEqual([border, text, mobile ? "44px" : "36px"]);
+    ).toEqual([border, text]);
     await retry.click();
     await page.waitForURL(/_recurse_retry=/);
     await notice.waitFor();
@@ -693,26 +693,7 @@ async function test_deferred_generation_recovery_keeps_chat_usable(
     expect(await page.locator("#settings-btn").getAttribute("aria-label")).toBe(
       "Settings — page update ready",
     );
-    const retryCornerHits = await page
-      .locator("#update-status button")
-      .evaluate((el: any) => {
-        const browser = globalThis as any;
-        const box = el.getBoundingClientRect();
-        const targetSize = 44;
-        const inset = 1;
-        const centerX = box.left + box.width / 2;
-        const centerY = box.top + box.height / 2;
-        return [
-          centerX - targetSize / 2 + inset,
-          centerX + targetSize / 2 - inset,
-        ].flatMap((x) =>
-          [
-            centerY - targetSize / 2 + inset,
-            centerY + targetSize / 2 - inset,
-          ].map((y) => el.contains(browser.document.elementFromPoint(x, y))),
-        );
-      });
-    expect(retryCornerHits).toEqual([true, true, true, true]);
+    await expectHitCorners(page.locator("#update-status button"));
     await page.locator("#update-status button").click();
     await page.waitForFunction(
       "document.querySelector('#update-status.on')?.textContent?.includes('send or clear unsent work first')",

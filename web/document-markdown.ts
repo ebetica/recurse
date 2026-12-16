@@ -1,17 +1,22 @@
-// Shared document Markdown for Artifacts, Files and Explorer: embeds, images,
-// links, code, Mermaid, and math. Published siblings precede local paths; web
-// images require a click. Panes without a local link resolver leave local links inert.
+// Render a verbatim Doc block with inert images, links, embeds and math.
+import { foldedBy, scrollDocumentFragment } from "./document-scroll.js";
+import { renderMarkdown } from "./markdown-fragment.js";
+import { lexDoc } from "./document-lexer.js";
 import {
   htmlPreviewSrcdoc,
-  loadDecodedArtifactImage,
+  imagePlaceholder,
+  revealArtifactImage,
   nextArtifactFrameDescriptionId,
   URL_ATTRIBUTES,
 } from "./document-media/index.js";
 import { renderMathIn, renderMathPlaceholders } from "./math.js";
 import { isMermaidLang, renderMermaidIn } from "./mermaid.js";
-import { documentMarkdownFragment } from "./util.js";
+import {
+  lexDocumentMarkdown,
+  MATH_PLACEHOLDER_ATTR,
+} from "../src/shared/markdown/index.js";
 import { readAgentLink, readArtifactLink } from "./deep-link.js";
-import { diffKeys, markDocumentChanges } from "./document-diff.js";
+import { diffKeys } from "./document-diff.js";
 import {
   externalImageButton,
   imageFailure,
@@ -56,7 +61,11 @@ function removeUrlSurfaces(root: ParentNode): void {
     blocked.remove();
   for (const element of root.querySelectorAll<HTMLElement>("*")) {
     element.removeAttribute("style");
-    element.classList.remove("report-box-frame", "files-box-hint");
+    element.classList.remove(
+      "report-box-frame",
+      "files-box-hint",
+      "doc-diff-notice",
+    );
     for (const attribute of Array.from(element.attributes)) {
       const name = attribute.name.toLowerCase();
       const localName = attribute.localName.toLowerCase();
@@ -78,92 +87,7 @@ function removeUrlSurfaces(root: ParentNode): void {
   }
 }
 
-function imageDimension(
-  image: HTMLImageElement,
-  attribute: "width" | "height",
-): { value: number; unit: "px" | "%" } | null {
-  const raw = image.getAttribute(attribute);
-  const percent = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))%$/.exec(raw?.trim() ?? "");
-  if (percent)
-    return { value: Math.min(100, Math.max(1, Number(percent[1]))), unit: "%" };
-  const pixels = Number(raw);
-  return pixels > 0 ? { value: pixels, unit: "px" } : null;
-}
-
-export function imagePlaceholder(
-  image: HTMLImageElement,
-  standalone = false,
-): HTMLElement {
-  const frame = document.createElement("span");
-  frame.className = `artifact-image-frame${standalone ? " standalone" : ""}`;
-  frame.setAttribute("aria-busy", "true");
-  if (!standalone) {
-    frame.setAttribute("role", "img");
-    frame.setAttribute("aria-label", image.alt);
-  }
-  const width = imageDimension(image, "width");
-  const height = imageDimension(image, "height");
-  if (width?.unit === "%") {
-    frame.style.width = `${width.value}%`;
-  } else if (width && height?.unit === "px") {
-    frame.style.aspectRatio = `${width.value} / ${height.value}`;
-    frame.style.width = `${width.value}px`;
-  } else {
-    frame.style.width = "min(100%, 640px)";
-  }
-  const skeleton = document.createElement("span");
-  skeleton.className = "artifact-image-placeholder";
-  skeleton.setAttribute("aria-hidden", "true");
-  image.hidden = true;
-  image.decoding = "async";
-  frame.appendChild(skeleton);
-  return frame;
-}
-
-export async function revealArtifactImage(
-  frame: HTMLElement,
-  image: HTMLImageElement,
-  source: string,
-  signal: AbortSignal,
-): Promise<boolean> {
-  try {
-    // Invariant: A failed thumbnail (a connected backend without the route)
-    // retries once as the original preview.
-    const dimensions = await loadDecodedArtifactImage(
-      image,
-      source,
-      signal,
-    ).catch((error) => {
-      if (signal.aborted || !source.endsWith("/thumbnail")) throw error;
-      const original = source.replace(/\/thumbnail$/, "/preview");
-      return loadDecodedArtifactImage(image, original, signal);
-    });
-    if (signal.aborted || !frame.parentNode) return false;
-    const width = imageDimension(image, "width");
-    const height = imageDimension(image, "height");
-    frame.style.aspectRatio = `${dimensions.width} / ${dimensions.height}`;
-    if (width?.unit === "%") {
-      frame.style.width = `min(${width.value}%, ${dimensions.width}px)`;
-    } else {
-      let requestedWidth = dimensions.width;
-      if (width) requestedWidth = width.value;
-      // A document flows vertically, so a height percentage uses the image's own height.
-      else if (height?.unit === "%") requestedWidth *= height.value / 100;
-      else if (height) requestedWidth *= height.value / dimensions.height;
-      frame.style.width = `${Math.min(requestedWidth, dimensions.width)}px`;
-    }
-    image.hidden = false;
-    frame.querySelector(".artifact-image-placeholder")?.remove();
-    frame.removeAttribute("aria-busy");
-    frame.removeAttribute("role");
-    frame.removeAttribute("aria-label");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-interface DocumentMarkdownOptions {
+export interface DocumentMarkdownOptions {
   resolveRelative?: (
     path: string,
     image: boolean,
@@ -176,6 +100,7 @@ interface DocumentMarkdownOptions {
   documentPath?: string;
   artifactId?: string;
   doubleClickImages?: boolean;
+  referenced?: Map<string, import("marked").Token>;
   onImageFrame?: (
     frame: HTMLElement,
     position: number,
@@ -195,7 +120,8 @@ function markdownFragment(
   // SVG refs, and media cannot issue a request in the gap before this policy
   // runs.
   const template = document.createElement("template");
-  template.content.append(documentMarkdownFragment(source));
+  const token = options.referenced?.get(source);
+  template.content.append(renderMarkdown(source, lexDoc, token).fragment);
   const mermaidBlocks = [
     ...template.content.querySelectorAll<HTMLElement>("pre > code"),
   ].filter((el) =>
@@ -350,77 +276,86 @@ function markdownFragment(
   return template.content;
 }
 
-/** GitHub-style heading names, including collisions with earlier suffixes. */
-function documentHeadingTargets(root: HTMLElement): Map<string, HTMLElement> {
-  const targets = new Map<string, HTMLElement>();
-  for (const heading of root.querySelectorAll<HTMLElement>(
-    "h1,h2,h3,h4,h5,h6",
-  )) {
-    const base = (heading.textContent || "")
-      .toLowerCase()
-      .replace(/[^\p{L}\p{M}\p{N}_\s-]/gu, "")
-      .trim()
-      .replace(/\s/g, "-");
-    let slug = base;
-    for (let suffix = 1; targets.has(slug); suffix++)
-      slug = `${base}-${suffix}`;
-    targets.set(slug, heading);
+export const documentClass = "content artifact-markdown";
+
+export function foldButton(text: string, closed: boolean, toggle: () => void) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "doc-fold";
+  function update() {
+    button.title = `${closed ? "Expand" : "Collapse"} ${text || "section"}`;
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-expanded", String(!closed));
   }
-  return targets;
+  button.onclick = () => {
+    closed = !closed;
+    update();
+    toggle();
+  };
+  update();
+  return button;
 }
 
-/** Scroll only the opened document's scroller, never the app or chat. */
-export function scrollDocumentFragment(
-  root: HTMLElement,
-  fragment: string,
-  fallbackToTop = false,
-): boolean {
-  if (!fragment && !fallbackToTop) return false;
-  let name = "";
-  try {
-    name = decodeURIComponent(fragment.replace(/^#/, ""));
-  } catch {}
-  const explicit = name
-    ? [...root.querySelectorAll<HTMLElement>("[id], a[name]")].find(
-        (element) =>
-          element.id === name || element.getAttribute("name") === name,
+export function sectionLayout() {
+  let hidden = 0;
+  return (level: number, next: number | undefined, closed: boolean) => {
+    if (level && level <= hidden) hidden = 0;
+    if (hidden) return "hidden";
+    if (!level || next === undefined || (next && next <= level)) return;
+    if (closed) hidden = level;
+    return "fold";
+  };
+}
+
+function readingControls(section: HTMLElement) {
+  const blocks = [...section.children].map((block) => {
+    if (
+      !block.hasAttribute(MATH_PLACEHOLDER_ATTR) &&
+      !(
+        block.tagName === "PRE" &&
+        isMermaidLang(block.firstElementChild?.className)
       )
-    : undefined;
-  const target =
-    explicit ||
-    (name ? documentHeadingTargets(root).get(name) : null) ||
-    (fallbackToTop || fragment === "#" ? root : null);
-  if (!target) return false;
-  requestAnimationFrame(() => {
-    if (!target.isConnected) return;
-    let scroller: HTMLElement | null = root;
-    while (
-      scroller &&
-      !/auto|scroll/.test(getComputedStyle(scroller).overflowY)
     )
-      scroller = scroller.parentElement;
-    if (!scroller) return;
-    scroller.scrollTop += Math.floor(
-      target.getBoundingClientRect().top -
-        scroller.getBoundingClientRect().top -
-        scroller.clientTop -
-        (parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0),
-    );
+      return block;
+    const wrapper = document.createElement("div");
+    block.replaceWith(wrapper);
+    wrapper.append(block);
+    return wrapper;
   });
-  return true;
-}
-
-function appendMarkdown(
-  body: HTMLElement,
-  source: string,
-  options: MarkdownRender,
-): void {
-  const section = document.createElement("section");
-  section.className = "content artifact-markdown";
-  registerDocumentImages(section, options);
-  section.appendChild(markdownFragment(source, options));
-  body.appendChild(section);
-  queueMicrotask(() => renderMathIn(section));
+  const levels = blocks.map((el) =>
+    /^H[1-6]$/.test(el.tagName) ? Number(el.tagName[1]) : 0,
+  );
+  const buttons = new Map<Element, HTMLButtonElement>();
+  function layout() {
+    const visit = sectionLayout();
+    let parent: HTMLButtonElement;
+    blocks.forEach((block, index) => {
+      const button = buttons.get(block);
+      const closed = button?.getAttribute("aria-expanded") === "false";
+      const action = visit(levels[index]!, levels[index + 1], closed);
+      block.classList.toggle("doc-folded", action === "hidden");
+      if (action === "hidden") foldedBy.set(block, parent);
+      else foldedBy.delete(block);
+      if (action !== "fold") return;
+      if (closed) parent = button!;
+      if (button) return;
+      const title = block.textContent || "";
+      if (title) block.setAttribute("aria-label", title);
+      const fold = foldButton(title, false, layout);
+      buttons.set(block, fold);
+      block.prepend(fold);
+    });
+  }
+  layout();
+  for (const box of section.querySelectorAll<HTMLInputElement>(
+    'li input[type="checkbox"][disabled]',
+  )) {
+    box.className = "doc-task";
+    box.setAttribute(
+      "aria-label",
+      box.closest("li")?.textContent?.trim() || "Task",
+    );
+  }
 }
 
 function embedNodes(source: string, title: string): HTMLElement[] {
@@ -440,6 +375,8 @@ function embedNodes(source: string, title: string): HTMLElement[] {
 function documentParts(
   source: string,
 ): { markdown?: string; embed?: string }[] {
+  if (source.includes("```html-embed") && !lexDocumentMarkdown(source))
+    return [{ markdown: source }];
   const parts: { markdown?: string; embed?: string }[] = [];
   let last = 0,
     match: RegExpExecArray | null;
@@ -455,11 +392,11 @@ function documentParts(
   return parts;
 }
 
-export function renderDocumentMarkdown(
+export function renderVerbatimBlock(
   body: HTMLElement,
   source: string,
   options: DocumentMarkdownOptions,
-): void {
+): number {
   body.addEventListener(
     "click",
     (event) => {
@@ -474,17 +411,22 @@ export function renderDocumentMarkdown(
       )
         return;
       event.preventDefault();
-      scrollDocumentFragment(body, href);
+      scrollDocumentFragment(
+        body.closest<HTMLElement>(".ProseMirror") ?? body,
+        href,
+      );
     },
     { signal: options.signal },
   );
   const markdown = { ...options, imageCount: 0 };
-  if (typeof options.previous === "string")
-    return renderChanges(body, options.previous, source, markdown);
-  for (const part of documentParts(source))
-    if (part.embed !== undefined)
-      body.append(...embedNodes(part.embed, options.title));
-    else appendMarkdown(body, part.markdown!, markdown);
+  const section = document.createElement("section");
+  section.className = documentClass;
+  registerDocumentImages(section, options);
+  section.append(flatDocument(source, markdown));
+  readingControls(section);
+  body.appendChild(section);
+  queueMicrotask(() => renderMathIn(section));
+  return markdown.imageCount;
 }
 
 function flatDocument(
@@ -498,29 +440,9 @@ function flatDocument(
       continue;
     }
     const holder = document.createElement("div");
-    holder.className = "doc-diff-embed";
     holder.append(...embedNodes(part.embed, options.title));
     diffKeys.set(holder, `EMBED|${part.embed}`);
     fragment.append(holder);
   }
   return fragment;
-}
-
-function renderChanges(
-  body: HTMLElement,
-  previous: string,
-  source: string,
-  options: MarkdownRender,
-): void {
-  const section = document.createElement("section");
-  section.className = "content artifact-markdown";
-  registerDocumentImages(section, options);
-  const current = flatDocument(source, options);
-  // Invariant: The earlier version is only compared, never shown: its image
-  // loads start aborted and its embeds are never attached.
-  const signal = AbortSignal.abort();
-  markDocumentChanges(flatDocument(previous, { ...options, signal }), current);
-  section.append(current);
-  body.appendChild(section);
-  queueMicrotask(() => renderMathIn(section));
 }

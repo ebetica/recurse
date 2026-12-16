@@ -348,7 +348,6 @@
     "web/connection.ts → web/backends/backend.ts",
     "web/connection.ts → web/connection/generation-recovery.ts",
     "web/connection.ts → web/connection/health.ts",
-    "web/connection.ts → web/settings/themes.ts",
     "web/context-viewer.ts → web/backends/backend.ts",
     "web/context-viewer.ts → web/context/tokens.ts",
     "web/context-viewer.ts → web/context/view-model.ts",
@@ -462,7 +461,6 @@
   ],
   "entries": {
     "src/agents/runtime/pi": -1,
-    "src/artifacts": -1,
     "src/backends": -1,
     "src/coding_backend": -1,
     "src/extensions/core/context": -1,

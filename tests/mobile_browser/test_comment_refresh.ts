@@ -11,6 +11,7 @@ async function shot(page: Page, pane: string, width: number): Promise<void> {
 }
 import { rootAgentId, runBrowserTests, type BrowserTest } from "./harness";
 import { gotoRoot } from "./app_page";
+import { openPhonePane } from "./pane_layout";
 import {
   ARTIFACT,
   ARTIFACT_VERSION,
@@ -91,11 +92,10 @@ export const tests: BrowserTest[] = [
       });
       await gotoRoot(page, base);
       await page.locator("#input").fill("Composer draft survives refresh");
-      const open = async (id: string) => {
+      const open = async (id: "report" | "diff") => {
         if (width === 390) {
           await page.locator("#input").blur();
-          await page.locator("#pane-fab").click();
-          await page.locator(`.pane-menu-item[data-pane="${id}"]`).click();
+          await openPhonePane(page, id === "report" ? "Artifacts" : "Changes");
         } else await page.locator(`.rail-btn[data-pane="${id}"]`).click();
       };
       await open("report");

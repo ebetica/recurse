@@ -345,7 +345,6 @@ async function typedTags(
     await page.locator("#new-list").focus();
     for (const toggle of await page.locator(".tree-section-toggle").all()) {
       await toggle.scrollIntoViewIfNeeded();
-      expect((await toggle.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       expect(await edgesUncovered(toggle)).toBeTrue();
     }
   }

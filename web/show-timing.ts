@@ -59,7 +59,7 @@ class ShowTimingLog {
   }
 
   /** Claim the first focused request caused by this exact open. Cached paint
-   *  does not consume it: dispatch can happen after synchronous cache work. */
+   *  does not consume it: the two are timed separately. */
   requestDispatched(id: string): ConversationRequestTiming | null {
     if (!this.pendingRequest || this.pendingRequest.id !== id) return null;
     const timing = {

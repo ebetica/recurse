@@ -2,10 +2,13 @@
 // version history and revision content into the pane: version listing,
 // request sequencing, and loading notices.
 // App startup supplies content rendering through the shared contract.
+import { ARTIFACT_EDIT_MAX_BYTES } from "../../src/shared/artifacts/index.js";
+import { canEditDoc, editableSlides, editingDoc } from "./doc-mode.js";
 import { backendFor } from "../backends/backend.js";
 import {
   artifactFileUrl,
   artifactVersionsUrl,
+  editBody,
   normalizeArtifactVersions,
   isMarkdownPath,
 } from "./model.js";
@@ -19,8 +22,8 @@ import {
   commentKey,
 } from "./selection-comments.js";
 import { failureText, refreshList, selectedInfo } from "./list-cache.js";
-import { scrollDocumentFragment } from "../document-markdown.js";
-import { artifactScroller } from "./pane-state.js";
+import { scrollDocumentFragment } from "../document-scroll.js";
+import { artifactScroller, documentInset } from "./pane-state.js";
 import { renderComments } from "./comment-bar.js";
 import {
   contentCache,
@@ -89,6 +92,7 @@ async function loadVersions(
 
 const MAX_PREVIEW_BYTES = 4 * 1024 * 1024;
 const TEXT_FORMATS = new Set<ArtifactInfo["format"]>([
+  "slides",
   "markdown",
   "text",
   "code",
@@ -96,19 +100,23 @@ const TEXT_FORMATS = new Set<ArtifactInfo["format"]>([
 const TOO_LARGE = "This page is too large to preview (limit: 4 MB).";
 
 /** Read a preview body, refusing anything over MAX_PREVIEW_BYTES. */
-async function previewText(response: Response): Promise<string> {
+async function previewText(response: Response) {
   if (Number(response.headers.get("content-length")) > MAX_PREVIEW_BYTES) {
     await response.body?.cancel();
     throw new Error(TOO_LARGE);
   }
-  if (!response.body) return "";
+  if (!response.body) return { content: "" };
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let size = 0,
     text = "";
   for (;;) {
     const { value, done } = await reader.read();
-    if (done) return text + decoder.decode();
+    if (done)
+      return {
+        content: text + decoder.decode(),
+        tooLargeToEdit: size > ARTIFACT_EDIT_MAX_BYTES,
+      };
     size += value.length;
     if (size > MAX_PREVIEW_BYTES) {
       await reader.cancel();
@@ -129,7 +137,7 @@ async function changesFor(
     entry = info.entry;
   if (info.format !== "markdown" || !entry || !info.version) return null;
   const doc = commentKey(agentId, info.id)!;
-  const since = reviewedVersion(doc, info.version);
+  const since = rs.compareFrom ?? reviewedVersion(doc, info.version);
   if (version !== info.version || since === info.version) return null;
   try {
     const snapshot = await contentCache.getOrLoad(
@@ -142,7 +150,7 @@ async function changesFor(
           artifactFileUrl(agentId, info.id, entry, since),
         );
         if (!response.ok) throw new Error("reviewed version unavailable");
-        return { info, content: await previewText(response) };
+        return { info, ...(await previewText(response)) };
       },
     );
     const changes: DocumentChanges = {
@@ -154,6 +162,8 @@ async function changesFor(
         pane.renderShell();
       },
       onCompare: () => {
+        if (rs.compareFrom)
+          rs.compareFrom = reviewedVersion(doc, changes.version);
         rs.changes = null;
         rs.shownKey = null;
         pane.renderShell();
@@ -162,6 +172,10 @@ async function changesFor(
     };
     return { changes, previous: snapshot.content ?? "" };
   } catch {
+    if (rs.compareFrom)
+      throw new Error(
+        "Couldn’t load the earlier version. Use Refresh artifact to try again.",
+      );
     return null;
   }
 }
@@ -195,7 +209,9 @@ export async function refreshArtifact(pane: ArtifactEl): Promise<void> {
 function scrollLinkedSection(pane: ArtifactEl): void {
   const rs = pane._rs;
   if (rs.linkedScrollTop !== undefined)
-    artifactScroller(pane).scrollTop = rs.linkedScrollTop;
+    artifactScroller(pane).scrollTop = rs.linkedScrollTop
+      ? rs.linkedScrollTop + documentInset(pane)
+      : 0;
   else if (rs.linkedSection?.artifact === rs.selId) {
     const body = pane.querySelector<HTMLElement>(".report-doc");
     if (body) scrollDocumentFragment(body, rs.linkedSection.fragment, true);
@@ -232,7 +248,11 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
   const revisionKey = rs.selectedVersion ?? `current:${info.updated_at}`;
   const page = rs.selectedPage === info.entry ? null : rs.selectedPage;
   const key = `${rs.agentId}\n${info.id}\n${revisionKey}\n${page || ""}`;
-  if (rs.shownKey === key) {
+  if (
+    rs.shownKey === key &&
+    !!(rs.switchDoc || rs.switchingDoc) === canEditDoc(pane, info) &&
+    !!rs.editor === (editingDoc(pane, info) || editableSlides(pane, info))
+  ) {
     scrollLinkedSection(pane);
     return;
   }
@@ -242,17 +262,14 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
   const requestedAgent = rs.agentId,
     requestedId = info.id,
     requestedVersion = rs.selectedVersion;
-  setNotice(pane, "Loading…", false);
-  setPaneLoading(pane, true);
+  if (!rs.editor) setNotice(pane, "Loading…", false);
   try {
     if (requestedVersion === "")
       throw new Error(
         "Invalid Artifact version. Check the link or choose a version.",
       );
     if (page !== null && (info.format !== "markdown" || !isMarkdownPath(page)))
-      throw new Error(
-        "File not found. Choose a Markdown page in this Artifact.",
-      );
+      throw new Error("File not found. Choose a page in this Doc.");
     const snapshot = await contentCache.getOrLoad(
       key,
       requestedAgent,
@@ -278,15 +295,28 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
               : await failureText("Couldn’t display this artifact", response),
           );
         }
-        if (TEXT_FORMATS.has(info.format))
-          return { info, content: await previewText(response) };
+        if (TEXT_FORMATS.has(info.format)) {
+          const preview = await previewText(response);
+          if (
+            (info.format === "markdown" || info.format === "slides") &&
+            requestedVersion &&
+            !preview.tooLargeToEdit
+          )
+            preview.tooLargeToEdit = !editBody(
+              requestedAgent,
+              requestedVersion,
+              { [entry]: preview.content },
+            );
+          return { info, ...preview };
+        }
         await response.body?.cancel();
         return { info, content: null };
       },
     );
-    const changes = page
-      ? null
-      : await changesFor(pane, snapshot.info, requestedVersion);
+    const changes =
+      page || canEditDoc(pane, info)
+        ? null
+        : await changesFor(pane, snapshot.info, requestedVersion);
     if (
       !isCurrentArtifactRequest(
         pane,
@@ -305,8 +335,18 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
       setPaneLoading(pane, false);
       return;
     }
+    if (snapshot.tooLargeToEdit && rs.editor?.dirty) {
+      rs.failedKey = key;
+      setNotice(
+        pane,
+        "The latest page is too large to edit. Copy your changes before leaving.",
+        true,
+      );
+      return;
+    }
     rs.contentInfo = {
       ...snapshot.info,
+      tooLargeToEdit: snapshot.tooLargeToEdit,
       version: requestedVersion ?? snapshot.info.version,
       ...(page ? { page } : {}),
     };
@@ -336,7 +376,7 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
     pane.renderShell();
     reanchor(pane, snapshot.info.id);
     renderComments(pane);
-    setNotice(pane, rs.justRestored ? "Published version restored" : "", false);
+    setNotice(pane, rs.justRestored ? "Restored as a new version" : "", false);
     rs.justRestored = false;
     scrollLinkedSection(pane);
   } catch (err) {
@@ -350,6 +390,15 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
       )
     )
       return;
+    if (rs.editor) {
+      rs.failedKey = key;
+      setNotice(
+        pane,
+        "Couldn’t load the latest version. Use Refresh artifact to try again.",
+        true,
+      );
+      return;
+    }
     rs.contentAbort?.abort();
     rs.contentAbort = null;
     const documentBody = pane.querySelector<HTMLElement>(".report-doc")!;
@@ -368,17 +417,11 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
       true,
     );
   } finally {
-    if (
-      isCurrentArtifactRequest(
-        pane,
-        seq,
-        requestedAgent,
-        requestedId,
-        requestedVersion,
-      )
-    ) {
+    // A save can advance the selected version without starting another load.
+    if (rs.requestSeq === seq) {
       rs.loadingKey = null;
       pane.renderShell();
     }
+    if (!rs.loadingKey) rs.afterDocRefresh?.();
   }
 }

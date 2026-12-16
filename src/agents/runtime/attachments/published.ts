@@ -169,6 +169,27 @@ export async function publishedCallFiles(
   }
   return { files: index, complete };
 }
+export async function filesForCalls(
+  collection: string,
+  cid: string,
+  callIds: readonly string[],
+) {
+  const lookup = await publishedCallFiles(collection, cid);
+  const result: typeof lookup.files = Object.create(null);
+  // Invariant: Pi names nested calls by appending /key to their parent id.
+  for (const [call, items] of Object.entries(lookup.files)) {
+    let owner: string | undefined;
+    for (const id of callIds)
+      if (
+        (call === id || call.startsWith(`${id}/`)) &&
+        (owner === undefined || id.length > owner.length)
+      )
+        owner = id;
+    if (owner !== undefined) (result[owner] ??= []).push(...items);
+  }
+  return { files: result, complete: lookup.complete };
+}
+
 export async function publishedFiles(
   collection: string,
   owner: string,

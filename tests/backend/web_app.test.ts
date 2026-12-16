@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { link, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
@@ -9,6 +9,8 @@ import {
   fauxProvider,
 } from "@earendil-works/pi-ai";
 import * as artifacts from "../../src/artifacts";
+import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
+import { searchArtifactGitIn } from "../../src/artifacts/store/git";
 import { buildApp, WebLogSink, type App } from "../../src/web/app";
 import { type RunningServer } from "../../src/server";
 import { retire } from "../../src/utils/trash";
@@ -391,6 +393,202 @@ test("a create right after serve() is refused until ready", async () => {
   const conv = await app.instance.create.create({ cid: "main", title: "Main" });
   expect(conv.id).toBe("main");
   await Promise.all(app.detached);
+});
+
+// Feature: #4212 The operator’s autosaves should reach the owner once, without starting a run.
+test("the next owner request includes one Doc edit note for repeated autosaves", async () => {
+  const { root, env } = appWorld();
+  cleanup.push(() => void retire(root, join(dirname(root), ".trash")));
+  seedPiModelList(join(root, "data", "config"));
+  const app = await compose(env);
+  const { instance } = app;
+  const faux = fauxProvider({ tokensPerSecond: 20_000 });
+  faux.setResponses([
+    fauxAssistantMessage("Noted."),
+    fauxAssistantMessage("Done."),
+    fauxAssistantMessage("Read the summary."),
+    fauxAssistantMessage("All done."),
+    fauxAssistantMessage("Reviewed the restore."),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  instance.durable.deps.models = models;
+  instance.durable.deps.settings = () => ["faux/faux-1", "off"];
+  const running = await app.serve({ port: 0, installSignals: false });
+  cleanup.push(() => running.close());
+  await until(async () => instance.lifecycle.readinessSnapshot().ready);
+  const owner = String((await instance.create.create({ title: "Survey" })).id);
+  const doc = await artifacts.create(instance.artifacts, {
+    owner,
+    title: "Survey notes",
+    source: {
+      path: "index.md",
+      bytes: new TextEncoder().encode("Seven nests\n"),
+    },
+  });
+  await writeFile(join(doc.repo_path, "methods.md"), "North shore\n");
+  const published = await artifacts.publish(instance.artifacts, owner, doc.id);
+  const edit = async (
+    base: string,
+    value: string,
+    key = crypto.randomUUID(),
+    path = "index.md",
+    status = 200,
+  ) => {
+    const response = await fetch(
+      `${running.url}/api/artifacts/${doc.id}/edit`,
+      {
+        method: "PUT",
+        headers: { origin: running.url, "content-type": "application/json" },
+        body: JSON.stringify({
+          agent: owner,
+          base,
+          key,
+          files: { [path]: value },
+        }),
+      },
+    );
+    const saved = await json(response);
+    expect(response.status, JSON.stringify(saved)).toBe(status);
+    return String(saved.version);
+  };
+  const first = await edit(String(published.version), "Eight nests\n");
+  const key = crypto.randomUUID();
+  const save = (status = 200) =>
+    edit(first, "Eight nests\n\nThree chicks\n", key, "index.md", status);
+  const ledger = join(doc.repo_path, ".git/recurse-edits.json");
+  const duplicate = join(root, "receipt-link");
+  await writeFile(
+    join(root, "git"),
+    `#!/bin/sh
+case " $* " in
+  *" diff --no-color "*) ln ${JSON.stringify(ledger)} ${JSON.stringify(duplicate)} 2>/dev/null || true;;
+esac
+exec git "$@"
+`,
+    { mode: 0o700 },
+  );
+  searchArtifactGitIn([root]);
+  try {
+    await save(400);
+  } finally {
+    searchArtifactGitIn();
+  }
+  await unlink(duplicate);
+  const last = (
+    await Bun.$`git -C ${doc.repo_path} rev-parse HEAD`.text()
+  ).trim();
+  expect(faux.state.callCount).toBe(0);
+  const refused = await instance.durable.open(owner);
+  await setSafetyReviewOff(refused.conversation, true, BACKGROUND_CONTEXT);
+  expect(
+    await instance.durable.send(owner, "Check the count", "op:service::count"),
+  ).toBeNull();
+  await setSafetyReviewOff(refused.conversation, false, BACKGROUND_CONTEXT);
+  await instance.durable.clear(owner);
+  await until(async () => !instance.durable.clears.has(owner));
+  const { conversation } = await instance.durable.open(owner);
+  const ask = async (question: string) => {
+    await instance.delivery.deliver(owner, question, {
+      origin: "operator",
+      messageId: question,
+    });
+    await conversation.waitForIdle(BACKGROUND_CONTEXT);
+    const response = await fetch(
+      `${running.url}/api/conversations/${owner}/prompt`,
+    );
+    const request = JSON.stringify((await json(response)).request);
+    expect(request).toContain(question);
+    return request;
+  };
+  const request = await ask("Check the survey");
+  expect(request.match(/\[Doc edited\]/gu)).toHaveLength(1);
+  expect(request).toContain(doc.id);
+  expect(request).toContain(last);
+  expect(request).toContain("+Eight nests");
+  expect(request).toContain("+Three chicks");
+  const notes = join(dirname(doc.repo_path), ".doc-edits");
+  await link(notes, duplicate);
+  expect((await ask("Anything else?")).match(/\[Doc edited\]/gu)).toHaveLength(
+    1,
+  );
+  expect((await stat(duplicate)).nlink).toBe(2);
+  await unlink(duplicate);
+  const advancingOnly = await readFile(notes, "utf8");
+  const extra = await edit(last, "Ten nests\n");
+  await instance.delivery.deliver(owner, "Anything else?", {
+    origin: "operator",
+    messageId: "Anything else?",
+  });
+  const winterKey = crypto.randomUUID();
+  const winter = (status = 200) =>
+    edit(
+      extra,
+      "Winter observations\n".repeat(500),
+      winterKey,
+      "methods.md",
+      status,
+    );
+  searchArtifactGitIn([root]);
+  try {
+    await winter(400);
+  } finally {
+    searchArtifactGitIn();
+  }
+  await unlink(duplicate);
+  const beforeReceipt = await readFile(notes, "utf8");
+  const large = await winter();
+  await writeFile(notes, beforeReceipt);
+  expect(await winter()).toBe(large);
+  expect(await save()).toBe(last);
+  expect(await save()).toBe(last);
+  const summary = await ask("Review the latest change");
+  expect(summary.match(/\[Doc edited\]/gu)).toHaveLength(2);
+  expect(summary).toContain(large);
+  expect(summary).toContain("M\\tindex.md\\nM\\tmethods.md");
+  expect(summary).not.toContain("Winter observations");
+  expect(summary).not.toContain("+Ten nests");
+  expect(existsSync(notes)).toBe(false);
+  await writeFile(notes, advancingOnly);
+  expect(
+    (await ask("Finish the survey")).match(/\[Doc edited\]/gu),
+  ).toHaveLength(2);
+  expect(await readFile(notes, "utf8")).toBe(advancingOnly);
+  await edit(large, "Eleven nests\n");
+  expect(JSON.parse(await readFile(notes, "utf8")).advancing).toEqual([]);
+  await writeFile(join(doc.repo_path, "methods.md"), "North shore\n");
+  for (let station = 1; station <= 32; station++)
+    await writeFile(
+      join(
+        doc.repo_path,
+        `Survey records for breeding season at north shore observation station ${station}.md`,
+      ),
+      "Seven nests\n",
+    );
+  const observations = await artifacts.publish(
+    instance.artifacts,
+    owner,
+    doc.id,
+  );
+  const restore = () =>
+    artifacts.restore(
+      instance.artifacts,
+      owner,
+      doc.id,
+      first,
+      observations.version,
+    );
+  await link(join(dirname(doc.repo_path), ".revision"), duplicate);
+  await expect(restore()).rejects.toBeInstanceOf(artifacts.ArtifactInvalid);
+  await unlink(duplicate);
+  const restored = await artifacts.get(instance.artifacts, owner, doc.id);
+  expect(restored.version).not.toBe(observations.version);
+  await expect(restore()).rejects.toBeInstanceOf(artifacts.ArtifactConflict);
+  expect(faux.state.callCount).toBe(4);
+  const review = await ask("Review the restore");
+  expect(review.match(/\[Doc edited\]/gu)).toHaveLength(3);
+  expect(review).toContain(restored.version!);
+  expect(review).toContain("Changed paths (partial)");
 });
 
 test("post-listen recovery finishes an interrupted artifact deletion", async () => {

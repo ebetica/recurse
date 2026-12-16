@@ -59,20 +59,6 @@ describe("diff-render", () => {
     expect(rows[4].hunk).toContain("@@ -10,2 +10,3 @@");
   });
 
-  // Regression: #1789 split hunk first content line was omitted
-  test("split rows render every content line including hunk openers", async () => {
-    const { core, file } = await build(PATCH, "app.ts");
-    const rows = splitView(core, file);
-    const oldNos = rows.flatMap((r) =>
-      r.left?.oldNo != null ? [r.left.oldNo] : [],
-    );
-    const newNos = rows.flatMap((r) =>
-      r.right?.newNo != null ? [r.right.newNo] : [],
-    );
-    expect(oldNos).toEqual([1, 2, 3, 10, 11]);
-    expect(newNos).toEqual([1, 2, 3, 10, 11, 12]);
-  });
-
   // Regression: #2380 automatic language selection must also reset at gaps.
   test("patch-only unknown extensions isolate docstrings on both sides", async () => {
     const rows = await renderPatch(

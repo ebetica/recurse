@@ -161,7 +161,7 @@ export const tests: BrowserTest[] = [
       await stopServer(server);
     }
   },
-  // Feature: #4066 a guest on a messaging link sends a message with a file and stops the run.
+  // Regression: #4290 The guest send and stop test (#4066) injected a file while Attach was disabled.
   async function test_share_link_guest_sends_and_stops(browser) {
     const server = await startServer({ auth: true });
     try {
@@ -200,10 +200,22 @@ export const tests: BrowserTest[] = [
         if (response.status() === 401 || response.status() === 403)
           refused.push(`${response.status()} ${response.url()}`);
       });
+      const tree = Promise.withResolvers<void>();
+      await page.route("**/api/tree**", async (route) => {
+        await tree.promise;
+        await route.continue();
+      });
       try {
         await page.goto(`${server.base}${link.path.slice(1)}`);
         await page.waitForURL(/#agent=/);
-        await page.locator("#file-input").setInputFiles({
+        const attach = page.getByRole("button", { name: "Attach file" });
+        await browserExpect(attach).toBeDisabled();
+        tree.resolve();
+        const [chooser] = await Promise.all([
+          page.waitForEvent("filechooser"),
+          attach.click(),
+        ]);
+        await chooser.setFiles({
           name: "note.txt",
           mimeType: "text/plain",
           buffer: Buffer.from("guest attachment"),
@@ -236,13 +248,14 @@ export const tests: BrowserTest[] = [
         expect(refused).toEqual([]);
         expect(errors).toEqual([]);
       } finally {
+        tree.resolve();
         await context.close();
       }
     } finally {
       await stopServer(server);
     }
   },
-  // Feature: #4063 an operator's Copy link on an Artifact makes a read-only share link that opens only that Artifact's subtree.
+  // Regression: #4224 Leaving phone layout could abort reopening an Artifact's read-only subtree link (#4063).
   async function test_artifact_copy_link_shares_subtree(browser) {
     const server = await startServer({ auth: true });
     const operator = (path: string, body: unknown) =>
@@ -258,7 +271,8 @@ export const tests: BrowserTest[] = [
     try {
       const { agent, id } = (await (
         await operator("__browser-test/seed-artifact-sections", {
-          markdown: "# Shared report\n\nOnly this report is shared.\n",
+          markdown:
+            "# Shared report\n\nOnly this report is shared.\n\n## Field checks\n\n- [x] Record counts\n- [ ] Review results\n\n| Site | Count |\n| --- | ---: |\n| Lake | 12 |\n| Marsh | 8 |\n",
         })
       ).json()) as { agent: string; id: string };
       const owner = await openPage(browser, {
@@ -269,8 +283,105 @@ export const tests: BrowserTest[] = [
       await owner.context.addCookies([{ name, value, url: server.base }]);
       let copied = "";
       try {
+        await owner.page.goto(`${server.base}#agent=${agent}&artifact=${id}`);
+        await owner.page
+          .getByRole("button", { name: "Edit", exact: true })
+          .click();
+        const edit = owner.page.getByRole("textbox", { name: "Doc text" });
+        const summary = edit.getByText("Only this report is shared.");
+        const image = await owner.page.evaluate(async () => {
+          const canvas = document.createElement("canvas");
+          canvas.width = 224;
+          canvas.height = 88;
+          const pen = canvas.getContext("2d")!;
+          pen.fillStyle = "#dbece8";
+          pen.fillRect(0, 0, 224, 88);
+          pen.font = "15px sans-serif";
+          pen.fillStyle = "#0c6557";
+          pen.fillText("Lake", 12, 32);
+          pen.fillText("Marsh", 12, 64);
+          pen.fillRect(78, 16, 120, 20);
+          pen.fillRect(78, 48, 80, 20);
+          const data = canvas.toDataURL();
+          const png = await (await fetch(data)).blob();
+          await navigator.clipboard.write([
+            new ClipboardItem({ "image/png": png }),
+          ]);
+          return data.split(",")[1]!;
+        });
+        await summary.click();
+        await owner.page.keyboard.press("End");
+        const nextSave = () =>
+          owner.page.waitForResponse(
+            (response) =>
+              response.url().endsWith(`/api/artifacts/${id}/edit`) &&
+              response.ok(),
+          );
+        const upload = Promise.withResolvers<void>();
+        await owner.page.route(
+          "**/api/attachments?**",
+          async (route) => {
+            await upload.promise;
+            await route.continue();
+          },
+          { times: 1 },
+        );
+        try {
+          await owner.page.keyboard.press("Control+v");
+          await browserExpect(
+            owner.page.getByText("Uploading image…", { exact: true }),
+          ).toBeVisible();
+          await owner.page
+            .getByRole("button", { name: "Done", exact: true })
+            .click();
+          await browserExpect(
+            owner.page.getByText(
+              "Wait for the image upload, then choose Done.",
+              { exact: true },
+            ),
+          ).toBeVisible();
+          await browserExpect(edit).toBeEditable();
+        } finally {
+          upload.resolve();
+        }
+        await nextSave();
+        await browserExpect(edit.locator("img")).toHaveJSProperty(
+          "naturalWidth",
+          224,
+        );
+        await screenshot(owner.page, "doc-pasted-1280");
+        await owner.page.setViewportSize({ width: 412, height: 844 });
+        await edit.getByText("Field checks", { exact: true }).first().click();
+        await owner.page.keyboard.press("End");
+        const picking = owner.page.waitForEvent("filechooser");
+        const saved = nextSave();
+        const more = owner.page.getByRole("combobox", {
+          name: "More formatting",
+        });
+        await expectHitCorners(more);
+        await more.click();
+        await owner.page.keyboard.type("ins");
+        await owner.page.keyboard.press("Enter");
+        await (
+          await picking
+        ).setFiles({
+          name: "Survey.png",
+          mimeType: "image/png",
+          buffer: Buffer.from(image, "base64"),
+        });
+        await saved;
+        await browserExpect(edit.getByAltText("Survey")).toHaveJSProperty(
+          "naturalWidth",
+          224,
+        );
+        await screenshot(owner.page, "doc-picker-412");
+        await owner.page.setViewportSize({ width: 1280, height: 844 });
         await owner.page.goto(
           `${server.base}#agent=${agent}&artifact=${id}&view=artifact`,
+        );
+        await owner.page.reload();
+        await browserExpect(owner.page.locator(".report-doc img")).toHaveCount(
+          2,
         );
         await owner.page
           .getByRole("button", { name: "Copy link", exact: true })
@@ -314,6 +425,37 @@ export const tests: BrowserTest[] = [
         await browserExpect(
           page.locator(".report-doc").getByText("Only this report is shared."),
         ).toBeVisible();
+        const report = page.locator(".report-doc");
+        await browserExpect(report.locator("img")).toHaveCount(2);
+        for (const img of await report.locator("img").all())
+          await browserExpect(img).toHaveJSProperty("naturalWidth", 224);
+        await browserExpect(
+          page.getByRole("button", { name: "Edit", exact: true }),
+        ).toHaveCount(0);
+        const checks = report.getByRole("button", {
+          name: "Collapse Field checks",
+        });
+        await browserExpect(checks).toBeVisible();
+        await browserExpect(
+          report.getByRole("checkbox", { name: "Record counts" }),
+        ).toBeDisabled();
+        for (const width of [1280, 412]) {
+          await page.setViewportSize({ width, height: 844 });
+          await screenshot(page, `share-links/doc-${width}`);
+          await expectHitCorners(checks);
+          await checks.press("Enter");
+          await browserExpect(report.locator("table")).toBeHidden();
+          await report
+            .getByRole("button", { name: "Expand Field checks" })
+            .click();
+          await browserExpect(report.locator("table")).toBeVisible();
+        }
+        await page.locator("#panes.overlay .report-doc").waitFor();
+        const nextPath = page
+          .waitForEvent("framenavigated", (frame) => frame === page.mainFrame())
+          .then((frame) => new URL(frame.url()).pathname);
+        await page.setViewportSize({ width: 1280, height: 844 });
+        await page.locator("#panes.docked .report-doc").waitFor();
         await browserExpect(page.locator("#input")).toHaveCount(0);
         expect(
           (
@@ -333,7 +475,33 @@ export const tests: BrowserTest[] = [
         await page.goto(
           copied.replace("?", `?agent=${server.root}&view=full&`),
         );
+        expect(await nextPath).toBe(new URL(copied).pathname);
         await page.waitForURL(landing);
+        const deck = (await (
+          await operator("__browser-test/seed-slide-deck", {})
+        ).json()) as { agent: string; id: string };
+        const link = (await (
+          await operator("api/settings/share-links", {
+            label: "Slide review",
+            agent: deck.agent,
+          })
+        ).json()) as { path: string };
+        await page.goto(
+          new URL(link.path.replace("#", `?artifact=${deck.id}#`), server.base)
+            .href,
+        );
+        await browserExpect(
+          page.locator("body.artifact-only .slide-stage img"),
+        ).toHaveJSProperty("naturalWidth", 650);
+        await page
+          .getByRole("button", { name: "Present", exact: true })
+          .click();
+        await page.keyboard.press("ArrowRight");
+        await browserExpect(page.locator(".slide-stage h1")).toHaveText(
+          "Stream survey",
+        );
+        await page.keyboard.press("Escape");
+        await browserExpect(page.locator("#input")).toHaveCount(0);
         expect(errors).toEqual([]);
       } finally {
         await context.close();
@@ -433,7 +601,7 @@ export const tests: BrowserTest[] = [
         const copy = sheet.getByRole("button", { name: "Copy", exact: true });
         await copy.click();
         await browserExpect(sheet.getByText("Copied")).toBeVisible();
-        await expectHitCorners(copy, phone ? 44 : 36, { horizontalInset: 22 });
+        await expectHitCorners(copy, { horizontalInset: 22 });
         expect(
           await page.evaluate(() =>
             (globalThis as any).navigator.clipboard.readText(),

@@ -4,13 +4,19 @@ import { DRAFT } from "../state.js";
 import { syncPanes } from "../panes.js";
 import { decodeFileTabKey, registerFileTabSource } from "../panes/index.js";
 import { ATTACHMENT_FILE_ICON } from "../icons.js";
-import { commentKey, comments } from "../artifacts/index.js";
+import { pendingFor } from "../artifacts/index.js";
 import type { PaneContext, PaneNavigation } from "../types.js";
 import type { ExplorerPreview } from "../../src/shared/explorer_types.js";
-import { focusBrowser, inlineFileIsOpen, MAX_ROWS } from "./browser.js";
+import {
+  focusBrowser,
+  inlineFileIsOpen,
+  MAX_ROWS,
+  revealFolder,
+} from "./browser.js";
 import { absolutePath, endpoint, read } from "./io.js";
 import {
   backToFiles,
+  fileCommentKeys,
   guardViewerClose,
   hasUnsaved,
   isImagePath,
@@ -76,6 +82,7 @@ registerFileTabSource("explorer", (key, id) => {
     const view = viewerFor(element, ctx.agentId, {
       root: () => root,
       tabId: id,
+      revealFolder: (path) => revealFolder(ctx.agentId, root, path),
     });
     seedTab(view, path, paths, preview);
   };
@@ -87,9 +94,9 @@ registerFileTabSource("explorer", (key, id) => {
     cache: {
       ...viewerCache,
       key({ agentId }) {
-        const key = commentKey(agentId, `explorer:${absolutePath(root, path)}`);
-        return (key && comments.get(key)?.size) ||
-          hasUnsaved(agentId, absolutePath(root, path))
+        const file = absolutePath(root, path);
+        return fileCommentKeys(agentId, file).some(pendingFor) ||
+          hasUnsaved(agentId, file)
           ? agentId
           : null;
       },

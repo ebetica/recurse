@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { openPhonePane } from "./pane_layout";
 import type { Page } from "playwright";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -97,8 +98,7 @@ async function openChanges(page: Page, base: string, mobile: boolean) {
   await page.goto(`${base}#agent=${demo}`, { waitUntil: "domcontentloaded" });
   await page.locator("#conv-title").waitFor();
   if (mobile) {
-    await page.evaluate("document.querySelector('#pane-fab')?.click()");
-    await page.locator('.pane-menu-item[data-pane="diff"]').click();
+    await openPhonePane(page, "Changes");
   } else {
     await page.locator('.rail-btn[data-pane="diff"]').click();
   }
@@ -431,8 +431,7 @@ const highlightingTests: BrowserTest[] = [1280, 412].map(
       });
       await page.locator("#conv-title").waitFor();
       if (width === 412) {
-        await page.locator("#pane-fab").click();
-        await page.locator('.pane-menu-item[data-pane="diff"]').click();
+        await openPhonePane(page, "Changes");
       } else await page.locator('.rail-btn[data-pane="diff"]').click();
       const pane = page.locator('.pane-col[data-pane="diff"]');
       await pane.locator(".diff-expand-note").waitFor();

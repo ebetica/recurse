@@ -130,7 +130,7 @@
   animation: pulse 1.2s infinite; }
 .agent .agent-state.working .state-mark { background: transparent; border-width: 2px; }
 /* Waiting: the agent's own turn settled but background work continues —
-   a hollow green ring with a centered dot, deliberately static while the
+   a hollow green ring with a centered dot, static while the
    live-turn states pulse, so a parked branch never reads as active. */
 .agent .agent-state.waiting { color: var(--running-strong); }
 .agent .agent-state.waiting .state-mark { background:

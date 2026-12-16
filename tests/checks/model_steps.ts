@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Each spec action needs a modelStep("<Model>", "<Action>" call unless listed
 // under `Environment actions:`; steps name known actions; cited paths exist.
-// specs/tla/cases.txt rows must match their specs and README control tables.
+// specs/tla/cases.txt rows must match their specs.
 // bun tests/checks/model_steps.ts
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -58,7 +58,7 @@ function files(dir: string, suffix: RegExp): string[] {
   });
 }
 
-/** Rows of specs/tla/cases.txt checked against their specs and READMEs. */
+/** Rows of specs/tla/cases.txt checked against their specs. */
 function caseErrors(root: string, specs: string): string[] {
   const errors: string[] = [];
   const paths = new Map<string, string>();
@@ -85,10 +85,13 @@ function caseErrors(root: string, specs: string): string[] {
     else names.add(name);
   for (const [spec, path] of paths) {
     const own = rows.filter((row) => row.spec === spec);
-    for (const kind of ["exhaust", "trace"])
+    const source = readFileSync(path, "utf8");
+    const required = modelActions(source).logged.length
+      ? ["exhaust", "trace"]
+      : ["exhaust"];
+    for (const kind of required)
       if (!own.some((row) => row.expected === kind))
         errors.push(`cases.txt: ${spec} has no ${kind} row`);
-    const source = readFileSync(path, "utf8");
     const cfg = readFileSync(path.replace(/\.tla$/, ".cfg"), "utf8");
     const defined = (name: string) =>
       new RegExp(`^${name}\\s*==`, "m").test(source);
@@ -116,27 +119,6 @@ function caseErrors(root: string, specs: string): string[] {
       if (!checked.includes(row.expected))
         errors.push(`cases.txt: ${row.name} does not check ${row.expected}`);
     }
-    const folder = basename(dirname(path));
-    const readme = join(dirname(path), "README.md");
-    const table = [
-      ...readFileSync(readme, "utf8").matchAll(
-        /^\| `([\w-]+)` +\| `(\w+)` +\|/gm,
-      ),
-    ].map(([, name, invariant]) => {
-      const full = own.some((row) => row.name === `${folder}-${name}`)
-        ? `${folder}-${name}`
-        : name;
-      return `${full} ${invariant}`;
-    });
-    const expected = controls.map((row) => `${row.name} ${row.expected}`);
-    for (const entry of table)
-      if (!expected.includes(entry))
-        errors.push(
-          `${relative(root, readme)}: control ${entry} is not a cases.txt row`,
-        );
-    for (const entry of expected)
-      if (!table.includes(entry))
-        errors.push(`${relative(root, readme)}: control table lacks ${entry}`);
   }
   for (const row of rows)
     if (!paths.has(row.spec))
@@ -159,7 +141,7 @@ if (import.meta.main) {
           `${relative(root, path)}: listed action ${name} is not in Next`,
         );
   }
-  for (const path of files(specs, /\.(tla|md)$/))
+  for (const path of files(specs, /\.tla$/))
     for (const [cited] of readFileSync(path, "utf8").matchAll(
       /(?<![\w./-])(?:src|web|tests|specs|docs|tools|patches)\/[\w./-]*\.[a-z]+\b/g,
     ))

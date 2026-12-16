@@ -4,11 +4,11 @@
 // entry points start a fresh trail.
 import { html, render, nothing } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
+import { leaveArtifactTrail, writeArtifactEntry } from "../browser-history.js";
 import { repeat } from "lit/directives/repeat.js";
 import {
   ARTIFACT_DELETE_ICON,
   ARTIFACT_DOWNLOAD_ICON,
-  ARTIFACT_HISTORY_ICON,
   ARTIFACTS_ICON,
   BACK_ICON,
   REFRESH_ICON,
@@ -23,6 +23,7 @@ import {
 } from "../panes.js";
 import { panePowerbar, renderPowerbarControls } from "../panes/powerbar.js";
 import { paneItem } from "../panes/navigation.js";
+import { exitPresentation } from "../slides/index.js";
 import { copyText } from "../tool_details.js";
 import { copyArtifactShareLink } from "./share-link.js";
 import {
@@ -37,7 +38,16 @@ import {
   syncArtifactOnlyView,
 } from "./only-view.js";
 import { DRAFT, state } from "../state.js";
+import { phoneNavigation } from "../phone-nav.js";
 import { registerCommentSource } from "../comments.js";
+import {
+  canEditDoc,
+  docMode,
+  docNotice,
+  editableSlides,
+  editingDoc,
+} from "./doc-mode.js";
+import { documentEdit } from "../document-edit.js";
 import { installBoxComments } from "../comments/box/index.js";
 import { changesHeader, renderReviewButton } from "../document-review.js";
 import { artifactFileUrl, isFullVersion, versionLabel } from "./model.js";
@@ -47,6 +57,7 @@ import {
   parseArtifactPaneViewState,
   restoreArtifactSelection,
   artifactScroller,
+  documentInset,
   readArtifactHistory,
   type ArtifactHistory,
   type ArtifactPaneViewState,
@@ -69,30 +80,34 @@ import { refreshArtifact, setNotice, showArtifact } from "./artifact-detail.js";
 import {
   commentRendering,
   deleteSelected,
-  discardCurrent,
   renderBar,
   renderComments,
-  restoreSelected,
 } from "./comment-bar.js";
+import { versionMenu } from "./version-menu.js";
 import {
   cancelSelectionComment,
   claimComments,
   dropAllComments,
   stagedNotes,
   editorHasChanges,
+  keepUnsentSelection,
   pendingFor,
   pendingCommentVersion,
+  reanchor,
   currentCommentKey,
 } from "./selection-comments.js";
 
 let linkedAgent: string | null = null;
-const coarsePointer = matchMedia("(pointer: coarse)");
-coarsePointer.addEventListener("change", () => {
+const pointerQuery = matchMedia("(pointer: coarse)");
+// A refresh can see the new pointer mode before the change event protects pending comments.
+let coarsePointer = pointerQuery.matches;
+pointerQuery.addEventListener("change", ({ matches }) => {
+  coarsePointer = matches;
   const pane = artifactMount.current;
   if (!pane) return;
   const rs = pane._rs;
   if (
-    !coarsePointer.matches &&
+    !coarsePointer &&
     (pendingFor(currentCommentKey(pane)) ||
       rs.sending ||
       rs.restoring ||
@@ -104,7 +119,6 @@ coarsePointer.addEventListener("change", () => {
 
 let pendingArtifactOpen: (() => void) | null = null;
 let artifactVisit = 0;
-let refusedArtifactVisit: number | undefined;
 
 function nextArtifactVisit(): number {
   const saved = history.state?.artifactView?.visit;
@@ -145,11 +159,13 @@ function rememberArtifact(
         ? null
         : rs.selectedVersion,
     followCurrent: rs.followCurrent,
-    scrollTop: artifactScroller(pane).scrollTop,
+    scrollTop: Math.max(
+      0,
+      artifactScroller(pane).scrollTop - documentInset(pane),
+    ),
   };
-  history.replaceState(
-    { ...history.state, artifactView },
-    "",
+  writeArtifactEntry(
+    artifactView,
     address
       ? artifactUrl(
           rs.selId,
@@ -185,11 +201,9 @@ function artifactAddress(hash: string) {
 }
 
 function startArtifactTrail(open: () => void): void {
-  if (
-    artifactMount.current &&
-    !discardCurrent(artifactMount.current, () => startArtifactTrail(open))
-  )
-    return;
+  const editor = artifactMount.current?._rs.editor;
+  if (editor && !editor.guard(() => startArtifactTrail(open))) return;
+  if (artifactMount.current) keepUnsentSelection(artifactMount.current);
   const depth = readArtifactHistory(state.selectedId)?.depth || 0;
   if (depth) {
     const rs = artifactMount.current?._rs;
@@ -201,7 +215,7 @@ function startArtifactTrail(open: () => void): void {
       rs.requestSeq++;
     }
     pendingArtifactOpen = open;
-    history.go(-depth);
+    leaveArtifactTrail(depth);
   } else open();
 }
 
@@ -217,23 +231,6 @@ export function openArtifactLink(hash = location.hash): void {
   const id = readArtifactLink(hash);
   if (id) {
     const saved = readArtifactHistory(state.selectedId);
-    if (refusedArtifactVisit !== undefined) {
-      const refused = refusedArtifactVisit;
-      refusedArtifactVisit = undefined;
-      if (saved?.visit === refused) return;
-    }
-    const pane = artifactMount.current;
-    const wentForward =
-      saved && pane && saved.depth >= (pane._rs.linkedDepth || 0);
-    if (
-      saved &&
-      pane &&
-      !discardCurrent(pane, () => history.go(wentForward ? 1 : -1))
-    ) {
-      refusedArtifactVisit = pane._rs.linkedVisit;
-      history.go(wentForward ? -1 : 1);
-      return;
-    }
     const { page, section, version } = artifactAddress(hash);
     openArtifact(
       id,
@@ -266,12 +263,13 @@ function openArtifact(
     return;
   const current = artifactMount.current;
   if (
-    current &&
-    !discardCurrent(current, () =>
+    current?._rs.editor &&
+    !current._rs.editor.guard(() =>
       openArtifact(id, section, returning, page, version),
     )
   )
     return;
+  if (current) keepUnsentSelection(current);
   linkedAgent = state.selectedId;
   const sameArtifact =
     current?._rs.agentId === state.selectedId && current._rs.selId === id;
@@ -285,20 +283,16 @@ function openArtifact(
   const pane = artifactMount.current;
   if (!pane) return;
   if (!returning)
-    history.replaceState(
+    writeArtifactEntry(
       {
-        ...history.state,
-        artifactView: {
-          agent: state.selectedId,
-          id,
-          depth: 0,
-          visit: nextArtifactVisit(),
-          version,
-          followCurrent: version === null,
-          scrollTop: null,
-        } satisfies ArtifactHistory,
-      },
-      "",
+        agent: state.selectedId,
+        id,
+        depth: 0,
+        visit: nextArtifactVisit(),
+        version,
+        followCurrent: version === null,
+        scrollTop: null,
+      } satisfies ArtifactHistory,
       readArtifactLink(location.hash)
         ? artifactUrl(id, page, section, version)
         : location.href,
@@ -370,14 +364,9 @@ document.addEventListener("click", (event) => {
   const agent = readAgentLink(href);
   if (agent.present && !(fromDocument && agent.id === state.selectedId)) return;
   event.preventDefault();
-  if (
-    pane &&
-    (pane._rs.sending ||
-      pane._rs.restoring ||
-      pane._rs.deleting ||
-      !discardCurrent(pane, () => link!.isConnected && link!.click()))
-  )
+  if (pane && (pane._rs.sending || pane._rs.restoring || pane._rs.deleting))
     return;
+  if (pane) keepUnsentSelection(pane);
   if (pane && fromDocument) {
     const rs = pane._rs;
     const depth = readArtifactHistory(state.selectedId)?.depth || 0;
@@ -386,6 +375,7 @@ document.addEventListener("click", (event) => {
       sameArtifact &&
       rs.selectedPage === page &&
       (version === null || version === rs.selectedVersion);
+    if (!samePage && rs.editor && !rs.editor.guard(() => link!.click())) return;
     if (!samePage) rememberArtifact(pane, depth);
     const artifactView: ArtifactHistory = {
       agent: state.selectedId!,
@@ -394,16 +384,18 @@ document.addEventListener("click", (event) => {
       visit: samePage
         ? (rs.linkedVisit ?? nextArtifactVisit())
         : nextArtifactVisit(),
-      version: version ?? (sameArtifact ? rs.selectedVersion : null),
+      version:
+        version ??
+        (sameArtifact && !rs.followCurrent ? rs.selectedVersion : null),
       followCurrent: version === null && (!sameArtifact || rs.followCurrent),
       scrollTop:
         samePage && section === null ? artifactScroller(pane).scrollTop : null,
     };
     if (!samePage)
-      history.pushState(
-        { ...history.state, artifactView },
-        "",
+      writeArtifactEntry(
+        artifactView,
         artifactUrl(id, page, section, version),
+        true,
       );
     openArtifact(id, section, artifactView, page);
   } else
@@ -412,7 +404,6 @@ document.addEventListener("click", (event) => {
     );
 });
 
-const HISTORY_ICON = unsafeHTML(ARTIFACT_HISTORY_ICON);
 const DOWNLOAD_ICON = unsafeHTML(ARTIFACT_DOWNLOAD_ICON);
 const TRASH_ICON = unsafeHTML(ARTIFACT_DELETE_ICON);
 document.addEventListener("mousedown", (event) => {
@@ -472,7 +463,12 @@ function applyRestoredArtifactSelection(pane: ArtifactEl): boolean {
       cache.list.map((item) => item.id),
     );
   rs.restoredArtifactId = undefined;
-  const returning = rs.returningVersion;
+  const saved = readArtifactHistory(rs.agentId);
+  let returning = rs.returningVersion;
+  if (!returning && saved?.id === nextId && !saved.followCurrent) {
+    returning = saved;
+    rs.linkedVisit = saved.visit;
+  }
   rs.returningVersion = undefined;
   const changed = nextId !== rs.selId;
   rs.selId = nextId;
@@ -483,6 +479,7 @@ function applyRestoredArtifactSelection(pane: ArtifactEl): boolean {
   if (!changed && !returning && rs.contentInfo) return true;
   rs.followCurrent = returning?.followCurrent ?? true;
   if (!changed && rs.selectedVersion === version) return true;
+  rs.compareFrom = undefined;
   rs.contentAbort?.abort();
   rs.selectedVersion = version;
   rs.headVersion = next?.version || null;
@@ -517,13 +514,15 @@ function showSelected(pane: ArtifactEl, focus: boolean): void {
       const doc = pane.querySelector<HTMLElement>(".report-doc");
       // Invariant: showArtifact also returns early when another load or a
       // pending restore owns the content, so wait until it is shown.
-      if (doc) focusWhenReady(pane, doc, !rs.loadingKey && !!rs.shownKey);
+      if (doc && !doc.contains(document.activeElement))
+        focusWhenReady(pane, doc, !rs.loadingKey && !!rs.shownKey);
     }
   });
 }
 
 function resetContent(pane: ArtifactEl): void {
   const rs = pane._rs;
+  rs.compareFrom = undefined;
   rs.contentAbort?.abort();
   rs.contentAbort = null;
   rs.sendSeq++;
@@ -542,13 +541,14 @@ function selectArtifact(
   fresh = true,
 ): boolean {
   const rs = pane._rs;
+  if (rs.sending || rs.restoring || rs.deleting) return false;
   if (
-    rs.sending ||
-    rs.restoring ||
-    rs.deleting ||
-    !discardCurrent(pane, () => selectArtifact(pane, id, focus, fresh))
+    !fresh &&
+    rs.editor &&
+    !rs.editor.guard(() => selectArtifact(pane, id, focus, false))
   )
     return false;
+  keepUnsentSelection(pane);
   if (fresh) {
     startArtifactTrail(() => selectArtifact(pane, id, focus, false));
     return true;
@@ -587,10 +587,12 @@ function selectVersion(pane: ArtifactEl, version: string, focus = false): void {
     version === rs.selectedVersion ||
     rs.sending ||
     rs.restoring ||
-    rs.deleting ||
-    !discardCurrent(pane, () => selectVersion(pane, version, focus))
+    rs.deleting
   )
     return;
+  if (rs.editor && !rs.editor.guard(() => selectVersion(pane, version, focus)))
+    return;
+  keepUnsentSelection(pane);
   resetContent(pane);
   rs.selectedVersion = version;
   rs.followCurrent = version === selectedInfo(pane)?.version;
@@ -603,13 +605,8 @@ function selectVersion(pane: ArtifactEl, version: string, focus = false): void {
 
 function browseArtifacts(pane: ArtifactEl, filter = false): void {
   const rs = pane._rs;
-  if (coarsePointer.matches || rs.sending || rs.restoring || rs.deleting)
-    return;
-  if (
-    !rs.browsing &&
-    !discardCurrent(pane, () => browseArtifacts(pane, filter))
-  )
-    return;
+  if (coarsePointer || rs.sending || rs.restoring || rs.deleting) return;
+  if (!rs.browsing) keepUnsentSelection(pane);
   rs.browsing = true;
   rs.versionMenuOpen = false;
   renderComments(pane);
@@ -631,7 +628,7 @@ function navigateArtifact(pane: ArtifactEl, command: PaneNavigation): boolean {
     browseArtifacts(pane, command === "filter");
     return true;
   }
-  const browsing = rs.browsing && !coarsePointer.matches;
+  const browsing = rs.browsing && !coarsePointer;
   if (
     !browsing &&
     (command === "previous-section" || command === "next-section")
@@ -711,7 +708,7 @@ function renderShell(pane: ArtifactEl): void {
   const rs = pane._rs,
     cache = rs.agentId ? entry(rs.agentId) : null;
   const list = listFor(rs.agentId);
-  const browsing = rs.browsing && !coarsePointer.matches;
+  const browsing = rs.browsing && !coarsePointer;
   pane.classList.toggle("artifact-browsing", browsing);
   const filtered = list.filter((item) =>
     item.title.toLowerCase().includes(rs.filter.trim().toLowerCase()),
@@ -725,6 +722,7 @@ function renderShell(pane: ArtifactEl): void {
     !list.some((item) => item.id === rs.selId)
   ) {
     rs.contentAbort?.abort();
+    rs.compareFrom = undefined;
     rs.selId = list[0]?.id || null;
     rs.selectedPage = null;
     rs.selectedVersion = list[0]?.version || null;
@@ -745,7 +743,10 @@ function renderShell(pane: ArtifactEl): void {
     !holding &&
     rs.selectedVersion !== currentInfo.version
   ) {
-    rs.contentAbort?.abort();
+    const keepContent = rs.editor
+      ? editingDoc(pane, currentInfo) || editableSlides(pane, currentInfo)
+      : rs.switchDoc && canEditDoc(pane, currentInfo);
+    if (!keepContent) rs.contentAbort?.abort();
     rs.selectedVersion = currentInfo.version;
     rs.contentInfo = null;
     rs.shownKey = null;
@@ -766,53 +767,23 @@ function renderShell(pane: ArtifactEl): void {
     const picker = event.target as HTMLSelectElement;
     if (!selectArtifact(pane, picker.value)) picker.value = rs.selId || "";
   };
-  const versionAction = (action: () => void) => {
-    closeArtifactVersionMenuKeyboardLayer();
-    action();
-  };
-  const toggleVersionMenu = () => {
-    rs.versionMenuOpen = !rs.versionMenuOpen;
+  const compare = (since?: string) => {
+    if (rs.editor && !rs.editor.guard(() => compare(since))) return;
+    keepUnsentSelection(pane);
+    resetContent(pane);
+    rs.compareFrom = since;
     renderShell(pane);
-    if (rs.versionMenuOpen)
-      requestAnimationFrame(() => {
-        const menu = panePowerbar(pane).querySelector<HTMLElement>(
-          ".artifact-version-menu",
-        );
-        (
-          menu?.querySelector<HTMLElement>('[aria-checked="true"]') ||
-          menu?.querySelector<HTMLElement>('[role^="menuitem"]')
-        )?.focus();
-      });
+    showSelected(pane, true);
   };
-  const onMenuKeydown = (event: KeyboardEvent) => {
-    const items = [
-      ...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(
-        '[role^="menuitem"]',
-      ),
-    ];
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeArtifactVersionMenuKeyboardLayer();
-    } else if (event.key === "ArrowDown") {
-      event.preventDefault();
-      (items[at + 1] || items[0])?.focus();
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      (items[at - 1] || items[items.length - 1])?.focus();
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      items[0]?.focus();
-    } else if (event.key === "End") {
-      event.preventDefault();
-      items[items.length - 1]?.focus();
-    }
-  };
-  const hasVersions = !!currentInfo?.version;
-  const offCurrent =
-    !!rs.selectedVersion && rs.selectedVersion !== currentInfo?.version;
-  const canRestore = offCurrent && hasVersions;
+  const history = currentInfo?.version
+    ? versionMenu(pane, currentInfo, versions, {
+        title: info!.title,
+        powerbar: () => panePowerbar(pane),
+        select: (version) => selectVersion(pane, version),
+        compare,
+        close: closeArtifactVersionMenuKeyboardLayer,
+      })
+    : null;
   const download =
     currentInfo && rs.agentId && currentInfo.entry && rs.selectedVersion !== ""
       ? artifactFileUrl(
@@ -841,7 +812,13 @@ function renderShell(pane: ArtifactEl): void {
             rs.selectedVersion !== currentInfo?.version
           ? "Newer content is available. It loads after comments are sent or discarded."
           : rs.notice);
-  setPaneLoading(pane, coldList || !!rs.loadingKey || rs.revalidating);
+  const loading = !!rs.loadingKey && !rs.editor;
+  pane.querySelector<HTMLElement>(".report-doc")!.inert =
+    loading && !!rs.switchDoc;
+  setPaneLoading(
+    pane,
+    coldList || (loading && !rs.switchDoc) || rs.revalidating,
+  );
   renderPowerbarControls(
     pane,
     html`${currentInfo && !browsing
@@ -879,6 +856,7 @@ function renderShell(pane: ArtifactEl): void {
                 >${info.status === "draft" ? "Draft" : "Error"}</span
               >`
             : nothing}
+          ${rs.slideControls ?? nothing}
           <div class="artifact-actions">
             <button
               type="button"
@@ -890,8 +868,8 @@ function renderShell(pane: ArtifactEl): void {
               rs.restoring ||
               rs.deleting}
               @click=${() => {
-                const refresh = () => void refreshArtifact(pane);
-                if (discardCurrent(pane, refresh)) refresh();
+                keepUnsentSelection(pane);
+                void refreshArtifact(pane);
               }}
             >
               ${unsafeHTML(REFRESH_ICON)}
@@ -908,22 +886,7 @@ function renderShell(pane: ArtifactEl): void {
                   ${TRASH_ICON}
                 </button>`
               : nothing}
-            ${hasVersions
-              ? html`<button
-                  type="button"
-                  class=${`artifact-icon-btn artifact-version-btn ${offCurrent ? "off-current" : ""}`}
-                  @click=${toggleVersionMenu}
-                  aria-haspopup="menu"
-                  aria-expanded=${rs.versionMenuOpen ? "true" : "false"}
-                  aria-label="Version history"
-                  title="Version history"
-                  ?disabled=${rs.sending || rs.restoring || rs.deleting}
-                >
-                  ${HISTORY_ICON}${offCurrent
-                    ? html`<span class="artifact-version-dot"></span>`
-                    : nothing}
-                </button>`
-              : nothing}
+            ${history?.button}
             <button
               type="button"
               class="artifact-icon-btn artifact-copy-btn"
@@ -954,9 +917,10 @@ function renderShell(pane: ArtifactEl): void {
                   @click=${() => {
                     openFullApp();
                     renderShell(pane);
+                    void showArtifact(pane);
                   }}
                 >
-                  Open app
+                  Show conversation
                 </button>`
               : nothing}
           </div>
@@ -965,53 +929,7 @@ function renderShell(pane: ArtifactEl): void {
             role="status"
             hidden
           ></div>
-          ${rs.versionMenuOpen && hasVersions
-            ? html`<div
-                class="menu artifact-version-menu"
-                role="menu"
-                aria-label="Version history"
-                @keydown=${onMenuKeydown}
-              >
-                ${rs.versionsLoading
-                  ? html`<div class="menu-note artifact-version-note">
-                      Loading history…
-                    </div>`
-                  : nothing}
-                ${rs.versionsError
-                  ? html`<div class="menu-note artifact-version-note error">
-                      Couldn’t load version history
-                    </div>`
-                  : nothing}
-                ${versions.map(
-                  (item) =>
-                    html`<button
-                      type="button"
-                      role="menuitemradio"
-                      class="menu-item artifact-version-item"
-                      aria-checked=${item.version === rs.selectedVersion
-                        ? "true"
-                        : "false"}
-                      @click=${() =>
-                        versionAction(() => selectVersion(pane, item.version))}
-                    >
-                      ${versionLabel(item, currentInfo.version)}
-                    </button>`,
-                )}
-                ${canRestore
-                  ? html`<button
-                      type="button"
-                      role="menuitem"
-                      class="menu-item artifact-version-restore"
-                      @click=${() =>
-                        versionAction(() => void restoreSelected(pane))}
-                      ?disabled=${rs.restoring || rs.deleting}
-                      aria-label=${`Restore selected version ${rs.selectedVersion!.slice(0, 8)} of ${info!.title}`}
-                    >
-                      ${rs.restoring ? "Restoring…" : "Restore this version"}
-                    </button>`
-                  : nothing}
-              </div>`
-            : nothing}
+          ${history?.menu}
         </div>`
       : nothing}`,
     !!currentInfo && !browsing,
@@ -1021,7 +939,7 @@ function renderShell(pane: ArtifactEl): void {
         ${info ? info.title : "Artifacts"}
       </h2>
       ${!browsing && rs.selectedPage && currentInfo && rs.agentId
-        ? html`<nav class="artifact-page-nav" aria-label="Document pages">
+        ? html`<nav class="artifact-page-nav" aria-label="Doc pages">
             <a
               href=${new URL(
                 artifactUrl(
@@ -1043,6 +961,16 @@ function renderShell(pane: ArtifactEl): void {
       >
         ${noticeText}
       </div>
+      ${!browsing
+        ? rs.compareFrom
+          ? html`<div class="doc-mode">
+              <span role="status">Read-only comparison</span
+              ><button class="btn sm" @click=${() => compare()}>
+                Back to reading
+              </button>
+            </div>`
+          : docNotice(pane, currentInfo)
+        : nothing}
       ${changes
         ? changesHeader(
             changes,
@@ -1088,8 +1016,8 @@ function renderShell(pane: ArtifactEl): void {
             ${cache?.loaded && !filtered.length
               ? html`<p role="status">
                   ${rs.filter.trim()
-                    ? "No matching artifacts."
-                    : "No artifacts."}
+                    ? "No matching Artifacts."
+                    : "No Artifacts. Ask an agent to create a Doc, Slides or an App."}
                 </p>`
               : nothing}
           </div>`
@@ -1097,6 +1025,21 @@ function renderShell(pane: ArtifactEl): void {
     pane.querySelector<HTMLElement>(".artifact-shell")!,
   );
   renderReviewButton(pane, changes ? pane.querySelector(".report-doc") : null);
+  render(
+    !browsing &&
+      currentInfo &&
+      rs.switchDoc &&
+      canEditDoc(pane, currentInfo) &&
+      !changes
+      ? documentEdit(
+          !!rs.editor,
+          rs.switchDoc,
+          rs.switchingDoc || rs.editRequested,
+          docMode(pane),
+        )
+      : nothing,
+    pane.querySelector<HTMLElement>(".doc-edit-action")!,
+  );
 }
 
 function retarget(pane: ArtifactEl, agentId: string): boolean {
@@ -1104,6 +1047,7 @@ function retarget(pane: ArtifactEl, agentId: string): boolean {
   if (rs.agentId === agentId) return false;
   cancelSelectionComment(pane);
   rs.agentId = agentId;
+  rs.compareFrom = undefined;
   rs.awaitingHistory = false;
   rs.browsing = false;
   rs.filter = "";
@@ -1159,7 +1103,7 @@ registerCommentSource({
       )
       .join("\n\n"),
   editing: editorHasChanges,
-  cancel: cancelSelectionComment,
+  stage: keepUnsentSelection,
   discard: () => dropAllComments(state.selectedId),
 });
 
@@ -1189,7 +1133,8 @@ registerPane({
     scheduleListRefresh(ctx.agentId);
     if (
       linkedAgent === ctx.agentId ||
-      !cache.loaded ||
+      (!cache.loaded &&
+        (!phoneNavigation() || !!ctx.node?.artifacts_revision)) ||
       !!cache.error ||
       cache.list.length > 0
     )
@@ -1207,8 +1152,13 @@ registerPane({
     if (!cache.loaded || cache.error) return undefined;
     return artifactGeneration(cache.list);
   },
+  guardClose(element, retry) {
+    return (element as ArtifactEl)._rs.editor?.guard(retry) ?? true;
+  },
   leave(element: HTMLElement) {
+    exitPresentation(element);
     const pane = element as ArtifactEl;
+    pane._rs.editor?.flush();
     const saved = readArtifactHistory(pane._rs.agentId);
     if (saved?.id === pane._rs.selId && saved?.visit === pane._rs.linkedVisit)
       rememberArtifact(pane, saved.depth, !!readArtifactLink(location.hash));
@@ -1257,10 +1207,11 @@ registerPane({
         rs.revalidating = false;
         renderShell(pane);
         if (
-          cache.error ||
-          rs.contentInfo?.id !== rs.selId ||
-          rs.contentInfo?.version !== rs.selectedVersion ||
-          !rs.shownKey
+          !rs.editor?.dirty &&
+          (cache.error ||
+            rs.contentInfo?.id !== rs.selId ||
+            rs.contentInfo?.version !== rs.selectedVersion ||
+            !rs.shownKey)
         ) {
           rs.contentAbort?.abort();
           rs.contentAbort = null;
@@ -1270,7 +1221,7 @@ registerPane({
         }
         pane.style.visibility = "";
         if (!cache.error) void showArtifact(pane);
-        setPaneLoading(pane, !!rs.loadingKey);
+        setPaneLoading(pane, !!rs.loadingKey && !rs.editor);
       });
     },
     dispose(element: HTMLElement) {
@@ -1320,8 +1271,13 @@ registerPane({
     const pane = element as ArtifactEl;
     pane.renderShell = () => renderShell(pane);
     pane.showArtifact = () => showArtifact(pane);
-    pane.innerHTML = `<article class="artifact-view" aria-labelledby="artifact-heading"><div class="artifact-shell"></div><div class="report-doc artifact-doc" tabindex="-1"></div></article><div class="report-comments"></div><div class="doc-review-actions"><div class="report-bar"></div><div class="doc-review-foot"></div></div>`;
+    pane.innerHTML = `<article class="artifact-view" aria-labelledby="artifact-heading"><div class="artifact-shell"></div><div class="report-doc artifact-doc" tabindex="-1"></div></article><div class="report-comments"></div><div class="doc-review-actions"><div class="report-bar"></div><div class="doc-review-foot"></div><div class="doc-edit-action"></div></div>`;
     installBoxComments(pane.querySelector<HTMLElement>(".report-doc")!);
+    pane.addEventListener("doc-view-change", () => {
+      pane.renderShell();
+      if (pane._rs.selId) reanchor(pane, pane._rs.selId, { pruneStale: true });
+      renderComments(pane);
+    });
     pane._rs = {
       agentId: null,
       browsing: false,

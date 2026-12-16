@@ -66,8 +66,26 @@ test("login and logout change the shown routes at once, with no relist", () => {
   expect(shown()).toEqual(new Set(["Claude"]));
   authed = ["anthropic", "openai-codex"];
   expect(shown()).toEqual(new Set(["Claude", "ChatGPT subscription"]));
+  const ladder = () =>
+    EFFORT_LEVELS.map((level) => config.levels.resolveEffortLevel(level));
+  expect(ladder()).toEqual([
+    ["openai-codex/gpt-6-luna", "high"],
+    ["openai-codex/gpt-6.2-sol", "low"],
+    ["openai-codex/gpt-6.3-astra", "medium"],
+    ["anthropic/claude-opus-5-5", "high"],
+    ["anthropic/claude-opus-5-5", "xhigh"],
+    ["anthropic/claude-fable-5-2", "high"],
+  ]);
   authed = ["openai-codex"];
   expect(shown()).toEqual(new Set(["ChatGPT subscription"]));
+  expect(ladder()).toEqual([
+    ["openai-codex/gpt-6-luna", "high"],
+    ["openai-codex/gpt-6.1-terra", "high"],
+    ["openai-codex/gpt-6.2-sol", "medium"],
+    ["openai-codex/gpt-6.3-astra", "medium"],
+    ["openai-codex/gpt-6.3-astra", "high"],
+    ["openai-codex/gpt-6.3-astra", "xhigh"],
+  ]);
   expect([listText(config), stat()]).toEqual(before);
 });
 

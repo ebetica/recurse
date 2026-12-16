@@ -1,7 +1,7 @@
 // The tunnel's wire format: binary frames `u8 kind | u32 seq | u32 ack |
 // u32 channel | body`. `seq` numbers each direction from 1 (0: unnumbered);
 // `ack` is the highest seq received. Both ends resend unacknowledged frames
-// after a redial (README, "Frames and resume").
+// after a redial.
 import { API_MAJOR } from "../shared/api_v1_schema";
 
 /** The API revision that added the environment routes. */

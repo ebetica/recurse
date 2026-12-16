@@ -1,4 +1,4 @@
-// Files previews use the shared selection drafts, marks and comment cards.
+// Files and Explorer bind selection drafts, marks and cards to the visible reading view.
 import {
   claimComments,
   commentKey,
@@ -66,33 +66,47 @@ export function syncComments(
   file: SessionFile | null,
   gallery?: { files: SessionFile[]; open(file: SessionFile): void },
 ) {
-  syncSelectionDraft();
   const pending = file && diffPending(cachedEntry(cid)?.previews.get(file.key));
   if (pending) void pending.then(() => diffReady(element, cid));
   const doc = element.querySelector(".report-doc") ? file : null;
   const contentInfo = doc && fileDoc(doc);
-  const id = contentInfo?.id;
-  // Invariant: Mutated in place: an in-flight send clears the flags on the
-  // object it started with.
-  element._rs ??= createCommentState(cid);
-  Object.assign(element._rs, {
-    agentId: cid,
-    selId: id || null,
+  const source = element.querySelector(".files-source");
+  if (source && doc) highlightSource(source, doc.name);
+  bindFileComments(
+    element,
+    cid,
     contentInfo,
-    galleryDocs: gallery?.files.flatMap((item) => {
+    gallery?.files.flatMap((item) => {
       const info = fileDoc(item);
-      return info && info.id !== id
+      return info && info.id !== contentInfo?.id
         ? [{ ...info, open: () => gallery.open(item) }]
         : [];
     }),
+  );
+}
+
+/** Bind only after the visible document has its final text for this paint. */
+export function bindFileComments(
+  element: FileCommentElement,
+  cid: string,
+  contentInfo: CommentPane["_rs"]["contentInfo"],
+  galleryDocs?: CommentPane["_rs"]["galleryDocs"],
+) {
+  const id = contentInfo?.id ?? null;
+  // Invariant: an in-flight send clears flags on the object it started with.
+  element._rs ??= createCommentState(cid);
+  Object.assign(element._rs, {
+    agentId: cid,
+    selId: id,
+    contentInfo,
+    galleryDocs,
   });
   const pane = element as CommentPane;
-  if (!doc || !id) {
+  if (!id) {
+    syncSelectionDraft();
     if (commentMount.current === pane) commentMount.current = null;
     return;
   }
-  const source = element.querySelector(".files-source");
-  if (source) highlightSource(source, doc.name);
   claimComments(pane, commentRendering);
   reanchor(pane, id);
   commentRendering.renderComments(pane);

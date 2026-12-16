@@ -86,7 +86,7 @@ export {
 } from "@earendil-works/pi-durable/codemode";
 export { CodemodeSandbox } from "@earendil-works/pi-codemode";
 export { ReplyTimesDoc, replyTimesExtension } from "../reply_times.ts";
-export { refusalsExtension } from "../refusals.ts";
+export { refusalsExtension, removeBlockedPrompt } from "../refusals.ts";
 export { ReviveDoc, settleRevive } from "../revive_doc.ts";
 export { followConversation, listedShell } from "../follow.ts";
 export {

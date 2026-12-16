@@ -5,7 +5,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { SERVER_COMPACTION_MARKER } from "../src/shared/server_compaction_marker.js";
 import { keyed } from "lit/directives/keyed.js";
 import { resendText } from "./composer/index.js";
-import { refusedNoteT } from "./thread-render/refused.js";
+import { errorNoteT, refusedNoteT } from "./thread-render/refused.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { state } from "./state.js";
 import { agentLinkUrl } from "./deep-link.js";
@@ -675,15 +675,7 @@ function assistantT(
       ${entry.refused_text !== undefined
         ? refusedNoteT(entry, full, resendText)
         : entry.error
-          ? html`<div
-              class="error-note"
-              data-theme-protected="reply-error"
-              title=${full}
-            >
-              ${entry.error}${(entry.error_attempts ?? 1) > 1
-                ? ` (${entry.error_attempts} attempts)`
-                : ""}
-            </div>`
+          ? errorNoteT(entry, full)
           : nothing}
       ${footer}
     </div>

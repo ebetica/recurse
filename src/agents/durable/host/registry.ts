@@ -278,7 +278,7 @@ export async function installTools(
     };
   };
   const multiEnvironment = () =>
-    (host.environments?.labels().length ?? 1) > 1 ||
+    (host.environments?.labels(host.currentEnvironment(cid)).length ?? 1) > 1 ||
     host.currentEnvironment(cid) !== LOCAL_ENVIRONMENT;
   const registry = permitTools(
     rt.createRegistry(),
@@ -286,11 +286,13 @@ export async function installTools(
     cid,
     {
       dataDir: host.deps.dataDir,
+      piAgentDir: host.deps.piAgentDir,
       cwd: async () => (await target.conversation!.agent(context)).cwd ?? cwd,
       environment: () => host.currentEnvironment(cid),
       environmentArguments: () => multiEnvironment(),
       home: () => (host.home() === null ? null : host.defaultEnvironment),
       homeData,
+      launcherOf: (label) => host.environments?.launcherOf(label),
     },
   );
   registry.install(rt.sideGuard((id) => owner(target, id) !== cid));
@@ -397,6 +399,7 @@ export async function installTools(
       },
     }),
     report: report("durable_shell_report"),
+    longWait: (waiting) => host.reportHolds.longWait(cid, waiting),
   });
   registry.install(shells.extension);
   registry.install(
@@ -422,6 +425,7 @@ export async function installTools(
           join(host.deps.dataDir, "artifact_repos"),
         trashDir: host.deps.trashDir,
         home: () => host.home(),
+        markdownCheckWorker: host.deps.markdownCheckWorker,
       },
       cid,
       removeArtifact && ((id, signal) => removeArtifact(id, cid, signal)),
@@ -455,7 +459,12 @@ export async function installTools(
             return row ? String(row.title ?? id) : undefined;
           }),
       },
-      host.environments,
+      host.environments && {
+        add: (label, address, token) =>
+          host.environments!.add(label, address, token),
+        remove: (label) => host.environments!.remove(label),
+        list: () => host.environments!.overview(host.currentEnvironment(cid)),
+      },
       async (id, ctx) =>
         (await (target.followed.get(id) ?? target.conversation!).agent(ctx))
           .cwd ?? cwd,
@@ -565,6 +574,7 @@ export async function installTools(
         RECURSE_WORKDIR: at,
       });
     }
+    await environments?.ready(label);
     const client = usableEnvironment(label);
     attached.add(label);
     return rt.remoteFiles(
@@ -633,7 +643,8 @@ export async function installTools(
     };
   };
   const environmentTools = rt.environmentTools({
-    labels: () => environments?.labels() ?? [LOCAL_ENVIRONMENT],
+    labels: () =>
+      environments?.labels(host.currentEnvironment(cid)) ?? [LOCAL_ENVIRONMENT],
     current: (id) => host.currentEnvironment(owner(target, id)),
     env: (label, id, ctx) => environmentEnv(label, id, target.harness!, ctx),
     credential: async (path) => {
@@ -872,8 +883,6 @@ export function installHooks(
       };
     },
   });
-  // One extension per MCP server: Pi groups code-mode namespaces by the
-  // extension that brings the tools.
   let mcpExtensions: string[] = [];
   const readyMcp = async (code?: string) => {
     const tools = await mcp.tools(code);
@@ -889,13 +898,6 @@ export function installHooks(
         rt.defineExtension({
           name: `recurse-mcp:${server}`,
           tools: group,
-          ...(group[0]!.namespace && {
-            namespace: {
-              ...group[0]!.namespace,
-              description:
-                group[0]!.namespace.description ?? `MCP server ${server}`,
-            },
-          }),
         }),
       );
     mcpExtensions = names;
@@ -977,13 +979,13 @@ export function installHooks(
   }) => {
     const id = owner(target, input.conversationId);
     const record = host.deps.load(id) ?? conv;
-    const labels = host.environments?.labels() ?? [];
+    const current = host.currentEnvironment(id);
+    const labels = host.environments?.labels(current) ?? [];
     if (labels.length < 2)
       return host.deps.promptSnapshot(
         record,
         input.env?.cwd ?? input.agent.cwd ?? cwd,
       );
-    const current = host.currentEnvironment(id);
     const local = input.agent.cwd ?? cwd;
     return host.deps.promptSnapshot(record, local, {
       current,

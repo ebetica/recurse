@@ -5,6 +5,8 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import * as artifacts from "../../../../src/artifacts";
 import { type Fixture, type Routes, hex } from "../fixture";
 import { searchArtifactGitIn } from "../../../../src/artifacts/store/git";
+import { context } from "../../../../src/artifacts/store/layout";
+import { commit, publishRef } from "../../../../src/artifacts/store/refs";
 
 export function routes(fx: Fixture): Routes {
   const { load, rootAgentId, once, dirs, instance } = fx;
@@ -18,6 +20,29 @@ export function routes(fx: Fixture): Routes {
         hidden ? [await mkdtemp(join(tmpdir(), "browser-no-git-"))] : undefined,
       );
       return {};
+    },
+    "seed-markdown-reply": async ({ markdown, stream }) => {
+      const agent = `markdown-reply-${hex(4)}`;
+      await create(agent, "Markdown report");
+      const finish = stream ? fx.agents.hold(agent) : undefined;
+      script(
+        agent,
+        undefined,
+        undefined,
+        finish
+          ? (event) => (event.type === "text_end" ? finish : undefined)
+          : undefined,
+      ).setResponses([fauxAssistantMessage(markdown)]);
+      const item = await artifacts.create(dirs, {
+        owner: agent,
+        title: "Report",
+      });
+      const repo = String(item.repo_path);
+      await Bun.write(join(repo, "index.md"), markdown);
+      const store = context(dirs);
+      const sha = await commit(store, repo, "Report predating Markdown limits");
+      await publishRef(store, repo, sha!);
+      return { agent, id: item.id };
     },
     "seed-named-artifacts": async (body) => {
       const { agent, titles } = body as {
@@ -54,7 +79,11 @@ export function routes(fx: Fixture): Routes {
                 `## Section ${i + 1}\n\nDocument paragraph ${i + 1}.\n\n`,
             ).join("");
       await Bun.write(join(String(item.repo_path), "index.md"), content);
-      await artifacts.publish(dirs, rootAgentId(), String(item.id));
+      const { version } = await artifacts.publish(
+        dirs,
+        rootAgentId(),
+        String(item.id),
+      );
       const conv = load(rootAgentId())!;
       await appendNative(
         conv,
@@ -69,7 +98,51 @@ export function routes(fx: Fixture): Routes {
         await publishFiles(demo, {
           "reading.md": `${content}\nDraft ${draft}.\n`,
         });
-      return { id: item.id, cwd: item.repo_path, demo };
+      return { id: item.id, version, cwd: item.repo_path, demo };
+    },
+    "seed-doc-editor": async ({ markdown }) => {
+      const agent = `editor-${hex(4)}`;
+      await create(agent, "Survey notes");
+      const item = await artifacts.create(dirs, {
+        owner: agent,
+        title: "Survey notes",
+      });
+      const repo = String(item.repo_path);
+      await Bun.write(join(repo, "index.md"), markdown);
+      await Bun.write(
+        join(repo, "methods.md"),
+        "# Methods\n\nTwo observers per station.\n",
+      );
+      const published = await artifacts.publish(dirs, agent, String(item.id));
+      const revise = (find: string, replace: string) =>
+        fauxAssistantMessage(
+          [
+            fauxToolCall("bash", {
+              command: `cd ${JSON.stringify(repo)} && sed -i 's/${find}/${replace}/' index.md && git commit -am 'Revise observations'`,
+            }),
+          ],
+          { stopReason: "toolUse" },
+        );
+      script(agent).setResponses([
+        revise("Seven nests", "Eight nests"),
+        fauxAssistantMessage("Updated the count."),
+        revise("Eight nests", "Nine nests"),
+        fauxAssistantMessage("Updated the count again."),
+        revise("North shore", "West shore"),
+        fauxAssistantMessage("Updated the shore."),
+        revise("East shore", "South shore"),
+        fauxAssistantMessage("Corrected the shore."),
+        revise("Lake | 7", "Lake | 9"),
+        fauxAssistantMessage("Updated the table."),
+      ]);
+      return { agent, id: item.id, repo, version: published.version };
+    },
+    "revise-doc": async ({ agent }) => {
+      await submitDurable(
+        agent,
+        "Revise the survey observations in the Artifact and commit your changes.",
+      );
+      return {};
     },
     "seed-artifact-sections": async (body) => {
       const agent = `section-links-${hex(4)}`;
@@ -134,6 +207,96 @@ export function routes(fx: Fixture): Routes {
       );
       return { agent, id };
     },
+    "seed-slide-deck": async () => {
+      const agent = `slides-${hex(4)}`;
+      await create(agent, "Wetlands survey");
+      const item = await artifacts.create(dirs, {
+        owner: agent,
+        title: "Field notes",
+      });
+      const deck = {
+        format: "recurse-slides/1",
+        theme: "paper",
+        slides: [
+          {
+            id: "intro",
+            layout: "image-right",
+            notes: "Not on stage",
+            elements: [
+              { id: "title", type: "text", text: "# Spring fieldwork" },
+              {
+                id: "summary",
+                type: "text",
+                text: "## Three habitats\n\nMarsh, stream and forest surveys begin in **April**.",
+                style: { size: 36, color: "accent" },
+              },
+              {
+                id: "photo",
+                type: "image",
+                src: "images/marsh.svg",
+                fit: "cover",
+              },
+              {
+                id: "sun",
+                type: "shape",
+                shape: "ellipse",
+                fill: "#ffdc86",
+                x: 990,
+                y: 232,
+                w: 108,
+                h: 108,
+              },
+            ],
+          },
+          {
+            id: "stream",
+            layout: "section",
+            elements: [
+              { id: "stream-title", type: "text", text: "# Stream survey" },
+            ],
+          },
+          {
+            id: "forest",
+            layout: "title",
+            elements: [
+              { id: "forest-title", type: "text", text: "# Forest survey" },
+              { id: "trees", type: "image", src: "images/trees.svg" },
+              ...[90, 370, 850].map((x) => ({
+                id: `plot-${x}`,
+                type: "shape",
+                shape: "rect",
+                x,
+                y: 65,
+                w: 150,
+                h: 140,
+              })),
+            ],
+          },
+        ],
+      };
+      const command = `cd ${JSON.stringify(item.repo_path)} && mkdir images && cat > slides.json <<'JSON'
+${JSON.stringify(deck)}
+JSON
+cat > images/marsh.svg <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" width="650" height="480" viewBox="0 0 650 480"><path fill="#b8dedc" d="M0 0H650V480H0Z"/><path fill="#46897e" d="M0 110Q220 200 300 300T650 340V480H0Z"/><path fill="#114940" d="M0 420Q320 400 650 180V480H0Z"/></svg>
+SVG
+cat > images/trees.svg <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320"><path fill="#d5e6f4" d="M0 0H480V320H0Z"/><path fill="#347d6b" d="M0 320L120 60L240 320L360 60L480 320Z"/></svg>
+SVG
+git add -A && git commit -m 'Publish field notes'`;
+      await fx.agents.sayDurable(
+        agent,
+        "Create a slide deck about spring fieldwork.",
+        `[Field notes](#artifact=${item.id})`,
+        [
+          fauxAssistantMessage(fauxToolCall("bash", { command }), {
+            stopReason: "toolUse",
+          }),
+        ],
+      );
+      const { version } = await artifacts.get(dirs, agent, item.id);
+      return { agent, id: item.id, version };
+    },
     "seed-artifact-app": async (body) => {
       const reader = body.reader;
       const owner = body.agent || rootAgentId();
@@ -183,10 +346,11 @@ export function routes(fx: Fixture): Routes {
       return { ...published, cwd: repo };
     },
     "publish-review-artifact": async (body) => {
-      const { agent, id, markdown } = body as {
+      const { agent, id, markdown, publishedAt } = body as {
         agent: string;
         id?: string;
         markdown: string;
+        publishedAt?: string;
       };
       await once({ agent }, () =>
         create(agent, "Artifact review", rootAgentId()),
@@ -195,7 +359,11 @@ export function routes(fx: Fixture): Routes {
         ? await artifacts.get(dirs, agent, id)
         : await artifacts.create(dirs, { owner: agent, title: "Review plan" });
       await Bun.write(join(String(item.repo_path), "index.md"), markdown);
-      const published = await artifacts.publish(dirs, agent, String(item.id));
+      const published = await artifacts.publish(
+        publishedAt ? { ...dirs, now: () => new Date(publishedAt) } : dirs,
+        agent,
+        String(item.id),
+      );
       return { id: String(item.id), version: String(published.version) };
     },
     "seed-saved-app-state": async ({ draft }) => {
@@ -261,8 +429,8 @@ export function routes(fx: Fixture): Routes {
               : action === "list"
                 ? "List all Artifacts."
                 : replacement === undefined
-                  ? "Read the saved app state."
-                  : "Replace the saved app state with the supplied JSON.";
+                  ? "Read the saved App state."
+                  : "Replace the saved App state with the supplied JSON.";
         await submitDurable(
           actor,
           `## Message\n[recurse-origin: operator]\n${request}`,

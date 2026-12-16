@@ -33,6 +33,7 @@ export async function showDraftTags(draft: Draft): Promise<void> {
     render(
       html`<button
         id="draft-tag"
+        class="choice-pill"
         type="button"
         aria-label=${draft.tags?.length
           ? `Tag: ${draft.tags.join(", ")}`
@@ -57,8 +58,9 @@ export async function showDraftTags(draft: Draft): Promise<void> {
           paint();
         }}
       >
-        ${draft.tags?.length ? `Tag: ${draft.tags.join(", ")}` : "No tag"}
-        <span aria-hidden="true">⌃</span>
+        ${draft.tags?.length
+          ? html`<span>Tag</span><strong>${draft.tags.join(", ")}</strong>`
+          : "No tag"}
       </button>`,
       host,
     );

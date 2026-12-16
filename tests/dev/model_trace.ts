@@ -12,11 +12,14 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { modelActions } from "../checks/model_steps.ts";
+import { usableCpus } from "../../src/extensions/extra/fff/usable_cpus.ts";
 
 type Step = {
   action: string;
   params?: unknown[] | Record<string, unknown>;
   placed?: string[];
+  sha?: string;
+  hookBase?: string;
   state?: Record<string, unknown>;
 };
 interface Translated {
@@ -75,7 +78,184 @@ function ordinals() {
   return { ordinal, set };
 }
 
+function joinDocumentSaves(source: string, output: string) {
+  const requests = new Map<unknown, Step[]>();
+  const browsers = new Map<string, Step[]>();
+  for (const file of readdirSync(source)) {
+    const steps = readFileSync(join(source, file), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Step);
+    if (file.startsWith("browser-")) browsers.set(file, steps);
+    else
+      for (const step of steps) {
+        if (!Array.isArray(step.params))
+          throw Error(`Unexpected server step: ${step.action}`);
+        const key = step.params[0];
+        if (!requests.has(key)) requests.set(key, []);
+        requests.get(key)!.push(step);
+      }
+  }
+  for (const [file, steps] of browsers) {
+    const lines: Step[] = [];
+    let key: unknown, head: string | undefined;
+    const observe = (sha?: string) => {
+      if (head && head !== sha)
+        lines.push(
+          { action: "HookRead", sha, hookBase: head },
+          { action: "HookPublish", sha },
+        );
+      head = sha;
+    };
+    for (const { action, params } of steps) {
+      const [, value, base] = Array.isArray(params) ? params : [];
+      if (typeof base === "string") head ??= base;
+      if (action === "SendSave") key = value;
+      if (action === "ApplyRemote") observe(String(value));
+      if (action === "ApplyResult" || action === "ShowConflict") {
+        const request = requests.get(key);
+        if (!request) throw Error(`No HTTP trace for ${action}`);
+        for (const step of request) {
+          if (step.action === "SaveMerge") observe(step.sha);
+          if (step.action === "SaveAdvance" && step.sha) head = step.sha;
+          if (step.action === "SaveBlocked") {
+            lines.push({ ...step, params: [1] });
+            observe(request.findLast((s) => s.action === "SaveMerge")?.sha);
+          } else lines.push({ ...step, params: [1] });
+        }
+        requests.delete(key);
+      }
+      lines.push({ action, params: [1] });
+    }
+    writeFileSync(
+      join(output, file),
+      lines.map((line) => JSON.stringify(line)).join("\n") + "\n",
+    );
+  }
+  if (requests.size) throw Error("Unmatched document save traces");
+}
+
 const MODELS: Record<string, Traced> = {
+  ArtifactEdit: {
+    spec: "specs/tla/artifact/ArtifactEdit.tla",
+    hidden: 0,
+    invariants:
+      "NoLostEdit NoDoubleApply NoSilentOverwrite AgentWorkKept RestoreIsNewVersion PublishedForward ReadersSeeWholeVersions DraftReachable DiscardNotCommitted",
+    async record(dir) {
+      await run(
+        "HTTP document saves and hook publications",
+        [
+          "bun",
+          "test",
+          "--timeout",
+          "30000",
+          "tests/backend/artifact_edit.test.ts",
+          "-t",
+          "document saves merge, retain conflicts and recover interrupted publication",
+        ],
+        { RECURSE_MODEL_TRACE_DIR: dir },
+      );
+      const browser = join(dir, "browser");
+      await run("web build", ["bun", "run", "build"], {});
+      await run(
+        "browser document editing",
+        ["bun", "tests/mobile_browser/test_docs_editor.ts"],
+        { RECURSE_MODEL_TRACE_DIR: browser },
+      );
+      joinDocumentSaves(
+        join(browser, "ArtifactEdit"),
+        join(dir, "ArtifactEdit"),
+      );
+    },
+    translate(steps) {
+      const browser = steps.some(
+        (step) => step.action === "Type" || step.action === "ApplyRemote",
+      );
+      // An interrupted request reloads that tab; a completed retry lost its reply.
+      const editors = ordinals(),
+        versions = ordinals();
+      const last = new Map<number, string>();
+      const lines: object[] = [];
+      let dirty = false,
+        writes = 0;
+      for (const { action, params, sha, hookBase } of steps) {
+        const base = hookBase && versions.ordinal(hookBase);
+        const version = sha && versions.ordinal(sha);
+        if (action === "SaveBlocked" || (action === "HookRead" && !dirty)) {
+          lines.push({ action: "AgentWrite" });
+          writes++;
+          dirty = true;
+        }
+        if (action === "HookRead") {
+          lines.push({ action: "AgentCommit" });
+          dirty = false;
+        }
+        if (!Array.isArray(params)) {
+          lines.push({
+            action,
+            state: {
+              s: {
+                [action === "HookRead" ? "hook" : "pub"]: version,
+                ...(base && { hookBase: base }),
+                "...": 0,
+              },
+            },
+          });
+          continue;
+        }
+        if (action === "Restore") {
+          lines.push({
+            action,
+            params: [versions.ordinal(params[0])],
+            state: { s: { pub: version, restore: version, "...": 0 } },
+          });
+          continue;
+        }
+        const e = editors.ordinal(params[0]);
+        const previous = last.get(e);
+        if (action === "SaveBegin") {
+          if (!previous && !browser)
+            lines.push(
+              { action: "Type", params: [e] },
+              { action: "SendSave", params: [e] },
+            );
+          else if (
+            !browser ||
+            previous === "SaveBlocked" ||
+            previous === "Reload"
+          ) {
+            if (!browser && previous !== "SaveBlocked")
+              lines.push({
+                action: previous === "SaveAdvance" ? "Reload" : "LostReply",
+                params: [e],
+              });
+            lines.push({ action: "Retry", params: [e] });
+          }
+        }
+        last.set(e, action);
+        const observed =
+          action === "SavePublish"
+            ? { pub: version }
+            : { tabs: { [e]: { v: version, "...": 0 }, "...": 0 } };
+        lines.push({
+          action,
+          params: [e],
+          ...(version && { state: { s: { ...observed, "...": 0 } } }),
+        });
+      }
+      return {
+        lines,
+        constants: [
+          `  Tabs = ${last.size}`,
+          `  Edits = ${browser ? steps.filter((s) => s.action === "Type").length : last.size}`,
+          `  AgentEdits = ${writes}`,
+          `  CanRestore = ${steps.some((step) => step.action === "Restore") ? "TRUE" : "FALSE"}`,
+          `  Faults = ${steps.length}`,
+          '  Bug = "none"',
+        ].join("\n"),
+      };
+    },
+  },
   AgentTree: {
     spec: "specs/tla/tree/AgentTree.tla",
     hidden: 0,
@@ -576,6 +756,7 @@ const MODELS: Record<string, Traced> = {
   },
 };
 
+const workers = Math.max(1, Math.floor((await usableCpus()) / 2));
 const traced = MODELS[model];
 if (!traced) throw new Error(`no trace check for ${model}`);
 const spec = readFileSync(join(root, traced.spec), "utf8");
@@ -593,6 +774,7 @@ async function conform(dir: string) {
   const traces = [...instances.keys()];
   const seen = new Set<string>();
   const failures: { status: number; text: string }[] = [];
+  const pending: Array<() => Promise<void>> = [];
   for (const [name, parts] of instances) {
     const read = (file: string) =>
       readFileSync(join(folder, file), "utf8")
@@ -620,7 +802,7 @@ async function conform(dir: string) {
       steps,
       spec,
     );
-    const root = module ? `${model}Trace` : model;
+    const root = module ? `${model}Trace${pending.length}` : model;
     if (module)
       writeFileSync(
         join(checks, `${root}.tla`),
@@ -636,27 +818,35 @@ async function conform(dir: string) {
       join(checks, `${base}.cfg`),
       `SPECIFICATION Spec\nCONSTANTS\n${constants}\nINVARIANTS ${traced!.invariants}\n${constraint ? `CONSTRAINT ${constraint}\n` : ""}`,
     );
-    const child = Bun.spawn(
-      [
-        checker!,
-        "conform",
-        "-hidden",
-        String(traced!.hidden),
-        "-config",
-        `${base}.cfg`,
-        "-trace",
-        trace,
-        `${root}.tla`,
-      ],
-      { cwd: checks, stdout: "pipe", stderr: "pipe" },
-    );
-    const output =
-      (await new Response(child.stdout).text()) +
-      (await new Response(child.stderr).text());
-    const status = await child.exited;
-    if (status !== 0)
-      failures.push({ status, text: `${name} (exit ${status}):\n${output}` });
+    pending.push(async () => {
+      const child = Bun.spawn(
+        [
+          checker!,
+          "conform",
+          "-hidden",
+          String(traced!.hidden),
+          "-config",
+          `${base}.cfg`,
+          "-trace",
+          trace,
+          `${root}.tla`,
+        ],
+        { cwd: checks, stdout: "pipe", stderr: "pipe" },
+      );
+      const output =
+        (await new Response(child.stdout).text()) +
+        (await new Response(child.stderr).text());
+      const status = await child.exited;
+      if (status !== 0)
+        failures.push({ status, text: `${name} (exit ${status}):\n${output}` });
+    });
   }
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(workers, pending.length) }, async () => {
+      while (next < pending.length) await pending[next++]!();
+    }),
+  );
   return { traces, seen, failures };
 }
 

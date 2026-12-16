@@ -12,7 +12,11 @@ import type { Models } from "@earendil-works/pi-ai";
 import { AsyncJsonlRangeReader } from "../view/session_entries";
 import { importPiSession, type PiImportOptions } from "./import_pi_session";
 import { openWorkerSqliteStorage, SqliteWorker } from "./sqlite_worker";
-import type { AgentArchive, ArchivedAgent } from "./archive";
+import {
+  archivedAgent,
+  type AgentArchive,
+  type ArchivedAgent,
+} from "./archive";
 import { sanitizeImportedProcesses } from "./revive_processes.ts";
 import { retirePath } from "../../utils/trash-sweep";
 import { isEffortLevel } from "../../shared/effort_levels";
@@ -256,22 +260,14 @@ export async function importArchive(
       }
     }
     const metaLevel = meta.level;
-    const entry: ArchivedAgent = {
-      archive_id: `${cid}.${key}`,
-      cid,
-      reason: "import",
-      origin_path: origin,
+    const entry = archivedAgent(cid, key, "import", {
       title: text(meta.title) ?? text(stored.title) ?? basename(origin),
-      parent: null,
-      parent_title: null,
-      top_level: true,
       model: text(meta.model) ?? text(stored.model),
       effort: text(meta.effort) ?? text(stored.effort),
       level: isEffortLevel(metaLevel) ? metaLevel : null,
       workdir: text(meta.workdir) ?? text(stored.cwd),
-      created: null,
-      archived: Date.now() / 1000,
-    };
+    });
+    entry.origin_path = origin;
     if (!(await options.archive.keep(store, entry)))
       refuse("Copied source has no Durable store.");
     return entry;

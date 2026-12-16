@@ -12,7 +12,7 @@ deploy --help` lists every option.
 After deploying, add the web URL on your home Recurse under the label `modal`
 and sign in with the deployment's password. Its agents appear in the sidebar;
 home agents can send to `id@modal`, and remote agents can reply to the full home
-address in their received message header. See [remote connections](../../src/backends/remotes.md).
+address in their received message header. See [remote connections](../../src/backends/).
 
 ## Tests
 

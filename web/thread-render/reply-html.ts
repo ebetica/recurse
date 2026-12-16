@@ -7,7 +7,7 @@ import {
   resolveContentLink,
 } from "../backends/backend.js";
 import { state } from "../state.js";
-import { messageMarkdownFragment } from "../util.js";
+import { replyFragment } from "./reply-fragment.js";
 import { renderMathPlaceholders } from "../math.js";
 import { renderReferenceImages } from "../image-preview/inline.js";
 import { linkPrReferences } from "../pr-references.js";
@@ -142,7 +142,7 @@ export function safeMarkdown(
     renderedHtml.set(key, html);
     return html;
   }
-  const fragment = messageMarkdownFragment(markdown);
+  const fragment = replyFragment(markdown);
   const math = fragment.querySelector("[data-math-placeholder]") !== null;
   html = applyImagePolicy(fragment, base, footer);
   const characters = key.length + html.length;

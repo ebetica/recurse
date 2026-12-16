@@ -243,7 +243,7 @@ export function createSettings(
               );
             } else if (args.action === "remove_environment")
               result = await environments.remove(required(args.label, "label"));
-            else result = environments.list();
+            else result = await environments.list();
           } else if (args.action.endsWith("permissions")) {
             const sets = config.permissions;
             if (args.action === "set_permissions")

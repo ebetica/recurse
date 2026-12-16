@@ -136,6 +136,19 @@ export function routes(fx: Fixture): Routes {
       }
       return { agent };
     },
+    "seed-parent-assignment": async ({ title, brief }) => {
+      const agent = "policy-review";
+      await create("training", title);
+      await create(agent, "Review policy checks", "training");
+      script(agent).setResponses([
+        fauxAssistantMessage("I’ll review the checks."),
+      ]);
+      await submitDurable(
+        agent,
+        `[recurse-origin: agent]\n[recurse-from: training]\n${brief}`,
+      );
+      return { agent };
+    },
     "seed-worker-reports": async () => {
       const agent = "research";
       await create(agent, "Research caching");
@@ -535,7 +548,14 @@ export function routes(fx: Fixture): Routes {
       script(agent).setResponses([
         fauxAssistantMessage("First answer."),
         ...Array.from(
-          { length: body.kind === "overloaded" ? 4 : 1 },
+          {
+            length:
+              body.kind === "overloaded"
+                ? 4
+                : body.kind === "prompt-blocked"
+                  ? 2
+                  : 1,
+          },
           () => failure,
         ),
         async (context) => {

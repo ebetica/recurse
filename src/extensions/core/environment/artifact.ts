@@ -43,7 +43,7 @@ async function readFrom(
   return bytes.value;
 }
 
-/** Documents can have subpages: other .md files linked from index.md with relative links. */
+/** For Doc subpages, use relative links from index.md to other .md files. */
 export function createArtifact(
   context: ArtifactContext,
   owner: string,
@@ -65,11 +65,12 @@ export function createArtifact(
         description:
           "Create/delete only on explicit operator request; update requested Artifacts instead of duplicating them. Create/list/rename return ids, titles and working paths. " +
           "Edit the returned working path; git commit publishes automatically. Restore with git restore --source=<sha>, then commit. " +
-          "File tools/bash expand $CHAT_DATA_DIR. Documents use index.md; apps use index.html with local imports, bundled by Bun. " +
-          "Documents can have subpages: other .md files linked from index.md with relative links. " +
-          'Apps may use the network; browser storage is unavailable. <meta name="recurse-fill-pane"> sizes an app to the visible pane. Saved app state uses window.recurse.getState(), window.recurse.setState(value) and the recurse:statechange event. ' +
+          "File tools/bash expand $CHAT_DATA_DIR. Writing Markdown in index.md makes a Doc the operator can read, comment on and edit in the rich editor. " +
+          "For Doc subpages, use relative links from index.md to other .md files. " +
+          "Slides use slides.json; see the slides skill. Apps use index.html with local imports, bundled by Bun. " +
+          'Apps may use the network; browser storage is unavailable. <meta name="recurse-fill-pane"> sizes an App to the visible pane. Saved App state uses window.recurse.getState(), window.recurse.setState(value) and the recurse:statechange event. ' +
           "Use state with id to read the saved JSON; provide set_file to replace it. Use theme CSS vars (var(--bg), var(--text), var(--accent), var(--chart-1)). " +
-          "Commit output reports publication/app checks; fix problems and recommit. Read wide/narrow screenshots. Link [Title](#artifact=ID); add &section=heading-slug to open a section.",
+          "Commit output reports publication and App checks; fix problems and recommit. Read wide/narrow screenshots. Link [Title](#artifact=ID); add &section=heading-slug to open a section.",
         parameters: Type.Object({
           action: Type.Union([
             Type.Literal("create"),
@@ -83,7 +84,8 @@ export function createArtifact(
           ),
           from_file: Type.Optional(
             Type.String({
-              description: "Source .md/.html for create; relative to cwd.",
+              description:
+                "Create a Doc from .md or an App from .html; relative to cwd.",
             }),
           ),
           id: Type.Optional(
@@ -92,7 +94,7 @@ export function createArtifact(
           set_file: Type.Optional(
             Type.String({
               description:
-                "JSON file to replace saved app state; relative to cwd.",
+                "JSON file to replace saved App state; relative to cwd.",
             }),
           ),
           all: Type.Optional(

@@ -386,6 +386,11 @@ export async function buildApp(options: AppOptions): Promise<App> {
         .filter((row) => row.machine === label)
         .map((row) => String(row.id))
         .sort(),
+    launchers: {
+      dir: join(credentialDir, "launchers"),
+      connection: () => durable.environment(),
+    },
+    log: (event, fields) => logEvent(web, INFO, event, { fields }),
     worktreeMembership: () => {
       if (!conversations.projectionReady() || !conversations.scanComplete())
         return null;
@@ -689,7 +694,8 @@ export async function buildApp(options: AppOptions): Promise<App> {
     notifications: instance.notifications,
     log: web,
     monotonicMs: () => performance.now(),
-    environmentExists: (label) => environments.has(label),
+    environmentExists: (label) => environments.exists(label),
+    launcherOf: (label) => environments.launcherOf(label),
     defaultEnvironment: () => durable.defaultEnvironment,
     store: conversations,
     delivery,

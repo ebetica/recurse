@@ -5,6 +5,7 @@ export {
   findBackend,
   homeBackend,
   registerBackend,
+  resolveUrl,
   unregisterBackend,
 } from "./backend.js";
 export {

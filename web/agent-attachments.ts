@@ -118,7 +118,7 @@ export function agentAttachmentView(
           ? backendFor(conversationId).url(
               apiPath("GET /api/conversations/{cid}/path-image", {
                 params: { cid: conversationId },
-                query: { path: item.path, thumbnail: "1" },
+                query: { path: item.path, v: item.id, thumbnail: "1" },
               }),
             )
           : null,

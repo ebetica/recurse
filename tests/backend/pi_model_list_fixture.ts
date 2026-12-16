@@ -13,6 +13,8 @@ export const TEST_PI_MODELS = [
   ["openai-codex", "gpt-6-sol", "GPT-6 Sol", 1_050_000],
   ["openai-codex", "gpt-6-luna", "GPT-6 Luna", 1_050_000],
   ["openai-codex", "gpt-6.1-sol", "GPT-6.1 Sol", 1_050_000],
+  ["openai-codex", "gpt-6.2-sol", "GPT-6.2 Sol", 500_000],
+  ["openai-codex", "gpt-6.3-astra", "GPT-6.3 Astra", 272_000],
 ].map(([provider, id, name, context_window]) => ({
   provider,
   id,

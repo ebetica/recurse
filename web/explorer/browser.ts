@@ -2,6 +2,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
+import { focusPaneControl } from "../panes.js";
 import { paneItem } from "../panes/index.js";
 import { stagedNotes } from "../artifacts/index.js";
 import { DISCLOSURE_ICON, REFRESH_ICON } from "../icons.js";
@@ -487,6 +488,37 @@ export function inlineFileIsOpen(
   );
 }
 
+export async function revealFolder(cid: string, root: string, path: string) {
+  const body = paneBody();
+  const view = body && browsers.get(body);
+  if (!view || view.cid !== cid || view.viewer.file) return;
+  setQuery(view, "");
+  if (view.root && view.root !== root) {
+    view.viewer.notice = "This file is outside the working folder.";
+    return paint(view);
+  }
+  let current = "";
+  for (const name of path.split("/").filter(Boolean)) {
+    current = current ? current + "/" + name : name;
+    const item = folder(view, current);
+    if (!item.loaded) await loadFolder(view, item);
+    if (view.viewer.disposed || item.error) return;
+  }
+  if (path) {
+    const row = Array.from(
+      view.element.querySelectorAll<HTMLElement>(ROWS),
+    ).find((row) => row.dataset.path === path);
+    if (row) {
+      focusPaneControl("explorer", row);
+      row.scrollIntoView({ block: "nearest" });
+    } else {
+      view.viewer.notice =
+        "This folder isn’t in the loaded rows. Show more to find it.";
+      paint(view);
+    }
+  } else view.element.scrollTop = 0;
+}
+
 export function focusBrowser(
   command: "filter" | "back",
   file: string | null,
@@ -609,6 +641,7 @@ export function renderBrowser(
     searchError: "",
     viewer: viewerFor(element, cid, {
       root: () => view.root,
+      revealFolder: (path) => revealFolder(cid, view.root, path),
       repaint: () => paint(view),
       listedPaths: () =>
         [...element.querySelectorAll<HTMLElement>(FILE_ROWS)].map(

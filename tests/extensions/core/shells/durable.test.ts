@@ -1004,6 +1004,7 @@ for (const [owner, delayed] of [
   ["old-owner", ""],
   ["old-owner", "delayed-setsid"],
 ] as const) {
+  // Regression: #4214 interrupted snapshot writes left shell state behind after recovery
   test(`groups recorded with ${owner}${delayed ? ` (${delayed})` : ""} die with a SIGKILLed host, and resume kills the setsid child and posts one lost notice`, async () => {
     const db = join(root, `survivor-${owner}-${delayed}.sqlite`);
     const logDir = join(root, `logs-survivor-${owner}-${delayed}`);
@@ -1017,6 +1018,10 @@ for (const [owner, delayed] of [
       "the daemon to stop both groups",
     );
     expect(groupMembers(escaped!)).toEqual([escaped!]);
+    writeFileSync(
+      join(logDir, "state", "agent-1", "fg.json.123.dead.tmp"),
+      "{",
+    );
     const second = await host([db, "resume", "none", logDir]);
     expect(second.code).toBe(0);
     expect(groupMembers(escaped!)).toEqual([]);

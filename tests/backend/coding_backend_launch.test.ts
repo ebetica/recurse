@@ -160,6 +160,10 @@ describe("skill discovery", () => {
         description:
           "Manage Recurse effort levels, permission sets, remotes, themes, app name/icon and sidebar settings.",
       },
+      {
+        name: "slides",
+        description: "Author slide deck Artifacts.",
+      },
     ]);
   });
 });

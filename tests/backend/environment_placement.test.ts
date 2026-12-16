@@ -483,6 +483,8 @@ test("operators add, list and remove environments; agents are placed where their
   });
   expect(await (await api("GET", "/api/v1/environments")).json()).toEqual({
     environments: [],
+    launchers: [],
+    launched: [],
   });
   const after = (await (await api("GET", "/api/v1/agents")).json()) as {
     agents: { id: string; environment?: string }[];
@@ -689,6 +691,7 @@ test.each([
   },
 );
 
+// Regression: #4199 a background completion displaced the chdir refusal during a slow turn
 test("a chdir to another environment is refused while another call of the agent runs, so that call runs where it was reviewed", async () => {
   const { dataDir, environments } = await loopbackEnvironment();
   const data = await mkdtemp(join(tmpdir(), "placement-data-"));
@@ -706,12 +709,35 @@ test("a chdir to another environment is refused while another call of the agent 
     "agents",
     "c1",
   );
+  host.deps.shellConfig = { foregroundWaitMs: 300 };
+  const hooks = join(data, "hooks", "agents", "c1");
+  await mkdir(hooks, { recursive: true });
+  await writeFile(
+    join(hooks, "hold.ts"),
+    `import { watch } from "node:fs";
+import { writeFile } from "node:fs/promises";
+export default function (pi) {
+  pi.on("tool_call", async (event) => {
+    if (event.toolName !== "bash") return;
+    const go = Promise.withResolvers();
+    const watcher = watch(".", (_, name) => {
+      if (name === "go") go.resolve();
+    });
+    await writeFile("started", "");
+    await go.promise;
+    watcher.close();
+  });
+}`,
+  );
   let results = "";
   faux.setResponses([
     step("codemode", {
-      code: 'await tools.bash({ command: "sleep 12; pwd > where.txt" }); return 1;',
+      code: 'await tools.bash({ command: "pwd > where.txt" }); return 1;',
     }),
-    step("chdir", { directory: work, environment: "local" }),
+    async () => {
+      await until(() => Bun.file(join(agentDir, "started")).exists());
+      return step("chdir", { directory: work, environment: "local" });
+    },
     (context: { messages: unknown[] }) => {
       results = JSON.stringify(context.messages.at(-1));
       return fauxAssistantMessage("done");
@@ -723,9 +749,10 @@ test("a chdir to another environment is refused while another call of the agent 
     "chdir to another environment is refused while other tool calls run: finish other calls first",
   );
   expect(records.c1!.machine).toBe("m1");
+  await writeFile(join(agentDir, "go"), "");
   await until(
     async () =>
-      (await stat(join(agentDir, "where.txt")).catch(() => null)) !== null,
+      !!(await readFile(join(agentDir, "where.txt"), "utf8").catch(() => null)),
     30_000,
   );
   expect(await readFile(join(agentDir, "where.txt"), "utf8")).toBe(

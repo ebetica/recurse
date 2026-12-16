@@ -95,11 +95,14 @@ async function artifactGit(ctx: ResolvedContext): Promise<string | null> {
   return null;
 }
 
-function killProcessGroup(pid: number): void {
+function killProcessGroup(
+  pid: number,
+  signal: "SIGKILL" | "SIGTERM" = "SIGKILL",
+): void {
   try {
     // Invariant: Bun's detached child is the group leader. A negative pid kills
     // Git and any helper it started, not just the immediate Git process.
-    process.kill(-pid, "SIGKILL");
+    process.kill(-pid, signal);
   } catch (error) {
     if (errorCode(error) !== "ESRCH") return;
   }
@@ -141,6 +144,7 @@ export async function spawnGit(
   argv: readonly string[],
   limit = GIT_OUTPUT_MAX,
   env: Readonly<Record<string, string>> = {},
+  input?: string,
 ): Promise<GitResult> {
   const controller = new AbortController();
   let timedOut = false;
@@ -152,17 +156,19 @@ export async function spawnGit(
     Bun.spawn([bin, ...argv], {
       cwd: "/",
       env: { ...gitEnv(ctx), ...env },
-      stdin: "ignore",
+      stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
       stdout: "pipe",
       stderr: "pipe",
       detached: true,
       signal: controller.signal,
     }),
   );
+  let cleanup: Promise<void> | undefined;
   const timer = setTimeout(() => {
     timedOut = true;
-    controller.abort();
-    killProcessGroup(child.pid);
+    // Let Git release its locks before killing any stragglers.
+    killProcessGroup(child.pid, "SIGTERM");
+    cleanup = Bun.sleep(250).then(() => killProcessGroup(child.pid));
   }, ctx.gitTimeoutMs);
   const cancel = () => {
     tooLarge = true;
@@ -182,8 +188,10 @@ export async function spawnGit(
     if (timedOut) throw new ArtifactCorrupt("artifact Git operation timed out");
     return { returncode, stdout: out, stderr: err };
   } catch (error) {
-    killProcessGroup(child.pid);
-    controller.abort();
+    if (!timedOut) {
+      killProcessGroup(child.pid);
+      controller.abort();
+    }
     try {
       await child.exited;
     } catch {
@@ -197,6 +205,7 @@ export async function spawnGit(
     throw new ArtifactCorrupt("artifact Git operation failed");
   } finally {
     clearTimeout(timer);
+    await cleanup;
     // Invariant: A Git command that leaves a descendant behind is not allowed
     // to leak it.
     if (child.exitCode === null) killProcessGroup(child.pid);
@@ -298,6 +307,7 @@ async function checkRepositoryConfig(path: string): Promise<void> {
 
 type GitOptions = {
   check?: boolean;
+  input?: string;
   limit?: number;
   env?: Readonly<Record<string, string>>;
   /** On a remote home only: run the repository's post-commit hook. */
@@ -383,6 +393,7 @@ async function runOnHome(
     env,
     options.limit ?? GIT_OUTPUT_MAX,
     options.hooks ? HOME_HOOK_MS : Math.min(ctx.gitTimeoutMs, HOME_GIT_MS),
+    options.input,
   );
   if (ran === null) throw homeUnavailable(home);
   if (ran === "over")
@@ -444,6 +455,7 @@ async function runLocal(
         ],
         options.limit ?? GIT_OUTPUT_MAX,
         options.env,
+        options.input,
       ),
     );
   } catch (error) {

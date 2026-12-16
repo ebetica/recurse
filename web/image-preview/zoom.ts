@@ -137,6 +137,10 @@ export function installFrameZoom(
     paint();
   };
   reset.onclick = () => {
+    if (!controls && document.activeElement === reset)
+      viewport
+        .closest<HTMLElement>(".image-view")
+        ?.focus({ preventScroll: true });
     scale = 1;
     x = y = 0;
     paint();

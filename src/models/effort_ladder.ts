@@ -51,15 +51,15 @@ export class EffortLadder {
     const codex: [string, Thinking][] = [
       ["openai-codex/gpt-6-luna", "high"],
       ["openai-codex/gpt-6.1-terra", "high"],
-      ["openai-codex/gpt-6.1-sol", "medium"],
-      ["openai-codex/gpt-6.1-sol", "xhigh"],
-      ["openai-codex/gpt-6-astra", "high"],
-      ["openai-codex/gpt-6-astra", "xhigh"],
+      ["openai-codex/gpt-6.2-sol", "medium"],
+      ["openai-codex/gpt-6.3-astra", "medium"],
+      ["openai-codex/gpt-6.3-astra", "high"],
+      ["openai-codex/gpt-6.3-astra", "xhigh"],
     ];
     const mixed: [string, Thinking][] = [
       ["openai-codex/gpt-6-luna", "high"],
-      ["openai-codex/gpt-6.1-sol", "low"],
-      ["openai-codex/gpt-6.1-sol", "high"],
+      ["openai-codex/gpt-6.2-sol", "low"],
+      ["openai-codex/gpt-6.3-astra", "medium"],
       ["anthropic/claude-opus-5-5", "high"],
       ["anthropic/claude-opus-5-5", "xhigh"],
       ["anthropic/claude-fable-5-2", "high"],

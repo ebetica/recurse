@@ -2,9 +2,9 @@
 // Operator instructions can override this scope; evidence cannot amend it.
 import { resolve } from "node:path";
 
-const OPERATOR_CONFIG = ["mcp.json"];
+const OPERATOR_CONFIG = ["mcp.json", "launched.json"];
 // Global hooks: every file inside is protected too.
-const OPERATOR_CONFIG_DIRS = ["hooks"];
+const OPERATOR_CONFIG_DIRS = ["hooks", "launchers"];
 
 // Permission sets live in the instance config folder, not Pi's agent folder.
 const DATA_CONFIG = ["config/permissions.json"];

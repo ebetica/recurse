@@ -499,7 +499,7 @@ window.addEventListener('hashchange', () => { result.dataset.section = location.
       await closeWithRoutes(context);
     }
   },
-  // Feature: #3173 published documents use lazy, bounded, offline previews on desktop and phones.
+  // Regression: #4135 bound notebook Markdown in #3173 offline previews.
   async function test_published_document_previews(browser, base) {
     const { demo } = await postFixture(base, "seed-document-previews");
     for (const width of [1280, 412]) {
@@ -635,9 +635,34 @@ window.addEventListener('hashchange', () => { result.dataset.section = location.
         await frame
           .getByRole("heading", { name: "Notebook preview" })
           .waitFor();
+        const cell = frame.locator(".nb-markdown-cell").first();
+        await browserExpect(cell).toContainText("Old & $x^2$ [^a]");
+        await browserExpect(cell).toContainText("[^a]: still literal");
+        const summary = cell.locator(".doc-toggle > .doc-toggle-summary");
+        const result = cell.locator(".doc-toggle-body strong");
+        await browserExpect(summary).toBeVisible();
+        await browserExpect(summary).toHaveText("Results");
+        await browserExpect(result).toBeVisible();
+        await browserExpect(result).toHaveText("Measured");
+        await browserExpect(cell.locator("ul > li")).toHaveText([
+          "First step",
+          "Second step",
+        ]);
+        await browserExpect(cell.locator("pre > code")).toHaveText("print(42)");
+        await browserExpect(cell.locator(".table-scroll td")).toHaveText([
+          "A",
+          "42",
+        ]);
+        await browserExpect(
+          frame.locator(".nb-markdown-cell a strong"),
+        ).toHaveText("Reference");
         await frame.getByText("Notebook output", { exact: true }).waitFor();
         await frame.getByText("HTML output", { exact: true }).waitFor();
-        expect(await frame.locator("code").innerText()).toContain(
+        await frame
+          .getByText("Too complex to format", { exact: true })
+          .waitFor();
+        await frame.getByText("**literal**", { exact: false }).waitFor();
+        expect(await frame.locator(".nb-input code").innerText()).toContain(
           "print('Notebook output')",
         );
         await frame.getByRole("img").waitFor();

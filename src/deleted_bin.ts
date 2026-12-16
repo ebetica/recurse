@@ -1,5 +1,5 @@
 // Retain deleted trees, then rename expired day partitions through trash.
-// EXDEV is refused, never copied. Manifests intentionally omit fsync.
+// EXDEV is refused, never copied. Manifests omit fsync.
 // Partition expiry runs in the existing trash Worker, never on the event loop.
 import { randomUUID } from "node:crypto";
 import fs, { constants } from "node:fs";

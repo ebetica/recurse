@@ -56,7 +56,7 @@ export const tests: BrowserTest[] = [
         page,
         errors,
       } = await openPage(browser, {
-        viewport: { width: phone ? 390 : 1280, height: 800 },
+        viewport: { width: phone ? 412 : 1280, height: 800 },
         touch: phone,
         permissions: ["clipboard-read", "clipboard-write"],
       });
@@ -222,9 +222,18 @@ export const tests: BrowserTest[] = [
             down,
           );
         }
-        expect(
-          await pane.locator(".report-doc h1 ins.doc-diff-added").textContent(),
-        ).toBe("updated");
+      }
+      await pane
+        .getByRole("button", { name: "Version history", exact: true })
+        .click();
+      await pane
+        .getByRole("menuitem", { name: "Show changes since previous version" })
+        .click();
+      await browserExpect(
+        pane.locator(".report-doc h1 ins.doc-diff-added"),
+      ).toHaveText("updated");
+      await screenshot(page, `docs-compare-${phone ? 412 : 1280}`);
+      if (!phone) {
         await dispatchArtifactSelection(page, "mouse", "Second updated");
         await page
           .locator(".report-comment-popover:not([hidden]) textarea")
@@ -245,6 +254,16 @@ export const tests: BrowserTest[] = [
               );
             }),
         ).toBe(true);
+      }
+      await pane.getByRole("button", { name: "Back to reading" }).click();
+      await pane.getByRole("button", { name: "Edit", exact: true }).click();
+      await pane.getByRole("textbox", { name: "Doc text" }).waitFor();
+      if (!phone) {
+        const body = pane.locator(".pane-body");
+        await browserExpect(pane.locator("h1 mark.report-cmark")).toHaveText(
+          "Second updated",
+        );
+        await body.focus();
         await page.keyboard.press("h");
         await pane.locator(".artifact-list").waitFor();
         expect(await pane.locator(".report-doc").isVisible()).toBe(false);
@@ -281,7 +300,7 @@ export const tests: BrowserTest[] = [
         await page.keyboard.type("j");
         expect(await filter.inputValue()).toBe("SECONDj");
         await pane
-          .getByText("No matching artifacts.", { exact: true })
+          .getByText("No matching Artifacts.", { exact: true })
           .waitFor();
         await page.keyboard.press("Backspace");
         await body.focus();
@@ -383,7 +402,7 @@ export const tests: BrowserTest[] = [
         );
         await pane.getByRole("button", { name: "Submit comments" }).click();
         expect((await delivered).postDataJSON().content).toEndWith(
-          "- line 1, chars 0-14:\n> Second updated\nHeading anchor",
+          "- line 1, chars 2-16:\n> Second updated\nHeading anchor",
         );
         await pane.locator(".report-comment").waitFor({ state: "detached" });
         await body.focus();
@@ -398,7 +417,7 @@ export const tests: BrowserTest[] = [
       }
       await screenshot(
         page,
-        `panes-artifacts/${phone ? 390 : 1280}-artifacts-navigation`,
+        `panes-artifacts/${phone ? 412 : 1280}-artifacts-navigation`,
       );
       if (!phone) {
         await page.keyboard.press("Escape");
@@ -1064,7 +1083,7 @@ export const tests: BrowserTest[] = [
         .getAttribute("src"),
     );
     expect(src.includes(expected[0]) && src.includes(expected[1])).toBeTrue();
-    await assertDocumentLinks(page.locator(".report-doc .artifact-markdown"));
+    await assertDocumentLinks(page.locator(".report-doc > .artifact-markdown"));
     expect(errors).toEqual([]);
     await context.close();
   },
@@ -1213,7 +1232,7 @@ export const tests: BrowserTest[] = [
       `$CHAT_DATA_DIR/artifact_repos/${app.owner}/${app.id}`,
     );
     expect(delivered[0].content).toContain(
-      "git commit to publish and rerun the app check",
+      "git commit to publish and rerun the App check",
     );
     const laterError = "Error: a later error";
     const raiseLater = () =>
@@ -1266,7 +1285,7 @@ export const tests: BrowserTest[] = [
     const item = await artifacts.create(context, { owner, title: "Huge" });
     await writeFile(
       join(String(item.repo_path), "index.md"),
-      "# Huge page\n\n" + "x".repeat(5 * 1024 * 1024),
+      "# Huge page\n\n" + ("x".repeat(1022) + "\n\n").repeat(5 * 1024),
     );
     await artifacts.publish(context, owner, String(item.id));
     const {

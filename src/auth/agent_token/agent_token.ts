@@ -1,6 +1,6 @@
 // The per-agent token: what an agent's Recurse tools present to the local
-// server instead of the operator's server.json token. Design and invariants:
-// ../README.md.
+// server instead of the operator's server.json token. The file identifies the caller until reap.
+// This attributes requests; processes with the same Unix user can read it.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { link, mkdir, open, readFile, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";

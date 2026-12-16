@@ -39,7 +39,7 @@ The web container starts Bun in its own process group
 with `RECURSE_SLEEP_WHEN_IDLE=1`: when nobody uses the instance it tells
 connected homes to stop polling for an hour, so the container gets no requests
 and stops after its 10-minute `scaledown_window`
-([src/backends/README.md](../../src/backends/README.md)).
+([src/backends/README.md](../../src/backends/)).
 Its exit hook allows 15 seconds for TERM, 3 for forced cleanup, 8 for the
 final Volume commit and 3 for the receipt and sleep check-in: 29 of Modal's
 [30-second exit grace](https://modal.com/docs/guide/lifecycle-functions#exit).

@@ -55,7 +55,7 @@ export function sweepProblem(
   if (size < threshold || size <= (ledger.get(file) ?? 0)) return;
   const scope =
     basename(file) === "README.md" ? ` of the folder ${dirname(file)}/` : "";
-  return `${file}: ${size} ${markdown ? "characters" : "lines"}. Stop: do not trim or delete content to fit. Report this to the Coordinator for an effort-4 architecture sweep${scope} under docs/agents/simplify-review.md.`;
+  return `${file}: ${size} ${markdown ? "characters" : "lines"}. Stop: do not trim or delete content to fit. Report this to the Coordinator for an effort-4 architecture sweep${scope}.`;
 }
 
 /** Keep vendored, built, patch, fixture and lock files out of the source gate. */

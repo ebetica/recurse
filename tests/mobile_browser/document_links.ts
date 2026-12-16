@@ -1,6 +1,10 @@
 import { expect } from "bun:test";
 import type { Locator } from "playwright";
 
+export const surveyNotes =
+  "https://example.org/field and [Survey log][log]. ~~Draft~~\n\nMarsh &amp; lake[^1]$x^2$\n\n$$n=7$$\n\n- [x] Count nests\n\n[Old log](javascript:void)\n\n[log]: https://example.org/log\n\n";
+export const surveyNote = "[^1]: Counts from the morning survey.\n";
+
 export async function assertSchemeLinks(markdown: Locator): Promise<void> {
   for (const [name, href] of [
     ["Email", "mailto:reader@example.com"],

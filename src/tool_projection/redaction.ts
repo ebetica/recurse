@@ -240,6 +240,18 @@ export function maskCredentialTokens(text: string): string {
     );
 }
 
+const FAILURE_SECRET_RE = new RegExp(SECRET_RE.source, "giu");
+
+/** Unmapped provider text may include whitespace-delimited credentials. */
+export function maskFailureFields(text: string): string {
+  return maskCredentialTokens(text)
+    .replace(FAILURE_SECRET_RE, "[redacted]")
+    .replace(
+      /\b(?:key|cookie|credentials?|basic)(?:\s*[:=]\s*|\s+)\S+/giu,
+      "[redacted]",
+    );
+}
+
 /** A stored message whose error text may predate masking (#3711), masked. */
 export function maskedError(
   message: Record<string, unknown>,

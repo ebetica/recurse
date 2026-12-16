@@ -21,6 +21,7 @@ import {
   removePublishedArtifact,
   type ArtifactContext,
 } from "../artifacts";
+import { deliverDocEdits } from "../artifacts/index";
 import { AgentTree } from "./agent_tree";
 import { WorktreeHolders } from "./worktree_holders";
 import { DurableHost } from "./durable/host";
@@ -51,7 +52,7 @@ import { collectionSnapshot } from "./runtime/node_files";
 import { SidebarScript } from "../sidebar_script";
 import type { ServedTreeRow } from "../shared/tree_protocol";
 import { agent } from "../shared/agent_metadata/index";
-import { agentContext } from "./runtime";
+import { agentContext, stampMessage } from "./runtime";
 import { piBinding } from "./runtime/pi/session";
 import {
   ProcessCleanupPending,
@@ -665,8 +666,10 @@ export async function buildInstance(options: InstanceOptions) {
       await worktrees.hold(cwd, cid, signal, true);
     },
     cwdChanged: (cid, cwd) => conversations.recordCwd(cid, cwd),
-    environmentChanged: (cid, environment) =>
-      conversations.recordEnvironment(cid, environment),
+    environmentChanged: (cid, environment) => {
+      conversations.recordEnvironment(cid, environment);
+      durable.environments?.stopUnused();
+    },
     // Invariant: A side conversation runs on its parent's model: the parent's
     // Harness has one compaction policy, sized to the parent's window.
     settings: (conv) =>
@@ -752,6 +755,16 @@ export async function buildInstance(options: InstanceOptions) {
     usageRecorded: (cid, usage) => {
       const reply = piUsageCounts(usage);
       if (reply) conversations.recordTokenUsage(cid, reply, now());
+    },
+    deliverDocEdits: async (owner, send) => {
+      const failed = (error: unknown) =>
+        logException(log.agents, "doc_edit_notification_failed", error, {
+          fields: { cid: owner },
+        });
+      const ack = await deliverDocEdits(artifacts, owner, send, (content) =>
+        stampMessage({ content, origin: "platform" }, owner),
+      ).catch(failed);
+      return ack ? () => ack().catch(failed) : ack;
     },
     operatorMessageAdmitted: (cid, at) => {
       conversations.saveActivity(cid, at, at);
@@ -930,6 +943,13 @@ export async function buildInstance(options: InstanceOptions) {
     importFinalized,
     spawnWorkdir,
     defaultEnvironment: () => durable.defaultEnvironment,
+    placeLaunched: (spec, cid) =>
+      durable.environments
+        ? durable.environments.place(spec, cid)
+        : Promise.reject(new Error("this server has no launchers")),
+    launcherOf: (label) => durable.environments?.launcherOf(label),
+    environmentKnown: (label) => durable.environments?.has(label) ?? true,
+    settleLaunched: (cid) => durable.environments?.settle(cid),
     drafts,
     agentTemp,
     bumpTreeTopology: () => tree.bumpTreeTopology(),
@@ -1061,10 +1081,11 @@ export async function buildInstance(options: InstanceOptions) {
     dropTurnSystemPrompt: (conv, dropCapture) =>
       prompts.dropTurnSystemPrompt(conv, dropCapture),
     viewCache: { drop: (cid) => reads.viewCache.drop(cid) },
-    afterReap: () => durable.environments?.sweepWorktrees(),
+    afterReap: () => {
+      durable.environments?.sweepWorktrees();
+      durable.environments?.stopUnused();
+    },
     deliver: (cid, content, o) => delivery.deliver(cid, content, o),
-    deliverUpward: (conv, content, o) =>
-      delivery.deliverUpward(conv, content, o),
     paths: {
       msgDir: paths.MSG_DIR,
       trashDir: paths.TRASH_DIR,
@@ -1085,6 +1106,7 @@ export async function buildInstance(options: InstanceOptions) {
     storageDir: (cid) => join(durable.storagePath(cid), ".."),
     load: (cid) => conversations.load(cid, { withPending: false }),
     create: (o) => create.create(o),
+    launcherOf: (label) => durable.environments?.launcherOf(label),
     revived: (cid) => durable.revived(cid),
     deliver: (cid, content, o) => delivery.deliver(cid, content, o),
     log: (event, fields, warning) =>

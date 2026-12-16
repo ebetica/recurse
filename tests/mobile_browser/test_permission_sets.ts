@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import { openPage, screenshot, type BrowserTest } from "./harness";
 import { gotoRoot, openSettingsPanel, startNewAgent } from "./app_page";
-import { expectHitCorners } from "./page_checks";
+import { checkedTap, expectHitCorners } from "./page_checks";
 
 export const tests: BrowserTest[] = [
   // Feature: #3906 a permission set made in Settings is picked under New agent and named in the header.
@@ -24,7 +24,7 @@ export const tests: BrowserTest[] = [
         await page.locator('#settings-nav button[data-cat="agents"]').click();
         await page.getByRole("button", { name: /^Permissions/ }).click();
         const add = page.getByRole("button", { name: "Add set" });
-        await expectHitCorners(add, phone ? 44 : 36);
+        await expectHitCorners(add);
         await add.click();
         await page.getByLabel("Name", { exact: true }).fill(name);
         await page
@@ -40,7 +40,6 @@ export const tests: BrowserTest[] = [
         await settings.getByLabel("View settings").check();
         await expectHitCorners(
           settings.locator("label", { hasText: "Sidebar script" }),
-          phone ? 44 : 36,
         );
         await settings.scrollIntoViewIfNeeded();
         await screenshot(page, `permissions/editor-${width}`);
@@ -63,10 +62,29 @@ export const tests: BrowserTest[] = [
 
         await startNewAgent(page);
         const pill = page.locator("#draft-permissions");
-        const select = pill.getByLabel("Permissions");
-        await browserExpect(select).toHaveValue("permissive");
-        await expectHitCorners(pill, phone ? 44 : 36);
-        await select.selectOption(name);
+        await browserExpect(pill).toHaveAccessibleName(
+          "Permissions: permissive",
+        );
+        await expectHitCorners(pill);
+        const option = page.getByRole("menuitemradio", { name });
+        if (phone) {
+          await checkedTap(pill);
+          await expectHitCorners(option);
+          await checkedTap(option);
+        } else {
+          await pill.press("Enter");
+          await browserExpect(
+            page.getByRole("menuitemradio", {
+              name: "permissive",
+              checked: true,
+            }),
+          ).toBeFocused();
+          await page.keyboard.press("ArrowUp");
+          await browserExpect(option).toBeFocused();
+          await page.keyboard.press("Enter");
+          await browserExpect(pill).toBeFocused();
+        }
+        await browserExpect(pill).toHaveAccessibleName(`Permissions: ${name}`);
         await screenshot(page, `permissions/draft-pill-${width}`);
         const created = page.waitForResponse(
           (response) =>

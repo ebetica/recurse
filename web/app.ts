@@ -5,9 +5,13 @@
 import { startMainThreadTiming } from "./main-thread-timing.js";
 import {
   navigate as navigateTo,
+  selectionMoving,
+  showChat,
   verifyNavigationSteps,
 } from "./navigation/index.js";
-import { installPhonePaneHistory, phoneListEntry } from "./phone-nav.js";
+import { phoneListEntry } from "./phone-nav.js";
+import { installPhonePaneHistory } from "./browser-history.js";
+import "./agent-history.js";
 import * as threadState from "./row-thread-state.js";
 import { rowThreads } from "./row-thread-state/index.js";
 import { startBackendDiscovery } from "./backends/discovery/index.js";
@@ -169,11 +173,15 @@ import {
 import { focusComposerAtEnd } from "./composer/index.js";
 import { startConnectionMonitoring } from "./connection.js";
 installPhonePaneHistory(
-  () => closeFocusedPaneFromKeyboard(undefined, true, true),
+  () => closeFocusedPaneFromKeyboard(undefined, true),
   restorePhonePane,
 );
 import { hasUnsavedComments } from "./comments.js";
-import { closeSettings, settingsOpen } from "./settings.js";
+import {
+  closeSettings,
+  prefetchSettings,
+  settingsOpen,
+} from "./settings-launcher.js";
 import { closePrompt, promptOpen } from "./prompt.js";
 import {
   closePaneKeyboardLayer,
@@ -216,6 +224,7 @@ import {
   paneFinderOpen,
 } from "./pane-finder.js";
 import "./resize.js";
+import { slidesOwnKey } from "./slides/index.js";
 import {
   artifactVersionMenuOpen,
   closeArtifactVersionMenuKeyboardLayer,
@@ -234,8 +243,9 @@ import {
 import { handleDownloadClick } from "./download.js";
 import { UI_STATUS_EVENT } from "./ui-events.js";
 import "./selection-comments.js";
+import "./markdown-copy.js";
 import "./comments/touch-selection-edge.js";
-import "./tips/pane.js";
+import { prefetchTips } from "./tips/pane.js";
 import "./navigation-steps.js";
 
 document.addEventListener("click", handleDownloadClick, true);
@@ -499,7 +509,7 @@ function openCursor(): void {
   if (treeExpandIfCollapsed()) return;
   if (!state.nodes[state.cursorId]) return;
   keepSubagentsOpen(state.cursorId);
-  navigateTo({ kind: "open", agent: state.cursorId, via: "cursor" });
+  navigateTo({ kind: "open", agent: state.cursorId });
 }
 
 async function toggleCursorTakeover(): Promise<void> {
@@ -630,12 +640,7 @@ function execute(command: KeyCommand | null): void {
         scrollEl.tabIndex = -1;
         scrollEl.focus({ preventScroll: true });
       };
-      const show = new CustomEvent("recurse:show-chat", {
-        cancelable: true,
-        detail: focus,
-      });
-      dispatchEvent(show);
-      if (!show.defaultPrevented) focus();
+      if (!showChat(focus)) focus();
       break;
     }
     case "focus-agents":
@@ -798,9 +803,10 @@ window.addEventListener("message", (event: MessageEvent) => {
 document.addEventListener(
   "keydown",
   (event: KeyboardEvent) => {
+    if (slidesOwnKey(event)) return;
     if (
       event.target instanceof Element &&
-      (event.target.closest("dialog.mermaid-viewer[open]") ||
+      (event.target.closest("dialog.mermaid-viewer[open], .draft-menu") ||
         (event.target.closest(".status-bar-thinking-summary") &&
           /^(?:ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/.test(event.key)))
     )
@@ -828,7 +834,9 @@ document.addEventListener(
       event.key === "Escape" &&
       (!isTextEditorTarget(event.target) ||
         (event.target instanceof Element &&
-          !!event.target.closest(".report-comment-popover"))) &&
+          !!event.target.closest(
+            ".report-comment-popover, .report-doc .ProseMirror",
+          ))) &&
       closeSelectionCommentFromKeyboard()
     ) {
       event.preventDefault();
@@ -868,13 +876,28 @@ document.addEventListener(
     }
     // Invariant: Nonempty search clears before pane navigation.
     if (!higherLayerOpen && explorerSearchOwnsKey(event)) return;
+    if (
+      !higherLayerOpen &&
+      event.target instanceof Element &&
+      event.target.closest(".doc-editing > .doc-toolbar")
+    )
+      return;
+    if (
+      !higherLayerOpen &&
+      event.key === "Escape" &&
+      event.target instanceof Element &&
+      event.target.closest(
+        ".cm-editor:has(.code-search, .cm-dialog, .cm-tooltip-autocomplete), .doc-editing:has(> .doc-toolbar:not([hidden])) > .ProseMirror:focus",
+      )
+    )
+      return;
     const focusedPane = paneForTarget(event.target);
     if (
       event.key === "Escape" &&
       !higherLayerOpen &&
       focusedPane &&
       hasStagedCommentsIn(focusedPane) &&
-      closeFocusedPaneFromKeyboard(focusedPane.dataset.pane, true, true)
+      closeFocusedPaneFromKeyboard(focusedPane.dataset.pane, true)
     ) {
       event.preventDefault();
       event.stopPropagation();
@@ -893,7 +916,7 @@ document.addEventListener(
           artifactVersionMenuOpen()
           ? closeArtifactVersionMenuKeyboardLayer()
           : paneColumn
-            ? closeFocusedPaneFromKeyboard(undefined, true, true)
+            ? closeFocusedPaneFromKeyboard(undefined, true)
             : paneMenu
               ? closePaneKeyboardLayer()
               : false;
@@ -1130,7 +1153,7 @@ function cancelKeyPrefix(): void {
 }
 document.addEventListener("click", cancelKeyPrefix, true);
 document.addEventListener("recurse:side-click", cancelKeyPrefix, true);
-window.addEventListener("recurse:selection-change", cancelKeyPrefix);
+selectionMoving.on(cancelKeyPrefix);
 
 // The sole shortcuts UI is rendered from dispatch metadata, including the live
 // platform modifier spelling. On touch it starts collapsed but remains
@@ -1213,6 +1236,17 @@ window.addEventListener("recurse:login-requested", (event: Event) => {
 // Recovery starts at boot; navigation waits for current tree/thread reads.
 const initialAuthoritativeRead = waitForInitialAuthoritativeRead();
 startConnectionMonitoring(poll, initialAuthoritativeRead);
+void initialAuthoritativeRead.then(() => {
+  if (!can("operate")) return;
+  requestAnimationFrame(() => {
+    const warm = () => {
+      prefetchSettings();
+      void prefetchTips();
+    };
+    if ("requestIdleCallback" in window) requestIdleCallback(warm);
+    else setTimeout(warm);
+  });
+});
 void poll();
 startPolling(() => !embedded || frameElement?.checkVisibility?.() !== false);
 refreshUpBtn();

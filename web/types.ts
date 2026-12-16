@@ -148,6 +148,8 @@ export interface Message {
   error_attempts?: number;
   // A refused reply: the turn's operator text, left out of later requests.
   refused_text?: string;
+  // The provider blocked the request's prompt; the operator may remove it.
+  prompt_blocked?: boolean;
   // Precommit send failure retains retry/cancel, never auto-resends.
   uncertain?: boolean;
   // Safety/extension notices explaining blocked actions.
@@ -625,12 +627,8 @@ export interface PaneDef {
   navigate?(el: HTMLElement, command: PaneNavigation): boolean;
   // Poll refresh detects changes to avoid rebuilding steady panes.
   refresh?(el: HTMLElement, ctx: PaneContext): void;
-  /** Confirm discards on close (edits even when keeping comments); async asks call `retry`. */
-  guardClose?(
-    el: HTMLElement,
-    preserveComments: boolean,
-    retry: () => void,
-  ): boolean;
+  /** Unsaved file edits or drawings may block close. Async confirmations call `retry`. */
+  guardClose?(el: HTMLElement, retry: () => void): boolean;
   /** Called just before the open body leaves the page. */
   leave?(el: HTMLElement): void;
 }

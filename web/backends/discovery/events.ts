@@ -7,7 +7,7 @@ import {
   type SseConnection,
 } from "../../connection/index.js";
 import { apiPath } from "../../../src/shared/api/index.js";
-import { refreshTheme } from "../../settings/index.js";
+import { refreshTheme } from "../../live-theme/index.js";
 import { embedded } from "../../state.js";
 import { backends, findBackend, treeOf, type ApplyTree } from "../index.js";
 import { refreshChangedRemoteTrees } from "./discovery.js";

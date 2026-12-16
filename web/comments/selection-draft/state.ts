@@ -32,6 +32,7 @@ export interface SelectionDraft {
   source: SelectionSource;
   range: Range;
   quote: string;
+  textRange?: Comment["textRange"];
   box?: CommentBox;
   crop?: PreparedCrop;
   mark?: HTMLElement;

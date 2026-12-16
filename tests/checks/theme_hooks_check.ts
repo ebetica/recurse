@@ -26,8 +26,8 @@ const protectedSurfaces: Record<string, string[]> = {
   "web/side-pane.ts": ["embedded-side"],
   "web/conversation/chrome.ts": ["safety-warning"],
   "web/sidebar/agent-row.ts": ["safety-warning"],
-  "web/thread-render.ts": ["safety-notice", "safety-denial", "reply-error"],
-  "web/thread-render/refused.ts": ["reply-refusal"],
+  "web/thread-render.ts": ["safety-notice", "safety-denial"],
+  "web/thread-render/refused.ts": ["reply-refusal", "reply-error"],
   "web/tool_details.ts": ["tool-error"],
 };
 let failures = 0;

@@ -60,7 +60,6 @@ import {
   prepareStopTarget,
   requestStop,
 } from "./conversation/stop.js";
-import { guardLeaveComments } from "./comments.js";
 import {
   adoptDraftSkills,
   refreshSkillAutocomplete,
@@ -157,6 +156,28 @@ interface SendJob {
   resolveConvId?: (id: string) => void;
 }
 
+const draftSettingKeys = [
+  "parent",
+  "backendLabel",
+  "model",
+  "effort",
+  "level",
+  "tags",
+  "permissions",
+  "machine",
+  "attachmentDraft",
+  "muted",
+] as const;
+type DraftSettingKey = (typeof draftSettingKeys)[number];
+
+function pickDraftSettings<T extends Pick<SendJob, DraftSettingKey>>(
+  source: T,
+) {
+  return Object.fromEntries(
+    draftSettingKeys.map((key) => [key, source[key]]),
+  ) as Pick<T, DraftSettingKey>;
+}
+
 // Empty the typed composer after its content has been snapshotted into a send
 // job. Attachments are cleared separately so the send path can transfer them
 // without issuing the best-effort DELETE used for abandonment.
@@ -201,19 +222,10 @@ export function preserveUnsentForLogin(): boolean {
     attachments: staged,
     draft: state.draft
       ? {
-          parent: state.draft.parent,
-          backendLabel: state.draft.backendLabel,
+          ...pickDraftSettings(state.draft),
           creatorIndex: state.draft.creator
             ? jobs.indexOf(state.draft.creator as SendJob)
             : -1,
-          model: state.draft.model,
-          effort: state.draft.effort,
-          level: state.draft.level,
-          tags: state.draft.tags,
-          permissions: state.draft.permissions,
-          machine: state.draft.machine,
-          attachmentDraft: state.draft.attachmentDraft,
-          muted: state.draft.muted,
         }
       : null,
     jobs: jobs.map((job) => ({
@@ -225,16 +237,7 @@ export function preserveUnsentForLogin(): boolean {
       content: job.content,
       attachmentIds: job.attachmentIds,
       clientId: job.clientId,
-      parent: job.parent,
-      backendLabel: job.backendLabel,
-      model: job.model,
-      effort: job.effort,
-      level: job.level,
-      tags: job.tags,
-      permissions: job.permissions,
-      machine: job.machine,
-      attachmentDraft: job.attachmentDraft,
-      muted: job.muted,
+      ...pickDraftSettings(job),
       waitForIndex: job.waitFor ? jobs.indexOf(job.waitFor as SendJob) : -1,
     })),
   };
@@ -276,16 +279,8 @@ function restoreAfterLogin(): void {
       // Invariant: A payload predating the idempotency key restores with a
       // fresh one; validated saves always carry the original job's id.
       clientId: saved.clientId ?? newClientMessageId(),
-      parent: saved.parent,
-      backendLabel: saved.backendLabel,
-      model: saved.model,
-      effort: saved.effort,
+      ...pickDraftSettings(saved),
       level: typeof saved.level === "number" ? saved.level : null,
-      tags: saved.tags,
-      permissions: saved.permissions,
-      machine: saved.machine,
-      attachmentDraft: saved.attachmentDraft,
-      muted: saved.muted,
       convIdReady: creatorLease?.convIdReady,
       resolveConvId: creatorLease?.resolveConvId,
       retry: 0,
@@ -300,21 +295,34 @@ function restoreAfterLogin(): void {
       restored[index].waitFor = restored[saved.waitForIndex];
   });
   jobs.push(...restored);
+  const uiStateId = newDraftUiOwnerId();
+  const restoreInput = (
+    ownerId: Parameters<typeof restoreStagedAttachments>[1],
+  ) => {
+    restoreStagedAttachments(
+      recovery.attachments.map((item) => ({
+        ...item,
+        uiOwnerId: item.uiOwnerId || uiStateId,
+      })),
+      ownerId,
+    );
+    restoreComposerValue(uiStateId, {
+      text: recovery.input,
+      selectionStart: recovery.selectionStart ?? recovery.input.length,
+      selectionEnd: recovery.selectionEnd ?? recovery.input.length,
+    });
+  };
   if (recovery.draft) {
     const saved = recovery.draft;
     const creator =
       saved.creatorIndex >= 0 ? restored[saved.creatorIndex] : undefined;
-    const uiStateId = newDraftUiOwnerId();
     const draft: Draft = {
+      ...pickDraftSettings(saved),
       parent: typeof saved.parent === "string" ? saved.parent : null,
-      backendLabel: saved.backendLabel,
       uiStateId,
       model: typeof saved.model === "string" ? saved.model : null,
       effort: typeof saved.effort === "string" ? saved.effort : undefined,
       level: typeof saved.level === "number" ? saved.level : null,
-      tags: saved.tags,
-      permissions: saved.permissions,
-      machine: saved.machine,
       attachmentDraft:
         typeof saved.attachmentDraft === "string"
           ? saved.attachmentDraft
@@ -325,23 +333,13 @@ function restoreAfterLogin(): void {
         .filter((job) => job === creator || job.waitFor === creator)
         .map((job) => ({ role: "user", content: job.content })),
     };
-    restoreStagedAttachments(
-      recovery.attachments.map((item) => ({
-        ...item,
-        uiOwnerId: item.uiOwnerId || uiStateId,
-      })),
-      (item) =>
-        item.uiOwnerId.startsWith("draft:")
-          ? uiStateId
-          : item.owner.kind === "owner"
-            ? item.owner.id
-            : uiStateId,
+    restoreInput((item) =>
+      item.uiOwnerId.startsWith("draft:")
+        ? uiStateId
+        : item.owner.kind === "owner"
+          ? item.owner.id
+          : uiStateId,
     );
-    restoreComposerValue(uiStateId, {
-      text: recovery.input,
-      selectionStart: recovery.selectionStart ?? recovery.input.length,
-      selectionEnd: recovery.selectionEnd ?? recovery.input.length,
-    });
     // Invariant: This runs while composer.ts evaluates, before app.ts finishes
     // importing; composer.ts imports navigation-steps.js to install it first.
     navigate({ kind: "draft", draft, recovered: true });
@@ -351,35 +349,20 @@ function restoreAfterLogin(): void {
     // require attachment/LAST_AGENT hints.
     let owner = recovery.owner;
     if (!owner) {
-      const attachmentOwners = new Set(
-        recovery.attachments
-          .filter((item) => item.owner.kind === "owner")
-          .map((item) => item.owner.id),
-      );
-      if (attachmentOwners.size === 1) owner = [...attachmentOwners][0];
+      if (pendingRecoveredAttachmentOwners.length === 1)
+        owner = pendingRecoveredAttachmentOwners[0];
       if (!owner)
         try {
           owner = localStorage.getItem(LAST_AGENT_KEY);
         } catch {}
     }
-    const uiStateId = newDraftUiOwnerId();
     setPendingSavedRecovery({ owner, uiStateId });
     switchComposerOwner(uiStateId);
-    restoreStagedAttachments(
-      recovery.attachments.map((item) => ({
-        ...item,
-        uiOwnerId: item.uiOwnerId || uiStateId,
-      })),
-      (item) =>
-        item.owner.kind === "owner" && item.owner.id !== owner
-          ? item.owner.id
-          : uiStateId,
+    restoreInput((item) =>
+      item.owner.kind === "owner" && item.owner.id !== owner
+        ? item.owner.id
+        : uiStateId,
     );
-    restoreComposerValue(uiStateId, {
-      text: recovery.input,
-      selectionStart: recovery.selectionStart ?? recovery.input.length,
-      selectionEnd: recovery.selectionEnd ?? recovery.input.length,
-    });
     setAttachmentInputBlocked(true);
   }
   autosize();
@@ -408,14 +391,33 @@ function setSendStatus(msg: string, kind?: string): void {
   statusEl.disabled = kind !== "error";
 }
 
-// Aggregate the jobs' states into the single status line: a failed batch (tap
-// to retry), else any in-progress reconnection, else nothing on the fast path.
+function selectedSendJobs(): SendJob[] {
+  const creator = state.draft?.creator;
+  if (state.selectedId === DRAFT)
+    return creator
+      ? jobs.filter((job) => job === creator || job.waitFor === creator)
+      : [];
+  return jobs.filter(
+    (job) => (job.convId ?? job.waitFor?.convId) === state.selectedId,
+  );
+}
+
+function sendBackend(job: SendJob) {
+  return backendFor(
+    job.convId ||
+      (job.backendLabel
+        ? conversationId(job.backendLabel, DRAFT)
+        : job.parent || ""),
+  );
+}
+
 function renderSendStatus(): void {
   // Invariant: A real send owns the shared status surface from here; a late
   // response from an earlier command must not overwrite its retry/error state.
   composerCommandStatusKey = null;
-  const failed = jobs.filter((j) => j.failed);
-  const retrying = jobs.filter((j) => !j.failed && j.retry > 0);
+  const selected = selectedSendJobs();
+  const failed = selected.filter((j) => j.failed);
+  const retrying = selected.filter((j) => !j.failed && j.retry > 0);
   if (failed.length) {
     const detail = failed.find((j) => j.error)?.error;
     setSendStatus(
@@ -425,15 +427,14 @@ function renderSendStatus(): void {
     );
   } else if (retrying.length) {
     if (
-      backendFor(retrying[0]!.convId || "").connectionHealth.snapshot()
-        .phase === "offline"
+      sendBackend(retrying[0]!).connectionHealth.snapshot().phase === "offline"
     )
       setSendStatus(
         "offline — will send when the connection returns",
         "pending",
       );
     else setSendStatus(`reconnecting… (${retrying.length} pending)`, "pending");
-  } else if (jobs.some((job) => job.waitingForSelection)) {
+  } else if (selected.some((job) => job.waitingForSelection)) {
     setSendStatus("Waiting for this agent to load…", "pending");
   } else {
     setSendStatus("", "");
@@ -442,7 +443,8 @@ function renderSendStatus(): void {
 statusEl.onclick = () => {
   if (pendingSavedRecovery) return;
   if (!statusEl.classList.contains("error")) return;
-  for (const j of jobs)
+  const selected = selectedSendJobs();
+  for (const j of selected)
     if (j.failed) {
       j.failed = false;
       j.error = "";
@@ -456,7 +458,7 @@ statusEl.onclick = () => {
       runJob(j);
     }
   renderSendStatus();
-  const retrying = jobs.filter((j) => !j.failed && j.inFlight).length;
+  const retrying = selected.filter((j) => !j.failed && j.inFlight).length;
   if (retrying) setSendStatus(`Retrying… (${retrying} pending)`, "pending");
 };
 
@@ -496,6 +498,17 @@ function composerCommandAvailable(name: string, convId: string): boolean {
     isDraft: convId === DRAFT,
     hasParent: !!node?.parent,
   }).some((command) => command.name === name);
+}
+
+function dismissCommandStatus(key: string, text: string, delay: number): void {
+  // Invariant: Auto-dismiss only this command's note; another command or real
+  // send may have taken over the shared status surface during the request.
+  setTimeout(() => {
+    if (composerCommandStatusKey === key && statusEl.textContent === text) {
+      composerCommandStatusKey = null;
+      setSendStatus("", "");
+    }
+  }, delay);
 }
 
 async function runComposerCommand(
@@ -559,14 +572,7 @@ async function runComposerCommand(
     const msg = commandFeedback(name, data);
     setComposerCommandStatus(key, convId, msg);
     if (name === "btw" && data.id) showSide(convId, data.id);
-    // Invariant: Auto-dismiss only this command's note; another command or real
-    // send may have taken over the shared status surface during the request.
-    setTimeout(() => {
-      if (composerCommandStatusKey === key && statusEl.textContent === msg) {
-        composerCommandStatusKey = null;
-        setSendStatus("", "");
-      }
-    }, 3000);
+    dismissCommandStatus(key, msg, 3000);
     state.openConvHash = "";
     poll();
   } catch {
@@ -630,12 +636,7 @@ function startRevive(): boolean {
       ...result.notes,
     ].join(" ");
     setComposerCommandStatus(key, state.selectedId, text, "", true);
-    setTimeout(() => {
-      if (composerCommandStatusKey === key && statusEl.textContent === text) {
-        composerCommandStatusKey = null;
-        setSendStatus("", "");
-      }
-    }, 6000);
+    dismissCommandStatus(key, text, 6000);
     void (async () => {
       for (let tries = 0; tries < 20 && !state.nodes[result.id]; tries++) {
         await poll();
@@ -699,6 +700,19 @@ if (can("operate"))
   );
 else $("#send-menu")!.remove();
 
+function newJob(
+  fields: Omit<SendJob, "clientId" | "retry" | "timer" | "inFlight" | "failed">,
+): SendJob {
+  return {
+    ...fields,
+    clientId: newClientMessageId(),
+    retry: 0,
+    timer: 0,
+    inFlight: false,
+    failed: false,
+  };
+}
+
 export function send(): void {
   if (pendingSavedRecovery || unavailableReason(state.selectedId)) return;
   const rename = matchComposerCommand(inputEl.value);
@@ -758,46 +772,27 @@ export function send(): void {
     if (d.creator) {
       // Invariant: Follow-ups await the draft's creator id and use the same
       // agent. Fast repeat sends must not spawn a second conversation.
-      job = {
+      job = newJob({
         draft: false,
         convId: d.creator.convId,
         waitFor: d.creator,
         content,
         attachmentIds,
-        clientId: newClientMessageId(),
-        retry: 0,
-        timer: 0,
-        inFlight: false,
-        failed: false,
-      };
+      });
     } else {
       // Invariant: First send creates once, then delivers. Files added
       // meanwhile await the saved owner rather than racing the transferring
       // draft lease.
       const { convIdReady, resolveConvId } = conversationIdLease(null);
-      job = {
+      job = newJob({
         draft: true,
-        parent: d.parent,
-        backendLabel: d.backendLabel,
-        model: d.model,
-        effort: d.effort,
-        level: d.level,
-        tags: d.tags,
-        permissions: d.permissions,
-        machine: d.machine,
-        attachmentDraft: d.attachmentDraft,
-        muted: d.muted,
+        ...pickDraftSettings(d),
         convIdReady,
         resolveConvId,
         convId: null,
         content,
         attachmentIds,
-        clientId: newClientMessageId(),
-        retry: 0,
-        timer: 0,
-        inFlight: false,
-        failed: false,
-      };
+      });
       d.creator = job;
     }
     startOperatorSend(job.convId, () => {
@@ -808,17 +803,12 @@ export function send(): void {
       renderDraft();
     });
   } else {
-    job = {
+    job = newJob({
       draft: false,
       convId: state.selectedId,
       content,
       attachmentIds,
-      clientId: newClientMessageId(),
-      retry: 0,
-      timer: 0,
-      inFlight: false,
-      failed: false,
-    };
+    });
     try {
       if (job.convId) {
         job.sinceOffset = newestCommittedOffset(job.convId);
@@ -932,6 +922,12 @@ async function runJob(job: SendJob): Promise<void> {
   }
 }
 
+function failJob(job: SendJob, error?: string): void {
+  job.failed = true;
+  if (error !== undefined) job.error = error;
+  renderSendStatus();
+}
+
 async function runJobAttempt(job: SendJob): Promise<void> {
   if (job.inFlight) return;
   job.inFlight = true;
@@ -953,12 +949,12 @@ async function runJobAttempt(job: SendJob): Promise<void> {
         unavailableReason(target)
       ) {
         job.inFlight = false;
-        job.failed = true;
-        job.error = job.convId
-          ? `Message not sent to ${state.nodes[target]?.title || target}. — Retry now`
-          : "Choose an agent before sending. — Retry now";
-        renderSendStatus();
-        return;
+        return failJob(
+          job,
+          job.convId
+            ? `Message not sent to ${state.nodes[target]?.title || target}. — Retry now`
+            : "Choose an agent before sending. — Retry now",
+        );
       }
       job.convId = target;
       renderSendStatus();
@@ -970,11 +966,7 @@ async function runJobAttempt(job: SendJob): Promise<void> {
           .map((tag) => settings?.defaults?.[tag]?.effort)
           .find((value) => value !== undefined);
       }
-      const backend = backendFor(
-        job.backendLabel
-          ? conversationId(job.backendLabel, DRAFT)
-          : job.parent || "",
-      );
+      const backend = sendBackend(job);
       let refused: Response | null = null;
       if (
         backend.label &&
@@ -989,10 +981,10 @@ async function runJobAttempt(job: SendJob): Promise<void> {
         if (!ladder.ok) refused = ladder;
         else if (!(await ladder.json()).levels?.[job.level]) {
           job.inFlight = false;
-          job.failed = true;
-          job.error = `${backend.label} does not support effort level ${job.level}. Update the backend, then retry.`;
-          renderSendStatus();
-          return;
+          return failJob(
+            job,
+            `${backend.label} does not support effort level ${job.level}. Update the backend, then retry.`,
+          );
         }
       }
       const body = conversationCreationBody({
@@ -1014,10 +1006,10 @@ async function runJobAttempt(job: SendJob): Promise<void> {
         ));
       if (cr.status === 401) {
         job.inFlight = false;
-        job.failed = true;
-        job.error = "Session expired — message kept. Log in to continue.";
-        renderSendStatus();
-        return;
+        return failJob(
+          job,
+          "Session expired — message kept. Log in to continue.",
+        );
       }
       if (!cr.ok) {
         if (cr.status >= 400 && cr.status < 500) {
@@ -1027,10 +1019,7 @@ async function runJobAttempt(job: SendJob): Promise<void> {
               ((await cr.json()) as { detail?: string }).detail || detail;
           } catch {}
           job.inFlight = false;
-          job.failed = true;
-          job.error = `${detail} — Retry now`;
-          renderSendStatus();
-          return;
+          return failJob(job, `${detail} — Retry now`);
         }
         throw new Error("create failed");
       }
@@ -1046,9 +1035,7 @@ async function runJobAttempt(job: SendJob): Promise<void> {
       // wait locally.
       if (job.waitFor.failed) {
         job.inFlight = false;
-        job.failed = true;
-        renderSendStatus();
-        return;
+        return failJob(job);
       }
       if (!job.waitFor.convId) {
         job.inFlight = false;
@@ -1087,17 +1074,11 @@ async function runJobAttempt(job: SendJob): Promise<void> {
   };
   if (r && r.status === 401) {
     replied(true);
-    job.failed = true;
-    job.error = "Session expired — message kept. Log in to continue.";
-    renderSendStatus();
-    return;
+    return failJob(job, "Session expired — message kept. Log in to continue.");
   }
   if (r?.status === 404) {
     replied(true);
-    job.failed = true;
-    job.error = "This agent is no longer available. — Retry now";
-    renderSendStatus();
-    return;
+    return failJob(job, "This agent is no longer available. — Retry now");
   }
   if (
     (r && r.status >= 400 && r.status < 500) ||
@@ -1109,10 +1090,7 @@ async function runJobAttempt(job: SendJob): Promise<void> {
       const body = (await r.json()) as { detail?: unknown };
       if (typeof body.detail === "string") detail = body.detail;
     } catch {}
-    job.failed = true;
-    job.error = `${detail} — Retry now`;
-    renderSendStatus();
-    return;
+    return failJob(job, `${detail} — Retry now`);
   }
   if (!failed && r && r.ok) {
     try {
@@ -1171,10 +1149,11 @@ function jobSucceeded(job: SendJob): void {
   renderSendStatus();
 }
 
-function retryPendingJobs(): void {
+function retryPendingJobs({ resetBackoff = false } = {}): void {
   for (const job of jobs)
     if (!job.failed && !job.inFlight) {
       clearTimeout(job.timer);
+      if (resetBackoff) job.retry = 0;
       void runJob(job);
     }
   renderSendStatus();
@@ -1221,7 +1200,7 @@ function restoreOutbox(): void {
 }
 
 window.addEventListener("recurse:composer-outbox-change", restoreOutbox);
-window.addEventListener("recurse:backends-change", retryPendingJobs);
+window.addEventListener("recurse:backends-change", () => retryPendingJobs());
 window.addEventListener("recurse:remove-pending-send", (event) => {
   const clientId = (event as CustomEvent<string>).detail;
   const job = jobs.find((job) => job.clientId === clientId);
@@ -1243,15 +1222,7 @@ window.addEventListener("recurse:remove-pending-send", (event) => {
 window.addEventListener("online", () => {
   // Invariant: connection.ts updates health in synchronous online listeners.
   // Retry/send status runs afterward, so it reads the new connection state.
-  queueMicrotask(() => {
-    for (const j of jobs)
-      if (!j.failed && !j.inFlight) {
-        clearTimeout(j.timer);
-        j.retry = 0;
-        runJob(j);
-      }
-    renderSendStatus();
-  });
+  queueMicrotask(() => retryPendingJobs({ resetBackoff: true }));
 });
 window.addEventListener("offline", () => renderSendStatus());
 
@@ -1260,10 +1231,6 @@ window.addEventListener("offline", () => renderSendStatus());
 function startDraft(spec: DraftSpec): void {
   if (sharedTrees !== null && (!spec.parent || !state.nodes[spec.parent]))
     return;
-  // Invariant: A draft has no panes of its own. Guard before changing selection
-  // so staged Artifacts/Changes comments stay visible when the operator
-  // cancels.
-  if (!guardLeaveComments(() => startDraft(spec))) return;
   // Invariant: A draft is its own history entry, addressed by the parent it
   // will be created under, so Back closes it and lands on that parent.
   navigate({
@@ -1274,6 +1241,53 @@ function startDraft(spec: DraftSpec): void {
       uiStateId: newDraftUiOwnerId(),
     },
   });
+  const host = $("#unsent-drafts");
+  if (!host) return;
+  host.replaceChildren();
+  for (const creator of jobs) {
+    if (
+      !creator.draft ||
+      !creator.failed ||
+      creator.convId ||
+      creator.parent !== spec.parent ||
+      (creator.backendLabel || "") !== (spec.backendLabel || "")
+    )
+      continue;
+    const reopen = document.createElement("button");
+    reopen.className = "btn";
+    reopen.textContent = "Reopen unsent draft";
+    const preview = document.createElement("p");
+    preview.className = "draft-sub";
+    preview.textContent =
+      creator.content.length > 36
+        ? `${creator.content.slice(0, 36)}…`
+        : creator.content;
+    reopen.onclick = async () => {
+      if (
+        (inputEl.value || hasStagedAttachments()) &&
+        !(await askToConfirm({
+          title: "Discard this draft and reopen the unsent one?",
+          keep: "Keep editing",
+          confirm: "Discard draft",
+        }))
+      )
+        return;
+      if (!reopen.isConnected) return;
+      navigate({
+        kind: "draft",
+        draft: {
+          parent: spec.parent,
+          backendLabel: creator.backendLabel,
+          uiStateId: newDraftUiOwnerId(),
+          creator,
+          pending: jobs
+            .filter((job) => job === creator || job.waitFor === creator)
+            .map((job) => ({ role: "user", content: job.content })),
+        },
+      });
+    };
+    host.append(preview, reopen);
+  }
 }
 /** Open a top-level draft immediately, with optional preselected tags. */
 export function startNewAgent(backendLabel = "", tags?: string[]): void {
@@ -1352,7 +1366,16 @@ function refreshRestoredComposer(): void {
   // Bind boot sends before a slow tree read can outlive the first selection.
   if (state.selectedId && state.selectedId !== DRAFT)
     for (const job of jobs)
-      if (job.waitingForSelection && !job.convId) job.convId = state.selectedId;
+      if (
+        !job.convId &&
+        !job.draft &&
+        !job.waitFor &&
+        (job.waitingForSelection || job.failed)
+      ) {
+        job.convId = state.selectedId;
+        if (job.failed) job.error = "Message not sent — Retry now";
+      }
+  renderSendStatus();
   closeComposerAutocomplete();
   autosize();
   refreshAttachmentSendState();

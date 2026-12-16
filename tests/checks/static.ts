@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * Quick pre-check: sizes and web style in one pass, then scripts (package.json
- * Prettier checks, cached) and type checks. bun tests/checks/static.ts
+ * Quick pre-check: in-process source checks (--sources), Prettier, lint and type
+ * checks all run as concurrent child processes. bun tests/checks/static.ts
  */
 import { readFileSync } from "node:fs";
 import type ts from "typescript";
@@ -43,10 +43,23 @@ import { repoFiles } from "./repo_files.ts";
 const DOCKVIEW_CSS = "node_modules/dockview/dist/styles/dockview.css";
 /** TypeScript's native compiler, which ships newer lib types than tsc. */
 const TSGO = "./node_modules/.bin/tsgo";
+/** Per checkout, so uncached Prettier runs, which delete the shared default cache, keep it. */
+const GIT_DIR = (await Bun.$`git rev-parse --absolute-git-dir`.text()).trim();
+const prettier = (script: string, cache: string) => [
+  "bun",
+  "run",
+  script,
+  "--cache",
+  "--cache-location",
+  `${GIT_DIR}/${cache}`,
+];
 const SCRIPTS: Array<[string, string[]]> = [
   ["core boundary", ["bun", "tests/checks/core_boundary_check.ts"]],
-  ["web Prettier", ["bun", "run", "format:check", "--cache"]],
-  ["server Prettier", ["bun", "run", "format:backend:check", "--cache"]],
+  ["web Prettier", prettier("format:check", "prettier-web-cache.json")],
+  [
+    "server Prettier",
+    prettier("format:backend:check", "prettier-server-cache.json"),
+  ],
   [
     "server-thread Oxlint",
     [
@@ -218,80 +231,108 @@ function bans(): string[] {
 }
 
 const failed: string[] = [];
-const timed = (name: string, started: number, ok: boolean) => {
+const timed = (
+  name: string,
+  started: number,
+  ok: boolean,
+  ended = performance.now(),
+) => {
   console.log(
-    `static check: ${name} ${ok ? "passed" : "FAILED"} (${Math.round(performance.now() - started)} ms)`,
+    `static check: ${name} ${ok ? "passed" : "FAILED"} (${Math.round(ended - started)} ms)`,
   );
   if (!ok) failed.push(name);
 };
 
-let started = performance.now();
-const sizes = sourceSizes();
-for (const error of sizes.errors) console.error(`ERROR: ${error}`);
-timed("source sizes", started, !sizes.errors.length);
+async function sourceChecks() {
+  let started = performance.now();
+  const sizes = sourceSizes();
+  for (const error of sizes.errors) console.error(`ERROR: ${error}`);
+  timed("source sizes", started, !sizes.errors.length);
 
-started = performance.now();
-const styleErrors = styles();
-for (const error of styleErrors) console.error(`ERROR: ${error}`);
-timed("web style", started, !styleErrors.length);
-
-started = performance.now();
-const sources = repoFiles("src")
-  .filter((file) => file.endsWith(".ts"))
-  .map((file) => ({ file, text: readFileSync(file, "utf8") }));
-const scripts = repoFiles("src", "web")
-  .filter((file) => /\.[cm]?tsx?$/.test(file))
-  .filter((file) => !/^web\/(?:dist|vendor)\//.test(file))
-  .map((file) => ({ file, text: readFileSync(file, "utf8") }));
-const banned = bans().concat(
-  routeHandlers(sources),
-  parentWrites(sources),
-  artifactGit(sources),
-  shellCompletions(sources),
-  toolNames(sources),
-  frontendBuilds(
-    repoFiles("package.json", "scripts", "src", "tools")
-      .filter((file) => /\.(?:[cm]?ts|sh|json)$/.test(file))
-      .filter((file) => file === "package.json" || !file.endsWith(".json"))
-      .map((file) => ({ file, text: readFileSync(file, "utf8") })),
-  ),
-  silentCatches(sources),
-  tempRootChildren(sources),
-  homedirCalls(sources),
-  safetyOffReads(sources),
-  sharedBoundary(
-    repoFiles("src", "web", "tools", "scripts")
-      .filter((file) => /\.[cm]?[jt]sx?$/.test(file))
-      .filter((file) => !/^web\/(?:dist|vendor)\//.test(file))
-      .map((file) => ({ file, text: readFileSync(file, "utf8") })),
-  ),
-  lookbehinds(scripts),
-  agentLinkReads(scripts),
-  selectionWrites(scripts),
-  browserApiPaths(scripts.filter(({ file }) => file.startsWith("web/"))),
-);
-for (const error of banned) console.error(`ERROR: ${error}`);
-timed("source bans", started, !banned.length);
-
-const graphSources = new Map<string, ts.SourceFile>();
-started = performance.now();
-timed("import graph", started, await checkImportGraph([], graphSources));
-started = performance.now();
-timed("dead exports", started, await checkDeadExports(graphSources));
-
-started = performance.now();
-const rotations = storeRotations(sources);
-for (const error of rotations) console.error(`ERROR: ${error}`);
-timed("store rotations", started, !rotations.length);
-
-for (const [name, command] of SCRIPTS) {
   started = performance.now();
-  const run = Bun.spawn(command, { stdout: "inherit", stderr: "inherit" });
-  timed(name, started, (await run.exited) === 0);
+  const styleErrors = styles();
+  for (const error of styleErrors) console.error(`ERROR: ${error}`);
+  timed("web style", started, !styleErrors.length);
+
+  started = performance.now();
+  const sources = repoFiles("src")
+    .filter((file) => file.endsWith(".ts"))
+    .map((file) => ({ file, text: readFileSync(file, "utf8") }));
+  const scripts = repoFiles("src", "web")
+    .filter((file) => /\.[cm]?tsx?$/.test(file))
+    .filter((file) => !/^web\/(?:dist|vendor)\//.test(file))
+    .map((file) => ({ file, text: readFileSync(file, "utf8") }));
+  const banned = bans().concat(
+    routeHandlers(sources),
+    parentWrites(sources),
+    artifactGit(sources),
+    shellCompletions(sources),
+    toolNames(sources),
+    frontendBuilds(
+      repoFiles("package.json", "scripts", "src", "tools")
+        .filter((file) => /\.(?:[cm]?ts|sh|json)$/.test(file))
+        .filter((file) => file === "package.json" || !file.endsWith(".json"))
+        .map((file) => ({ file, text: readFileSync(file, "utf8") })),
+    ),
+    silentCatches(sources),
+    tempRootChildren(sources),
+    homedirCalls(sources),
+    safetyOffReads(sources),
+    sharedBoundary(
+      repoFiles("src", "web", "tools", "scripts")
+        .filter((file) => /\.[cm]?[jt]sx?$/.test(file))
+        .filter((file) => !/^web\/(?:dist|vendor)\//.test(file))
+        .map((file) => ({ file, text: readFileSync(file, "utf8") })),
+    ),
+    lookbehinds(scripts),
+    agentLinkReads(scripts),
+    selectionWrites(scripts),
+    browserApiPaths(scripts.filter(({ file }) => file.startsWith("web/"))),
+  );
+  for (const error of banned) console.error(`ERROR: ${error}`);
+  timed("source bans", started, !banned.length);
+
+  const graphSources = new Map<string, ts.SourceFile>();
+  started = performance.now();
+  timed("import graph", started, await checkImportGraph([], graphSources));
+  started = performance.now();
+  timed("dead exports", started, await checkDeadExports(graphSources));
+
+  started = performance.now();
+  const rotations = storeRotations(sources);
+  for (const error of rotations) console.error(`ERROR: ${error}`);
+  timed("store rotations", started, !rotations.length);
 }
 
+async function runAll() {
+  const children: Array<[string, string[]]> = [
+    ["source checks", ["bun", import.meta.path, "--sources"]],
+    ...SCRIPTS,
+  ];
+  const running = children.map(([name, command]) => {
+    const started = performance.now();
+    const run = Bun.spawn(command, { stdout: "pipe", stderr: "pipe" });
+    const result = Promise.all([
+      new Response(run.stdout).text(),
+      new Response(run.stderr).text(),
+      run.exited.then((code) => [code, performance.now()] as const),
+    ]);
+    return { name, started, result };
+  });
+  for (const { name, started, result } of running) {
+    const [stdout, stderr, [code, ended]] = await result;
+    if (stdout) console.log(stdout.replace(/\n$/, ""));
+    if (stderr) console.error(stderr.replace(/\n$/, ""));
+    timed(name, started, code === 0, ended);
+  }
+}
+
+const sourcesOnly = process.argv[2] === "--sources";
+await (sourcesOnly ? sourceChecks() : runAll());
 if (failed.length) {
-  for (const warning of sizes.warnings) console.warn(`WARNING: ${warning}`);
+  if (!sourcesOnly)
+    for (const warning of sourceSizes().warnings)
+      console.warn(`WARNING: ${warning}`);
   console.error(`static check: FAILED ${failed.join(", ")}`);
   process.exitCode = 1;
 }

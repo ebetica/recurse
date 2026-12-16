@@ -1,7 +1,7 @@
 // Owner-scoped Git Artifacts publish immutable versions via a CAS ref update.
 // Git work is bounded/async; tree polls read revision markers, never history.
-// Create/publish require document/app trees; older shapes remain readable.
-// Saved app state lives outside the refs; see artifacts/README.md.
+// Failed app builds and invalid decks leave the prior publication visible.
+// Older trees remain readable. App state lives outside refs and exports.
 
 import type {
   ArtifactDeletion,
@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { unlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { DECK_BYTES, SLIDES_ENTRY, parseDeck } from "./shared/slides";
 import { buildPage } from "./artifacts/page/index";
 import {
   APP_ENTRY,
@@ -54,6 +55,7 @@ import {
   openRepository,
   openRepositoryWithHook,
   ownedBytes,
+  prepareRestoreNote,
   publishRef,
   published,
   pythonInt,
@@ -68,16 +70,18 @@ import {
   type ResolvedContext,
   type TreeRow,
   versionMetadata,
+  withOwnerLock,
   retireOnHome,
   writeFileAtomic,
   type ArtifactContext,
 } from "./artifacts/store";
 import { retirePath } from "./utils/trash-sweep";
 import { timed } from "./observability";
+import { modelStep, modelTracing } from "./utils";
 
 export type AppPage = { html: Buffer; sourceMap: string | null };
 
-const WIRE_MAX_BYTES = 100 * 1024 * 1024;
+import { ARTIFACT_WIRE_MAX_BYTES as WIRE_MAX_BYTES } from "./shared/artifacts";
 
 export {
   ARTIFACT_ACTIVE_CSP,
@@ -253,6 +257,35 @@ export async function create(
   throw new ArtifactConflict("could not allocate an artifact id");
 }
 
+async function validateMarkdown(
+  ctx: ResolvedContext,
+  name: string,
+  bytes: Uint8Array | Buffer,
+) {
+  const worker = new Worker(
+    ctx.markdownCheckWorker ??
+      new URL("./artifacts/markdown_check.worker.ts", import.meta.url).href,
+  );
+  let reason: string | null;
+  try {
+    reason = await new Promise<string | null>((resolve, reject) => {
+      worker.onmessage = (event) => resolve(event.data);
+      worker.onerror = (event) => reject(new Error(event.message));
+      worker.addEventListener("close", () =>
+        reject(new Error("the Markdown check stopped before it finished")),
+      );
+      const copy = new Uint8Array(bytes);
+      worker.postMessage(copy, [copy.buffer]);
+    });
+  } finally {
+    worker.terminate();
+  }
+  if (reason)
+    throw new ArtifactInvalid(
+      `${name}: Too complex to format; ${reason}, then commit again.`,
+    );
+}
+
 const HOME_SOURCE_MAX = 8 * 1024 * 1024;
 
 /** Create on the remote home: Git runs there, and a source file there is
@@ -295,6 +328,8 @@ async function createOnHome(
         );
       data = read.bytes;
     }
+    if (sourceName === DOCUMENT_ENTRY)
+      await validateMarkdown(ctx, sourceName, data);
   }
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const artifactId = newId(ctx, title);
@@ -362,13 +397,23 @@ export async function publish(
     : await commit(ctx, repo, "Publish artifact");
   if (sha === null)
     throw new ArtifactInvalid("artifact workspace is empty; write files first");
+  if (options.committed)
+    modelStep("ArtifactEdit", "HookRead", repo, { sha, hookBase: current });
   const build = await publishCommit(
     ctx,
     repo,
     sha,
-    options.expected,
+    options.committed ? (current ?? "") : options.expected,
     options.onBuild !== undefined,
-  );
+  ).catch(async (error: unknown) => {
+    if (modelTracing && options.committed && error instanceof ArtifactConflict)
+      modelStep("ArtifactEdit", "HookPublish", repo, {
+        sha: await published(ctx, repo, false),
+      });
+    throw error;
+  });
+  if (options.committed)
+    modelStep("ArtifactEdit", "HookPublish", repo, { sha });
   if (current !== sha) await changed(ctx, owner);
   if (build) options.onBuild?.(build);
   return get(ctx, owner, artifactId);
@@ -383,15 +428,45 @@ async function publishCommit(
   sourceMap = false,
 ): Promise<AppPage | null> {
   const rows = await tree(ctx, repo, sha);
-  if (!ctx.anyKind && artifactKind(rows) === null)
+  const kind = artifactKind(rows);
+  if (!ctx.anyKind && kind === null)
     throw new ArtifactInvalid(
-      `an Artifact needs ${DOCUMENT_ENTRY} (a document) or ${APP_ENTRY} (an app) at the top level`,
+      `an Artifact needs ${DOCUMENT_ENTRY} (Doc), ${SLIDES_ENTRY} (Slides) or ${APP_ENTRY} (App) at the top level`,
     );
+  for (const [name, id] of rows) {
+    if (mediaForName(name) !== "text/markdown") continue;
+    await validateMarkdown(
+      ctx,
+      name,
+      await blob(ctx, repo, id, WIRE_MAX_BYTES),
+    );
+  }
+  if (kind === "slides") {
+    const files = new Map(rows.map(([name, sha]) => [name, sha] as const));
+    const bytes = await blob(
+      ctx,
+      repo,
+      files.get(SLIDES_ENTRY)!,
+      DECK_BYTES,
+    ).catch((error) => {
+      if (error instanceof ArtifactLimit)
+        throw new ArtifactLimit("slides.json must be at most 2 MiB");
+      throw error;
+    });
+    try {
+      parseDeck(
+        new TextDecoder("utf-8", { fatal: true }).decode(ownedBytes(bytes)),
+        new Set(files.keys()),
+      );
+    } catch (error) {
+      throw new ArtifactInvalid(
+        error instanceof Error ? error.message : "Invalid slides.json",
+      );
+    }
+  }
   const build =
-    detectEntry(rows) === APP_ENTRY
-      ? await recordBuild(ctx, repo, sha, rows, sourceMap)
-      : null;
-  await publishRef(ctx, repo, sha, expected);
+    kind === "app" ? await recordBuild(ctx, repo, sha, rows, sourceMap) : null;
+  await publishRef(ctx, repo, sha, expected, { requireHead: true });
   return build;
 }
 
@@ -565,17 +640,36 @@ export async function versions(
   }
   const repo = await openRepositoryWithHook(ctx, owner, artifactId);
   const current = (await published(ctx, repo))!;
-  const metadata = await versionMetadata(ctx, repo);
-  const values = [
-    current,
-    ...Object.keys(metadata).filter((item) => item !== current),
-  ];
+  const metadata = await versionMetadata(ctx, repo, current);
+  const prior = Object.keys(metadata).filter((item) => item !== current);
+  const time = (sha: string) => Date.parse(metadata[sha]![0]);
+  if (new Set(prior.map(time)).size < prior.length) {
+    const history = await git(ctx, repo, [
+      "rev-list",
+      "--first-parent",
+      `--max-count=${HISTORY_MAX}`,
+      current,
+    ]);
+    const rank = new Map(
+      decode(history.stdout)
+        .trim()
+        .split("\n")
+        .map((sha, i) => [sha, i]),
+    );
+    prior.sort(
+      (a, b) =>
+        time(b) - time(a) ||
+        (rank.get(a) ?? HISTORY_MAX) - (rank.get(b) ?? HISTORY_MAX),
+    );
+  }
+  const values = [current, ...prior];
   return {
     versions: values.slice(0, pageLimit).map((version) => ({
       version,
       status: "ready",
       created_at: metadata[version]![0],
       message: metadata[version]![1],
+      ...(metadata[version]![2] && { autosave: true }),
     })),
   };
 }
@@ -594,7 +688,85 @@ export async function restore(
   const current = (await published(ctx, repo))!;
   const target = await resolveVersion(ctx, repo, versionValue);
   expectVersion(current, expected);
-  await publishRef(ctx, repo, target, current);
-  if (current !== target) await changed(ctx, owner);
+  if (target === current) return get(ctx, owner, artifactId);
+  const apply = async () => {
+    const kind = artifactKind(await tree(ctx, repo, target));
+    const message = "Restore version " + target.slice(0, 8);
+    const conflict = new ArtifactConflict(
+      "Artifact has unpublished changes. Publish them before restoring.",
+    );
+    const previous = await head(ctx, repo);
+    if (
+      !previous ||
+      (await git(ctx, repo, ["status", "--porcelain", "--untracked-files=no"]))
+        .stdout.length
+    )
+      throw conflict;
+    const treeId = decode(
+      (await git(ctx, repo, ["rev-parse", target + "^{tree}"])).stdout,
+    ).trim();
+    let version = previous;
+    if (previous !== current) {
+      // A retry can find the fast-forward completed but the ref transaction interrupted.
+      const log = await git(ctx, repo, [
+        "show",
+        "-s",
+        "--format=%P %T %s",
+        previous,
+      ]);
+      if (decode(log.stdout).trim() !== [current, treeId, message].join(" "))
+        throw conflict;
+    } else {
+      const commit = await git(ctx, repo, [
+        "commit-tree",
+        treeId,
+        "-p",
+        current,
+        "-m",
+        message,
+      ]);
+      version = decode(commit.stdout).trim();
+      if (!FULL_SHA_RE.test(version))
+        throw new ArtifactCorrupt("Could not restore version");
+      if (kind === "app") {
+        const built = await git(
+          ctx,
+          repo,
+          ["rev-parse", "--verify", "-q", GIT_BUILDS + target + "^{blob}"],
+          { check: false },
+        );
+        if (built.returncode === 0) {
+          const sha = decode(built.stdout).trim();
+          await git(ctx, repo, [
+            "update-ref",
+            "--no-deref",
+            GIT_BUILDS + version,
+            sha,
+          ]);
+        }
+      }
+      const move = await git(
+        ctx,
+        repo,
+        ["merge", "--ff-only", "--no-stat", "--no-overwrite-ignore", version],
+        { check: false },
+      );
+      if (move.returncode !== 0) throw conflict;
+    }
+    await publishRef(ctx, repo, version, current, {
+      requireHead: true,
+      afterPublish:
+        kind === "document" && !ctx.onHome
+          ? await prepareRestoreNote(ctx, repo, version)
+          : undefined,
+    });
+    modelStep("ArtifactEdit", "Restore", repo, {
+      params: [target],
+      sha: version,
+    });
+    await changed(ctx, owner);
+  };
+  if (ctx.onHome) await apply();
+  else await withOwnerLock(repo, apply);
   return get(ctx, owner, artifactId);
 }

@@ -210,6 +210,29 @@ test("a restarted server re-adopts its commands, and 24 h without it stops them"
   });
 });
 
+// Regression: #4157 a long-running command fell out of the command list after 500 newer ones, so its box could be suspended under it
+test("a running command stays in the command list however many commands finish after it", async () => {
+  const { dataDir, client } = await world();
+  const { client: server, states } = client();
+  await connected(states);
+  const agentDir = join(dataDir, "servers", "s1", "agents", "a1");
+  const long = exec(server, "a1", "exec sleep 1000", agentDir);
+  void long.done.catch(() => {});
+  for (let batch = 0; batch < 11; batch++)
+    await Promise.all(
+      Array.from(
+        { length: 50 },
+        () => exec(server, "a1", "true", agentDir).done,
+      ),
+    );
+  const commands = await server.commands();
+  expect(commands).toHaveLength(500);
+  expect(commands).toContainEqual(
+    expect.objectContaining({ command: "exec sleep 1000", endedAt: null }),
+  );
+  server.connection("a1").stop();
+});
+
 test("two servers on one environment see only their own commands and folders", async () => {
   const { dataDir, client } = await world();
   const a = client();

@@ -1,0 +1,165 @@
+/* The floating palette is local to the editor, including when its pane scrolls. */
+:is(.doc-editing, .doc-reading):not(.slide-element) { position: relative; }
+.doc-tools, .doc-format, .doc-toolbar form:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.doc-editing > .doc-toolbar {
+  position: absolute;
+  --bar-y: 0px;
+  --bar-x: 0px;
+  top: var(--bar-y);
+  left: var(--bar-x);
+  z-index: var(--z-raised);
+  width: fit-content;
+  max-width: 100%;
+  color: var(--text);
+  background: var(--panel-2);
+  box-shadow: var(--menu-shadow);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.doc-toolbar:has(form:not([hidden]), .doc-insert:not([hidden])) > div:first-child { display: none; }
+.doc-toolbar form:not([hidden]) { padding: var(--space-3); flex-wrap: wrap; justify-content: flex-end; }
+.doc-insert > div { display: grid; padding: var(--space-2); max-height: min(42vh, 320px); overflow-y: auto; }
+.doc-insert .btn { justify-content: flex-start; }
+.doc-toolbar:has(.doc-insert:not([hidden]),form:not([hidden])) { border-radius: 14px; }
+.doc-shortcut:not(:empty) {
+  position: absolute;
+  inset-inline-start: var(--space-2);
+  bottom: 100%;
+  padding: var(--space-2) var(--space-3);
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.84375rem;
+  pointer-events: none;
+}
+.doc-toolbar.below .doc-shortcut:not(:empty) { top: 100%; bottom: auto; }
+.doc-format {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: var(--space-2);
+}
+.doc-tools .btn.sm, .doc-dropdown {
+  border-radius: 999px;
+  flex: none;
+  min-width: 36px;
+  min-height: 36px;
+  padding-inline: var(--space-2);
+  color: var(--text);
+  background: transparent;
+  border-color: transparent;
+}
+.doc-dropdown { position: relative; display: flex; align-items: center; justify-content: center; gap: var(--space-2); }
+.doc-dropdown:not(:last-of-type)::after { content: ""; width: 5px; height: 5px; border: solid var(--muted); border-width: 0 1px 1px 0; transform: translateY(-1px) rotate(45deg); }
+.doc-dropdown select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.doc-dropdown:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.doc-tools .btn:focus-visible { outline-offset: -2px; }
+.doc-tools .btn.sm:is(:hover, :focus-visible, [aria-pressed="true"]), .doc-dropdown:hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+.doc-tools .btn.sm[aria-pressed="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+.doc-tools svg { width: 17px; height: 17px; }
+.doc-toolbar form label { display: flex; align-items: center; gap: var(--space-3); flex: 1 0 100%; min-width: 0; white-space: nowrap; }
+.doc-toolbar form label + button:nth-last-child(3) { margin-inline-end: auto; }
+.doc-toolbar input, .doc-editing textarea {
+  box-sizing: border-box;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: var(--space-3);
+  min-width: 0;
+  width: 100%;
+  min-height: 36px;
+}
+.doc-editing textarea { font: 0.84375rem/1.6 var(--font-mono); resize: vertical; }
+.pane-body[data-pane="report"]:has(.doc-source) {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  & > .artifact-view, & .report-doc { flex: 1; min-height: 0; padding: 0; }
+  & > .report-comments { max-height: 40%; overflow: auto; }
+  & :is(.doc-review-actions, .report-sendbar) { margin: 0; position: static; flex-shrink: 0; }
+  & .doc-review-actions::before { content: none; }
+}
+.doc-editing .doc-source { min-height: 0; overflow: hidden; }
+.doc-editing .doc-source .cm-scroller { min-height: 0; }
+:is(.doc-editing, .doc-reading) .ProseMirror {
+  position: relative;
+  flex: 1;
+  min-height: 60vh;
+  white-space: pre-wrap;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  font-variant-ligatures: none;
+  cursor: text;
+}
+.doc-editing .doc-link { color: var(--accent); text-decoration: underline; }
+.doc-editing .ProseMirror:focus { outline: none; caret-color: var(--accent); }
+.doc-toggle-summary, .doc-toggle-body { padding-inline-start: 1.4em; }
+.doc-toggle-summary { position: relative; }
+.doc-toggle-summary .doc-fold {
+  inset-inline: 0 auto;
+  font: inherit;
+  color: inherit;
+  width: 1em;
+  height: 1lh;
+}
+.doc-toggle-summary .doc-fold::before {
+  width: .4em;
+  height: .4em;
+  border: 0;
+  background: currentColor;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+}
+.doc-toggle-summary:has(.doc-fold[aria-expanded="false"]) + .doc-toggle-body { display: none; }
+@media (pointer: coarse) {
+  .doc-toggle-summary {
+    --toggle-gutter: var(--space-4);
+    padding-block: max(0px, (var(--doc-target) - 1lh) / 2);
+  }
+  .pane-body[data-pane="report"] .doc-toggle-summary { --toggle-gutter: var(--space-5); }
+  .doc-toggle-summary .doc-fold {
+    inset-inline-start: calc(-1 * var(--toggle-gutter));
+    padding-inline-start: var(--toggle-gutter);
+    grid-template-columns: 1em;
+    width: calc(var(--toggle-gutter) + 1.4em);
+    height: var(--doc-target);
+    background: transparent;
+  }
+}
+.doc-editing .ProseMirror-selectednode, .doc-verbatim:focus-visible { outline: 2px solid var(--accent); }
+.doc-editing .ProseMirror-gapcursor { display: none; position: absolute; pointer-events: none; }
+.doc-editing .ProseMirror-focused .ProseMirror-gapcursor { display: block; width: 20px; border-top: 1px solid var(--text); }
+.doc-editing .doc-verbatim { cursor: pointer; }
+.doc-verbatim { white-space: normal; margin-block: var(--space-4); }
+.doc-verbatim .doc-hidden-block { color: var(--muted); font-size: 0.78125rem; }
+.doc-reading .doc-verbatim:has(> .doc-hidden-block) { visibility: hidden; }
+@media (pointer: coarse) {
+  .doc-tools .btn.sm, .doc-dropdown, .doc-toolbar form .btn, .doc-insert .btn, .doc-toolbar input { min-width: 44px; min-height: 44px; }
+}
+@media (max-width: 700px) {
+  .doc-format { gap: var(--space-2); }
+  .doc-editing > .doc-toolbar {
+    position: fixed;
+    top: auto;
+    inset-inline: 0;
+    --keyboard: 0px;
+    bottom: calc(var(--keyboard) + max(var(--space-3), env(safe-area-inset-bottom)));
+    max-width: calc(100% - 2 * var(--space-3));
+    margin: auto;
+    z-index: var(--z-chrome);
+  }
+  .pane-body:has(.doc-editing) .report-comments:not(:empty) { padding-bottom: calc(5 * var(--space-6) + env(safe-area-inset-bottom)); }
+  .doc-editing, .doc-reading { padding-bottom: calc(5 * var(--space-6) + env(safe-area-inset-bottom)); }
+  #panes.overlay .pane-body:has(.doc-source) {
+    height: calc(var(--visible-height) - var(--mobile-shell-height) - var(--pane-powerbar-height));
+    min-height: 0;
+  }
+  .doc-editing textarea { font-size: 1rem; }
+}

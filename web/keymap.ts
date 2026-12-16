@@ -7,6 +7,34 @@ import type { WindowCommand } from "./dock/commands.js";
 
 const CHORD_TIMEOUT_MS = 1600;
 
+export type SlideCommand = "previous" | "next" | "first" | "last" | "exit";
+export function slideCommand(
+  event: KeyStroke,
+  presenting: boolean,
+  stageFocused: boolean,
+): SlideCommand | null {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.shiftKey
+  )
+    return null;
+  if (event.key === "ArrowRight") return "next";
+  if (event.key === "ArrowLeft") return "previous";
+  if (!presenting) return null;
+  if (event.key === "Escape") return "exit";
+  if (event.key === "PageDown" || (stageFocused && event.key === " "))
+    return "next";
+  if (event.key === "PageUp") return "previous";
+  if (event.key === "Home") return "first";
+  if (event.key === "End") return "last";
+  return null;
+}
+
 export type KeyboardMode =
   | "normal"
   | "insert"
@@ -719,8 +747,7 @@ export function reduceKeymap(
     if (event.key === "Escape") return result(initialKeymapState(), null, true);
     if (event.shiftKey) return result(initialKeymapState(), null, false);
     if (event.key === "d" && !event.repeat) return action("delete");
-    // Invariant: An invalid second key only cancels; it is deliberately not
-    // redispatched.
+    // Invariant: An invalid second key only cancels; it is not redispatched.
     return event.repeat
       ? result(initialKeymapState(), null, true)
       : action("invalid-chord");
@@ -736,8 +763,8 @@ export function reduceKeymap(
       : action("invalid-chord");
   }
 
-  // Invariant: Escape is cancellation/navigation only. Interrupt is
-  // deliberately harder: qq while already in Normal on the open running agent.
+  // Invariant: Escape cancels or navigates. To interrupt, press qq
+  // while already in Normal on the open running agent.
   if (event.key === "Escape")
     return context.chatFullscreen
       ? action("cancel-local")

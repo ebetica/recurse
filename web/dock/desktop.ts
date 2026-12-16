@@ -2,6 +2,7 @@
 // Phone overlays remain; focus waits for visible, enabled targets until input.
 // Only operator arrangements save; unsaved fresh grids are not rebuilt.
 // Saved windows restore before pane data; pane reads follow the focused read.
+import { onShowChat } from "../navigation/index.js";
 import type { DockHost, DockPanelSpec, DockPlace } from "./host.js";
 import type { WindowCommand } from "./commands.js";
 import type { FileTabDescriptor } from "../panes/file-tabs.js";
@@ -87,27 +88,27 @@ export class DesktopDock {
     );
     for (const type of ["keydown", "pointerdown", "input"])
       window.addEventListener(type, () => this.clearControlFocus(), true);
-    addEventListener("recurse:show-chat", (event) => {
-      if (!this.host || this.preview) return;
-      event.preventDefault();
-      const requested = (event as CustomEvent<() => void>).detail;
-      const prior = document.activeElement;
-      this.chatFocus =
-        typeof requested === "function"
-          ? () => {
-              if (
-                document.activeElement === prior ||
-                document.activeElement === document.body
-              )
-                requested();
-            }
-          : null;
-      this.showChat(true);
-      requestAnimationFrame(() => {
-        const focus = this.chatFocus;
-        this.chatFocus = null;
-        focus?.();
-      });
+    onShowChat({
+      handles: () => !!this.host && !this.preview,
+      show: (requested) => {
+        const prior = document.activeElement;
+        this.chatFocus =
+          typeof requested === "function"
+            ? () => {
+                if (
+                  document.activeElement === prior ||
+                  document.activeElement === document.body
+                )
+                  requested();
+              }
+            : null;
+        this.showChat(true);
+        requestAnimationFrame(() => {
+          const focus = this.chatFocus;
+          this.chatFocus = null;
+          focus?.();
+        });
+      },
     });
   }
 

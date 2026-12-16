@@ -3,7 +3,11 @@
 // errors. Do not expose implementation names. Each section or list item has at
 // most one primary button for its main action.
 import { $ } from "./dom.js";
-import { can } from "./access.js";
+import {
+  leaveSettingsPage,
+  pushSettingsEntry,
+  settingsDepth,
+} from "./browser-history.js";
 import { call as homeCall, jpost as homeJpost } from "./api.js";
 import { setSettingsLabel, settingsClient } from "./settings/target.js";
 import { backends } from "./backends/backend.js";
@@ -21,7 +25,6 @@ import {
   buildLadderSection,
 } from "./settings/models.js";
 import { clearSkillsCache } from "./skills.js";
-import { installFocusTrap, restoreFocus } from "./focus_trap.js";
 import { buildThemeSection, cancelThemeCssPreview } from "./settings/theme.js";
 import { buildBrandingSection } from "./settings/branding.js";
 import { buildSidebarSection } from "./settings/sidebar.js";
@@ -57,7 +60,7 @@ async function errDetail(r: Response, fallback: string): Promise<string> {
   }
 }
 
-type BuildFn = (body: HTMLElement, close: () => void) => void;
+type BuildFn = (body: HTMLElement) => void;
 type Section = { title: string; cat: Category; build: BuildFn };
 const section = (title: string, cat: Category, build: BuildFn): Section => ({
   title,
@@ -105,21 +108,11 @@ const PROVIDERS = new Set(["Claude", "OpenAI", "Muse", "Gemini", "OpenRouter"]);
 
 const settingsOverlay = $("#settings-overlay")!;
 const settingsModal = $("#settings-modal")!;
-let settingsReturnFocus: HTMLElement | null = null;
-installFocusTrap(
-  settingsModal,
-  () => !settingsModal.querySelector("dialog:modal"),
-);
 const settingsBackend = $<HTMLSelectElement>("#settings-backend")!;
 settingsBackend.onchange = () => renderSettings(settingsBackend.value);
 let showCategory: (cat: Category, drill: boolean) => void = () => {};
 /** Open Settings; a category opens that page directly, also on phones. */
-function openSettings(cat?: Category) {
-  const active =
-    document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-  settingsReturnFocus = active?.closest("#pane-menu") ? $("#pane-fab") : active;
+export function openSettings(cat?: Category) {
   settingsBackend.replaceChildren(
     ...backends().map(({ label }) => {
       const option = document.createElement("option");
@@ -130,8 +123,6 @@ function openSettings(cat?: Category) {
   );
   settingsBackend.hidden = backends().length < 2;
   renderSettings("");
-  if (!settingsOpen()) pushSettingsEntry(1);
-  settingsOverlay.classList.add("on");
   if (cat) showCategory(cat, true);
   if (cat && phoneSettings.matches) pushSettingsEntry(2);
   // Invariant: Focus moves into Settings: the back link when a phone shows a
@@ -171,7 +162,7 @@ function renderSettings(label: string) {
   let current = cats.find((cat) => cat === last) ?? cats[0]!;
   let mounted: Category | null = null;
   const back = () => {
-    if (settingsDepth() === 2) return history.back();
+    if (leaveSettingsPage()) return;
     show(current, false);
     nav.querySelector<HTMLElement>(`[data-cat="${current}"]`)?.focus();
   };
@@ -199,7 +190,7 @@ function renderSettings(label: string) {
       if (s.title === CATEGORY_LABELS[cat])
         section.querySelector(".sec-head")!.classList.add("sr-only");
       page.appendChild(section);
-      s.build(body, closeSettings);
+      s.build(body);
     }
     mounted = cat;
   };
@@ -222,9 +213,8 @@ function renderSettings(label: string) {
   show(current, false);
 }
 const phoneSettings = matchMedia("(max-width: 700px)");
-const settingsDepth = (): number => Number(history.state?.settings) || 0;
 phoneSettings.addEventListener("change", () => {
-  if (!settingsOpen()) return;
+  if (!settingsOverlay.classList.contains("on")) return;
   const category = $("#settings-nav button.on")?.dataset.cat as
     | Category
     | undefined;
@@ -235,81 +225,20 @@ phoneSettings.addEventListener("change", () => {
   } else if (!phoneSettings.matches) showCategory(category, false);
   relayoutSettingsDetails();
 });
-let unwinding = false;
-function unwind(): void {
-  unwinding = true;
-  history.go(-settingsDepth());
+export function showSettingsList() {
+  const selected = $("#settings-nav button.on")!;
+  showCategory(selected.dataset.cat as Category, false);
+  selected.focus();
 }
-if (settingsDepth()) unwind();
-// The entry last seen, to tell Back from Forward at a skipped entry.
-let here = { href: location.href, depth: 0 };
-const seen = () => (here = { href: location.href, depth: settingsDepth() });
-/** The address Settings opened on; only entries there are its steps. */
-let settingsHref = "";
-function pushSettingsEntry(depth: number): void {
-  // Invariant: Back steps page -> list -> closed via same-URL entries marked
-  // `settings` (1 list, 2 page); closing drops them. Marked entries reached
-  // with Settings closed are skipped in the travel direction, so Back and
-  // Forward never stall; another agent opened meanwhile is its own step.
-  if (unwinding) return;
-  settingsHref = location.href;
-  for (let next = settingsDepth() + 1; next <= depth; next++)
-    history.pushState({ ...history.state, settings: next }, "");
-  seen();
-}
-window.addEventListener("popstate", () => {
-  const from = here;
-  seen();
-  if (unwinding) {
-    unwinding = false;
-    const drilled = settingsModal.classList.contains("drilled");
-    if (settingsOpen())
-      pushSettingsEntry(drilled && phoneSettings.matches ? 2 : 1);
-    return;
-  }
-  if (!settingsOpen()) {
-    const depth = settingsDepth();
-    if (depth && from.href === location.href && from.depth < depth)
-      history.go(1);
-    else if (depth) unwind();
-    return;
-  }
-  if (location.href !== settingsHref) return;
-  const depth = settingsDepth();
-  if (depth === 1 && settingsModal.classList.contains("drilled")) {
-    const selected = $("#settings-nav button.on")!;
-    showCategory(selected.dataset.cat as Category, false);
-    selected.focus();
-  } else if (depth === 0) closeSettings();
-});
-export function closeSettings(): boolean {
-  if (!settingsOverlay.classList.contains("on")) return false;
+
+export function clearSettings() {
   cancelThemeCssPreview();
   closeSettingsDetails();
   $("#settings-sections")!.replaceChildren();
-  $("#settings-nav")!.replaceChildren();
   hideVersion(settingsRelease);
   showCategory = () => {};
-  if (settingsDepth() && !unwinding) unwind();
-  else seen();
-  settingsOverlay.classList.remove("on");
-  settingsModal.classList.remove("drilled");
-  restoreFocus(settingsReturnFocus);
-  settingsReturnFocus = null;
-  return true;
 }
-export function settingsOpen(): boolean {
-  return settingsOverlay.classList.contains("on");
-}
-if (can("operate")) $("#settings-btn")!.onclick = () => openSettings();
-else $("#settings-btn")!.remove();
-window.addEventListener("recurse:open-settings", (event) =>
-  openSettings((event as CustomEvent<Category>).detail),
-);
-$("#settings-close")!.onclick = closeSettings;
-settingsOverlay.addEventListener("click", (e) => {
-  if (e.target === settingsOverlay) closeSettings();
-});
+
 function buildPasswordSection(body: HTMLElement): void {
   body.dataset.themeProtected = "change-password";
   body.innerHTML = `

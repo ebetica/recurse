@@ -40,7 +40,7 @@ export const HISTORY_MAX = 100;
 const MAX_ENTRIES = 10_000;
 const NULL_SHA = "0".repeat(40);
 export const TITLE_CONFIG_KEY = "recurse.title";
-export type TreeRow = readonly [name: string, sha: string];
+export type TreeRow = readonly [name: string, sha: string, mode: string];
 
 export async function initRepo(
   ctx: ResolvedContext,
@@ -159,14 +159,23 @@ export async function tree(
   ctx: ResolvedContext,
   repo: string,
   sha: string,
+  maxBytes?: number,
 ): Promise<TreeRow[]> {
   const result = await git(
     ctx,
     repo,
-    ["ls-tree", "-r", "-z", "--full-tree", sha],
+    [
+      "ls-tree",
+      "-r",
+      "-z",
+      "--full-tree",
+      ...(maxBytes === undefined ? [] : ["-l"]),
+      sha,
+    ],
     { limit: GIT_TREE_MAX },
   );
   const rows: TreeRow[] = [];
+  let bytes = 0;
   let output: string;
   try {
     output = decodeStrict(result.stdout);
@@ -180,7 +189,7 @@ export async function tree(
       throw new ArtifactCorrupt("artifact Git tree is invalid");
     const headText = record.slice(0, separator);
     const name = record.slice(separator + 1);
-    const [mode, kind, shaValue] = headText.split(" ");
+    const [mode, kind, shaValue, size] = headText.split(/ +/u);
     if (
       !mode ||
       !kind ||
@@ -193,8 +202,15 @@ export async function tree(
         "artifact tree contains a symlink or submodule",
       );
     }
+    if (maxBytes !== undefined) {
+      bytes += Number(size);
+      if (!Number.isSafeInteger(bytes) || bytes > maxBytes)
+        throw new ArtifactLimit(
+          `Adding images would exceed the ${maxBytes / 1024 ** 2} MiB Doc limit`,
+        );
+    }
     if (name !== ".artifact.json") safeRel(name);
-    rows.push([name, shaValue]);
+    rows.push([name, shaValue, mode]);
     if (rows.length > MAX_ENTRIES)
       throw new ArtifactLimit("artifact contains too many files");
   }
@@ -293,23 +309,48 @@ export async function createRef(
   return false;
 }
 
+export async function isAncestor(
+  ctx: ResolvedContext,
+  repo: string,
+  older: string,
+  newer: string,
+): Promise<boolean> {
+  const result = await git(
+    ctx,
+    repo,
+    ["merge-base", "--is-ancestor", older, newer],
+    { check: false },
+  );
+  if (result.returncode === 1) return false;
+  if (result.returncode !== 0)
+    throw new ArtifactCorrupt("cannot compare artifact versions");
+  return true;
+}
+
 export async function publishRef(
   ctx: ResolvedContext,
   repo: string,
   sha: string,
   expected?: string | null,
-): Promise<void> {
+  options: {
+    requireHead?: boolean;
+    forwardOnly?: boolean;
+    afterPublish?: () => Promise<void>;
+  } = {},
+): Promise<string> {
   const root = dirname(repo);
   // A deleted repository on the remote home was renamed into its trash, so
   // Git there finds no repository and the ref never moves.
   if (ctx.onHome) {
     await openRepository(ctx, basename(root), basename(repo));
-    return moveRef(ctx, repo, sha, expected);
+    return moveRef(ctx, repo, sha, expected, options);
   }
-  await withOwnerLock(root, async () => {
+  return withOwnerLock(root, async () => {
     if (await pathExists(join(root, deletionReceiptName(basename(repo)))))
       throw new ArtifactNotFound("artifact not found");
-    await moveRef(ctx, repo, sha, expected);
+    const published = await moveRef(ctx, repo, sha, expected, options);
+    await options.afterPublish?.();
+    return published;
   });
 }
 
@@ -317,32 +358,52 @@ async function moveRef(
   ctx: ResolvedContext,
   repo: string,
   sha: string,
-  expected?: string | null,
-): Promise<void> {
+  expected: string | null | undefined,
+  {
+    requireHead,
+    forwardOnly,
+  }: { requireHead?: boolean; forwardOnly?: boolean },
+): Promise<string> {
   const old = await published(ctx, repo, false);
   if (expected !== undefined) expectVersion(old, expected);
-  if (old === sha) return;
+  if (old === sha && !forwardOnly && !requireHead) return sha;
+  let target = sha;
+  if (forwardOnly && old && old !== sha) {
+    if (await isAncestor(ctx, repo, sha, old)) target = old;
+    else if (!(await isAncestor(ctx, repo, old, sha)))
+      throw new ArtifactConflict("Doc history has diverged");
+  }
   const versionRef = `${GIT_VERSIONS}${sha}`;
   const recorded = () =>
     git(ctx, repo, ["rev-parse", "--verify", `${versionRef}^{commit}`], {
       check: false,
     }).then((result) => result.returncode === 0);
-  if (
-    !(await recorded()) &&
-    !(await createRef(ctx, repo, versionRef, sha, recorded))
-  )
-    throw new ArtifactCorrupt("artifact version ref could not be recorded");
-  const result = await git(
-    ctx,
-    repo,
-    ["update-ref", "--no-deref", GIT_REF, sha, old ?? NULL_SHA],
-    { check: false },
-  );
+  // Git resolves symbolic HEAD while locking both HEAD and its branch;
+  // a detached HEAD is locked directly. Never dereference publication refs.
+  const input = [
+    "start",
+    ...(requireHead ? [`verify HEAD ${sha}`] : []),
+    ...((await recorded())
+      ? []
+      : ["option no-deref", `create ${versionRef} ${sha}`]),
+    "option no-deref",
+    target === old
+      ? `verify ${GIT_REF} ${old}`
+      : `update ${GIT_REF} ${target} ${old ?? NULL_SHA}`,
+    "prepare",
+    "commit",
+    "",
+  ].join("\n");
+  const result = await git(ctx, repo, ["update-ref", "--stdin"], {
+    check: false,
+    input,
+  });
   if (result.returncode !== 0) {
     throw new ArtifactConflict(
       "artifact changed; refresh and retry with the current version",
     );
   }
+  return target;
 }
 
 // Git runs with TZ=UTC. Git 2.55 prints that zero offset as "Z" in strict ISO
@@ -410,29 +471,37 @@ export async function repoTitle(
 export async function versionMetadata(
   ctx: ResolvedContext,
   repo: string,
-): Promise<Record<string, readonly [string, string]>> {
-  const result = await git(
-    ctx,
-    repo,
-    [
-      "for-each-ref",
-      "--format=%(refname)%00%(committerdate:iso-strict)%00%(subject)%00",
-      "--sort=-creatordate",
-      `--count=${HISTORY_MAX}`,
-      GIT_VERSIONS,
-    ],
-    { limit: GIT_OUTPUT_MAX },
-  );
-  const fields = decode(result.stdout).split("\0");
-  const metadata: Record<string, readonly [string, string]> = {};
-  for (let index = 0; index < fields.length - 2; index += 3) {
-    const version = fields[index]!.trim().split("/").at(-1) ?? "";
-    if (FULL_SHA_RE.test(version)) {
-      metadata[version] = [
-        isoStrictDate(fields[index + 1]!),
-        fields[index + 2]!,
-      ];
+  current: string,
+): Promise<Record<string, readonly [string, string, boolean]>> {
+  const metadata: Record<string, readonly [string, string, boolean]> = {};
+  async function load(ref: string) {
+    const result = await git(
+      ctx,
+      repo,
+      [
+        "for-each-ref",
+        "--format=%(refname)%00%(committerdate:iso-strict)%00%(subject)%00%(trailers:key=Recurse-Edit-Key,valueonly)%00%(parent)%00",
+        "--sort=-creatordate",
+        `--count=${HISTORY_MAX}`,
+        ref,
+      ],
+      { limit: GIT_OUTPUT_MAX },
+    );
+    const fields = decode(result.stdout).split("\0");
+    for (let index = 0; index < fields.length - 4; index += 5) {
+      const version = fields[index]!.trim().split("/").at(-1) ?? "";
+      if (FULL_SHA_RE.test(version)) {
+        metadata[version] = [
+          isoStrictDate(fields[index + 1]!),
+          fields[index + 2]!,
+          Boolean(fields[index + 3]!.trim()) ||
+            (fields[index + 2] === "Merge Doc edit" &&
+              fields[index + 4]!.includes(" ")),
+        ];
+      }
     }
   }
+  await load(GIT_VERSIONS);
+  if (!metadata[current]) await load(GIT_VERSIONS + current);
   return metadata;
 }

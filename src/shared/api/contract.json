@@ -51,7 +51,8 @@
       "object": {
         "agents": { "items": "string" },
         "forgotten": "boolean",
-        "label": "string"
+        "label": "string",
+        "stopping?": "boolean"
       }
     }
   },
@@ -97,6 +98,7 @@
               "filename": "string",
               "format": "string",
               "id": "string",
+              "kind?": { "const": "slides" },
               "owner": "string",
               "owner_agent_id": "string",
               "repo_path": "string",
@@ -140,6 +142,7 @@
         "versions": {
           "items": {
             "object": {
+              "autosave?": "boolean",
               "created_at": "string",
               "message": "string",
               "status": { "const": "ready" },
@@ -693,7 +696,8 @@
         "document": "string",
         "download": "string",
         "path": "string",
-        "thumbnail": "string"
+        "thumbnail": "string",
+        "v?": "string"
       }
     },
     "reply": { "object": { "download": { "const": true } } }
@@ -1684,6 +1688,7 @@
               "address": "string",
               "fingerprint": { "anyOf": ["null", "string"] },
               "label": "string",
+              "launcher?": "string",
               "reason?": "string",
               "release?": "string",
               "status": {
@@ -1696,7 +1701,27 @@
               }
             }
           }
-        }
+        },
+        "launched": {
+          "items": {
+            "object": {
+              "agent": "string",
+              "error?": "string",
+              "label": "string",
+              "launcher": "string",
+              "state": {
+                "anyOf": [
+                  { "const": "placed" },
+                  { "const": "running" },
+                  { "const": "starting" },
+                  { "const": "stopping" },
+                  { "const": "suspended" }
+                ]
+              }
+            }
+          }
+        },
+        "launchers": { "items": "string" }
       }
     }
   },
@@ -1743,6 +1768,7 @@
         "filename": "string",
         "format": "string",
         "id": "string",
+        "kind?": { "const": "slides" },
         "owner": "string",
         "owner_agent_id": "string",
         "repo_path": "string",
@@ -1860,6 +1886,10 @@
   "POST /api/conversations/{cid}/promote": {
     "body": { "values": "unknown" },
     "reply": { "object": { "id": "string", "promoting": "boolean" } }
+  },
+  "POST /api/conversations/{cid}/remove-blocked-prompt": {
+    "body": { "object": { "reply": "number", "session": "string" } },
+    "reply": { "object": { "removed": "number" } }
   },
   "POST /api/conversations/{cid}/rename": {
     "body": { "object": { "title": "string", "title_order?": "string" } },
@@ -2782,6 +2812,7 @@
         "address": "string",
         "fingerprint": { "anyOf": ["null", "string"] },
         "label": "string",
+        "launcher?": "string",
         "reason?": "string",
         "release?": "string",
         "status": {
@@ -2798,6 +2829,45 @@
   "PUT /api/artifacts/{artifact_id}/app-state": {
     "query": { "object": { "agent": "string" } },
     "reply": "null"
+  },
+  "PUT /api/artifacts/{artifact_id}/edit": {
+    "body": {
+      "object": {
+        "agent": "string",
+        "base": "string",
+        "files": { "values": "string" },
+        "images?": { "items": "string" },
+        "key": "string"
+      }
+    },
+    "reply": {
+      "anyOf": [
+        { "object": { "blocked": { "const": true }, "draft": "string" } },
+        {
+          "object": {
+            "conflict": { "const": true },
+            "draft": "string",
+            "files": {
+              "values": {
+                "object": {
+                  "base": "string",
+                  "ours": "string",
+                  "theirs": "string"
+                }
+              }
+            },
+            "head": "string"
+          }
+        },
+        {
+          "object": {
+            "draft": "string",
+            "files": { "values": "string" },
+            "version": "string"
+          }
+        }
+      ]
+    }
   },
   "PUT /api/conversations/{cid}/tree/file": {
     "query": {

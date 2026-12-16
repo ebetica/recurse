@@ -6,7 +6,7 @@ EXTENDS Naturals, Sequences, FiniteSets
 \* provider request (`c`: warm replay, idle compaction) and its views and
 \* unread dot (`u`). All three read one run state: s.turn and s.queue.
 \* Delivery means one committed model-context input, not one provider request.
-\* See README.md for bounds, fairness and controls. Code records the other
+\* Code records the other
 \* actions with modelStep("ConversationRun", ...); tests/dev/model_trace.ts
 \* checks those traces with Bounded = FALSE, which lifts the one-shot bounds.
 \* Environment actions: Reload Restart ToolCalls Change Tick Jump FinishTick CompactionDone Notice Poll TreeServe TreeApply

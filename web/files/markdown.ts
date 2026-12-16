@@ -2,7 +2,6 @@
 // routes previewable links through the existing file-tab lifecycle. The latest
 // version of a published file highlights what is new since its reviewed one.
 import { html, type TemplateResult } from "lit";
-import { renderDocumentMarkdown } from "../document-markdown.js";
 import {
   changesHeader,
   reviewedVersion,
@@ -15,7 +14,7 @@ import {
   versionLabel,
   type SessionFile,
 } from "./model.js";
-import type { FilePreviewState } from "./collection.js";
+import { markdownReader, type FilePreviewState } from "./collection.js";
 
 interface FilesMarkdownSource {
   files: SessionFile[];
@@ -71,7 +70,7 @@ export function filesMarkdown(
   source: FilesMarkdownSource,
 ): TemplateResult {
   const body = document.createElement("div");
-  body.className = "files-markdown artifact-doc report-doc";
+  body.className = "files-markdown artifact-doc report-doc doc-comparison";
   const found = fileChanges(cid, file, source);
   if (found && found.preview?.status !== "ready") source.load(found.since);
   const ready = found?.preview?.status === "ready" ? found : null;
@@ -79,7 +78,10 @@ export function filesMarkdown(
     doc: fileDoc(cid, file),
     version: file.key,
     since: ready.since.key,
-    onReviewed: source.refresh,
+    onReviewed() {
+      view.clearComparison();
+      source.refresh();
+    },
     onCompare: source.refresh,
   };
   const sibling = (path: string) => {
@@ -97,28 +99,37 @@ export function filesMarkdown(
       return undefined;
     }
   };
-  renderDocumentMarkdown(body, text, {
-    title: file.name,
-    previous: ready && (ready.preview!.text ?? ""),
-    signal,
-    agentId: cid,
-    documentPath: file.source_path,
-    doubleClickImages: true,
-    resolveRelative: (path, image) => {
-      const item = sibling(path);
-      return item ? source.href(item, image) : null;
+  const { view } = markdownReader.mountDoc(
+    body,
+    {
+      title: file.name,
+      previous: ready && (ready.preview!.text ?? ""),
+      signal,
+      agentId: cid,
+      documentPath: file.source_path,
+      doubleClickImages: true,
+      resolveRelative: (path, image) => {
+        const item = sibling(path);
+        return item ? source.href(item, image) : null;
+      },
+      openRelative: (path, fragment) => {
+        const item = sibling(path);
+        if (
+          !item ||
+          !item.preview ||
+          item.preview === "none" ||
+          item.unavailable
+        )
+          return false;
+        if (!source.open(item, fragment))
+          requestUiStatus(
+            "File not opened. Close a file tab or finish the current comments first.",
+          );
+        return true;
+      },
     },
-    openRelative: (path, fragment) => {
-      const item = sibling(path);
-      if (!item || !item.preview || item.preview === "none" || item.unavailable)
-        return false;
-      if (!source.open(item, fragment))
-        requestUiStatus(
-          "File not opened. Close a file tab or finish the current comments first.",
-        );
-      return true;
-    },
-  });
+    text,
+  );
   watchReview(body, changes);
   if (!changes || !ready) return html`${body}`;
   const versions = ready.group.slice(1).map((item, index, rest) => ({

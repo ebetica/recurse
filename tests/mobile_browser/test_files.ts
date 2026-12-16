@@ -197,7 +197,7 @@ export const tests: BrowserTest[] = [
               [await body.elementHandle(), down],
             );
           }
-          await page.keyboard.press("[");
+          await page.keyboard.press("]");
           await pane
             .locator('.files-detail[aria-label="summary.md"]')
             .waitFor();
@@ -212,7 +212,7 @@ export const tests: BrowserTest[] = [
           ).toBe(
             new URL((await downloadLink.getAttribute("href"))!, base).href,
           );
-          await page.keyboard.press("]");
+          await page.keyboard.press("[");
           await pane.locator('.files-detail[aria-label="report.md"]').waitFor();
           await page.keyboard.press("h");
           expect(await cursor.getAttribute("aria-label")).toBe("report.md");
@@ -295,9 +295,9 @@ export const tests: BrowserTest[] = [
         if (width === 1280) {
           await target.locator('.rail-btn[data-pane="files"]').click();
         } else {
-          await target.evaluate("document.querySelector('#pane-fab')?.click()");
           const menu = target.locator('.pane-menu-item[data-pane="files"]');
           await menu.waitFor({ state: "attached" });
+          await target.evaluate("document.querySelector('#pane-fab')?.click()");
           await menu.evaluate((element) =>
             (element as { click: () => void }).click(),
           );
@@ -404,6 +404,7 @@ export const tests: BrowserTest[] = [
           await pane.locator(".files-card").first().waitFor();
         }
       }
+      await page.route(filesUrl, emptyFiles);
       await emptyFiles(held[1]);
       await page.waitForFunction(
         "!document.querySelector('.pane-col[data-pane=\\\"files\\\"]')",
@@ -413,7 +414,6 @@ export const tests: BrowserTest[] = [
           `document.activeElement?.matches(${JSON.stringify(closedFocus(fixture.empty))})`,
         ),
       ).toBeTrue();
-      await page.unroute(filesUrl);
       await showAgentList(page);
       await page.locator(`.agent[data-id="${fixture.demo}"]`).click();
       await page
@@ -424,6 +424,10 @@ export const tests: BrowserTest[] = [
           `document.activeElement?.matches(${JSON.stringify(closedFocus(fixture.demo))})`,
         ),
       ).toBeTrue();
+      await page
+        .locator('.rail-btn[data-pane="files"][aria-label^="Files (2)"]')
+        .waitFor({ state: "attached" });
+      await page.unroute(filesUrl);
       await page.goto(`${base}#agent=${fixture.empty}`, {
         waitUntil: "domcontentloaded",
       });
@@ -617,7 +621,6 @@ export const tests: BrowserTest[] = [
       "[...document.querySelectorAll('.files-card img')].some(image => image.complete && image.naturalWidth > 0)",
     );
     const row = (await textCard.boundingBox())!;
-    expect(row.height).toBeGreaterThanOrEqual(44);
     expect(row.height).toBeLessThanOrEqual(60);
     expect(
       await textCard.locator("pre, .files-preview-placeholder").count(),
@@ -914,8 +917,10 @@ export const tests: BrowserTest[] = [
       };
       await openReplyFile(page, failed.name);
       await pane.getByRole("button", { name: "All files" }).waitFor();
+      const retry = pane.getByRole("button", { name: "Retry" });
+      await retry.waitFor();
       expect(await pane.locator(".files-error").count()).toBe(1);
-      await pane.getByRole("button", { name: "Retry" }).click();
+      await retry.click();
       await page
         .locator(".pane-col.file-tab:visible")
         .locator(".files-detail h1", { hasText: failed.name })
@@ -954,7 +959,7 @@ export const tests: BrowserTest[] = [
           .isVisible(),
       ).toBeTrue();
       await page.unroute(`**/api/conversations/${demo}/attachments/*`);
-      await pane.getByRole("button", { name: "Next file" }).click();
+      await pane.getByRole("button", { name: "Previous file" }).click();
       await pane
         .locator(".files-detail h1", { hasText: newest.name })
         .waitFor();

@@ -1,7 +1,6 @@
 // Remote side of push notifications: a keyed home registers its address and
 // a callback token that only reaches its /api/remote-events route. Tokens are
 // 0600 in Pi's credential directory and follow their backend key's lifetime.
-// See README.md for when homes register and how relay notices are retried.
 import { randomBytes } from "node:crypto";
 import { open, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";

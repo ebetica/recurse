@@ -128,7 +128,7 @@ export function prepareLiveReveal(
     // instantly instead of replaying the stream animation.
     if (plan.instant) return;
     liveRevealEntry = live;
-    liveRevealChunks = splitRevealChunks(plan.display);
+    liveRevealChunks = splitRevealChunks(plan.display, true);
     return;
   }
   cancelRevealTimer(conv.id);

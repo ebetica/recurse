@@ -253,6 +253,15 @@ export interface ConfiguredEnvironment {
   status: "connected" | "connecting" | "unreachable" | "incompatible";
   reason?: string;
   release?: string;
+  launcher?: string;
+}
+
+export interface LaunchedEnvironment {
+  label: string;
+  launcher: string;
+  agent: string;
+  state: "placed" | "starting" | "running" | "suspended" | "stopping";
+  error?: string;
 }
 
 interface TagChange {
@@ -615,6 +624,10 @@ export interface ApiRoutes {
     body: { unread: boolean };
     reply: { unread: boolean };
   };
+  "POST /api/conversations/{cid}/remove-blocked-prompt": {
+    body: { session: string; reply: number };
+    reply: { removed: number };
+  };
   "POST /api/conversations/{cid}/reparent": {
     body: { parent: string | null };
     reply: Moved;
@@ -626,14 +639,23 @@ export interface ApiRoutes {
     reply: { missing: string[] };
   };
   "GET /api/v1/environments": {
-    reply: { environments: ConfiguredEnvironment[] };
+    reply: {
+      environments: ConfiguredEnvironment[];
+      launchers: string[];
+      launched: LaunchedEnvironment[];
+    };
   };
   "POST /api/v1/environments": {
     body: { label: string; address: string; token: string };
     reply: ConfiguredEnvironment;
   };
   "DELETE /api/v1/environments/{label}": {
-    reply: { label: string; forgotten: boolean; agents: string[] };
+    reply: {
+      label: string;
+      forgotten: boolean;
+      stopping?: boolean;
+      agents: string[];
+    };
   };
   "POST /api/conversations": {
     body: ConversationCreation;
@@ -784,6 +806,7 @@ export interface ApiRoutes {
   "GET /api/conversations/{cid}/path-image": {
     query: {
       path: string;
+      v?: string;
       document: string;
       thumbnail: string;
       download: string;
@@ -826,6 +849,24 @@ export interface ApiRoutes {
   "PUT /api/artifacts/{artifact_id}/app-state": {
     query: { agent: string };
     reply: null;
+  };
+  "PUT /api/artifacts/{artifact_id}/edit": {
+    body: {
+      agent: string;
+      base: string;
+      key: string;
+      files: Record<string, string>;
+      images?: string[];
+    };
+    reply:
+      | { version: string; draft: string; files: Record<string, string> }
+      | { blocked: true; draft: string }
+      | {
+          conflict: true;
+          draft: string;
+          head: string;
+          files: Record<string, { base: string; ours: string; theirs: string }>;
+        };
   };
   "GET /api/artifacts/{artifact_id}/versions": {
     query: { agent: string; limit: string };

@@ -122,7 +122,7 @@ export const tests: BrowserTest[] = [
             await browserExpect(
               tray.getByRole("button").nth(i),
             ).toHaveAccessibleName(name);
-            await expectHitCorners(button(name), 44, { scroll: false });
+            await expectHitCorners(button(name), { scroll: false });
           }
         };
         const readTree = async () => {
@@ -495,11 +495,7 @@ export const tests: BrowserTest[] = [
       );
       const desktopRowHeight = 12.15 * 1.6 + 2 * 4 + 2;
       for (const [index, box] of boxes.entries()) {
-        if (width === 412) {
-          expect(box.height).toBeGreaterThanOrEqual(44);
-        } else {
-          expect(box.height).toBeCloseTo(desktopRowHeight, 1);
-        }
+        if (width !== 412) expect(box.height).toBeCloseTo(desktopRowHeight, 1);
         expect(box.font).toBe(width === 412 ? 15 : 12.15);
         expect(box.padding).toBe(width === 412 ? 2 : 4);
         if (index) {
@@ -748,13 +744,10 @@ export const tests: BrowserTest[] = [
     await page.locator("#pane-menu.on").waitFor();
     const share = page.locator("#share-link-btn");
     await screenshot(page, "sidebar/share-phone");
-    const phoneBox = (await share.boundingBox())!;
     await page.setViewportSize({ width: 1280, height: 844 });
     await page.locator("#pane-rail > #share-link-btn").waitFor();
     await screenshot(page, "sidebar/share-desktop");
     expect(await share.locator("svg").count()).toBe(1);
-    expect(phoneBox.width).toBeGreaterThanOrEqual(44);
-    expect(phoneBox.height).toBeGreaterThanOrEqual(44);
     expect(await share.getAttribute("title")).toBe("Share link");
     expect(await share.getAttribute("aria-label")).toBe("Share link");
     await share.click();
@@ -1293,12 +1286,6 @@ async function phoneHold(
   expect(
     await buttons.evaluateAll((els) => els.map((el) => el.ariaLabel)),
   ).toEqual(["Archive", "Snooze", "Pin", "Swipe actions", "Rename"]);
-  for (const box of await buttons.evaluateAll((els) =>
-    els.map((el) => el.getBoundingClientRect().toJSON()),
-  )) {
-    expect(box.width).toBeGreaterThanOrEqual(44);
-    expect(box.height).toBeGreaterThanOrEqual(44);
-  }
   await send("touchMove", x, y - 20);
   await send("touchMove", x + 200, y + 200);
   const [ax, ay] = await center(

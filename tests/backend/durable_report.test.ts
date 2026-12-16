@@ -131,7 +131,7 @@ test("report cursor retains a bounded latest snapshot after repeated advances", 
   }
 }, 30_000);
 
-// Feature: #2867 a child's report waits for its working subagents and wakes the parent once.
+// Regression: #4241 a grandchild waiting hours on its own shell held its parent's report. (also Feature #2867 a child's report waits for its working subagents and wakes the parent once.)
 test("a child's report waits while its subagents work, then wakes the parent once", async () => {
   const { env } = world();
   const { instance: initial, faux, logs, rebuild } = await buildFaux(env);
@@ -149,14 +149,18 @@ test("a child's report waits while its subagents work, then wakes the parent onc
       ? message.content
       : (message?.content ?? []).map((p: any) => p.text ?? "").join("");
   const respond: FauxResponseStep = (context, ...rest) => {
-    if (context.messages.at(-1)?.role === "toolResult")
-      return fauxAssistantMessage("shell left running");
     const last = text(
       [...context.messages].reverse().find((m) => m.role === "user"),
     );
+    const waiting = /^WAIT-(\w+)$/m.exec(last)?.[1];
+    const tail = context.messages.at(-1);
+    if (tail?.role === "toolResult")
+      return tail.toolName === "bash" && waiting
+        ? gates.get(waiting)!.step(context, ...rest)
+        : fauxAssistantMessage("shell left running");
     const name = /HOLD-(\w+)/.exec(last)?.[1];
     if (name) return gates.get(name)!.step(context, ...rest);
-    if (last.includes("SHELL"))
+    if (last.includes("SHELL") || waiting)
       return fauxAssistantMessage(
         fauxToolCall("bash", { command: "sleep 600", background: true }),
         { stopReason: "toolUse" },
@@ -265,6 +269,60 @@ test("a child's report waits while its subagents work, then wakes the parent onc
     );
     expect(instance.durable.shells(s.grandchild).active_count).toBe(1);
     expect(heldLog(s.child)).toBe(false);
+
+    const shellConfig = instance.durable.deps.shellConfig;
+    for (const [hours, held] of [
+      [1, false],
+      [0.25, true],
+    ] as const) {
+      const name = held ? "short" : "long";
+      const w = await family(`wait ${name}`);
+      await reviewOff(instance, w.grandchild);
+      instance.durable.deps.shellConfig = {
+        ...shellConfig,
+        scheduleSeconds: [hours * 3600],
+      };
+      const waitCall = gate(
+        name,
+        fauxAssistantMessage(fauxToolCall("wait", {}), {
+          stopReason: "toolUse",
+        }),
+      );
+      await send(w.grandchild, `WAIT-${name}`, w.child);
+      await waitCall.started;
+      await send(w.child, "report back", w.parent);
+      await until(() => heldLog(w.child));
+      expect(await reports(w.parent, w.child)).toEqual([]);
+      waitCall.release();
+      await until(async () =>
+        (
+          (await instance.durable.view(w.grandchild, { limit: 200 }))
+            .blocks as any[]
+        ).some((block) => block.name === "wait" && block.running),
+      );
+      if (held) {
+        const from = logs.length;
+        await send(w.child, "report again", w.parent);
+        await until(() => heldLog(w.child, from));
+        expect(await reports(w.parent, w.child)).toEqual([]);
+      } else {
+        await until(async () => (await reports(w.parent, w.child)).length > 0);
+        expect(instance.durable.reportHolds.settled(w.grandchild)).toBe(false);
+      }
+      await send(w.grandchild, "stop waiting", w.child);
+      await until(() => quiet(w.parent, w.child, w.grandchild));
+      expect(await reports(w.parent, w.child)).toEqual(
+        held
+          ? [
+              "(turn started by an agent message; received 2 from you; 2 earlier turns ended)\nchild reply",
+            ]
+          : [
+              "(turn started by your message)\nchild reply",
+              "(turn started by an agent message)\nchild reply",
+            ],
+      );
+    }
+    instance.durable.deps.shellConfig = shellConfig;
 
     const r = await family("restart");
     await send(r.grandchild, "HOLD-restart", r.child);

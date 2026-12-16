@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Show each file's source header and each folder's README or index summary.
+ * Show each file's source header and each folder's index header.
  * Usage: bun tools/code_map.ts [folder] [--depth N]
  * Defaults to the current folder and depth 1; depth may be 1–8.
  * Skip dotfiles, dependencies, build output and symlinks; inspect at most 256 entries.
@@ -8,7 +8,6 @@
 import { lstat, opendir } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { marked, type Tokens } from "marked";
 import { toolHelp } from "./_help.ts";
 import {
   HEADER_BYTES,
@@ -43,17 +42,6 @@ async function prefix(file: string): Promise<string> {
 }
 
 async function folderSummary(folder: string): Promise<string | undefined> {
-  const readme = await prefix(join(folder, "README.md"));
-  const paragraph = marked
-    .lexer(readme)
-    .find((token): token is Tokens.Paragraph => token.type === "paragraph");
-  if (paragraph) {
-    const prose = paragraph.text
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (prose) return prose.match(/^.*?(?:[.!?](?=\s|$)|$)/)?.[0];
-  }
   for (const name of INDEX) {
     const file = join(folder, name);
     const header = sourceHeader(file, await prefix(file));

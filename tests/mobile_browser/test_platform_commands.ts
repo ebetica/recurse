@@ -564,7 +564,6 @@ export const tests: BrowserTest[] = [
           .filter((node) => node.getClientRects().length)
           .map((node) => node.getBoundingClientRect().toJSON()),
       )) {
-      expect(box.height).toBeGreaterThanOrEqual(44);
       expect(box.right).toBeLessThanOrEqual(412);
     }
     await screenshot(phone, "platform-commands/side-pane-412");

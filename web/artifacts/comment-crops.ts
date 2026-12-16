@@ -50,7 +50,10 @@ export function prepareCommentCrop(
   } catch {}
   let source = image ? images.get(image) : undefined;
   if (image && !source) {
-    source = { bitmap: createImageBitmap(image), refs: 0 };
+    const bitmap = image.complete
+      ? createImageBitmap(image)
+      : image.decode().then(() => createImageBitmap(image));
+    source = { bitmap, refs: 0 };
     images.set(image, source);
     void source.bitmap.catch(() => {});
   }
@@ -83,14 +86,15 @@ export function prepareCommentCrop(
   };
   const crop: PreparedCrop = {
     inlineSource: box.image && frame ? inlineBoxSource(frame) : undefined,
-    pixels:
-      image?.naturalWidth && image.naturalHeight
+    get pixels() {
+      return image?.naturalWidth && image.naturalHeight
         ? {
             width: image.naturalWidth,
             height: image.naturalHeight,
             fromLocalPath: !!box.image && !!image.dataset.pathImage,
           }
-        : null,
+        : null;
+    },
     prepare,
     preview: () =>
       (preview ??= prepare().then((blob) =>

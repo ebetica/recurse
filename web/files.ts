@@ -1,4 +1,5 @@
-// Viewers navigate oldest-first; desktop keys share list cursors and scrolling.
+// File viewers follow list order; desktop keys share list cursors and scrolling.
+import { showChat } from "./navigation/index.js";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { isTextEditorTarget } from "../src/shared/keyboard_target.js";
 import {
@@ -26,7 +27,6 @@ import {
   closeSelectionCommentFromKeyboard,
   commentKey,
   comments,
-  discardCurrent,
   pendingFor,
   reanchor,
   type CommentPane,
@@ -42,7 +42,7 @@ import { decodeFileTabKey, registerFileTabSource } from "./panes/index.js";
 import { panePowerbar, renderPowerbarControls } from "./panes/powerbar.js";
 import { paneItem } from "./panes/navigation.js";
 import { copyText } from "./tool_details.js";
-import { scrollDocumentFragment } from "./document-markdown.js";
+import { scrollDocumentFragment } from "./document-scroll.js";
 import { noteReviewed } from "./files/markdown.js";
 import { renderReviewButton } from "./document-review.js";
 import {
@@ -79,6 +79,7 @@ import {
   syncComments,
   syncDrawButton,
   visibleFiles,
+  warmMarkdown,
   type CacheEntry,
   type FileCommentElement,
   type FilePreviewElement,
@@ -94,6 +95,12 @@ import {
   type SessionFile,
 } from "./files/model.js";
 import type { PaneContext, PaneNavigation, Turn } from "./types.js";
+import {
+  leavePhonePane,
+  phonePaneStep,
+  pushPhonePaneStep,
+  replacePhonePaneStep,
+} from "./browser-history.js";
 
 export {
   enlargeFileImage,
@@ -188,6 +195,25 @@ function annotatedInlineFile(
   return file && pendingFor(commentKey(cid, file.id ?? null)) ? file : null;
 }
 
+let onFileStep = false;
+let focusOnList: (() => void) | null = null;
+addEventListener("popstate", () => {
+  const step = phonePaneStep(PANE_ID) as FileSelection | undefined;
+  const left = onFileStep;
+  const focus = focusOnList;
+  focusOnList = null;
+  onFileStep = step !== undefined;
+  const cid = state.selectedId;
+  const pane = history.state?.phonePane;
+  if (step) {
+    if (JSON.stringify(selections.get(cid)) !== JSON.stringify(step))
+      selectFile(cid, step, false);
+  } else if (left && (pane === true || pane?.id === PANE_ID)) {
+    selectFile(cid, null, false);
+    focus?.();
+  }
+});
+
 function selectFile(
   cid: string,
   selection: FileSelection | null,
@@ -221,6 +247,13 @@ function selectFile(
     repaint();
     if (value.notice) openPane(PANE_ID);
     return;
+  }
+  if (phone.matches && userInitiated && viewer === paneEl) {
+    if (!selection && onFileStep && leavePhonePane(PANE_ID)) return;
+    if (selection && selections.has(cid))
+      replacePhonePaneStep(PANE_ID, selection);
+    else if (selection) pushPhonePaneStep(PANE_ID, selection);
+    onFileStep = phonePaneStep(PANE_ID) !== undefined;
   }
   const returnKey =
     paneEl?.querySelector<HTMLElement>(".files-detail")?.dataset.fileKey;
@@ -262,12 +295,12 @@ function steppableGroups(
   );
 }
 
-/** Navigate oldest to newest; return false at either end. */
+/** Return false at either end of the list. */
 function stepFile(cid: string, delta: -1 | 1, element?: FilesEl): boolean {
   const all = allFiles(entry(cid));
   const held = element && fileViews.get(element);
   const tab = held && !phone.matches;
-  const groups = steppableGroups(cid, all, !!tab).reverse();
+  const groups = steppableGroups(cid, all, !!tab);
   const selection = held ? { key: held.file.key } : selections.get(cid);
   const index = selection
     ? groups.findIndex((group) => selectedFile(group, selection))
@@ -293,6 +326,7 @@ function stepFile(cid: string, delta: -1 | 1, element?: FilesEl): boolean {
   if (held) selectFile(cid, { key: next.key }, true, element);
   else {
     selections.set(cid, { key: next.key, latest: true });
+    replacePhonePaneStep(PANE_ID, selections.get(cid));
     repaint();
     paneEl?.scrollTo({ top: 0 });
   }
@@ -406,6 +440,7 @@ function versionMenu(
           selectFile(cid, { key }, true, element);
         } else {
           selections.set(cid, { key, latest: key === versions[0]!.key });
+          replacePhonePaneStep(PANE_ID, selections.get(cid));
           repaint();
         }
         if (!fileViews.has(element))
@@ -472,9 +507,7 @@ const backButton = (cid: string, element?: FilesEl) =>
 
 // Jump to the file's first source message, or find one when none is known.
 async function jumpToSource(cid: string, file: SessionFile, event: Event) {
-  window.dispatchEvent(
-    new CustomEvent("recurse:show-chat", { cancelable: true }),
-  );
+  showChat();
   const source = file.sources.find((candidate) => candidate.offset !== null);
   if (source) return void jumpToMessage(cid, source.offset!, source.message_id);
   const button = event.currentTarget as HTMLButtonElement;
@@ -700,6 +733,7 @@ function renderPane(element: FilesEl, id: string): void {
   const groups = versionGroups(all);
   const files = groups.map((group) => group[0]!);
   noteReviewed(id, files);
+  warmMarkdown(files);
   const query = coarsePointer.matches ? "" : value.filter.trim().toLowerCase();
   const matching = groups.filter((group) =>
     group[0]!.name.toLowerCase().includes(query),
@@ -778,10 +812,7 @@ function renderPane(element: FilesEl, id: string): void {
             shown,
             groups.find((group) => group.includes(shown)) ?? [shown],
             {
-              index:
-                steps.length -
-                1 -
-                steps.findIndex((group) => group.includes(shown)),
+              index: steps.findIndex((group) => group.includes(shown)),
               total: steps.length,
             },
           )}`
@@ -889,7 +920,7 @@ function renderFile(element: FilesEl, cid: string, file: SessionFile): void {
     group.some((item) => item.key === file.key),
   ) ?? [file];
   const position = {
-    index: Math.max(0, groups.length - 1 - groups.indexOf(versions)),
+    index: Math.max(0, groups.indexOf(versions)),
     total: groups.length,
   };
   const hash = JSON.stringify([
@@ -934,10 +965,14 @@ function navigateFiles(element: HTMLElement, command: PaneNavigation): boolean {
   if (command === "back" || command === "filter") {
     if (view) openPane(PANE_ID);
     else if (detail) selectFile(id, null);
-    if (command === "filter")
+    const focusFilter = () =>
       (view ? paneEl : element)
         ?.querySelector<HTMLInputElement>(".files-filter")
         ?.focus();
+    if (command === "filter") {
+      if (!view && detail && onFileStep) focusOnList = focusFilter;
+      else focusFilter();
+    }
     return true;
   }
   if (command === "half-down" || command === "half-up") return false;
@@ -1002,14 +1037,6 @@ registerFileTabSource("files", (key, id) => {
     title: "File",
     icon: ATTACHMENT_FILE_ICON,
     release,
-    guardClose: (
-      element: HTMLElement,
-      preserveComments: boolean,
-      retry: () => void,
-    ) =>
-      preserveComments ||
-      !(element as FilesEl)._rs ||
-      discardCurrent(element as CommentPane, retry),
     visit(agentId: string) {
       if (agentId === cid) return;
       release();

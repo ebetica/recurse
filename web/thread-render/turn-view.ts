@@ -587,7 +587,7 @@ export function visibleAssistant(
     : null;
 }
 
-export interface ListedToolSummary {
+interface ListedToolSummary {
   summary: TurnSummary;
   calls: number;
   partial: boolean;

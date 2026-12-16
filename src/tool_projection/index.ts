@@ -3,6 +3,7 @@ export {
   containsSecret,
   formatRedactedLogText,
   maskCredentialTokens,
+  maskFailureFields,
   maskedError,
   oneLine,
   redactSecrets,

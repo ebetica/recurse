@@ -110,7 +110,8 @@ export interface ConversationsRoutesDeps {
   /** Monotonic milliseconds. */
   monotonicMs(): number;
   /** Whether an environment with this label exists (the local one included). */
-  environmentExists?(label: string): boolean;
+  environmentExists?(label: string): Promise<boolean>;
+  launcherOf?(label: string): string | undefined;
   /** Where an agent without a parent or environment runs; absent: the local one. */
   defaultEnvironment?(): string;
   readonly store: {
@@ -272,6 +273,11 @@ export interface ConversationsRoutesDeps {
     stop(cid: string): Promise<boolean>;
     clear(cid: string): Promise<QueuedAction | null>;
     compact(cid: string): Promise<QueuedAction | null>;
+    removeBlockedPrompt(
+      cid: string,
+      session: string,
+      reply: number,
+    ): Promise<number | "compacting" | null>;
     toolDetails?(
       cid: string,
       artifactId: string,
@@ -377,7 +383,9 @@ export function registerConversationRoutes(
   };
 
   // Compatibility: older tools send `machine`; moved to `environment` here only.
-  const checkEnvironment = (body: Record<string, unknown>): void => {
+  const checkEnvironment = async (
+    body: Record<string, unknown>,
+  ): Promise<void> => {
     if (body.machine !== undefined) {
       if (body.environment !== undefined)
         throw new HttpError(422, "pass environment, not also machine");
@@ -388,7 +396,10 @@ export function registerConversationRoutes(
     if (
       environment !== undefined &&
       (typeof environment !== "string" ||
-        !(deps.environmentExists?.(environment) ?? environment === "local"))
+        !(
+          (await deps.environmentExists?.(environment)) ??
+          environment === "local"
+        ))
     )
       throw new HttpError(422, `unknown environment: ${String(environment)}`);
   };
@@ -432,7 +443,7 @@ export function registerConversationRoutes(
       const level = body.level ?? null;
       if (level !== null && !isEffortLevel(level))
         throw new HttpError(422, `level must be ${EFFORT_LEVEL_RANGE}`);
-      checkEnvironment(body);
+      await checkEnvironment(body);
       const permissions = await operatorPermissions(
         deps.config.permissions,
         body.permissions,
@@ -504,7 +515,7 @@ export function registerConversationRoutes(
 
     if (body.taken_over !== undefined && typeof body.taken_over !== "boolean")
       throw new HttpError(422, "taken_over must be a boolean");
-    checkEnvironment(body);
+    await checkEnvironment(body);
     const granted = await spawnPermissions(
       ex,
       body,
@@ -512,6 +523,7 @@ export function registerConversationRoutes(
       (id) => store.load(id, { withPending: false }),
       deps.defaultEnvironment?.() ?? "local",
       apiKey?.scope.agents ?? null,
+      deps.launcherOf,
     );
     body.remote_sender = ex.state.backend_agent ?? null;
     if (apiKey) body.api_key = apiKey;
@@ -960,6 +972,41 @@ export function registerConversationRoutes(
     if (applied == null) throw new HttpError(404);
     return applied;
   });
+
+  router.api(
+    "POST /api/conversations/{cid}/remove-blocked-prompt",
+    async (ex) => {
+      if (!isOperator(ex, { allowBackendKey: true }) || agentMarked(ex))
+        throw new HttpError(403, "only the operator can remove messages");
+      deps.requireActionReady();
+      const cid = ex.params.cid!;
+      const { session, reply } = await dictBody(ex);
+      if (typeof session !== "string")
+        throw new HttpError(422, "session must be the view's session");
+      if (
+        typeof reply !== "number" ||
+        !Number.isSafeInteger(reply) ||
+        reply < 0
+      )
+        throw new HttpError(422, "reply must be an entry offset");
+      const conv = store.metadataSnapshot(cid, ["backend"]);
+      if (conv === null) throw new HttpError(404);
+      const removed = deps.durable?.owns(conv)
+        ? await deps.durable.removeBlockedPrompt(cid, session, reply)
+        : null;
+      if (removed === null)
+        throw new HttpError(
+          409,
+          "Only the newest blocked message can be removed.",
+        );
+      if (removed === "compacting")
+        throw new HttpError(
+          409,
+          "Wait for compaction to finish, then try again.",
+        );
+      return { removed };
+    },
+  );
 
   router.api("POST /api/conversations/{cid}/reparent", async (ex) => {
     const cid = ex.params.cid!;

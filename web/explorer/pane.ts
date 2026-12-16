@@ -1,7 +1,6 @@
 // Register the Explorer pane and handle working-folder links in replies.
 import { DRAFT } from "../state.js";
 import { openFileTab, registerPane } from "../panes.js";
-import { guardLeaveComments } from "../comments.js";
 import { EXPLORER_ICON } from "../icons.js";
 import { requestUiStatus } from "../ui-events.js";
 import type { ExplorerPreview } from "../../src/shared/explorer_types.js";
@@ -26,11 +25,7 @@ registerPane({
   navigate: navigateBrowser,
   cache: browserCache,
   leave: leaveBrowser,
-  guardClose(element, preserveComments, retry) {
-    return guardViewerClose(element, preserveComments, retry, () =>
-      guardLeaveComments(retry),
-    );
-  },
+  guardClose: guardViewerClose,
   render: renderBrowser,
 });
 

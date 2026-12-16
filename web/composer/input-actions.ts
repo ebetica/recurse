@@ -1,4 +1,5 @@
 // Edits and focuses the composer while keeping the phone caret on control taps.
+import { showChat } from "../navigation/index.js";
 import { $, inputEl, phoneComposerFocused } from "../dom.js";
 import { currentUiOwnerId } from "../state.js";
 import { resizeTextarea } from "./textarea.js";
@@ -59,12 +60,7 @@ export function focusComposerAtEnd(): boolean {
     getComputedStyle(inputEl).visibility === "hidden" ||
     inputEl.closest(".dock-parking")
   ) {
-    const show = new CustomEvent("recurse:show-chat", {
-      cancelable: true,
-      detail: () => focusComposerAtEnd(),
-    });
-    dispatchEvent(show);
-    if (show.defaultPrevented) return true;
+    if (showChat(() => focusComposerAtEnd())) return true;
   }
   if (inputEl.disabled || inputEl.readOnly || !inputEl.isConnected)
     return false;

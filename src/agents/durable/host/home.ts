@@ -126,6 +126,7 @@ export class Home {
     env: Record<string, string>,
     max: number,
     ms: number,
+    input?: string,
   ): Promise<
     { code: number; stdout: Uint8Array; stderr: Uint8Array } | "over" | null
   > {
@@ -153,6 +154,10 @@ export class Home {
         },
       );
       if (done) proc.close();
+      else if (input !== undefined) {
+        proc.write(input);
+        proc.closeStdin();
+      }
       return proc.exited;
     })();
     try {

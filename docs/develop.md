@@ -7,7 +7,7 @@ to finish. Unfinished turns resume on startup. Uncommitted edits are not watched
 restart to try them.
 
 For the agent workflow, evidence tiers, review and test-writing rules, see
-[Develop Recurse for agents](agents/develop.md).
+[Develop Recurse for agents](../AGENTS.md).
 
 ## How Recurse is developed
 
@@ -22,7 +22,7 @@ For the agent workflow, evidence tiers, review and test-writing rules, see
 ## Validation
 
 `tests/check.sh` defines the CI-equivalent suite. Never run stages concurrently.
-See the [test runner guide](../tests/README.md) for the stage list and linked
+See the [test runner guide](../tests/check.sh) for the stage list and linked
 suite notes. `tests/check.sh` unsets `CHAT_REPO_URL` and `RECURSE_SELF_DEPLOY`;
 unset them when running individual tests too.
 
@@ -57,7 +57,7 @@ the Settings header show the version and, in a Git checkout, the commit
 Before building a release, review [the tips list](../web/tips/list.ts) against
 all changes merged since the last version tag. Update tips for changed
 features, remove tips for removed features, and add tips for new user-facing
-features. Keep the list in display order (see the [Tips README](../web/tips/README.md)).
+features. Keep the list in display order (see the [Tips README](../web/tips/list.ts)).
 Merge the tip updates in a separate PR before running `release.ts`.
 
 Run `bun /path/to/scripts/release.ts X.Y.Z` from anywhere. It makes a fresh

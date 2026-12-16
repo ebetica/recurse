@@ -390,9 +390,11 @@ class Web:
         """Start Bun in its own process group on the latest committed Volume."""
         self.sleep_token = secrets.token_hex(16)
         if not _claim_writer(self.sleep_token):
-            message = ("Waiting for confirmation that the previous server stopped. "
-                       "Only after verifying all web containers, including starting or lost "
-                       f"replacements, are gone, run deploy.py unblock {APP_NAME}.")
+            message = ("Web startup blocked: no available confirmation that the previous server "
+                       "stopped and committed its Volume. Check shutdown logs for a failed final commit. "
+                       "Only after checking modal container list and independently verifying all web "
+                       "containers, including starting or lost replacements, are gone, run "
+                       f"python3 playground/modal/deploy.py unblock {APP_NAME}.")
             print(f"[web] {message}", flush=True)
             raise RuntimeError(message)
         try:
@@ -426,18 +428,24 @@ class Web:
         child = getattr(self, "child", None)
         if not child:
             return
+        # Modal gives @exit 30 seconds; reserve three for the receipt and one for overhead.
+        deadline = asyncio.get_running_loop().time() + 26
         if not await asyncio.to_thread(_stop_web, child):
             raise RuntimeError("Forced group cleanup; skipping final Volume commit")
         if child.returncode != 0:
             raise RuntimeError("Bun did not exit cleanly; skipping final Volume commit")
-        await asyncio.wait_for(volume.commit.aio(), timeout=8)
+        async with asyncio.timeout_at(deadline):
+            await volume.commit.aio()
         print("[web] process group stopped; Volume commit complete", flush=True)
         token = self.sleep_token
         updates = {f"stopped:{token}": token}
         try:
-            keys = sleep_state_for(DATA_DIR)
+            async with asyncio.timeout_at(deadline):
+                keys = await asyncio.to_thread(sleep_state_for, DATA_DIR)
             if keys is not None:
                 updates["asleep"] = {"token": token, "keys": keys}
+        except asyncio.TimeoutError:
+            print("[web] sleep check-in timed out; publishing stop receipt only", flush=True)
         finally:
             await asyncio.wait_for(sleep_dict.update.aio(updates), timeout=3)
 

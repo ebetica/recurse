@@ -9,7 +9,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import {
   fauxAssistantMessage,
   fauxToolCall,
@@ -67,12 +67,15 @@ export default function (pi) {
 }
 `;
 const HANG = `
+import { readFileSync, writeFileSync } from "node:fs";
 export const timeout = 200;
 export default function (pi) {
   pi.on("tool_call", async (event, ctx) => {
     if (!event.input.command?.includes("hang.txt")) return;
     const sleeper = Bun.spawn(["sleep", "60"]);
-    await Bun.write(ctx.cwd + "/sleeper.pid", String(sleeper.pid));
+    const group = readFileSync("/proc/self/stat", "utf8").split(") ")[1].split(" ")[2];
+    const parent = readFileSync("/proc/" + process.ppid + "/cmdline", "utf8");
+    writeFileSync(ctx.cwd + "/hook.json", JSON.stringify({ pid: process.pid, group: Number(group), parent, sleeper: sleeper.pid }));
     await new Promise(() => {});
   });
 }
@@ -92,28 +95,6 @@ test("global hooks change, block and patch tool calls, including nested ones, an
     },
   });
   host.deps.config = config;
-  const childScript = resolve(
-    import.meta.dir,
-    "../../src/extensions/extra/hooks/child.ts",
-  );
-  const hookProcesses = async () => {
-    const found: { pid: number; group: number; parent: string }[] = [];
-    for (const name of await readdir("/proc")) {
-      const cmdline = await readFile(`/proc/${name}/cmdline`, "utf8").catch(
-        () => "",
-      );
-      if (!cmdline.includes(childScript)) continue;
-      const stat = await readFile(`/proc/${name}/stat`, "utf8").catch(() => "");
-      const [state, ppid, group] = stat.split(") ")[1]?.split(" ") ?? [];
-      if (!state || state === "Z") continue;
-      found.push({
-        pid: Number(name),
-        group: Number(group),
-        parent: await readFile(`/proc/${ppid}/cmdline`, "utf8").catch(() => ""),
-      });
-    }
-    return found;
-  };
   const failures: unknown[] = [];
   host.deps.log = (event, fields) => {
     if (event === "hook_failed") failures.push(fields);
@@ -299,17 +280,15 @@ test("global hooks change, block and patch tool calls, including nested ones, an
       ),
       { stopReason: "toolUse" },
     );
+    let sawHang = false;
+    const unsubscribe = host.subscribeView("c1", () => {
+      sawHang ||=
+        host.metadata("c1").running_hooks?.[0]?.label === "c-hang.ts (global)";
+    });
     await host.send("c1", "nested", "op:operator::nested");
-    await until(
-      () =>
-        host.metadata("c1").running_hooks?.[0]?.label === "c-hang.ts (global)",
-    );
-    await until(async () => (await hookProcesses()).length > 0);
-    for (const hook of await hookProcesses()) {
-      expect(hook.group).toBe(hook.pid);
-      expect(hook.parent).toContain("pi-env");
-    }
     await until(idle(host));
+    unsubscribe();
+    expect(sawHang).toBe(true);
     expect(await exists("hang.txt")).toBe(true);
     expect(result).not.toContain("c-hang.ts");
     expect(failures).toEqual(
@@ -320,15 +299,19 @@ test("global hooks change, block and patch tool calls, including nested ones, an
     expect(await readFile(join(work, "fixed-ran"), "utf8")).toBe(
       "codemode:\nbash:touch hang.txt\n",
     );
-    const sleeper = Number(await readFile(join(work, "sleeper.pid"), "utf8"));
-    await until(() => {
-      try {
-        process.kill(sleeper, 0);
-        return false;
-      } catch {
-        return true;
-      }
-    });
+    const hook = JSON.parse(await readFile(join(work, "hook.json"), "utf8"));
+    expect(hook.group).toBe(hook.pid);
+    expect(hook.parent).toContain("pi-env");
+    for (const pid of [hook.pid, hook.sleeper]) {
+      await until(() => {
+        try {
+          process.kill(pid, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+    }
     expect(host.metadata("c1").running_hooks).toBeUndefined();
     const seen = (await readFile(join(work, "seen.jsonl"), "utf8"))
       .trim()
@@ -339,7 +322,6 @@ test("global hooks change, block and patch tool calls, including nested ones, an
       command: "touch hang.txt",
       parent: "nested-parent",
     });
-    expect(await hookProcesses()).toEqual([]);
 
     await config.setRunHooks(false);
     await turn("off", bash('printf %s "$HOOK_PROBE" > blocked.txt'));

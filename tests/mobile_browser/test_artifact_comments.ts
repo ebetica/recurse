@@ -10,6 +10,7 @@ import {
   type BrowserTest,
 } from "./harness";
 import { gotoRoot } from "./app_page";
+import { openPhonePane } from "./pane_layout";
 import {
   ARTIFACT,
   ARTIFACT_VERSION,
@@ -74,6 +75,7 @@ export const tests: BrowserTest[] = [
       expect(
         await page.evaluate(() => navigator.clipboard.readText()),
       ).toContain("Selection anchor 1");
+      await field.click();
       await page.keyboard.type("Say it explicitly");
       await page.keyboard.press("Enter");
       expect(await field.inputValue()).toBe("Say it explicitly\n");
@@ -86,7 +88,7 @@ export const tests: BrowserTest[] = [
       for (let n = 2; n <= 5; n++) {
         await pane.getByText(`Selection anchor ${n}.`).click({ clickCount: 3 });
         await field.fill(n === 5 ? `Reply only ${reply}` : `Note ${n}`);
-        await page.locator(".report-comment-popover-submit").click();
+        if (n < 5) await page.locator(".report-comment-popover-submit").click();
       }
       if (other) {
         await page.locator(`.agent[data-id="${other}"]`).click();
@@ -97,8 +99,22 @@ export const tests: BrowserTest[] = [
         await page.goBack();
         await pane.getByRole("heading", { name: "Review document" }).waitFor();
         expect(await pane.locator(".report-comment").count()).toBe(5);
+        await pane
+          .getByRole("button", { name: "Edit comment: Note 2" })
+          .click();
+        await field.fill("Revised note");
       }
+      const prompts: string[] = [];
+      page.on("dialog", async (dialog) => {
+        prompts.push(dialog.type());
+        await dialog.accept();
+      });
       await page.reload();
+      expect(prompts).toEqual([]);
+      if (other)
+        await pane
+          .getByRole("button", { name: "Edit comment: Revised note" })
+          .waitFor();
       await pane.getByRole("heading", { name: "Review document" }).waitFor();
       await pane
         .getByRole("button", { name: "Edit comment: Say it explicitly" })
@@ -195,8 +211,7 @@ export const tests: BrowserTest[] = [
     );
     await gotoRoot(page, base);
     await page.locator(".agent").first().waitFor();
-    await page.locator("#pane-fab").click();
-    await page.locator('.pane-menu-item[data-pane="report"]').click();
+    await openPhonePane(page, "Artifacts");
     await page
       .locator(".report-doc p", { hasText: "Reader anchor" })
       .scrollIntoViewIfNeeded();

@@ -1,7 +1,7 @@
 // Settings HTTP MCP OAuth uses Pi's flow/store with Recurse's callback route.
 // Pending sign-in survives restarts for two hours; use its registered URI.
 // Off-loopback HTTP and configured callbacks paste back; nothing listens.
-// Messages never carry tokens or bodies; see extensions/extra/mcp/README.md.
+// Messages never carry tokens or bodies.
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
   authorizeMcp,

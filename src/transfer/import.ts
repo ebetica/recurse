@@ -1,5 +1,5 @@
 // `recurse import`: plan (default) or apply one export archive while this
-// instance's server is stopped (see README.md). Ids are kept; any clash
+// instance's server is stopped. Ids are kept; any clash
 // refuses the whole import.
 import { createHash, randomBytes } from "node:crypto";
 import {

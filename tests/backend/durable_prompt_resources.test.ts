@@ -56,6 +56,7 @@ test(
     expect(value.skills.map((skill) => skill.name)).toEqual([
       "notes",
       "recurse-settings",
+      "slides",
     ]);
     expect(fallbacks).toEqual([]);
   },

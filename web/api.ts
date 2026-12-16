@@ -84,7 +84,7 @@ async function apiRequest<T>(
   };
   callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
   if (callerAborted) controller.abort();
-  // Invariant: Core reads are intentionally shorter than the poller's wedge
+  // Invariant: Core reads are shorter than the poller's wedge
   // escape. Optional uploads/provider exchanges keep their existing
   // browser-managed lifetime unless a caller explicitly supplies a timeout.
   const timeoutMs =

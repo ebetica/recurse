@@ -23,7 +23,10 @@ import {
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
-import { DurableHost } from "../../src/agents/durable/host";
+import {
+  DurableHost,
+  type DurableHostDeps,
+} from "../../src/agents/durable/host";
 import { DurableViews } from "../../src/agents/durable/durable_rows.ts";
 import { ReportDoc } from "../../src/agents/durable/report.ts";
 import { deliverStop, withDurableStop } from "../../src/web/tree.ts";
@@ -49,12 +52,11 @@ type Rec = Record<string, unknown>;
 function hostFor(
   records: Record<string, Rec>,
   models: MutableModels,
-  model = "faux/faux-1",
-  safetyChanged?: (cid: string) => void,
-  dataDir = mkdtempSync(join(root, "data-")),
-  captureIdleMs?: number,
-  harnessIdleMs?: number,
-  wallClock?: () => number,
+  {
+    model,
+    dataDir = mkdtempSync(join(root, "data-")),
+    ...options
+  }: Partial<DurableHostDeps> & { model?: string } = {},
 ): DurableHost {
   return new DurableHost({
     ...testDeps(
@@ -63,11 +65,8 @@ function hostFor(
       () => Object.keys(records),
       model,
     ),
-    safetyChanged,
+    ...options,
     models,
-    captureIdleMs,
-    harnessIdleMs,
-    wallClock,
   });
 }
 
@@ -108,8 +107,7 @@ function stopDeps(host: DurableHost, records: Record<string, Rec>) {
   );
 }
 
-function daemonsOf(parent: number): number[] {
-  const found: number[] = [];
+function* procStats() {
   for (const name of readdirSync("/proc")) {
     if (!/^\d+$/.test(name)) continue;
     let stat: string;
@@ -120,9 +118,20 @@ function daemonsOf(parent: number): number[] {
     }
     const comm = stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    if (comm === "pi-env" && fields[0] !== "Z" && Number(fields[1]) === parent)
-      found.push(Number(name));
+    if (fields[0] !== "Z")
+      yield {
+        pid: Number(name),
+        comm,
+        parent: Number(fields[1]),
+        group: Number(fields[2]),
+      };
   }
+}
+
+function daemonsOf(parent: number): number[] {
+  const found: number[] = [];
+  for (const proc of procStats())
+    if (proc.comm === "pi-env" && proc.parent === parent) found.push(proc.pid);
   return found;
 }
 
@@ -137,17 +146,7 @@ function processAlive(pid: number): boolean {
 }
 
 function groupAlive(pgid: number): boolean {
-  for (const name of readdirSync("/proc")) {
-    if (!/^\d+$/.test(name)) continue;
-    let stat: string;
-    try {
-      stat = readFileSync(`/proc/${name}/stat`, "utf8");
-    } catch {
-      continue;
-    }
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    if (fields[0] !== "Z" && Number(fields[2]) === pgid) return true;
-  }
+  for (const proc of procStats()) if (proc.group === pgid) return true;
   return false;
 }
 
@@ -333,11 +332,9 @@ describe("DurableHost", () => {
   // Regression: #2410 unavailable selections name the model and how to repair it.
   test("an unknown model fails the conversation with a clear error", async () => {
     const { models } = fauxModels();
-    const host = hostFor(
-      { c1: record("c1", root) },
-      models,
-      "meta/muse-spark-1.3-contributor",
-    );
+    const host = hostFor({ c1: record("c1", root) }, models, {
+      model: "meta/muse-spark-1.3-contributor",
+    });
     try {
       await expect(host.send("c1", "hi", "r1")).rejects.toThrow(
         "Model meta/muse-spark-1.3-contributor is unavailable. Pick an effort level again in the model picker. If needed, update the ladder in Settings first.",
@@ -352,14 +349,7 @@ describe("DurableHost", () => {
     let clock = 0;
     const { models } = fauxModels();
     const logged: unknown[][] = [];
-    const deps = testDeps(
-      mkdtempSync(join(root, "data-")),
-      () => record("c1", root),
-      () => ["c1"],
-    );
-    const host = new DurableHost({
-      ...deps,
-      models,
+    const host = hostFor({ c1: record("c1", root) }, models, {
       openClock: () => (slow ? (clock += 1000) : clock),
       log: (...entry) => logged.push(entry),
     });
@@ -721,15 +711,7 @@ describe("DurableHost", () => {
     const { faux, models } = fauxModels();
     const dataDir = mkdtempSync(join(root, "idle-"));
     const records = { c1: record("c1", root), c2: record("c2", root) };
-    const host = hostFor(
-      records,
-      models,
-      undefined,
-      undefined,
-      dataDir,
-      undefined,
-      100,
-    );
+    const host = hostFor(records, models, { dataDir, harnessIdleMs: 100 });
     const descriptors = () =>
       readdirSync("/proc/self/fd")
         .flatMap((fd) => {
@@ -861,13 +843,7 @@ describe("DurableHost", () => {
     faux.setResponses([startShell(), fauxAssistantMessage("started")]);
     const records: Record<string, Rec> = { c1: record("c1", root) };
     const counts: [string | null, number][] = [];
-    const host: DurableHost = new DurableHost({
-      ...testDeps(
-        mkdtempSync(join(root, "data-")),
-        (cid) => records[cid] ?? null,
-        () => Object.keys(records),
-      ),
-      models,
+    const host: DurableHost = hostFor(records, models, {
       rowChanged: (cid) =>
         counts.push([host.liveStatus(cid)[0], host.shells(cid).active_count]),
     });
@@ -893,30 +869,19 @@ describe("DurableHost", () => {
   });
 
   test("shutdown stops each shell group", async () => {
-    const shutdown = async () => {
-      const { faux, models } = fauxModels();
-      faux.setResponses([startShell(), fauxAssistantMessage("started")]);
-      const records: Record<string, Rec> = { c1: record("c1", root) };
-      const host = new DurableHost({
-        ...testDeps(
-          mkdtempSync(join(root, "data-")),
-          (cid) => records[cid] ?? null,
-          () => Object.keys(records),
-        ),
-        models,
-      });
-      await host.send("c1", "start a shell", "r1");
-      const pgid = await shellGroup(host, "c1");
-      expect(groupAlive(pgid)).toBe(true);
-      const failed = await host.close().then(
-        () => null,
-        (error: unknown) => String(error),
-      );
-      return { failed, pgid };
-    };
-    const stopped = await shutdown();
-    expect(stopped.failed).toBeNull();
-    expect(groupAlive(stopped.pgid)).toBe(false);
+    const { faux, models } = fauxModels();
+    faux.setResponses([startShell(), fauxAssistantMessage("started")]);
+    const records: Record<string, Rec> = { c1: record("c1", root) };
+    const host = hostFor(records, models);
+    await host.send("c1", "start a shell", "r1");
+    const pgid = await shellGroup(host, "c1");
+    expect(groupAlive(pgid)).toBe(true);
+    const failed = await host.close().then(
+      () => null,
+      (error: unknown) => String(error),
+    );
+    expect(failed).toBeNull();
+    expect(groupAlive(pgid)).toBe(false);
   }, 20_000);
 
   test("shells source the conversation's env file, not one the server process names", async () => {
@@ -929,14 +894,6 @@ describe("DurableHost", () => {
       fauxAssistantMessage("done"),
     ]);
     const records = { c1: record("c1", root) };
-    const dataDir = mkdtempSync(join(root, "data-"));
-    const deps = testDeps(
-      dataDir,
-      (cid) => records[cid as "c1"] ?? null,
-      () => Object.keys(records),
-    );
-    const own = (await deps.agentEnv()).RECURSE_AGENT_ENV_FILE;
-    writeFileSync(own, "export DURABLE_PROBE=conversation\n");
     const server = mkdtempSync(join(root, "server-tmp-"));
     writeFileSync(join(server, "env.sh"), "export DURABLE_PROBE=server\n");
     const saved = {
@@ -945,8 +902,11 @@ describe("DurableHost", () => {
     };
     process.env.RECURSE_AGENT_TMPDIR = server;
     process.env.RECURSE_AGENT_ENV_FILE = join(server, "env.sh");
-    const host = new DurableHost({ ...deps, models });
+    const host = hostFor(records, models);
     try {
+      const own = (await host.deps.agentEnv(records.c1))
+        .RECURSE_AGENT_ENV_FILE!;
+      writeFileSync(own, "export DURABLE_PROBE=conversation\n");
       await host.send("c1", "probe", "r1");
       await until(async () =>
         (await rows(host, "c1")).some(([, text]) => text === "done"),
@@ -1029,9 +989,11 @@ describe("DurableHost", () => {
     };
     const changed: string[] = [];
     let notify = () => {};
-    const host = hostFor(records, models, "faux/faux-1", (cid) => {
-      changed.push(cid);
-      notify();
+    const host = hostFor(records, models, {
+      safetyChanged: (cid) => {
+        changed.push(cid);
+        notify();
+      },
     });
     const changes = async (done: () => boolean) => {
       while (!done()) await new Promise<void>((resolve) => (notify = resolve));
@@ -1122,7 +1084,7 @@ describe("DurableHost", () => {
       expect((prompt.system_messages as Rec[]).length).toBeGreaterThan(0);
       return request;
     };
-    let host = hostFor(records, models, undefined, undefined, dataDir, 200);
+    let host = hostFor(records, models, { dataDir, captureIdleMs: 200 });
     try {
       expect((await host.prompt("c1")).capture_status).toBe("unavailable");
       await host.send("c1", "look at pixel.png", "r1");
@@ -1147,16 +1109,10 @@ describe("DurableHost", () => {
     } finally {
       await host.close();
     }
-    host = hostFor(
-      records,
-      models,
-      undefined,
-      undefined,
+    host = hostFor(records, models, {
       dataDir,
-      undefined,
-      undefined,
-      () => Date.now() + 10 * 60_000,
-    );
+      wallClock: () => Date.now() + 10 * 60_000,
+    });
     try {
       await served(host);
       await host.send("c1", "and again", "r2");
@@ -1175,7 +1131,7 @@ describe("DurableHost", () => {
     } finally {
       await host.close();
     }
-    host = hostFor(records, models, undefined, undefined, dataDir);
+    host = hostFor(records, models, { dataDir });
     try {
       expect((await host.prompt("c1")).capture_status).toBe("unavailable");
     } finally {
@@ -1333,15 +1289,7 @@ function restartedHost(
   const records: Record<string, Rec> = {
     c1: record("c1", join(dataDir, "work")),
   };
-  const host = new DurableHost({
-    ...testDeps(
-      dataDir,
-      (cid) => records[cid] ?? null,
-      () => Object.keys(records),
-    ),
-    models,
-    log,
-  });
+  const host = hostFor(records, models, { dataDir, log });
   return { faux, host, records };
 }
 

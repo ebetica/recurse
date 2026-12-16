@@ -9,6 +9,7 @@ import {
   type ArtifactVersion,
 } from "./model.js";
 import type { PreparedCrop } from "./comment-crops.js";
+import type { TextOffsets } from "../comments/selection-text/index.js";
 import type { DocumentChanges } from "../document-review.js";
 
 export interface ListCache {
@@ -43,12 +44,26 @@ export interface Comment {
   title: string;
   quote: string;
   /** The full selection in the original document's text, before quote truncation. */
-  textRange?: { start: number; end: number };
+  textRange?: TextOffsets;
   text: string;
   box?: CommentBox;
   crop?: PreparedCrop;
 }
 export interface ArtifactState {
+  docStatus?: string;
+  switchDoc?: () => Promise<void>;
+  switchingDoc?: boolean;
+  afterDocRefresh?: () => void;
+  editRequested?: boolean;
+  compareFrom?: string;
+  editor?: {
+    readonly dirty: boolean;
+    guard(retry: () => void): boolean;
+    flush(): void;
+    applyRemote(version: string, text: string): void;
+    readonly source?: boolean;
+    toggle?(): void;
+  };
   agentId: string | null;
   browsing: boolean;
   filter: string;
@@ -88,9 +103,13 @@ export interface ArtifactState {
   justRestored: boolean;
   notice: string;
   noticeError: boolean;
-  contentInfo: (ArtifactInfo & { page?: string }) | null;
+  contentInfo:
+    | (ArtifactInfo & { page?: string; tooLargeToEdit?: boolean })
+    | null;
   versionMenuOpen: boolean;
+  expandedAutosaves?: Set<string>;
   contentAbort: AbortController | null;
+  slideControls?: HTMLElement;
   refreshKey?: number;
   /** Set while the shown document highlights what is new. */
   changes?: DocumentChanges | null;
@@ -101,6 +120,9 @@ export interface CommentDoc {
   title: string;
   version: string | null;
   noun?: "file";
+  markdownPreview?: boolean;
+  /** A second view of this file whose comments must survive closing the pane. */
+  alternateId?: string;
   path?: string;
   page?: string;
 }

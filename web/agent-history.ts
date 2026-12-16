@@ -1,20 +1,26 @@
-// Keeps browser history and the address bar in step with the open agent:
-// writes entries on selection, replays Back/Forward/hash and boot links into
-// selection, and owns "Up to parent". Opens agents through web/navigation/.
-// The sidebar root registers the popstate/hashchange listeners.
+// Which agent history and links open: navigation's history step, Back/Forward
+// and hash replay, boot links and Up. web/browser-history.ts does the writing.
 import { openArtifactLink } from "./artifacts/index.js";
-import { guardLeaveComments } from "./comments.js";
 import {
-  agentLinkUrl,
-  historyDisposition,
   readHistoryView,
   readAgentLink,
   type AgentLinkRead,
   type HistoryView,
 } from "./deep-link.js";
-import { phoneListEntry, syncPhoneSelection } from "./phone-nav.js";
+import {
+  keepEntryAddressing,
+  resumePendingPhoneView,
+  seedPhoneList,
+  writeAgentEntry,
+  type HistoryMode,
+} from "./browser-history.js";
+import { phoneListEntry, phoneQuery, syncPhoneScreen } from "./phone-nav.js";
 import { reloadChangedTreeLink } from "./shared-trees.js";
-import { navigate } from "./navigation/index.js";
+import {
+  agentEntryUncovered,
+  navigate,
+  type Transition,
+} from "./navigation/index.js";
 import {
   pendingDeleteParent,
   refreshSidebarTree,
@@ -34,13 +40,6 @@ export function bootAgentLink(): AgentLinkRead {
   return link.present ? link : openedLink;
 }
 
-/** The current history entry's state object, or an empty one. */
-function historyState(): { settings?: unknown; [key: string]: unknown } {
-  return history.state && typeof history.state === "object"
-    ? history.state
-    : {};
-}
-
 // Climbs the live routing parent via goUp; browser Back remains a separate
 // return-to-previous-view action, regardless of navigation depth.
 export function currentParent(): string | null {
@@ -54,7 +53,7 @@ export function currentParent(): string | null {
 }
 export function goUp(): boolean {
   const target = currentParent();
-  return !!target && navigate({ kind: "open", agent: target, via: "up" });
+  return !!target && navigate({ kind: "open", agent: target });
 }
 
 // Desktop keeps each opened view; phones keep one conversation above the list.
@@ -64,44 +63,28 @@ function currentHistoryView(): HistoryView {
   return { agent: state.selectedId, draft: false };
 }
 
-/** Writes the open view to history; a correction replaces the entry. */
-export function syncHistoryToSelection(correctingHistory = false): void {
-  const next = currentHistoryView();
-  const url = agentLinkUrl(location.href, next.agent, correctingHistory);
-  if (syncPhoneSelection(next, url, correctingHistory)) return;
-  const entry = readHistoryView(history.state, location.hash);
-  const { phoneScreen: _screen, phonePane: _pane, ...base } = historyState();
-  const stamped = { ...base, recurseView: next };
-  try {
-    // Invariant: A frame's entries would join the parent page's Back stack.
-    if (
-      !embedded &&
-      historyDisposition(entry, next, correctingHistory) === "push"
-    ) {
-      // Invariant: A new entry is not one of Settings' Back steps.
-      const { settings: _settings, ...fresh } = stamped;
-      history.pushState(fresh, "", url);
-    } else history.replaceState(stamped, "", url);
-  } catch {}
+export function historyMode({ intent }: Transition): HistoryMode {
+  if (intent.kind === "show-list") return "back";
+  if (intent.kind === "traverse") return "replace";
+  if (intent.kind !== "correct") return "push";
+  // Outbox restore shows its agent above the phone list. An accepted delete is
+  // the reader's own step unless they are on the phone list.
+  return intent.cause === "outbox" ||
+    (intent.cause === "delete" && !phoneListEntry())
+    ? "push"
+    : "replace";
+}
+
+/** Writes the open view to history; "push" adds a Back step for a new view. */
+export function writeHistory(mode: HistoryMode): void {
+  writeAgentEntry(currentHistoryView(), mode);
 }
 
 // Make the address bar name the current view without navigating.
 function canonicalizeAgentUrl(): void {
-  syncHistoryToSelection(true);
+  writeHistory("replace");
 }
-addEventListener("recurse:selection-history", canonicalizeAgentUrl);
-
-// Rejected cold links strip; history replay keeps its entry on transient misses.
-function keepEntryAddressing(view: HistoryView): void {
-  const base = historyState();
-  try {
-    history.replaceState(
-      { ...base, recurseView: view },
-      "",
-      agentLinkUrl(location.href, view.agent),
-    );
-  } catch {}
-}
+agentEntryUncovered.on(canonicalizeAgentUrl);
 
 function reportAgentUnavailable(): void {
   // Invariant: Malformed, missing, deleted and hidden links look the same.
@@ -113,22 +96,21 @@ export function finishBootLink(unavailable = false): void {
   if (unavailable) reportAgentUnavailable();
   else openArtifactLink();
 }
-// URL traversals can be undone for unsent work; push/replace fire no event.
 let lastHandledEntry = "";
 const LINK_WAIT_MS = 5000;
-function openWhenListed(id: string, traversed: boolean): void {
+function openWhenListed(id: string): void {
   const hash = location.hash;
   const finish = () => {
     removeEventListener("recurse:tree-authoritative", listed);
     clearTimeout(bound);
-    if (location.hash === hash) openHistoryEntry(traversed, true);
+    if (location.hash === hash) openHistoryEntry(true);
   };
   const listed = () => visibleAgent(id) && finish();
   const bound = setTimeout(finish, LINK_WAIT_MS);
   addEventListener("recurse:tree-authoritative", listed);
   void refreshSidebarTree();
 }
-export function openHistoryEntry(traversed: boolean, listed = false): void {
+function openHistoryEntry(listed = false): void {
   if (reloadChangedTreeLink() || phoneListEntry()) return;
   // Invariant: Boot restores the URL after the first tree read. Until then
   // leave the URL and selection alone instead of reporting the link missing.
@@ -141,11 +123,11 @@ export function openHistoryEntry(traversed: boolean, listed = false): void {
     entry.agent = state.selectedId || fallback;
   const known = visibleAgent(entry.agent);
   if (embedded && !known && !listed && readAgentLink(location.hash).present)
-    return openWhenListed(entry.agent, traversed);
+    return openWhenListed(entry.agent);
   const target = known ? entry.agent : fallback;
   // Invariant: Deduplicate navigation by full input and unchanged outgoing
   // view. Popstate/hashchange describe one traversal; later same-URL navigation
-  // still counts, while refusals and unavailable notices happen only once.
+  // still counts, while unavailable notices happen only once.
   const handled = [
     [location.href, history.state?.artifactView?.visit].join("\u0001"),
     entry.agent,
@@ -166,19 +148,23 @@ export function openHistoryEntry(traversed: boolean, listed = false): void {
     openArtifactLink();
     return;
   }
-  // Invariant: Staged comments travel with the agent. Only an unsaved
-  // editor can refuse navigation; undo that traversal, never push
-  // replacements. Repeated Back must not grow history or discard the original
-  // entry.
-  if (!guardLeaveComments(() => history.go(traversed ? -1 : 1))) {
-    if (traversed) history.go(1);
-    else history.back();
-    return;
-  }
-  navigate({ kind: "correct", cause: "traverse", agent: target });
+  navigate({ kind: "traverse", agent: target });
   if (known) openArtifactLink();
   if (!known) {
     keepEntryAddressing(entry);
     reportAgentUnavailable();
   }
 }
+
+addEventListener("popstate", () => {
+  resumePendingPhoneView();
+  syncPhoneScreen();
+  openHistoryEntry();
+});
+addEventListener("hashchange", () => openHistoryEntry());
+phoneQuery.addEventListener("change", () => {
+  seedPhoneList();
+  syncPhoneScreen();
+});
+seedPhoneList();
+syncPhoneScreen();

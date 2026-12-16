@@ -61,7 +61,8 @@ export const tests: BrowserTest[] = [
       await compose();
       await image.locator("img").click();
       const viewer = page.locator(".image-view");
-      await viewer.waitFor();
+      await viewer.locator("[data-image-zoom] .files-image").dblclick();
+      await viewer.getByRole("button", { name: "Fit image" }).click();
       await page.keyboard.press("ArrowRight");
       await browserExpect(viewer.locator(".files-name")).not.toHaveText(
         "published-1.png",
@@ -93,12 +94,14 @@ export const tests: BrowserTest[] = [
       await viewer.getByRole("button", { name: "Cancel", exact: true }).click();
       await viewer.focus();
       await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
       await viewer.waitFor({ state: "detached" });
       await browserExpect(image).toBeFocused();
       for (const key of ["Enter", "Space"]) {
         await page.keyboard.press("g");
         await page.keyboard.press(key);
         await viewer.waitFor();
+        await page.keyboard.press("Escape");
         await page.keyboard.press("Escape");
         await viewer.waitFor({ state: "detached" });
         await browserExpect(image).toBeFocused();

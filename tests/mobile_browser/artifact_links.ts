@@ -31,7 +31,7 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
   await writeFile(join(repo, "index.md"), index);
   await mkdir(join(repo, "sub"));
   const historicalMarkdown =
-    "# System architecture\n\nSibling document at the selected version.\n\n[Project overview](../index.md)\n\n" +
+    "# System architecture\n\nSibling document at the selected version.\n\n[Project overview](../index.md)\n\n<details><summary>Components</summary>\n\nShared storage.\n\n</details>\n\n" +
     Array.from({ length: 30 }, (_, i) => `Paragraph ${i}.\n\n`).join("") +
     "## Details\n\nVersioned details.\n\n" +
     Array.from({ length: 30 }, (_, i) => `After details ${i}.\n\n`).join("") +
@@ -104,7 +104,7 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
     const inset = { horizontalInset: 4, verticalInset: 4 };
     const tap = async (link: ReturnType<typeof page.getByRole>) => {
       if (!phone) return link.click();
-      await expectHitCorners(link, 44, inset);
+      await expectHitCorners(link, inset);
       await checkedTap(link, {
         x: inset.horizontalInset,
         y: inset.verticalInset,
@@ -138,10 +138,28 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
     expect(await pane.locator('[aria-current="page"]').textContent()).toBe(
       "sub/architecture.md",
     );
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() !== "GET" &&
+        request.url().includes(`/api/artifacts/${artifact.id}/`)
+      )
+        writes.push(request.url());
+    });
+    const toggle = pane.locator(
+      '.ProseMirror[contenteditable="false"] .doc-toggle-summary',
+    );
+    await browserExpect(toggle).toHaveText("Components");
+    const content = pane.getByText("Shared storage.");
+    await browserExpect(content).toBeHidden();
+    await tap(toggle.getByRole("button", { name: "Expand Components" }));
+    await browserExpect(content).toBeVisible();
+    await screenshot(page, `linked-toggle-${phone ? 390 : 1280}`);
+    expect(writes).toEqual([]);
     const download = page.getByRole("link", {
       name: /^Download original sub\/architecture\.md,/,
     });
-    await expectHitCorners(download, 44, inset);
+    await expectHitCorners(download, inset);
     const requestedDownload = page.waitForRequest((request) => {
       const url = new URL(request.url());
       return (

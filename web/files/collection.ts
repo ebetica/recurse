@@ -7,7 +7,7 @@ import { apiPath } from "../../src/shared/api/index.js";
 import { fetchPaneData } from "../panes.js";
 import { state } from "../state.js";
 import type { PaneContext } from "../types.js";
-import { selectedFile, type SessionFile } from "./model.js";
+import { rendersAsMarkdown, selectedFile, type SessionFile } from "./model.js";
 
 export const PANE_ID = "files";
 const FILES_PAGE_SIZE = 100;
@@ -137,30 +137,12 @@ export function abandon(value: CacheEntry): void {
   }
 }
 
-function reset(
-  value: CacheEntry,
-  generation: number | null = null,
-  preservePreviews = false,
-): void {
-  abandon(value);
-  value.files.clear();
-  value.displayFiles = null;
-  if (!preservePreviews) {
-    value.previews.clear();
-    value.previewLru = [];
-  }
-  value.cursor = null;
-  value.generation = generation;
-  value.initialized = false;
-  value.complete = false;
-  value.capped = false;
-  value.error = null;
-  value.refreshPending = false;
-}
-
 export function revalidate(value: CacheEntry, generation: number | null): void {
   abandon(value);
-  if (value.displayFiles === null && value.files.size)
+  if (value.generation !== generation) {
+    value.displayFiles = null;
+    value.initialized = false;
+  } else if (value.displayFiles === null && value.files.size)
     value.displayFiles = new Map(value.files);
   value.files.clear();
   value.cursor = null;
@@ -342,15 +324,11 @@ export function available(ctx: PaneContext): boolean | undefined {
   // Invariant: A selection boundary is a fresh opportunity to observe the owned
   // file collection. A completed empty (or stale) projection must not suppress
   // the next probe merely because conversation metadata did not change.
-  if (switched && value.complete) revalidate(value, value.generation);
-  // Invariant: Stale-while-revalidate like the Changes pane: a version move
-  // resets the closed entry and its probe re-establishes availability, but a
-  // matching version keeps its warm button while the probe converges the tail
-  // pages. An open pane's refresh belongs to update(), never to this reset.
   if (!paneOpen && value.conversationVersion !== version) {
-    reset(value, ctx.conv?.message_log_generation ?? null, true);
+    revalidate(value, ctx.conv?.message_log_generation ?? null);
+    value.refreshPending = false;
     value.conversationVersion = version;
-  }
+  } else if (switched && value.complete) revalidate(value, value.generation);
   // Invariant: First discovery needs a snapshot with files or an error. An open
   // pending read stays offered; only a settled empty snapshot hides its controls.
   if (!paneOpen) scheduleFetch(id);
@@ -414,13 +392,13 @@ export async function attachmentFile(
 }
 
 /** A live path publication this server can show: its original bytes from disk. */
-function pathImageHref(cid: string, file: SessionFile): string | null {
+export function pathImageHref(cid: string, file: SessionFile): string | null {
   if (file.storage !== "path" || !file.path || file.preview !== "image")
     return null;
   return backendFor(cid).url(
     apiPath("GET /api/conversations/{cid}/path-image", {
       params: { cid },
-      query: { path: file.path },
+      query: { path: file.path, v: file.id },
     }),
   );
 }
@@ -514,6 +492,25 @@ export function reloadPreview(id: string, key: string): void {
   changed();
 }
 
+export let markdownReader: typeof import("../artifacts/doc-view.js");
+let warming = false;
+
+async function loadReader() {
+  markdownReader = await import("../artifacts/doc-view.js");
+}
+
+export function warmMarkdown(files: SessionFile[]) {
+  if (markdownReader || warming || !files.some(rendersAsMarkdown)) return;
+  warming = true;
+  const warm = () => {
+    void loadReader().catch(() => {
+      warming = false;
+    });
+  };
+  if ("requestIdleCallback" in window) requestIdleCallback(warm);
+  else requestAnimationFrame(() => setTimeout(warm));
+}
+
 export function loadTextPreview(id: string, file: SessionFile): void {
   const value = entry(id);
   const preview = ensureFilePreview(value.previews, file.key);
@@ -522,9 +519,11 @@ export function loadTextPreview(id: string, file: SessionFile): void {
   const controller = new AbortController();
   preview.status = "loading";
   preview.controller = controller;
-  backendFor(id)
-    .api(href, { signal: controller.signal })
-    .then(async (response) => {
+  Promise.all([
+    backendFor(id).api(href, { signal: controller.signal }),
+    rendersAsMarkdown(file) && !markdownReader ? loadReader() : undefined,
+  ])
+    .then(async ([response]) => {
       if (!response.ok) throw new Error("preview unavailable");
       const payload = (await response.json()) as {
         kind?: unknown;

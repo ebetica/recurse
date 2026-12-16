@@ -98,6 +98,18 @@ export async function scriptedModel(
   );
 }
 
+/** Agents' tools reach the server at the PORT it publishes, fixed up front. */
+export async function freePort(): Promise<number> {
+  const probe = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(),
+  });
+  const port = probe.port!;
+  await probe.stop(true);
+  return port;
+}
+
 /**
  * Start, sign in on 127.0.0.1:`port` (0: any) and await `/api/status` ready
  * (creates 503 before; `untilReady: false` skips). `owned` records the pid.
@@ -119,16 +131,7 @@ export async function startPrivateServer(options: {
   )
     throw new Error("server lifetime must be positive and finite");
   // The server publishes PORT to bundled tools before it starts listening.
-  let port = options.port;
-  if (port === 0) {
-    const probe = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response(),
-    });
-    port = probe.port!;
-    await probe.stop(true);
-  }
+  const port = options.port === 0 ? await freePort() : options.port;
   if (!port || port === 8000)
     throw new Error("An explicit free test port is required");
   await writeFile(options.logFile, "");

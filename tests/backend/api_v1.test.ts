@@ -17,7 +17,7 @@ import { apiSchema, type AgentStatus } from "../../src/shared/api_v1_schema";
 import { held } from "./fixtures/durable_host/host";
 import { seedPiModelList } from "./pi_model_list_fixture";
 import { appWorld } from "./web_app_support";
-import snapshot from "./fixtures/api_v1/revisions/17.json";
+import snapshot from "./fixtures/api_v1/revisions/19.json";
 
 // Regression: #3024 idle polling waits through early timer wakeups.
 test("v1 discovery and agent reads", async () => {

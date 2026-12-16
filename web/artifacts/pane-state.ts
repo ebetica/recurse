@@ -18,6 +18,19 @@ export function artifactScroller(pane: ArtifactEl): HTMLElement {
   return matchMedia("(max-width: 700px)").matches ? pane.parentElement! : pane;
 }
 
+export function documentInset(pane: ArtifactEl) {
+  const content = pane.querySelector<HTMLElement>(
+    ".report-doc .artifact-markdown",
+  );
+  if (!content) return 0;
+  const scroller = artifactScroller(pane);
+  return Math.round(
+    content.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top +
+      scroller.scrollTop,
+  );
+}
+
 /** History belongs to a conversation, not the pane's cached DOM instance. */
 export function readArtifactHistory(
   agent: string | null,

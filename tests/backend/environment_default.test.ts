@@ -999,7 +999,12 @@ test("on a remote default environment, a reap retires there the worktrees only t
   const remove = (cid: string) =>
     fetch(`${app.running.url}/api/conversations/${cid}`, { method: "DELETE" });
   expect((await remove(doomed)).ok).toBe(true);
-  await until(() => !existsSync(join(worktrees, "gone")), 30_000);
+  await until(
+    () =>
+      !existsSync(join(worktrees, "gone")) &&
+      !existsSync(join(worktrees, ".markers", "gone.json")),
+    30_000,
+  );
   await until(
     () =>
       !existsSync(join(homeData, "conversations", doomed)) &&
@@ -1008,7 +1013,6 @@ test("on a remote default environment, a reap retires there the worktrees only t
   );
   expect(existsSync(liveArchive)).toBe(true);
   expect(existsSync(join(worktrees, "kept", "file.txt"))).toBe(true);
-  expect(existsSync(join(worktrees, ".markers", "gone.json"))).toBe(false);
   expect(existsSync(serverWorktrees)).toBe(before);
 
   await environment.stop();
@@ -1101,6 +1105,8 @@ test("a delete on a default environment that stops answering fails as unavailabl
     }),
   });
   expect(restored.status).toBe(200);
+  const latest = ((await restored.json()) as { version: string }).version;
+  expect(latest).not.toBe(first.version);
   const file = `${base}/${id}/file?agent=${cid}&path=index.md`;
   expect(await (await fetch(file)).text()).toBe("# One\n");
   expect(await exists(join(repo, ".git"))).toBe(true);
@@ -1114,7 +1120,7 @@ test("a delete on a default environment that stops answering fails as unavailabl
       owner_agent_id: cid,
       id,
       title: "Stalled",
-      version: first.version,
+      version: latest,
       deletion_id: "pending-receipt",
       notification_pending: true,
     }),
@@ -1231,6 +1237,9 @@ test("on a remote default environment, an agent's Artifact is created, published
       }),
     });
   expect((await restore(first!, String(second.version))).status).toBe(200);
+  const [restored] = await versions();
+  expect(await versions()).toEqual([restored, second.version!, first]);
+  expect(await readFile(join(repo, "index.md"), "utf8")).toBe("# Kept on m1\n");
   expect(await (await fetch(file)).text()).toBe("# Kept on m1\n");
 
   const state = `${base}/${id}/app-state?agent=${cid}`;
@@ -1265,7 +1274,7 @@ test("on a remote default environment, an agent's Artifact is created, published
   const aliased = await fetch(`${base}/${id}`, {
     method: "DELETE",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ agent: alias, expected_version: first }),
+    body: JSON.stringify({ agent: alias, expected_version: restored }),
   });
   expect(aliased.status).toBe(409);
   expect(await exists(join(repo, ".git"))).toBe(true);
@@ -1276,7 +1285,7 @@ test("on a remote default environment, an agent's Artifact is created, published
   const removed = await fetch(`${base}/${id}`, {
     method: "DELETE",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ agent: cid, expected_version: first }),
+    body: JSON.stringify({ agent: cid, expected_version: restored }),
   });
   expect(removed.status).toBe(200);
   expect(await exists(repo)).toBe(false);

@@ -7,7 +7,7 @@ EXTENDS Naturals, FiniteSets
 \* outside flock holder), the parent graph (`t`) and subtree deletions (`r`).
 \* Each lease caller is one lease token; each deletion is one reap job that
 \* scans outside the lease, fences under it and retires members outside it.
-\* See README.md for bounds and controls. Code records the other actions with
+\* Code records the other actions with
 \* modelStep("AgentTree", ...); tests/dev/model_trace.ts checks those traces
 \* with Bounded = FALSE, which starts from an empty tree.
 \* Every action is recorded, Expire where code finds a caller's admission

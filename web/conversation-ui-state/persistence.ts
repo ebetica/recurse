@@ -251,11 +251,14 @@ export function findOwnerSlotFor(
   }
 }
 
+const draftBases = new WeakMap<LocalState, StoredPaneState | undefined>();
+
 export function markDirtyFor(
   s: UiStateStoreState,
   ownerId: string,
   retention: UiStateRetention,
   localPart?: string,
+  previous?: StoredPaneState,
 ): void {
   if (!validOwnerId(ownerId) || ephemeralOwner(ownerId)) return;
   if (retention === "local") {
@@ -266,6 +269,10 @@ export function markDirtyFor(
       if (!keys) {
         keys = new Set();
         s.dirtyLocalPaneStates.set(ownerId, keys);
+      }
+      if (localPart === "artifact.drafts" && !keys.has(localPart)) {
+        const record = s.localRecords.get(ownerId);
+        if (record) draftBases.set(record, previous);
       }
       keys.add(localPart);
     }
@@ -319,9 +326,19 @@ function mergedLocalFor(
   for (const key of dirtyKeys) {
     const item = pending.panes[key];
     if (!item) continue;
+    if (
+      key === "artifact.drafts" &&
+      current !== pending &&
+      JSON.stringify(draftBases.get(pending)) !==
+        JSON.stringify(current.panes[key])
+    ) {
+      dirtyKeys.delete(key);
+      continue;
+    }
     if (!(key in panes) && Object.keys(panes).length >= MAX_PANE_STATES) {
       const replace = Object.keys(panes).find(
-        (candidate) => !dirtyKeys.has(candidate),
+        (candidate) =>
+          candidate !== "artifact.drafts" && !dirtyKeys.has(candidate),
       );
       if (replace) delete panes[replace];
     }
@@ -408,6 +425,7 @@ function reserveOwnerSlotFor(
       if (
         !dirtyPinned.has(entry.id) &&
         !flushPinned.has(entry.id) &&
+        !occupant.hasDraft &&
         (!oldestPhysical || entry.touched < oldestPhysical.touched)
       )
         oldestPhysical = entry;
@@ -541,9 +559,12 @@ export function writeOwnerFor(
   if (raw === null) return;
   let alreadyOwned = false;
   try {
-    alreadyOwned =
-      slotOwnerIn(storage.getItem(slotKeyFor(slot.slot, retention)), retention)
-        ?.id === ownerId;
+    const occupant = slotOwnerIn(
+      storage.getItem(slotKeyFor(slot.slot, retention)),
+      retention,
+    );
+    alreadyOwned = occupant?.id === ownerId;
+    if (!alreadyOwned && occupant?.hasDraft) return;
   } catch {
     return;
   }

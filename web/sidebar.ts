@@ -15,20 +15,19 @@ import { $, listEl, inputEl } from "./dom.js";
 import { guest } from "./access.js";
 import { NEW_ICON } from "./icons.js";
 import { onEnvironmentsChange } from "./environments.js";
-import { guardLeaveComments } from "./comments.js";
 import {
   clearDeleteArm,
   disarmDelete,
   isDeleteArmed,
   killAgent,
 } from "./agent-controls.js";
-import {
-  goUp,
-  openHistoryEntry,
-  syncHistoryToSelection,
-} from "./agent-history.js";
+import { goUp, writeHistory } from "./agent-history.js";
 import { phoneNavigation, phoneListEntry } from "./phone-nav.js";
-import { navigate, previousAgent } from "./navigation/index.js";
+import {
+  navigate,
+  previousAgent,
+  selectionMoving,
+} from "./navigation/index.js";
 import {
   applySelectedRowReveal,
   nearestRowScrollTop,
@@ -98,7 +97,7 @@ function treeRowHandlers(): TreeRowHandlers {
     click: rowClick,
     dblclick: rowDblClick,
     draftClick: () => {
-      syncHistoryToSelection();
+      writeHistory("push");
       inputEl.focus();
     },
   };
@@ -114,7 +113,7 @@ export function renderSidebar(): void {
     !removalUnconfirmed(state.cursorId)
   ) {
     state.cursorId = state.selectedId;
-    window.dispatchEvent(new Event("recurse:selection-change"));
+    selectionMoving.emit();
     disarmDelete();
   }
   const sharedLabel = $("#shared-tree-status")!;
@@ -240,9 +239,6 @@ export function showOpenedRow(id: string): void {
   renderSidebar();
 }
 
-window.addEventListener("popstate", () => openHistoryEntry(true));
-window.addEventListener("hashchange", () => openHistoryEntry(false));
-
 export function treeAscendOrCollapse(): void {
   const anchor = anchorId();
   const action = resolveHAction(
@@ -277,8 +273,7 @@ export function treeExpandIfCollapsed(): boolean {
 }
 
 export function moveCursor(id: string): void {
-  if (id !== state.cursorId)
-    window.dispatchEvent(new Event("recurse:selection-change"));
+  if (id !== state.cursorId) selectionMoving.emit();
   const treeFocused = listEl.contains(document.activeElement);
   state.cursorId = id;
   if (state.nodes[id]) announceNode(state.nodes[id], "Agent cursor");
@@ -312,8 +307,7 @@ const sidebar = $("#sidebar")!;
 const menuBtn = $<HTMLButtonElement>("#menu-btn")!;
 menuBtn.onclick = () => {
   if (phoneNavigation()) {
-    if (!phoneListEntry() && guardLeaveComments(() => history.back()))
-      history.back();
+    if (!phoneListEntry()) navigate({ kind: "show-list" });
     return;
   }
   const hidden = sidebar.classList.toggle("desktop-hidden");

@@ -159,7 +159,13 @@ def verify(sha: str, log) -> str:
             time.sleep(2)
         print(f"[verify] GET {base} {path} -> {code}", file=log, flush=True)
         if code != 401 or (path == "/" and "Sign in" not in body):
-            raise RuntimeError(f"verify: GET {base} {path} returned {code}, not 401 sign-in")
+            message = f"verify: GET {base} {path} returned {code}, not 401 sign-in"
+            if path == "/" and (code == 0 or code >= 500):
+                message += (". Check web logs for a blocked startup after a failed final Volume commit. "
+                            "If blocked, only after modal container list shows no app containers and "
+                            "you independently confirm all web servers are gone, run "
+                            f"python3 playground/modal/deploy.py unblock {TARGET}.")
+            raise RuntimeError(message)
     return url
 
 

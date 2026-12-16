@@ -323,8 +323,7 @@ button.turn-series-summary.hidden-chunk:focus-visible { color: var(--text); }
 .report-history, .worker-report > :is(.thread-image, a) { grid-column: 1 / -1; }
 .report-sender, .worker-report > button.agent-message-row { display: flex; align-items: center;
   gap: var(--space-3); min-width: 0; padding: 0; background: none; color: var(--text); font: inherit; }
-.worker-report:not(:has(> .agent-message-row)) { align-items: start; }
-.worker-report > .report-sender + .report-history { grid-column: 2; min-width: 0; }
+.worker-report:not(:has(> .agent-message-row)) { grid-template-columns: minmax(0, 1fr); }
 .report-sender .message-icon { width: 1em; height: 1em; color: var(--muted); }
 .report-sender :is(a, span), .worker-report .agent-message-row > span {
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -412,6 +411,7 @@ padding-block: 0;
 .msg.user.pending { display: flex; flex-direction: row; align-items: center;
   gap: var(--space-2); }
 .msg.user.pending .bubble { opacity: .55; }
+.msg.user.pending > .pending-cancel { margin-block: calc(-1 * var(--space-1)); }
 .msg.user.pending .pending-cancel:focus-visible { color: var(--danger); }
 @media (hover: hover) { .msg.user.pending .pending-cancel:hover { color: var(--danger); } }
 /* A failed send: the bubble on top, one compact footer line below it —
@@ -512,8 +512,10 @@ button.agent-attachment:focus-visible, .agent-attachment-file-download:focus-vis
 .activity-boundary.refused :is(.msg.user .bubble, .msg.assistant > .content) { opacity: 0.55; }
 .msg .error-note.refused-note { display: flex; align-items: center; gap: var(--space-3);
   color: var(--text); border-color: var(--border); background: var(--panel-2); }
-.refused-note > span { flex: 1; min-width: 0; }
-.refused-resend { flex: none; }
+.refused-note > span, .blocked-note > span { flex: 1; min-width: 0; }
+.refused-resend, .blocked-remove { flex: none; }
+/* a blocked prompt the operator can remove from later requests */
+.msg .error-note.blocked-note { display: flex; align-items: center; gap: var(--space-3); }
 /* a safety/extension notice (e.g. why an action was blocked): amber, distinct
    from the red error note, and pre-wrapped since reasons can be multi-line */
 .msg .notice-note { color: var(--notice); font-size: 0.78125rem; white-space: pre-wrap;

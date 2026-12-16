@@ -3,4 +3,4 @@ export {
   nextArtifactFrameDescriptionId,
   URL_ATTRIBUTES,
 } from "./frame.js";
-export { loadDecodedArtifactImage } from "./image-loading.js";
+export { imagePlaceholder, revealArtifactImage } from "./image-loading.js";

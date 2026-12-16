@@ -212,15 +212,14 @@ export function installReferenceImageViewer(
       return;
     }
     if (path) {
-      const name =
-        new URL(path, location.href).searchParams
-          .get("path")
-          ?.split("/")
-          .pop() ||
-        image.alt ||
-        "Image";
+      const params = new URL(path, location.href).searchParams;
+      const source = params.get("path");
+      const name = source?.split("/").pop() || image.alt || "Image";
+      const absolute =
+        source?.startsWith("/") && !params.has("document") ? source : undefined;
       open(cid, {
-        key: path,
+        key: absolute ?? path,
+        path: absolute,
         image_url: path,
         storage: "path",
         name,

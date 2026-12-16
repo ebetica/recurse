@@ -157,10 +157,9 @@ export const tests: BrowserTest[] = [
           ).toBe(0);
           await row.click();
           let file = width === 1280 ? page.locator(".pane-col.file-tab") : tree;
-          await browserExpect(file.locator(".explorer-source")).toHaveText(
-            source,
-          );
-          await file.getByRole("button", { name: "Edit", exact: true }).click();
+          await browserExpect(
+            file.locator(".explorer-source .cm-line"),
+          ).toHaveText(source.split("\n"));
           source += `export const savedAt${width} = true;\n`;
           await file.getByRole("textbox", { name: "File text" }).fill(source);
           const saved = page.waitForResponse(
@@ -185,9 +184,9 @@ export const tests: BrowserTest[] = [
           if (width === 1280) {
             await page.reload();
             file = page.locator(".pane-col.file-tab");
-            await browserExpect(file.locator(".explorer-source")).toHaveText(
-              source,
-            );
+            await browserExpect(
+              file.locator(".explorer-source .cm-line"),
+            ).toHaveText(source.split("\n"));
             await tree.locator("#explorer-search").fill("remoteonly");
           } else {
             await file
@@ -200,9 +199,9 @@ export const tests: BrowserTest[] = [
           });
           await found.waitFor();
           await found.click();
-          await browserExpect(file.locator(".explorer-source")).toHaveText(
-            source,
-          );
+          await browserExpect(
+            file.locator(".explorer-source .cm-line"),
+          ).toHaveText(source.split("\n"));
           await dispatchArtifactSelection(
             page,
             width === 412 ? "touch" : "mouse",

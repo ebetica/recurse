@@ -49,7 +49,7 @@ A set is a JSON object; every field is optional, and a missing field means no li
 
 ## Environments
 
-An environment is another computer running `./recurse serve`; agents' file tools and commands can run there (see [environments](../../src/environments/README.md)). Environment variables are a different thing: the `env_vars` tool sets those.
+An environment is another computer running `./recurse serve`; agents' file tools and commands can run there. Environment variables are a different thing: the `env_vars` tool sets those.
 
 - `add_environment` uses `label` (1–6 lowercase letters, digits or dashes; not `local`), `url` (the address `serve` printed, `https://host:port#sha256=…`) and `path`, a file holding the environment token. Ask the operator to save the token in a new file you name; never print or copy it. The token is used once and not stored. An address without its `#sha256=` part is refused with the certificate's fingerprint, to confirm with the operator.
 - `remove_environment` uses `label`: the environment stops this server's commands and retires its folders there, then the entry is deleted, even if the environment is unreachable.
@@ -96,4 +96,4 @@ Rows expose `unread`, true when the agent itself sends a new reply while no devi
 - `set_sidebar_script` replaces it with `script`: an ES module, at most 16 KB, whose default export `sidebar(rows, now)` returns sections. It must run on current rows before saving. The result lists each section's row count.
 - `undo_sidebar_script` restores the previous version; `reset_sidebar_script` restores the built-in script.
 
-Give a `rowActions` entry `swipe: "left"` or `swipe: "right"` to show it on a phone in script order. The first action runs on a full swipe unless it sets `fullSwipe: false`. Use `do: "toggleUnread"`, `do: "more"` or `do: "delete"` for the built-in swipe commands. Subagents that are not explicitly listed inherit their section's `do` commands, not its tag actions. Delete always asks for confirmation and needs `fullSwipe: true` even to ask on a full swipe. See [phone swipe actions](../../web/sidebar/README.md#phone-swipe-actions).
+Give a `rowActions` entry `swipe: "left"` or `swipe: "right"` to show it on a phone in script order. The first action runs on a full swipe unless it sets `fullSwipe: false`. Use `do: "toggleUnread"`, `do: "more"` or `do: "delete"` for the built-in swipe commands. Subagents that are not explicitly listed inherit their section's `do` commands, not its tag actions. Delete always asks for confirmation and needs `fullSwipe: true` even to ask on a full swipe.

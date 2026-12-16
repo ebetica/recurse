@@ -42,7 +42,7 @@ import {
 } from "../selection.js";
 import { COLD_TREE, coldStage } from "../show-timing.js";
 import { renderSidebar } from "../sidebar.js";
-import { navigate } from "../navigation/index.js";
+import { navigate, phoneScreenChanged } from "../navigation/index.js";
 import { refreshUpBtn } from "../agent-controls.js";
 import { bootAgentLink, finishBootLink } from "../agent-history.js";
 import {
@@ -665,8 +665,6 @@ document.addEventListener("visibilitychange", () => {
   else wake();
 });
 window.addEventListener("focus", wake);
-window.addEventListener("recurse:phone-view", () =>
-  retargetFocusedEvents(state.selectedId),
-);
+phoneScreenChanged.on(() => retargetFocusedEvents(state.selectedId));
 window.addEventListener("online", wake);
 window.addEventListener("pageshow", wake);

@@ -3,6 +3,7 @@ import type { ArtifactInfo } from "./model.js";
 interface ArtifactContentSnapshot {
   info: ArtifactInfo;
   content: string | null;
+  tooLargeToEdit?: boolean;
 }
 
 interface CacheEntry {

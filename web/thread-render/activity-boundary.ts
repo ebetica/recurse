@@ -6,19 +6,10 @@ import {
   isAgentMessage,
   isNoticeOnlyAssistant,
   isPlatformInterruption,
-  type ListedToolSummary,
-  summarizeListedTools,
   turnOutcomeLabel,
   visibleAssistant,
 } from "./turn-view.js";
-import { summaryLine } from "./turn-summary.js";
-import type {
-  AgentAttachment,
-  MessageEntry,
-  Turn,
-  TurnSegment,
-  TurnSummary,
-} from "../types.js";
+import type { MessageEntry, Turn, TurnSegment } from "../types.js";
 
 export interface ActivitySlice {
   kind: "slice";
@@ -81,7 +72,7 @@ export function boundaryDisclosureKey(
   return `${conversationId}:${generation}:${boundary.key}`;
 }
 
-export function activityBlocks(
+function activityBlocks(
   turns: readonly Turn[],
   liveReplyTurnId: string | null = null,
   liveReplySegmentIndex: number | null = null,
@@ -298,17 +289,6 @@ function splitCompactionBoundary(boundary: ActivityBoundary): ActivityBlock[] {
   return pieces;
 }
 
-function boundaryUserEntries(
-  boundary: ActivityBoundary,
-  slice: ActivitySlice,
-  open: boolean,
-): MessageEntry[] {
-  if (open || boundary.failOpen) return slice.segment.user;
-  return slice.segment.user.filter(
-    (entry) => isPlatformInterruption(entry) || !isAgentActivityMessage(entry),
-  );
-}
-
 // A response with any still-open turn is live: the panel speaks instead of
 // the summary slot, which stays empty until the turn settles.
 export function boundaryIsLive(boundary: ActivityBoundary): boolean {
@@ -339,161 +319,6 @@ export function boundaryHasHiddenActivity(boundary: ActivityBoundary): boolean {
         !boundary.failOpen,
       ),
   );
-}
-
-const FIELDS = [
-  "tools",
-  "shell",
-  "read_files",
-  "edit_files",
-  "added",
-  "removed",
-  "write_files",
-  "agents",
-  "spawn_commands",
-  "agent_messages",
-  "agent_reaps",
-  "searches",
-  "web",
-  "background_shells",
-] as const;
-
-function emptySummary(): TurnSummary {
-  return {
-    tools: 0,
-    shell: 0,
-    read_files: 0,
-    edit_files: 0,
-    added: 0,
-    removed: 0,
-    write_files: 0,
-    agents: 0,
-    agent_messages: 0,
-    agent_reaps: 0,
-    searches: 0,
-    web: 0,
-    background_shells: 0,
-    prs: [],
-    pr_links: [],
-    truncated: false,
-  };
-}
-
-interface BoundarySummary {
-  summary: TurnSummary | null;
-  incomingAgentMessages: number;
-  partial: boolean;
-}
-
-// Whole-turn summaries are cumulative and authoritative. When steering splits a
-// backend turn across boundaries, use its per-segment summaries instead so the
-// same activity is never counted twice.
-export function boundarySummary(boundary: ActivityBoundary): BoundarySummary {
-  const total = emptySummary();
-  let found = false;
-  let partial = false;
-  const incomingAgentMessages = boundary.slices.reduce(
-    (count, slice) => count + slice.segment.user.filter(isAgentMessage).length,
-    0,
-  );
-  const byTurn = new Map<Turn, ActivitySlice[]>();
-  for (const slice of boundary.slices) {
-    const slices = byTurn.get(slice.turn) || [];
-    slices.push(slice);
-    byTurn.set(slice.turn, slices);
-  }
-  const summaries: TurnSummary[] = [];
-  // Invariant: Settled turns projected without a recorded summary still list
-  // their calls: classify those listed rows with the shared row classifier, so
-  // the response keeps its per-tool breakdown ("read 2 files") instead of a
-  // bare tool count.
-  const listed: TurnSummary = emptySummary();
-  let listedCalls = 0;
-  const mergeListed = (classified: ListedToolSummary): void => {
-    if (classified.partial) partial = true;
-    listedCalls += classified.calls;
-    for (const field of FIELDS) {
-      const value = classified.summary[field] || 0;
-      if (!value) continue;
-      const next = (listed[field] || 0) + value;
-      if (!Number.isSafeInteger(next)) {
-        partial = true;
-        continue;
-      }
-      (listed as unknown as Record<string, number>)[field] = next;
-    }
-  };
-  for (const [turn, slices] of byTurn) {
-    // Invariant: A usage-only summary (reviewer rows with no recorded tool
-    // counts) must not replace listed-row classification: it carries no counts.
-    if (
-      slices.length === turn.segments.length &&
-      turn.summary &&
-      typeof turn.summary.tools === "number"
-    )
-      summaries.push(turn.summary);
-    else {
-      for (const slice of slices) {
-        if (slice.segment.summary) summaries.push(slice.segment.summary);
-        else {
-          partial = true;
-          mergeListed(summarizeListedTools(slice.segment.tools));
-        }
-      }
-    }
-  }
-  if (listedCalls > 0) {
-    found = true;
-    for (const field of FIELDS) {
-      const value = listed[field] || 0;
-      if (!value) continue;
-      const next = (total[field] || 0) + value;
-      if (!Number.isSafeInteger(next)) {
-        partial = true;
-        continue;
-      }
-      (total as unknown as Record<string, number>)[field] = next;
-    }
-  }
-  for (const summary of summaries) {
-    found = true;
-    for (const field of FIELDS) {
-      const value = summary[field] || 0;
-      const next = (total[field] || 0) + value;
-      if (
-        !Number.isSafeInteger(value) ||
-        value < 0 ||
-        !Number.isSafeInteger(next)
-      ) {
-        partial = true;
-        continue;
-      }
-      (total as unknown as Record<string, number>)[field] = next;
-    }
-    for (const number of summary.prs || []) {
-      if (!total.prs.includes(number)) total.prs.push(number);
-    }
-    for (const link of summary.pr_links || []) {
-      if (
-        !total.pr_links!.some((existing) => existing.number === link.number)
-      ) {
-        total.pr_links!.push(link);
-      }
-    }
-    total.truncated ||= summary.truncated;
-    total.approx ||= summary.approx;
-  }
-  // Invariant: Shell-notice markers carry no summary of their own; count them
-  // here so the folded footer names them exactly like tool calls.
-  const notices = boundary.items.filter(
-    (item) =>
-      item.kind === "marker" && item.turn.system?.marker === "shell-notice",
-  ).length;
-  if (notices > 0) {
-    found = true;
-    total.background_shells = (total.background_shells || 0) + notices;
-  }
-  return { summary: found ? total : null, incomingAgentMessages, partial };
 }
 
 export function boundaryDisplayedReply(
@@ -551,121 +376,4 @@ export function planVEyePress(
 // controls. Pure so the copy contract is testable without a DOM.
 export function compactedHeadLabel(open: boolean): string {
   return `${open ? "Hide" : "Show"} compacted summary`;
-}
-
-// Closed-eye visibility: the one shared decision behind the hidden-chunk
-// projection and the renderer's collapsed slices. Platform pills and the
-// leading agent message stay visible; they delimit chunks, never counted.
-function closedSliceUsers(
-  boundary: ActivityBoundary,
-  slice: ActivitySlice,
-): MessageEntry[] {
-  return boundaryUserEntries(boundary, slice, false);
-}
-
-function isClosedAssistantVisible(
-  boundary: ActivityBoundary,
-  slice: ActivitySlice,
-): boolean {
-  return slice.assistantVisible || boundary.failOpen;
-}
-
-function closedSliceAssistant(
-  boundary: ActivityBoundary,
-  slice: ActivitySlice,
-): MessageEntry | null {
-  const assistant = visibleAssistant(slice.segment.assistant);
-  return assistant && isClosedAssistantVisible(boundary, slice)
-    ? assistant
-    : null;
-}
-
-type ClosedBoundaryItem =
-  | { kind: "users"; slice: ActivitySlice; entries: MessageEntry[] }
-  | { kind: "assistant"; slice: ActivitySlice; entry: MessageEntry }
-  | { kind: "attachments"; slice: ActivitySlice; items: AgentAttachment[] }
-  | { kind: "hidden"; key: string; line: string; slices: ActivitySlice[] }
-  | { kind: "marker"; turn: Turn }
-  | { kind: "working" };
-
-// Summarizes contiguous hidden runs; trailing runs count only in the footer.
-// Uses shared counts and retains slices; only the latest boundary owns live UI.
-export function closedBoundaryView(
-  boundary: ActivityBoundary,
-  isLast = true,
-): ClosedBoundaryItem[] {
-  const items: ClosedBoundaryItem[] = [];
-  let pending: { slice: ActivitySlice; hidden: MessageEntry[] }[] = [];
-  let hiddenSeq = 0;
-  const flush = (): void => {
-    if (!pending.length) return;
-    const scoped = pending.map(({ slice, hidden }) => ({
-      ...slice,
-      segment: { ...slice.segment, user: hidden },
-    }));
-    const chunk = boundarySummary({ ...boundary, slices: scoped });
-    // Invariant: Notices fold into the footer count, never a mid-body chunk
-    // line.
-    if (chunk.summary) chunk.summary.background_shells = 0;
-    const line = summaryLine(chunk.summary, 0);
-    if (line)
-      items.push({
-        kind: "hidden",
-        key: `hidden:${hiddenSeq++}`,
-        line,
-        slices: pending.map(({ slice }) => slice),
-      });
-    pending = [];
-  };
-  const emit = (entry: ClosedBoundaryItem): void => {
-    flush();
-    items.push(entry);
-  };
-  for (const item of boundary.items) {
-    if (item.kind === "marker") {
-      // Invariant: A completion notice stays hidden until the eye opens: its
-      // count rides the footer, its line renders only in the opened disclosure.
-      if (item.turn.system?.marker === "shell-notice") continue;
-      emit({ kind: "marker", turn: item.turn });
-      continue;
-    }
-    const slice = item;
-    const users = closedSliceUsers(boundary, slice);
-    if (users.length) emit({ kind: "users", slice, entries: users });
-    if (sliceHasHidden(slice, users)) {
-      const shown = new Set(users);
-      pending.push({
-        slice,
-        hidden: slice.segment.user.filter((entry) => !shown.has(entry)),
-      });
-    }
-    const assistant = closedSliceAssistant(boundary, slice);
-    if (assistant) emit({ kind: "assistant", slice, entry: assistant });
-    else {
-      const attachments =
-        visibleAssistant(slice.segment.assistant)?.attachments ?? [];
-      if (attachments.length)
-        emit({ kind: "attachments", slice, items: attachments });
-    }
-    if (
-      isLast &&
-      slice.turn.open &&
-      slice.segmentIndex === slice.turn.segments.length - 1
-    )
-      emit({ kind: "working" });
-  }
-  return items;
-}
-
-function sliceHasHidden(
-  slice: ActivitySlice,
-  visibleUsers: readonly MessageEntry[],
-): boolean {
-  const shown = new Set(visibleUsers);
-  if (slice.segment.user.some((entry) => !shown.has(entry))) return true;
-  // Invariant: A hidden live reply carries no counts of its own; settled tools
-  // and recorded summaries are the countable activity.
-  return (
-    slice.segment.tools.length > 0 || (slice.segment.summary?.tools || 0) > 0
-  );
 }

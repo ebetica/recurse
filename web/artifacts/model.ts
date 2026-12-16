@@ -4,10 +4,33 @@
 import { backendFor } from "../backends/backend.js";
 import { apiPath } from "../../src/shared/api/index.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
-import { artifactWorkingPath } from "../../src/shared/artifacts/index.js";
+import {
+  artifactWorkingPath,
+  ARTIFACT_EDIT_MAX_BYTES,
+} from "../../src/shared/artifacts/index.js";
+
+export function editBody(
+  agent: string,
+  base: string,
+  files: Readonly<Record<string, string>>,
+  key = "0".repeat(36),
+  images?: string[],
+) {
+  const body = JSON.stringify({
+    agent: parseConversationId(agent).cid,
+    base,
+    key,
+    files,
+    images: images?.length ? images : undefined,
+  });
+  return new TextEncoder().encode(body).length <= ARTIFACT_EDIT_MAX_BYTES
+    ? body
+    : null;
+}
 
 type ArtifactStatus = "draft" | "ready" | "error";
 type ArtifactFormat =
+  | "slides"
   | "markdown"
   | "html"
   | "text"
@@ -34,10 +57,12 @@ export interface ArtifactVersion {
   version: string;
   created_at: string;
   message: string;
+  autosave?: boolean;
   status: ArtifactStatus;
 }
 
 const FORMATS = new Set<ArtifactFormat>([
+  "slides",
   "markdown",
   "html",
   "text",
@@ -137,14 +162,11 @@ export function normalizeArtifactVersions(payload: unknown): ArtifactVersion[] {
       version,
       created_at: isoTime(obj?.created_at || obj?.updated_at),
       message,
+      autosave: obj?.autosave === true,
       status,
     });
   }
-  versions.sort(
-    (a, b) =>
-      Date.parse(b.created_at || "1970-01-01") -
-      Date.parse(a.created_at || "1970-01-01"),
-  );
+
   return versions.filter(
     (item, index) =>
       versions.findIndex((v) => v.version === item.version) === index,
@@ -285,6 +307,16 @@ export function externalHttpHostname(value: string | null): string | null {
   }
 }
 
+export function versionGroups(versions: ArtifactVersion[]) {
+  const groups: ArtifactVersion[][] = [];
+  for (const item of versions) {
+    const last = groups.at(-1);
+    if (item.autosave && last?.[0]?.autosave) last.push(item);
+    else groups.push([item]);
+  }
+  return groups;
+}
+
 export function versionLabel(
   item: ArtifactVersion,
   current: string | null,
@@ -292,7 +324,7 @@ export function versionLabel(
   const stamp = item.created_at
     ? new Date(item.created_at).toLocaleString()
     : "Unknown time";
-  const message = item.message.trim();
+  const message = item.autosave ? "Autosave" : item.message.trim();
   return `${item.version.slice(0, 8)} · ${stamp}${message ? ` · ${message}` : ""}${item.version === current ? " · current" : ""}`;
 }
 
@@ -319,11 +351,11 @@ export function pageErrorReport(
   errors: readonly string[],
 ): string {
   return [
-    `The app Artifact "${info.title}" (id: ${info.id}, version: ${version}) raised errors in the Artifacts pane:`,
+    `The App "${info.title}" (id: ${info.id}, version: ${version}) raised errors in the Artifacts pane:`,
     ...errors.map((error) => `- ${error}`),
     "",
     info.owner_agent_id
-      ? `Edit the files at ${artifactWorkingPath(info.owner_agent_id, info.id)} and git commit to publish and rerun the app check. Read the hook's check output and screenshots.`
-      : "Use artifact list to find the working path, edit its files and git commit to publish and rerun the app check.",
+      ? `Edit the files at ${artifactWorkingPath(info.owner_agent_id, info.id)} and git commit to publish and rerun the App check. Read the hook's check output and screenshots.`
+      : "Use artifact list to find the working path, edit its files and git commit to publish and rerun the App check.",
   ].join("\n");
 }

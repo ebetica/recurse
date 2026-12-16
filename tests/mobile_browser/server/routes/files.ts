@@ -414,6 +414,34 @@ export function routes(fx: Fixture): Routes {
             join(CHECKOUT_ROOT, "tests/mobile_browser/fixtures", name),
           ),
         );
+      const notebook = JSON.parse(
+        new TextDecoder().decode(files["preview.ipynb"]),
+      );
+      notebook.cells[0].source.push(
+        "\n\n~~Old~~ &amp; $x^2$ [^a]\n\n[^a]: still literal\n\n",
+        "- First step\n- Second step\n\n",
+        "<details><summary>Results</summary>\n\n**Measured**\n\n</details>\n\n",
+        "```python\nprint(42)\n```\n\n",
+        "| Sample | Value |\n| --- | --- |\n| A | 42 |",
+      );
+      notebook.cells.push(
+        {
+          cell_type: "markdown",
+          metadata: {},
+          source: [
+            "<details><summary>Source</summary>\n\n[**Reference**][ref]\n\n</details>\n\n",
+            "[ref]: https://example.org/",
+          ],
+        },
+        {
+          cell_type: "markdown",
+          metadata: {},
+          source: [">".repeat(100) + "**literal**"],
+        },
+      );
+      files["preview.ipynb"] = new TextEncoder().encode(
+        JSON.stringify(notebook),
+      );
       files["oversized.docx"] = new Uint8Array(8 * 1024 * 1024 + 1);
       files["expanded.csv"] = files["expanded.docx"]!;
       await publishFiles(cid, files, {
@@ -465,6 +493,20 @@ export function routes(fx: Fixture): Routes {
         { beforePublish: gate ? hold("files-auto-open", gate) : undefined },
       );
       return { draft: autoOpenDraft };
+    },
+    "publish-live-image": async (body) => {
+      const cid = "live-image";
+      const directory = await once(cid, async () => {
+        await create(cid, "Live image", rootAgentId());
+        return mkdtemp(join(instance.config.paths.DATA_DIR, "live-image-"));
+      });
+      const { width } = body as { width: number };
+      await publishFiles(
+        cid,
+        { "live.png": sizedPng(width, 120, [width, 60, 90]) },
+        { directory, live: true },
+      );
+      return { demo: cid };
     },
     "seed-jump-images": async () => {
       const cid = "jump-images";
@@ -535,7 +577,7 @@ export function routes(fx: Fixture): Routes {
       return { demo: cid };
     },
     "seed-mixed-image-gallery": async () => {
-      const cid = "mixed-image-gallery";
+      const cid = `mixed-image-gallery-${hex(4)}`;
       const svg = (width: number, height: number) =>
         `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="#3a6"/></svg>`;
       await once({ agent: cid }, async () => {

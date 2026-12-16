@@ -1,6 +1,7 @@
 // Staged notes share the conversation's session retention with composer text.
-// Only the floating editor can lose uncommitted changes on navigation. Chat
-// lists the original quotes even when a document is no longer available.
+// Leaving a viewer stages typed text and edits, not empty selection offers.
+// Only failed session writes need unload protection. Chat keeps the original
+// quotes available even if a document disappears.
 import { html, render } from "lit";
 import { can, guest } from "./access.js";
 import { askToConfirm } from "./confirm-dialog.js";
@@ -12,7 +13,7 @@ interface CommentSource {
   preview(): string;
   discard(): void;
   editing?(): boolean;
-  cancel?(): void;
+  stage?(owner?: HTMLElement): void;
 }
 const sources = new Set<CommentSource>();
 export function registerCommentSource(src: CommentSource): void {
@@ -129,23 +130,15 @@ export function confirmDiscard(n: number, discard: () => void): boolean {
   return false;
 }
 
-export function guardLeaveComments(retry: () => void): boolean {
-  for (const source of sources) {
-    if (source.editing?.())
-      return confirmDiscard(1, () => {
-        source.cancel?.();
-        retry();
-      });
-  }
-  return true;
+/** Save while the editor's document and selection are still mounted. */
+export function stageOpenComment(owner?: HTMLElement): void {
+  for (const source of sources) source.stage?.(owner);
 }
 
 export function hasUnsavedComments(): boolean {
+  stageOpenComment();
   conversationUiState.flush();
-  return (
-    [...sources].some((s) => s.editing?.()) ||
-    volatileChecks.some((check) => check())
-  );
+  return volatileChecks.some((check) => check());
 }
 
 addEventListener("beforeunload", (e: BeforeUnloadEvent) => {

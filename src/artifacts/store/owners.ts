@@ -85,7 +85,7 @@ async function disposableOwner(root: string, files: boolean): Promise<boolean> {
       entry.isFile() &&
       (files
         ? !entry.name.startsWith(".deleted-") && entry.name !== ".git"
-        : entry.name === ".revision"),
+        : entry.name === ".revision" || entry.name === ".doc-edits"),
   );
 }
 

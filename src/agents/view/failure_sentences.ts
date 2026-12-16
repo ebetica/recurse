@@ -6,6 +6,7 @@
 import {
   containsSecret,
   maskCredentialTokens,
+  maskFailureFields,
   redactSecrets,
 } from "../../tool_projection";
 
@@ -166,7 +167,8 @@ function modelRefs(
     const match = pattern.exec(text);
     if (match) {
       const candidate = rstrip(match[1]!, ".,;:");
-      if (looksLikeModelId(candidate, known)) model = candidate;
+      if (looksLikeModelId(candidate, known))
+        model = maskFailureFields(candidate);
       break;
     }
   }
@@ -293,7 +295,6 @@ export function threadFailure(
   if (!operator) return describeTurnFailure(status?.[0]);
   if (sentence !== "The turn failed." && !/^\d{3}:?$/.test(sentence))
     return sentence;
-  // An unmapped inner API error can leave a mapped outer status unexplained.
   if (status && API_ERROR_RE.test(detail))
     return describeTurnFailure(status[0]);
   try {
@@ -321,15 +322,19 @@ function describe(
   empty: string,
   context: FailureContext,
 ): string {
+  const [apiProvider, inner] = apiErrorRefs(text);
+  const outer = HTTP_STATUS_RE.exec(text)?.[1];
+  const apiStatus = inner ?? (outer ? Number(outer) : null);
+  const sentence = apiStatusSentence(text, apiProvider, apiStatus, context);
+  if (sentence) return sentence;
+  if (outer && inner !== null && inner !== 404) {
+    const fallback =
+      apiStatusSentence(outer, null, Number(outer), {}) ??
+      modelSentence(outer, outer, null, Number(outer), {});
+    if (fallback) return fallback;
+  }
   const lowered = text.toLowerCase();
   const flat = flatten(lowered);
-  let [apiProvider, apiStatus] = apiErrorRefs(text);
-  if (apiStatus === null) {
-    const match = HTTP_STATUS_RE.exec(text);
-    apiStatus = match ? Number(match[1]) : null;
-  }
-  const status = apiStatusSentence(text, apiProvider, apiStatus, context);
-  if (status !== null) return status;
   if (CONTENT_FILTER_RE.test(text))
     return "The provider's content filter blocked this reply.";
   if (hasAny(lowered, AUTH_MARKERS)) {
@@ -364,8 +369,19 @@ function describe(
       .replace(ABSOLUTE_PATH_RE, "")
       .replace(WHITESPACE_RE, " "),
   );
-  if (!first) return empty;
-  return Array.from(first).slice(0, SENTENCE_MAX).join("");
+  return maskFailureFields(first) || empty;
+}
+
+function safeSentence(
+  text: string,
+  empty: string,
+  context: FailureContext,
+): string {
+  const sentence = maskCredentialTokens(describe(text, empty, context)).replace(
+    /\S+/gu,
+    (word) => (word.includes("@") ? "[redacted]" : word),
+  );
+  return Array.from(sentence).slice(0, SENTENCE_MAX).join("");
 }
 
 // Bounded provider-side reason, else null for abort/local/unknown faults.
@@ -434,6 +450,21 @@ export function isRefusal(message: {
   );
 }
 
+// pi-ai's text for Google's promptFeedback.blockReason.
+const PROMPT_BLOCKED_RE = /^[\w .-]+ prompt blocked: /u;
+
+/** Did the provider block the request's prompt instead of replying? */
+export function isPromptBlocked(message: {
+  stopReason?: unknown;
+  errorMessage?: unknown;
+}): boolean {
+  return (
+    message.stopReason === "error" &&
+    typeof message.errorMessage === "string" &&
+    PROMPT_BLOCKED_RE.test(message.errorMessage)
+  );
+}
+
 /** A muted history line for a transient provider/transport failure. */
 export function retriedNotice(raw: unknown): string {
   const reason = retryReason(raw);
@@ -447,7 +478,7 @@ export function retriedNotice(raw: unknown): string {
  * the logged `direct_send_failed` event and on the row's `error_detail`.
  */
 export function describeSendFailure(raw: unknown): string {
-  return describe(
+  return safeSentence(
     stripErrorClass(raw),
     "The send failed before Pi accepted it.",
     {},
@@ -463,7 +494,7 @@ export function describeTurnFailure(
   context: FailureContext = {},
 ): string {
   const text = stripErrorClass(raw);
-  const sentence = describe(text, "The turn failed.", context);
+  const sentence = safeSentence(text, "The turn failed.", context);
   if (!text.endsWith(PICK_EFFORT_LEVEL_AGAIN)) return sentence;
   return `${Array.from(sentence)
     .slice(0, SENTENCE_MAX - PICK_EFFORT_LEVEL_AGAIN.length - 1)

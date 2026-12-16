@@ -4,7 +4,10 @@
 // Overlapping highlights can share a Tab stop, never inside a link or button; use cards for the others.
 import { stagedComments } from "../comments.js";
 import { askToConfirm } from "../confirm-dialog.js";
-import { selectionCommentRange } from "../comments/selection-text/index.js";
+import {
+  codeSelections,
+  selectionCommentRange,
+} from "../comments/selection-text/index.js";
 import {
   commentMount,
   selectionCommentOwner,
@@ -29,6 +32,8 @@ import type {
 } from "./artifact-state.js";
 
 // ---- selection comments --------------------------------------------------
+export const comparisonSources = new WeakMap<Element, string>();
+export const saveBeforeComment = new WeakMap<Element, () => Promise<boolean>>();
 const MAX_QUOTE_CHARS = 600;
 const normalizeQuote = (text: string): string =>
   text.replace(/\s+/g, " ").trim();
@@ -152,7 +157,9 @@ export function notifyCommentChange(pane: CommentPane): void {
 }
 let selectionRoot: Element | null = null;
 function reportRoot(pane: CommentPane): Element | null {
-  return pane.querySelector(".report-doc");
+  return pane.querySelector(
+    ".doc-editing .cm-content, :is(.doc-editing,.doc-reading) .ProseMirror:not([hidden]), .report-doc:not(.doc-editing,.doc-reading):not([hidden]), .report-doc.doc-comparison",
+  );
 }
 export function commentRoot(pane: CommentPane): Element | null {
   return selectionRoot && selectionRoot === reportRoot(pane)
@@ -169,8 +176,12 @@ const activeId = (): string | null =>
 /** Whether the displayed viewer has staged comments to preserve on close. */
 export function hasStagedCommentsIn(root: Element): boolean {
   const pane = commentMount.current;
-  const id = activeId();
-  return !!pane && root.contains(pane) && !!id && !!comments.get(id)?.size;
+  if (!pane || !root.contains(pane)) return false;
+  const alternate = pane._rs.contentInfo?.alternateId;
+  return [
+    activeId(),
+    alternate && commentKey(pane._rs.agentId, alternate),
+  ].some((id) => !!id && !!comments.get(id)?.size);
 }
 
 function markRange(range: Range, cid: string): HTMLElement[] {
@@ -210,6 +221,7 @@ function unwrapMark(mark: Element): void {
 }
 const commentMarkers = "mark.report-cmark";
 function removeMarkers(doc: Element | null, selector: string): void {
+  if (doc && codeSelections.has(doc)) selector += ".report-cbox";
   for (const marker of doc?.querySelectorAll(selector) ?? [])
     unwrapMark(marker);
 }
@@ -241,6 +253,10 @@ export function orderedComments(
 ): Comment[] {
   const list = id ? [...(comments.get(id)?.values() || [])] : [];
   if (!doc) return list;
+  if (codeSelections.has(doc))
+    return list.sort(
+      (a, b) => (a.textRange?.start ?? 0) - (b.textRange?.start ?? 0),
+    );
   return list.sort((a, b) => {
     const aa = doc.querySelector(`mark[data-cid="${a.cid}"]`);
     const bb = doc.querySelector(`mark[data-cid="${b.cid}"]`);
@@ -280,7 +296,10 @@ popoverComment.textContent = "Comment";
 popoverActions.append(popoverCancel, popoverComment);
 popover.append(popoverLabel, popoverInput, popoverActions);
 document.body.appendChild(popover);
-export function cancelSelectionComment(owner?: HTMLElement): void {
+export function cancelSelectionComment(
+  owner?: HTMLElement,
+  keepCaret = false,
+): void {
   if (owner && selectionCommentOwner() !== owner) return;
   // Invariant: Only clear the page selection when this popover owned one:
   // selectionchange fires for every caret move anywhere, and dropping ranges
@@ -298,7 +317,11 @@ export function cancelSelectionComment(owner?: HTMLElement): void {
     selectionRoot = null;
     return;
   }
-  window.getSelection()?.removeAllRanges();
+  if (
+    !keepCaret &&
+    !document.activeElement?.matches(".doc-editing .ProseMirror")
+  )
+    window.getSelection()?.removeAllRanges();
   selectionRoot = null;
   if (pane) commentPanes.get(pane)!.renderBar(pane);
 }
@@ -385,7 +408,11 @@ export function editingPendingComment(pane: CommentPane): boolean {
 }
 // Never stage a draft whose text/box left the page after a file/version swap.
 const draftDetached = (draft: SelectionDraft): boolean =>
-  !(draft.edit?.anchor ?? draft.mark ?? draft.range.startContainer).isConnected;
+  !(
+    draft.textRange
+      ? draft.root
+      : (draft.edit?.anchor ?? draft.mark ?? draft.range.startContainer)
+  ).isConnected;
 function positionPopover(): void {
   if (selectionDraft && draftDetached(selectionDraft)) cancelSelectionComment();
   const draft = selectionDraft;
@@ -465,18 +492,31 @@ let selectionGeneration = 0;
 function sourceIsCurrent(source: SelectionSource): boolean {
   return source.active && source.doc === document;
 }
-function selectionRange(source: SelectionSource): SelectionSnapshot | null {
+function selectionRange(
+  source: SelectionSource,
+  editor?: EventTarget | null,
+): SelectionSnapshot | null {
   const pane = commentMount.current,
     displayed = pane && displayedInfo(pane);
   if (!pane || !displayed || !sourceIsCurrent(source)) return null;
   const selection = source.doc.defaultView?.getSelection();
   const root = reportRoot(pane);
-  if (!selection || selection.isCollapsed || !selection.rangeCount || !root)
+  if (
+    !selection ||
+    selection.isCollapsed ||
+    !selection.rangeCount ||
+    !root ||
+    (root !== editor &&
+      root.closest(".doc-editing, .explorer-markdown-editor")) ||
+    (root.matches(".cm-content") &&
+      root.closest(".explorer:has(.doc-edit-button)"))
+  )
     return null;
   const range = selectionCommentRange(selection, root);
   if (
     !root.contains(range.startContainer) ||
     !root.contains(range.endContainer) ||
+    range.startContainer.parentElement?.closest(".slide-editor") ||
     !range.toString().trim()
   )
     return null;
@@ -522,16 +562,30 @@ export function editorHasChanges(pane?: CommentPane): boolean {
       (selectionDraft.edit?.comment.text.trim() ?? "")
   );
 }
-function offerSelectionComment(source: SelectionSource): void {
+function offerSelectionComment(
+  source: SelectionSource,
+  editor?: EventTarget | null,
+): void {
   if (
     selectionDraft?.edit ||
     (selectionDraft?.pane !== commentMount.current && editorHasChanges())
   )
     return;
-  const selected = selectionRange(source),
+  const selected = selectionRange(source, editor),
     pane = commentMount.current,
     id = activeId();
   const displayed = pane && displayedInfo(pane);
+  if (
+    !selected &&
+    selectionDraft?.textRange &&
+    !editorHasChanges() &&
+    document.activeElement === selectionDraft.root &&
+    document.getSelection()?.isCollapsed &&
+    document.getSelection()?.rangeCount
+  ) {
+    cancelSelectionComment(undefined, true);
+    return;
+  }
   // Invariant: A collapsed tap, a selection outside the current artifact, and a
   // stale selection are all inert. In particular, do not cancel a floating
   // draft or clear a composer caret just because selectionchange fired
@@ -539,7 +593,8 @@ function offerSelectionComment(source: SelectionSource): void {
   if (!selected || !pane || !id || !displayed || pane._rs.deleting) return;
   const version = displayed.version;
   if (!version) return;
-  const quote = normalizeQuote(selected.range.toString()).slice(
+  const code = codeSelections.get(selected.root)?.select(selected.range);
+  const quote = normalizeQuote(code?.text ?? selected.range.toString()).slice(
     0,
     MAX_QUOTE_CHARS,
   );
@@ -562,6 +617,12 @@ function offerSelectionComment(source: SelectionSource): void {
       root: selected.root,
       source,
       range: selected.range.cloneRange(),
+      textRange: code && {
+        start: code.start,
+        end: code.end,
+        insideBlock: code.insideBlock,
+        rendered: code.rendered,
+      },
       quote,
     });
     popoverInput.value = "";
@@ -591,6 +652,34 @@ function scheduleSelectionOffer(source: SelectionSource): void {
     }, 0),
   );
 }
+export function commentOnSlide(pane: CommentPane, badge: HTMLElement) {
+  const key = currentCommentKey(pane),
+    version = displayedInfo(pane)?.version;
+  if (
+    !key ||
+    !version ||
+    pane._rs.deleting ||
+    !pane.contains(badge) ||
+    !canReplaceDraft(() => commentOnSlide(pane, badge))
+  )
+    return;
+  cancelSelectionComment();
+  commentMount.current = pane;
+  const range = document.createRange();
+  range.selectNodeContents(badge);
+  setSelectionDraft({
+    pane,
+    key,
+    version,
+    root: reportRoot(pane)!,
+    source: mainSelectionSource,
+    range,
+    quote: "Slide " + badge.textContent,
+  });
+  positionPopover();
+  popoverInput.focus({ preventScroll: true });
+}
+
 /** Offer the comment popover for a box just drawn as `mark` over `frame`. */
 export function offerBoxComment(
   frame: Element,
@@ -720,12 +809,13 @@ function isSendShortcut(event: KeyboardEvent): boolean {
     (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
   );
 }
-/** Submit the comments belonging to a viewer keyboard surface. */
+/** Focused images own their keyboard actions, not the comment submit shortcut. */
 export function handleCommentShortcut(
   event: KeyboardEvent,
   root: Element,
 ): void {
-  if (!isSendShortcut(event)) return;
+  if (!isSendShortcut(event) || event.target instanceof HTMLImageElement)
+    return;
   const bar = root.querySelector(".report-bar");
   if (!bar) return;
   if (
@@ -792,6 +882,31 @@ export function claimComments(
 ): void {
   if (!commentPanes.has(pane)) {
     commentPanes.set(pane, rendering);
+    pane.addEventListener("doc-comment", async (event) => {
+      const root = reportRoot(pane);
+      if (!root || root !== event.target) return;
+      const save = saveBeforeComment.get(root);
+      if (save) {
+        const selection = document.getSelection();
+        if (!selection?.rangeCount) return;
+        const range = selection.getRangeAt(0).cloneRange();
+        if (
+          !(await save()) ||
+          document.activeElement !== root ||
+          !selection.rangeCount ||
+          !sameRange(range, selection.getRangeAt(0))
+        )
+          return;
+      }
+      if (editorHasChanges()) {
+        keepUnsentSelection();
+        if (editorHasChanges()) return;
+      }
+      commentMount.current = pane;
+      offerSelectionComment(mainSelectionSource, event.target);
+      if (selectionDraft?.root === event.target && !popover.hidden)
+        popoverInput.focus({ preventScroll: true });
+    });
     pane.addEventListener("keydown", (event) => {
       handleCommentShortcut(event, pane);
       if (
@@ -947,9 +1062,11 @@ addEventListener(
   true,
 );
 addEventListener("resize", () => positionPopover());
-export function keepUnsentSelection(pane: CommentPane): void {
-  if (selectionDraft?.pane === pane && popoverInput.value.trim())
+export function keepUnsentSelection(owner?: HTMLElement): void {
+  if (!selectionDraft || (owner && selectionDraft.pane !== owner)) return;
+  if (popoverInput.value.trim() && editorHasChanges())
     stageSelectionComment(false, false);
+  else cancelSelectionComment();
 }
 
 function stageSelectionComment(allowEmpty = false, focusCard = true): void {
@@ -981,21 +1098,48 @@ function stageSelectionComment(allowEmpty = false, focusCard = true): void {
     return;
   }
   if (draft.edit) {
-    const { comment } = draft.edit;
+    const { comment, anchor } = draft.edit;
+    const inEditor = anchor.closest(".doc-editing");
     if (comments.get(id)?.get(comment.cid) === comment) comment.text = note;
-    finishPendingEdit();
+    cancelSelectionComment();
     notifyCommentChange(pane);
     commentPanes.get(pane)!.renderComments(pane);
+    if (focusCard) {
+      const target = inEditor
+        ? pane.querySelector<HTMLElement>(
+            `.report-comment[data-cid="${comment.cid}"] .report-comment-edit`,
+          )
+        : anchor;
+      target?.focus({ preventScroll: true });
+    }
     return;
   }
   const cid = `ac${++cidSeq}`;
+  const comparison = comparisonSources.get(draft.root);
+  const sourceRange =
+    comparison && !draft.box && !draft.textRange
+      ? uniqueQuoteOffsets(comparison, draft.quote)
+      : undefined;
   const textRange = draft.box
     ? undefined
-    : textOffsets(draft.range, commentRoot(pane));
-  const marks = draft.mark ? [draft.mark] : markRange(draft.range, cid);
+    : (sourceRange ??
+      draft.textRange ??
+      textOffsets(draft.range, commentRoot(pane)));
+  if (
+    textRange &&
+    (displayed.markdownPreview || comparison) &&
+    !sourceRange &&
+    !draft.textRange
+  )
+    textRange.rendered = true;
+  const marks = draft.mark
+    ? [draft.mark]
+    : draft.textRange
+      ? []
+      : markRange(draft.range, cid);
   if (draft.mark) draft.mark.dataset.cid = cid;
   draft.mark = undefined;
-  if (!marks.length) {
+  if (!draft.textRange && !marks.length) {
     cancelSelectionComment();
     return;
   }
@@ -1009,7 +1153,8 @@ function stageSelectionComment(allowEmpty = false, focusCard = true): void {
     title: displayed.title,
     page: pane._rs.selectedPage ?? undefined,
     quote: draft.quote,
-    textRange,
+    textRange:
+      textRange && textRange.start < textRange.end ? textRange : undefined,
     text: note,
     box: draft.box,
     crop: draft.crop,
@@ -1072,7 +1217,10 @@ function uniqueQuoteOffsets(full: string, quote: string): Comment["textRange"] {
   return { start: offsets[at], end: offsets[at + quote.length - 1] + 1 };
 }
 
-function findQuote(doc: Element, { quote, textRange }: Comment): Range | null {
+export function findQuote(
+  doc: Element,
+  { quote, textRange }: Comment,
+): Range | null {
   const owner = doc.ownerDocument || document;
   const walker = owner.createTreeWalker(doc, NodeFilter.SHOW_TEXT, null);
   const nodes: { node: Text; start: number; text: string }[] = [];
@@ -1121,16 +1269,21 @@ export function reanchor(
   const map = key ? comments.get(key) : null;
   if (!map && !pruneStale) return;
   const roots = commentRoots(pane);
+  const managed = roots.some((root) => codeSelections.has(root));
   if (pruneStale)
     for (const root of roots)
       for (const marker of root.querySelectorAll<HTMLElement>(
         `${commentMarkers}[data-cid]`,
       ))
-        if (!map?.has(marker.dataset.cid!)) unwrapMark(marker);
+        if (
+          (!managed || marker.classList.contains("report-cbox")) &&
+          !map?.has(marker.dataset.cid!)
+        )
+          unwrapMark(marker);
   if (!map || !key) return;
   const version = displayedInfo(pane)?.version;
   for (const comment of map.values()) {
-    if (comment.version !== version) continue;
+    if (comment.version !== version || (managed && !comment.box)) continue;
     const marker = `mark[data-cid="${comment.cid}"]`;
     const editable = canEditPendingComment(pane, comment);
     if (roots.some((root) => root.querySelector(marker))) {

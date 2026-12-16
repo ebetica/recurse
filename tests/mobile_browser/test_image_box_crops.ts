@@ -13,7 +13,7 @@ declare const window: any;
 declare const navigator: any;
 declare const dispatchEvent: any;
 
-async function expectDraftActions(pane: Locator, size: number) {
+async function expectDraftActions(pane: Locator) {
   const buttons = pane.locator(".report-comment-popover-actions button");
   expect(
     await buttons.evaluateAll((elements: any[]) => {
@@ -48,8 +48,7 @@ async function expectDraftActions(pane: Locator, size: number) {
       text: true,
     })),
   );
-  for (const button of await buttons.all())
-    await expectHitCorners(button, size);
+  for (const button of await buttons.all()) await expectHitCorners(button);
 }
 
 export const tests: BrowserTest[] = [
@@ -112,7 +111,7 @@ export const tests: BrowserTest[] = [
         await page.screenshot({
           path: `${process.env.RECURSE_BROWSER_SCREENSHOT_DIR}/image-comment-draft-phone.png`,
         });
-      await expectDraftActions(pane, 44);
+      await expectDraftActions(pane);
       const draftBottomInset = () =>
         draft.evaluate((element) => {
           const view = element.ownerDocument.defaultView!.visualViewport!;
@@ -135,7 +134,7 @@ export const tests: BrowserTest[] = [
         await page.screenshot({
           path: `${process.env.RECURSE_BROWSER_SCREENSHOT_DIR}/image-comment-draft-keyboard-phone.png`,
         });
-      await expectDraftActions(pane, 44);
+      await expectDraftActions(pane);
       await page.setViewportSize({ width: 412, height: 915 });
       await waitForDraftToFollowViewport();
       await input.press("Meta+Enter");
@@ -305,6 +304,7 @@ export const tests: BrowserTest[] = [
         "Keep this draft",
       );
       await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
       await pane.waitFor({ state: "detached" });
       await imagePreview.click();
       await pane
@@ -415,7 +415,7 @@ export const tests: BrowserTest[] = [
         await page.screenshot({
           path: `${process.env.RECURSE_BROWSER_SCREENSHOT_DIR}/image-comment-draft-desktop.png`,
         });
-      await expectDraftActions(pane, 36);
+      await expectDraftActions(pane);
       await input.click();
       expect(
         await input.evaluate(

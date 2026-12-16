@@ -1,8 +1,8 @@
 // Artifact-only view for shared links (view=artifact, see deep-link.ts): the
 // Artifact pane is held fullscreen and artifacts/style.css hides the sidebar and chat
-// behind it. "Open app" drops the key and restores the normal layout with
-// the Artifact still in its pane.
+// behind it.
 import { fullAppUrl, readArtifactOnlyView } from "../deep-link.js";
+import { replaceAddress } from "../browser-history.js";
 import { setPaneFullscreen } from "../panes.js";
 import { ARTIFACTS_PANE_ID } from "./artifact-state.js";
 
@@ -19,7 +19,7 @@ export function syncArtifactOnlyView(): void {
 }
 
 export function openFullApp(): void {
-  history.replaceState(history.state, "", fullAppUrl(location.href));
+  replaceAddress(fullAppUrl(location.href));
   document.body.classList.remove("artifact-only");
   setPaneFullscreen(ARTIFACTS_PANE_ID, false);
 }

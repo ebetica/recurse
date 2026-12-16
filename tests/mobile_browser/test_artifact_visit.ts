@@ -5,6 +5,7 @@ import {
   postFixture,
   rootAgentId,
   runBrowserTests,
+  screenshot,
   captureErrors,
   type BrowserTest,
 } from "./harness";
@@ -196,6 +197,50 @@ export const tests: BrowserTest[] = [
       await context.close();
     }
   },
+  // Regression: #4242 Leaving the standalone reader for the same Doc hid Edit until reload.
+  async function test_doc_reader_to_workspace(browser, base) {
+    const { agent, id } = await postFixture(base, "seed-artifact-sections", {
+      markdown: "# Survey\n\nField notes",
+    });
+    const url = `${base}#agent=${agent}&artifact=${id}`;
+    for (const width of [1280, 412]) {
+      const phone = width === 412;
+      const page = await browser.newPage({
+        viewport: { width, height: 844 },
+        isMobile: phone,
+        hasTouch: phone,
+      });
+      const errors = captureErrors(page);
+      const edit = page.getByRole("button", { name: "Edit", exact: true });
+      await page.goto(`${url}&view=artifact`);
+      await browserExpect(page.locator(".report-doc h1")).toHaveText("Survey");
+      await browserExpect(edit).toBeHidden();
+      expect(await page.goto(url)).toBeNull();
+      await browserExpect(edit).toBeVisible();
+      await expectHitCorners(edit, { scroll: false });
+      await screenshot(page, `doc-workspace-${width}`);
+      const editor = /\/static\/doc-editor-[^/]+\.js$/;
+      const release = Promise.withResolvers<void>();
+      await page.route(editor, async (route) => {
+        await release.promise;
+        await route.continue();
+      });
+      try {
+        const loading = page.waitForRequest(editor);
+        if (phone) await edit.tap();
+        else await edit.click();
+        await loading;
+        expect(await page.goto(`${url}&section=survey`)).toBeNull();
+      } finally {
+        release.resolve();
+      }
+      await browserExpect(
+        page.getByRole("textbox", { name: "Doc text" }),
+      ).toContainText("Field notes");
+      expect(errors).toEqual([]);
+      await page.close();
+    }
+  },
   async function test_artifact_only_link(browser, base) {
     const { agent, id } = await postFixture(base, "seed-artifact-sections", {
       markdown:
@@ -230,7 +275,7 @@ export const tests: BrowserTest[] = [
       expect(page.url()).toContain("view=artifact");
       await browserExpect(page.locator("#sidebar")).toBeHidden();
       const openApp = page.getByRole("button", {
-        name: "Open app",
+        name: "Show conversation",
         exact: true,
       });
       if (phone) {
@@ -243,7 +288,7 @@ export const tests: BrowserTest[] = [
         await page.screenshot({
           path: `${process.env.ARTIFACT_LINK_SHOTS}/artifact-only-${width}.png`,
         });
-      await expectHitCorners(openApp, 44, {
+      await expectHitCorners(openApp, {
         scroll: false,
         horizontalInset: 12,
         verticalInset: 4,
@@ -265,7 +310,7 @@ export const tests: BrowserTest[] = [
         /\bartifact-only\b/,
       );
       await browserExpect(
-        full.getByRole("button", { name: "Open app" }),
+        full.getByRole("button", { name: "Show conversation" }),
       ).toHaveCount(0);
       expect(errors).toEqual([]);
       await context.close();

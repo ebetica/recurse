@@ -1,7 +1,7 @@
 name: Close pull requests
 
 # The public release repository (ebetica/recurse) accepts issues, not pull
-# requests: development happens in ebetica/recurse-dev (see CONTRIBUTING.md).
+# requests: development happens in ebetica/recurse-dev.
 # This comments once and closes each opened or reopened pull request. It never
 # checks out or runs pull request code, needs no secrets, and does nothing in
 # any other repository.

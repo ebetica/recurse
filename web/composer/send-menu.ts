@@ -2,6 +2,7 @@
 // It opens after half the shared hold so it feels quick. While the composer is
 // focused, touches on Send or anywhere while the menu is open never take focus
 // from it, so the phone keyboard stays up while holding, choosing, dismissing.
+import { selectionMoving } from "../navigation/index.js";
 import { $, inputEl, sendEl } from "../dom.js";
 import { primaryPointerIsCoarse } from "../state.js";
 import { HOLD_MS, SLOP_PX } from "../touch-hold.js";
@@ -165,7 +166,7 @@ export function configureSendMenu(
     },
     true,
   );
-  window.addEventListener("recurse:selection-change", () => {
+  selectionMoving.on(() => {
     cancel();
     restoreFocus = false;
     menu.hidePopover();

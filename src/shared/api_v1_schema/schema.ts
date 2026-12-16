@@ -4,7 +4,7 @@ import { EFFORT_MAX_LEVEL, EFFORT_MIN_LEVEL } from "../effort_levels";
 import { ENVIRONMENT_LABEL_PATTERN } from "../environment_label";
 
 export const API_MAJOR = 1;
-export const API_REVISION = 17;
+export const API_REVISION = 19;
 
 const TagSchema = Type.Object({
   at: Type.Number(),
@@ -109,6 +109,24 @@ const EnvironmentSchema = Type.Object({
   ]),
   reason: Type.Optional(Type.String()),
   release: Type.Optional(Type.String()),
+  launcher: Type.Optional(
+    Type.String({ description: "The launcher that started it, if any." }),
+  ),
+});
+const LaunchedSchema = Type.Object({
+  label: Type.String(),
+  launcher: Type.String(),
+  agent: Type.String({ description: "The agent it was started for." }),
+  state: Type.Union([
+    Type.Literal("placed"),
+    Type.Literal("starting"),
+    Type.Literal("running"),
+    Type.Literal("suspended"),
+    Type.Literal("stopping"),
+  ]),
+  error: Type.Optional(
+    Type.String({ description: "The launcher's last failure." }),
+  ),
 });
 const MessageSchema = Type.Object({
   cursor: Type.Integer({ minimum: 0 }),
@@ -171,7 +189,13 @@ export const apiSchema = {
       }),
     },
     "GET /api/v1/environments": {
-      response: Type.Object({ environments: Type.Array(EnvironmentSchema) }),
+      response: Type.Object({
+        environments: Type.Array(EnvironmentSchema),
+        launchers: Type.Array(Type.String(), {
+          description: "Launcher names agents may be created on as new:<name>.",
+        }),
+        launched: Type.Array(LaunchedSchema),
+      }),
     },
     "POST /api/v1/environments": {
       request: Type.Object({
@@ -190,6 +214,12 @@ export const apiSchema = {
         forgotten: Type.Boolean({
           description: "Whether the environment heard and forgot this server.",
         }),
+        stopping: Type.Optional(
+          Type.Boolean({
+            description:
+              "True for an environment a launcher started: it is forgotten and stopped in the background, so forgotten is false here; absent otherwise.",
+          }),
+        ),
         agents: Type.Optional(
           Type.Array(Type.String(), {
             description:

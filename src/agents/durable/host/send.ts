@@ -16,7 +16,7 @@ import { WARNING } from "../../../observability/runtime_logging";
 import { writeClear } from "./clear.ts";
 import { startTitle } from "./title.ts";
 import { runtime } from "./load.ts";
-import { draft, type Held, reviewedOnly } from "./submission.ts";
+import { type Held, submitInput } from "./submission.ts";
 
 export interface SendOptions {
   note?: boolean;
@@ -51,7 +51,6 @@ export async function send(
     const opened = await host.open(cid);
     const { conversation } = opened;
     const clear = host.clears.get(cid);
-    const service = reviewedOnly(requestId);
     if (clear !== undefined) {
       const existing = clear.held.some((item) => item.requestId === requestId);
       const expectedRun = opened.row.runId;
@@ -78,7 +77,7 @@ export async function send(
     opened.row.modelError = undefined;
     const operator = requestId.startsWith("op:operator:");
     const existing =
-      operator || options.interrupt
+      operator || options.interrupt || (!held.note && host.deps.deliverDocEdits)
         ? await opened.storage.submissionByRequest(
             conversation.id,
             requestId,
@@ -91,18 +90,13 @@ export async function send(
         : false;
     options.onInterrupt?.(interrupted);
     const before = host.deps.load(cid);
-    // Invariant: Service input is checked in its own admission commit, ordered
-    // with every safety toggle commit, not by the earlier check in delivery.
-    const submission = service
-      ? await (
-          await runtime()
-        ).submitReviewed(
-          conversation,
-          draft(held),
-          () => host.safetyRequestedOff(cid),
-          context,
-        )
-      : (await conversation.submit(draft(held), context)).id;
+    const submission = await submitInput(
+      host,
+      cid,
+      opened,
+      held,
+      existing !== undefined,
+    );
     if (submission === null) {
       host.deps.log("durable_send_refused", { cid, request_id: requestId });
       return null;

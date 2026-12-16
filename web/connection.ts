@@ -3,9 +3,10 @@
 // Generation checks wait for the tree and any open conversation, not a draft
 // or empty selection. Unsent work defers updates in Settings until cleared.
 import { homeBackend } from "./backends/backend.js";
+import { replaceAddress } from "./browser-history.js";
 import { embeddedFrameHidden } from "./state.js";
 import { call, connectionHealth } from "./api.js";
-import { refreshTheme } from "./settings/themes.js";
+import { refreshTheme } from "./live-theme/index.js";
 import {
   HealthProbe,
   heartbeatNeedsSuppression,
@@ -136,7 +137,7 @@ export function startConnectionMonitoring(
           loadedVersion,
           current,
         );
-        if (clean) window.history.replaceState(window.history.state, "", clean);
+        if (clean) replaceAddress(clean);
       } else if (updateTarget !== current) {
         // Invariant: One automatic cache-busted navigation per mismatch. Unsent
         // work defers it to explicit retry; reload loops cannot starve reads.

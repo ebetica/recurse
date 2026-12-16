@@ -286,8 +286,7 @@ async function openSteps(
   timing.phase("recover");
   timing.begin("resume");
   await restoreRecordedOn(host, rt, cid, harness, conversation);
-  if (target.clear?.rotated)
-    await submitHeld(host, cid, target.clear, conversation);
+  if (target.clear?.rotated) await submitHeld(host, cid, target.clear, opened);
   const inspection = await awaitedSpan("pi_inspect", cid, () =>
     harness.inspect(context),
   );

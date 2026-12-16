@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { openPhonePane } from "./pane_layout";
 import { expect as browserExpect } from "playwright/test";
 import {
   postFixture,
@@ -19,7 +20,7 @@ interface ImageNavigationFixture {
 }
 
 export const tests: BrowserTest[] = [
-  // Regression: #4132 stepping to an open file duplicated its tab.
+  // Regression: #4132 #4138 steps duplicated open tabs and counted backwards from the first file.
   async function test_step_to_open_file(browser, base) {
     const { demo } = await postFixture(base, "seed-files-newest-first");
     const { page, context } = await openPage(browser, {
@@ -27,11 +28,18 @@ export const tests: BrowserTest[] = [
     });
     await page.goto(`${base}#agent=${demo}`);
     await showFilesList(page);
-    await openListedFile(page, "report.md");
+    const first = page.locator(".files-card").first();
+    await browserExpect(first).toHaveAttribute("aria-label", "report.md");
+    const start = await checkedHitPoint(
+      first.getByRole("button", { name: "Open report.md" }),
+    );
+    await page.mouse.click(start.x, start.y);
     const report = page.locator(
       '.file-tab:visible .files-detail[aria-label="report.md"]',
     );
     await report.locator("h1").waitFor();
+    const position = page.locator(".file-tab:visible .files-position");
+    expect(await position.textContent()).toBe("1 of 3");
     await page.keyboard.press("Shift+G");
     const body = page.locator(".file-tab:visible .pane-body");
     await page.waitForFunction(
@@ -40,7 +48,7 @@ export const tests: BrowserTest[] = [
     );
     await openListedFile(page, "summary.md");
     const { x, y } = await checkedHitPoint(
-      page.getByRole("button", { name: "Next file" }),
+      page.getByRole("button", { name: "Previous file" }),
     );
     await page.mouse.click(x, y);
     await report.waitFor();
@@ -48,6 +56,41 @@ export const tests: BrowserTest[] = [
     expect(await tabs.allTextContents()).toEqual(["report.md", "summary.md"]);
     expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
     await screenshot(page, "step-to-open-file");
+    await page.getByRole("button", { name: "Next file" }).click();
+    await browserExpect(position).toHaveText("2 of 3");
+    await browserExpect(tabs.and(page.locator(".dv-active-tab"))).toHaveText(
+      "summary.md",
+    );
+    await context.close();
+  },
+  // Regression: #4190 on a phone, Back from a file opened in Files skipped the file list.
+  async function test_phone_back_returns_to_file_list(browser, base) {
+    const { demo } = await postFixture(base, "seed-files-newest-first");
+    const { page, context, errors } = await openPage(browser, {
+      viewport: { width: 412, height: 844 },
+    });
+    await page.goto(`${base}#agent=${demo}`);
+    await openPhonePane(page, "Files");
+    const pane = page.locator('.pane-col[data-pane="files"]');
+    const list = pane.locator(".files-card").first();
+    const detail = pane.locator(".files-detail");
+    const position = pane.locator(".files-position");
+    await list.waitFor();
+    await openListedFile(page, "report.md");
+    await browserExpect(position).toHaveText("1 of 3");
+    await page.getByRole("button", { name: "Next file" }).click();
+    await browserExpect(position).toHaveText("2 of 3");
+    await page.goBack();
+    await list.waitFor();
+    await browserExpect(detail).toHaveCount(0);
+    await page.goForward();
+    await browserExpect(position).toHaveText("2 of 3");
+    await page.getByRole("button", { name: "All files", exact: true }).click();
+    await list.waitFor();
+    await page.goBack();
+    await pane.waitFor({ state: "hidden" });
+    await browserExpect(page.locator("#messages")).toBeVisible();
+    expect(errors).toEqual([]);
     await context.close();
   },
   // Regression: #2736 #3552 images step toward newer images in the same tab.
@@ -187,8 +230,7 @@ export const tests: BrowserTest[] = [
       await phone.waitForFunction(
         "history.state?.phoneScreen === 'conversation'",
       );
-      await phone.locator("#pane-fab").click();
-      await phone.locator('.pane-menu-item[data-pane="files"]').click();
+      await openPhonePane(phone, "Files");
       await filesSurface(phone).locator(".files-thumb").first().click();
       const phoneViewer = phone.locator(".image-view");
       await phoneViewer.waitFor();

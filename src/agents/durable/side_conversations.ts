@@ -1,5 +1,5 @@
 // A side conversation is a Durable fork of its parent's root, in the parent's
-// Harness, keeping the parent's prompt, tools and provider session (README.md).
+// Harness, keeping the parent's prompt, tools and provider session.
 // Spec: the fork and its root mapping commit together at the parent's newest
 // entry with no open tool call; only return_to_main reaches the parent.
 import { Type } from "typebox";

@@ -1,7 +1,7 @@
 // Everything `serve` holds for one server: its tunnel, unacknowledged frames,
 // channels and daemons. A tunnel reaches only its own server's session; this
 // is bookkeeping, not isolation: servers on one environment share its OS user, so
-// their agents can reach each other's files and processes (README).
+// their agents can reach each other's files and processes.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstat, mkdir, readdir } from "node:fs/promises";
@@ -510,9 +510,11 @@ export class ServerSession {
   }
 
   #record(record: CommandRecord): void {
-    if (!this.#records.includes(record)) {
-      this.#records.push(record);
-      if (this.#records.length > MAX_RECORDS) this.#records.shift();
+    if (!this.#records.includes(record)) this.#records.push(record);
+    while (this.#records.length > MAX_RECORDS) {
+      const finished = this.#records.findIndex((item) => item.endedAt !== null);
+      if (finished === -1) break;
+      this.#records.splice(finished, 1);
     }
     const snapshot = [...this.#records];
     this.#saving = this.#saving

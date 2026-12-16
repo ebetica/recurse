@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { openPhonePane } from "./pane_layout";
 import { expect as browserExpect } from "playwright/test";
 import { EventEmitter, once } from "node:events";
 import type { Page, Route } from "playwright";
@@ -217,13 +218,17 @@ export const tests: BrowserTest[] = [
       await browserExpect(page.locator("#messages")).toContainText(
         "Parent thread only",
       );
-      await browserExpect(status).toContainText("Waiting");
+      await browserExpect(status).toBeHidden();
+      const loaded = page.waitForResponse(`${base}api/tree`);
       rest.resolve();
-      await browserExpect(status).toContainText("Retry now");
+      await loaded;
       const online = page.waitForResponse(`${base}api/tree`);
       await page.evaluate("dispatchEvent(new Event('online'))");
       await online;
+      await browserExpect(status).toBeHidden();
       expect(deliveries).toEqual([]);
+      await page.locator(`.agent[data-id="${child}"]`).click();
+      await browserExpect(status).toContainText("Retry now");
       await status.click();
       await browserExpect
         .poll(() => deliveries)
@@ -579,8 +584,7 @@ export const tests: BrowserTest[] = [
     const fab = page.locator("#pane-fab");
     await page.goto(`${base}#agent=${fixture.demo}`);
     await page.locator("#pane-fab.on").waitFor();
-    await fab.click();
-    await page.locator('#pane-menu [data-pane="files"]').click();
+    await openPhonePane(page, "Files");
     await page.locator("#panes.overlay .files-card").first().waitFor();
     expect(await layerAt(page, [206, 600])).toBe("panes");
     expect(await layerAt(page, "#menu-btn")).toBe("topbar");
@@ -601,6 +605,52 @@ export const tests: BrowserTest[] = [
     expect(await layerAt(page, [100, 600])).toBe("sidebar");
     expect(await layerAt(page, [400, 600])).toBe("sidebar");
     await context.close();
+  },
+  // Regression: #4196 a phone's restored pane covered a composer the reader was typing in.
+  async function test_phone_typing_cancels_pane_restore(browser, base) {
+    const fixture = await postFixture(base, "seed-files-pane");
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 412, height: 915 },
+      touch: true,
+    });
+    await page.goto(`${base}#agent=${fixture.demo}`);
+    await openPhonePane(page, "Files");
+    await page.locator("#panes.overlay .files-card").first().waitFor();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let requested = () => {};
+    const asked = new Promise<void>((resolve) => (requested = resolve));
+    await page.route(
+      `**/api/conversations/${fixture.demo}/view?**`,
+      async (route: Route) => {
+        requested();
+        await held;
+        await route.continue();
+      },
+    );
+    await page.reload();
+    await asked;
+    const input = page.locator("#input");
+    await input.tap();
+    await page.keyboard.type("still typing");
+    release();
+    await page
+      .locator(".msg.user", { hasText: "Browser files source message" })
+      .waitFor();
+    await browserExpect(input).toBeFocused();
+    const files = page.locator('#pane-menu [data-pane="files"]');
+    await files.waitFor({ state: "attached" });
+    await page.locator("#pane-fab.on").tap();
+    await files.waitFor();
+    await page.locator("#pane-fab.on").tap();
+    await page.locator("#pane-menu.on").waitFor({ state: "detached" });
+    await browserExpect(page.locator("#panes.on")).toHaveCount(0);
+    await visibleAndUncovered(page, "#input");
+    await browserExpect(input).toHaveValue("still typing");
+    await page.goBack();
+    await page.locator("#sidebar.open").waitFor();
+    expect(errors).toEqual([]);
+    await closeWithRoutes(context);
   },
   // Regression: #4130 switching agents asked to discard staged Changes comments.
   async function test_changes_comments_follow_their_agent(browser, base) {
@@ -701,6 +751,96 @@ export const tests: BrowserTest[] = [
     await row.click();
     await skills;
     expect(sent.slice(0, 2)).toEqual(["focused", "skills"]);
+    expect(errors).toEqual([]);
+    await context.close();
+  },
+  // Regression: #4131 a switch to a cached agent painted its whole thread before sending the agent's focused read.
+  async function test_focused_read_goes_out_before_cached_paint(browser, base) {
+    const cid = `cached-paint-${Date.now().toString(36)}`;
+    await postFixture(base, "seed-durable-history", { agent: cid });
+    await postFixture(base, "durable-history-more", {
+      agent: cid,
+      from: 70,
+      to: 72,
+    });
+    const other = `${cid}-kid`;
+    await postFixture(base, "durable-history-more", {
+      agent: other,
+      from: 0,
+      to: 2,
+    });
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 844 },
+    });
+    await page.addInitScript((cid: string) => {
+      const shown: string[] = [];
+      (window as unknown as { __shownAtRead: string[] }).__shownAtRead = shown;
+      const real = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = new URL(
+          typeof input === "string" ? input : (input as Request).url,
+          location.href,
+        );
+        if (
+          url.pathname === `/api/conversations/${cid}` &&
+          url.searchParams.get("focused") === "1"
+        ) {
+          const text = document.getElementById("messages")?.textContent || "";
+          shown.push(
+            text.includes("Answer 71")
+              ? "thread"
+              : text.includes("Reopen this agent")
+                ? "notice"
+                : "other",
+          );
+        }
+        return real(input, init);
+      };
+    }, cid);
+    let missing = false;
+    await page.route(`${base}api/conversations/${cid}?focused=1`, (route) =>
+      missing ? route.fulfill({ status: 404 }) : route.continue(),
+    );
+    await page.goto(`${base}#agent=${other}`);
+    const messages = page.locator("#messages");
+    const row = page.locator(`.agent[data-id="${cid}"]`);
+    const otherRow = page.locator(`.agent[data-id="${other}"]`);
+    await browserExpect(messages).toContainText("Answer 1");
+    await row.click();
+    await browserExpect(messages).toContainText("Answer 71");
+    const shownAtFirstRead = async (open: () => Promise<void>) => {
+      await page.evaluate(() => {
+        (
+          window as unknown as { __shownAtRead: string[] }
+        ).__shownAtRead.length = 0;
+      });
+      await open();
+      await browserExpect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (window as unknown as { __shownAtRead: string[] })
+                .__shownAtRead[0],
+          ),
+        )
+        .toBeTruthy();
+      return page.evaluate(
+        () =>
+          (window as unknown as { __shownAtRead: string[] }).__shownAtRead[0],
+      );
+    };
+    await otherRow.click();
+    await browserExpect(messages).not.toContainText("Answer 71");
+    expect(await shownAtFirstRead(() => row.click())).toBe("other");
+    await browserExpect(messages).toContainText("Answer 71");
+    missing = true;
+    await otherRow.click();
+    await browserExpect(messages).not.toContainText("Answer 71");
+    await row.click();
+    await browserExpect(messages).toContainText("Reopen this agent");
+    missing = false;
+    expect(await shownAtFirstRead(() => row.click())).toBe("notice");
+    await browserExpect(messages).toContainText("Answer 71");
     expect(errors).toEqual([]);
     await context.close();
   },

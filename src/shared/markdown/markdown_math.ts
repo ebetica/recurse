@@ -102,20 +102,11 @@ function blockMath(src: string): MathToken | undefined {
   };
 }
 
-function findInlineStart(src: string): number | undefined {
-  for (let i = 0; i < src.length - 1; i++) {
-    if (
-      src[i] === "\\" &&
-      (src[i + 1] === "(" || src[i + 1] === "[") &&
-      !isEscaped(src, i)
-    )
-      return i;
-  }
-  return undefined;
-}
-
 function findBlockStart(src: string): number | undefined {
-  return /^ {0,3}\\\[/m.exec(src)?.index;
+  const boundary = /\n[ \t]*\n|^ {0,3}\\\[/m.exec(
+    src.slice(0, CLOSE_SCAN_LIMIT),
+  );
+  return boundary?.[0].endsWith("\\[") ? boundary.index : undefined;
 }
 
 const render = (token: Tokens.Generic): string => {
@@ -139,9 +130,6 @@ export const mathExtension: MarkedExtension = {
     {
       name: "math-inline",
       level: "inline",
-      start(src) {
-        return findInlineStart(src);
-      },
       tokenizer(src) {
         return inlineMath(src);
       },

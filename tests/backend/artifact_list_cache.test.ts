@@ -469,16 +469,22 @@ test("Artifact lists reuse metadata and refresh real ref/config changes", async 
       .artifacts[0]!;
     const restoredRevision = await artifacts.revision(ctx, "agent-A");
     expect(restoredRevision).not.toBe(publishedRevision);
-    expect(restored.version).toBe(first.version);
+    expect(restored.version).not.toBe(first.version);
+    expect(restored.version).not.toBe(second.version);
     expect(restored.created_at).toBe(first.created_at);
     const config = join(repo, ".git", "config");
     const savedConfig = await readFile(config, "utf8");
     await writeFile(config, `${savedConfig}\n#${"x".repeat(70 * 1024)}\n`);
     const oversized = await listAfterRestart(ctx, "agent-A");
     expect(oversized.result.artifacts[0].title).toBe("Changed title");
-    expect(oversized.result.artifacts[0].version).toBe(first.version);
+    expect(oversized.result.artifacts[0].version).toBe(restored.version);
     await writeFile(config, savedConfig);
-    await artifacts.deleteArtifact(ctx, "agent-A", id, String(first.version));
+    await artifacts.deleteArtifact(
+      ctx,
+      "agent-A",
+      id,
+      String(restored.version),
+    );
     expect(await artifacts.revision(ctx, "agent-A")).not.toBe(restoredRevision);
     expect((await artifacts.listArtifacts(ctx, "agent-A")).artifacts).toEqual(
       [],

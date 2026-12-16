@@ -1,6 +1,37 @@
 // SVG markup for Lit unsafeHTML and server-filled <svg data-icon> slots.
+export const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
 const outline = (body: string): string =>
   `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+
+export const slideIcon = (path: string) => outline(`<path d="${path}"/>`);
+export const SLIDE_ICONS = {
+  theme: outline(
+    '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+  ),
+  shape: outline(
+    '<rect x="3" y="3" width="11" height="11" rx="2"/><circle cx="15" cy="15" r="6"/>',
+  ),
+};
+export const FORMAT_ICONS: Record<string, string> = {
+  strong: outline('<path d="M7 4h6a4 4 0 0 1 0 8H7zm0 8h7a4 4 0 0 1 0 8H7z"/>'),
+  em: outline('<path d="M10 4h9M5 20h9M14 4l-4 16"/>'),
+  underline: outline('<path d="M7 4v7a5 5 0 0 0 10 0V4M5 20h14"/>'),
+  code: outline('<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>'),
+  link: outline(
+    '<path d="M10 13a5 5 0 0 0 7-7l-2-2M14 11a5 5 0 0 0-7 7l2 2"/>',
+  ),
+  image: outline(
+    '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m4 18 5-5 3 3 4-5 5 5"/>',
+  ),
+  bullet_list: outline(
+    '<path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"/>',
+  ),
+  ordered_list: outline(
+    '<path d="M10 6h11M10 17h11M3 4l2-1v6M3 9h4M3 15a2 2 0 1 1 3 2l-3 4h4"/>',
+  ),
+  blockquote: outline('<path d="M4 5v14M10 6h11M10 12h11M10 18h7"/>'),
+};
 
 export const PEN_ICON = outline(
   '<path d="m16 3 5 5-12 12-6 1 1-6Z M14 5l5 5"/>',

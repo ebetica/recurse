@@ -182,11 +182,19 @@ async function notebook(data: Uint8Array): Promise<DocumentPreview> {
   for (const cell of book.cells)
     if (Array.isArray(cell.outputs)) cell.outputs = cell.outputs.slice(0, 50);
   await workerDocument();
-  const { marked } = await import("marked");
-  Object.assign(globalThis, { marked });
+  const { notebookMarkdown } = await import("./markdown-model/index.js");
+  const cell = document.createElement("div");
   const libraryUrl = "/static/notebook.js";
   await import(libraryUrl);
   const nb = (globalThis as any).nb;
+  let characters = 0;
+  nb.markdown = (text: string) => {
+    const html = notebookMarkdown(text, cell);
+    characters += html.length;
+    if (characters > MAX_OUTPUT)
+      throw Error("This document expands beyond the preview limit.");
+    return html;
+  };
   nb.executeJavaScript = false;
   nb.sanitizer = (html: string) => html;
   const notebook = nb.parse(book);

@@ -40,6 +40,7 @@ interface EnvironmentOptions {
   tlsKey?: string;
   /** The token's digest comes from here when set (RECURSE_ENVIRONMENT_TOKEN). */
   token?: string;
+  tokenOnce?: boolean;
   release: string;
   env?: Record<string, string | undefined>;
   now?: () => number;
@@ -163,6 +164,8 @@ export async function startEnvironment(
   const limits = new AttemptLimits(now);
   const envDigest =
     options.token === undefined ? null : await tokenDigest(options.token);
+  const once = options.tokenOnce === true ? options.token : undefined;
+  let spent = once !== undefined && (await store.tokenSpent(once));
   /** Null when the tunnel may open; a paired server needs only its secret. */
   const checkCredentials = async (
     serverId: string,
@@ -182,11 +185,18 @@ export async function startEnvironment(
     try {
       const stored = envDigest ?? (await store.tokenDigest());
       ok = stored !== null && (await tokenMatches(bearer, stored));
+      // Checked and set without a pause, so two attempts can't both pair.
+      if (ok && once !== undefined) {
+        ok = !spent;
+        spent = true;
+      }
     } finally {
       limits.endTokenCheck(!ok);
     }
     if (!ok)
       return await limits.refuse(refuse(401, "environment token refused"));
+    // Spent first, so a crash before the pairing is recorded can't leave it usable.
+    if (once !== undefined) await store.spendToken(once);
     await store.recordServerSecret(serverId, secret);
     return null;
   };

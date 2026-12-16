@@ -1,6 +1,8 @@
 // Buffers live text into paragraph chunks with a size cap. Short tails reveal
 // whole words on ingest and make progress every tick; completion flushes fast.
-// Caller owns timers/DOM; chunking is plain text.
+// Caller owns timers/DOM.
+import { Lexer } from "marked";
+import { startsToggle } from "./markdown-model/index.js";
 
 const STREAM_REVEAL_MAX_CHARS = 400;
 export const STREAM_REVEAL_MS = 500;
@@ -211,11 +213,27 @@ export function pendingRevealChars(state: StreamRevealState): number {
 
 // Split shown text into its chunk pieces for one animated element each. The
 // final partial tail always forms its own chunk so completion can mark it.
-export function splitRevealChunks(display: string): string[] {
+export function splitRevealChunks(display: string, live = false): string[] {
   const chunks: string[] = [];
+  let line = 0;
   let from = skipBlankLines(display, 0);
   while (from < display.length) {
     let end = findChunkEnd(display, from);
+    // A disclosure spans paragraphs. Don't flash its tags as literal text.
+    if (startsToggle(display.slice(from))) {
+      // A chunk can start on a blank-line boundary inside a fenced example.
+      while (line < from) {
+        const fence = Lexer.rules.block.gfm.fences.exec(display.slice(line));
+        if (fence) line += fence[0].length;
+        const next = display.indexOf("\n", line);
+        line = next < 0 ? display.length : next + 1;
+      }
+      if (line === from) {
+        const close = /<\/details>(?=\r?\n|$)/i.exec(display.slice(from));
+        if (close) end = from + close.index + close[0].length;
+        else if (live) break;
+      }
+    }
     if (end < 0) end = display.length;
     if (end <= from) break;
     const chunk = display.slice(from, end);

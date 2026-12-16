@@ -1,3 +1,4 @@
+// Build /view pages with live run metadata, opening a Harness only when needed.
 // Unopened history uses Pi's storage and document reader, without a Harness.
 // Read-only handles live for one page; missing or older stores open normally.
 import type { ViewPage } from "../../../shared/conversation_view";
@@ -11,6 +12,7 @@ import {
   ROOT_CONVERSATION_ID,
   type ConversationId,
 } from "@earendil-works/pi-durable";
+import type { Opened } from "./open";
 import type { DurableHost } from "../host";
 import {
   DurableViews,
@@ -24,10 +26,46 @@ import { SideDoc } from "../side_conversations";
 import { runtime } from "./load";
 import { modelStep } from "../../../utils";
 
+export async function view(
+  host: DurableHost,
+  cid: string,
+  options: PageOptions,
+  opened: Opened | undefined,
+  files: PublishedFiles,
+): Promise<ViewPage> {
+  let page = opened ? null : await storageView(host, cid, options, files);
+  if (page === null) {
+    opened ??= await host.open(cid);
+    const rt = await runtime();
+    page = await (host.views ??= new rt.DurableViews()).page(
+      cid,
+      opened.harness,
+      opened.conversation,
+      context,
+      {
+        pending: host.pendingRows(cid),
+        pending_actions: host.pendingActions(cid),
+      },
+      options,
+      files,
+      () => host.viewChanged(cid),
+    );
+  }
+  const state = host.metadata(cid);
+  return {
+    ...page,
+    turn_status: state.status,
+    active_run: state.active_run,
+    active_run_start: state.active_run_start,
+    run_state_clock: state.run_state_clock,
+    running_hooks: state.running_hooks,
+  };
+}
+
 let reads = 0;
 
 /** A bounded history page, or null when runtime initialization is required. */
-export async function storageView(
+async function storageView(
   host: DurableHost,
   cid: string,
   options: PageOptions,

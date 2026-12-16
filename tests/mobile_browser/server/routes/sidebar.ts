@@ -17,6 +17,19 @@ export function routes(fx: Fixture): Routes {
         });
       return { ids };
     },
+    "seed-conversations": async (body) => {
+      const { count } = body as { count: number };
+      const ids = Array.from({ length: count }, () => hex(12));
+      for (const [index, id] of ids.entries())
+        await save({
+          id,
+          title: `Seeded conversation ${index}`,
+          parent: null,
+          updated: Date.now() / 1000 - index,
+          backend: "durable",
+        });
+      return { ids };
+    },
     "seed-sidebar-compact": async () => {
       const root = rootAgentId();
       const titles = [

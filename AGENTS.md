@@ -7,20 +7,25 @@ needed; don't copy it here.
 
 Agents form a tree. The operator and agents can message any agent.
 
-- When the operator asks for research, start a taken-over subagent
-  (`--taken-over`) so they can work with it directly.
+- The Coordinator delegates research to its own subagents and relays the
+  results to the operator. Do not start research agents in takeover mode.
 - Do only the task you were given. Implementers work in their own managed
   worktrees and open PRs; reviewers and verifiers edit nothing.
 - In your final message, give each outcome first, then key evidence. Final
   messages go to your parent automatically; send messages manually only for
   urgent questions. Ask the operator for decisions only they can make, directly
   or via your parent. Finish and reap your children.
-- Merge, promote or deploy only when the operator asks you to.
+- The Coordinator may merge PRs, promote checked dev to main and deploy
+  without asking. Deploy one instance at a time; confirm one is up before
+  touching the other. Other agents merge, promote or deploy only when asked.
+  Public pushes, tags and releases require explicit operator permission.
 
 ## Non-negotiable constraints
 
 - **Build only assigned work.** Later exact instructions override older generic ones.
 - **Never edit Recurse's `README.md` without explicit authorization.**
+- Never create or edit a Markdown file without the operator's permission,
+  except a `docs/decisions.md` entry that cites an operator message.
 - Never expose secrets, credentials, tokens, private prompts, or another user's
   data. Only Settings login flows own long-lived credentials (kept in Pi's
   Recurse-owned agent directory).
@@ -79,33 +84,29 @@ Agents form a tree. The operator and agents can message any agent.
 ## Repository map
 
 Run `bun tools/code_map.ts <folder>` to find the owning code before changing it.
-Read its README, module header and focused tests. Headers, implementation and
-tests are authoritative.
+Read the module header, implementation and focused tests.
 
 ## PR rules
 
 1. **Scope.** One coherent feature or fix per PR, the smallest working diff,
-   written in plain, literal statements. Preserve all constraints. Only an
-   agent the operator asks to merge does so; squash each PR on its own, and
-   don't stack PRs.
-2. **Evidence.** Before starting implementation or review, read
-   [the evidence tiers](docs/agents/develop.md#evidence-and-review), classify the work
-   and state the tier in the PR. Get feedback if the final diff changes it.
-   Exact operator directives override blast radius, uncertainty, and expected size.
-3. **No PR Actions.** GitHub Actions run only after pushes to `main`; never
-   request, rerun, or spend them on PR validation. CI is no substitute for
-   smoke gates.
-4. **Documentation.** AGENTS.md holds the rules; [develop.md](docs/agents/develop.md)
-   covers contributions and tests. Module headers and tests own behaviour,
-   configuration, invariants and security. Update a part's README with its code.
-   Tell a new reader why the part is arranged this way today. Link to code
-   instead of repeating code, headers, tests or --help. For layout, run
-   `bun tools/code_map.ts <folder>`. Guides in docs/ link to code. CLI changes
-   update injected JSDoc/--help.
-5. **Protected branches.** Never rewrite published PR branches. Branch from
-   merged `main`, never from another PR; an operator-named integration branch's
-   merged tip is the base and target of its workstream until promotion is
-   approved. Give commands, observed results, and required review verdicts at
+   written in plain, literal statements. Preserve all constraints. A series
+   may be stacked with `gh stack`; squash each PR separately.
+2. **Evidence.** Report the tests each change can reach and the results in
+   the PR. Reviewers check coverage against the diff. Follow exact operator
+   directives regardless of expected size or uncertainty.
+3. **Local validation.** Never request or rerun GitHub Actions for PRs.
+   Do not rely on CI on main. Run the required checks locally.
+4. **Documentation.** Code should explain itself; comments only for
+   non-obvious constraints. CLI changes update injected JSDoc or `--help`.
+   Record human decisions and approved plans only in
+   [the decision log](docs/decisions.md). Before calling anything decided,
+   cite its entry. In Markdown and source comments, link on the same line
+   to `docs/decisions.md#<id>` relative to the file. Keep each entry's
+   anchor stable. Review Markdown additions against human sources.
+   List agent choices in the PR under **Choices made without the operator**.
+5. **Protected branches.** Never rewrite published PR branches. Base a PR
+   or stack on the merged tip of dev, or on the integration branch named
+   for the workstream. Give commands, observed results, and required review verdicts at
    the exact head SHA. Fix red tests, or prove with a commit that a failure is
    unrelated and pre-existing.
 6. **Continuity.** PR descriptions, commits, headers, and tests must make sense
@@ -113,16 +114,22 @@ tests are authoritative.
 
 ## Development and tests
 
-Before changing code or tests, read [the validation and test-writing
-workflow](docs/agents/develop.md#validation). Prettier, TypeScript, and Oxlint
-are mandatory. Never commit `web/dist`.
+Run `bun tests/checks/static.ts` (including Prettier, TypeScript and Oxlint).
+Never commit `web/dist`. If a source file reaches 1,500 lines or Markdown
+reaches 15,000 characters, report the size to the Coordinator for a redesign
+review of the file or folder. Do not cut content to pass.
 
-Use targeted evidence by default; reserve the full suite for an exact operator
-request or large/high-risk work. Never run tests/check.sh stages concurrently.
+Use `bun tests/dev/affected_tests.ts BASE` to select tests. Run new tests
+alone first, then the affected groups. Full suites run in bulk on dev.
+Never run tests/check.sh stages concurrently. Before promoting dev to main,
+verify safety prompt caching with `bun tests/live/reviewer_cache.ts`.
+
 Tests prove behaviour on real paths, not mocks or invented pure-function inputs.
 Changes to sending, running or showing a reply need a test that sends a message
 through the fake provider. Prefer fewer tests and extend integration tests.
-Never add a `test-check-allow` comment or allowance entry unless an independent
-test review passes the exact head (docs/agents/test-review.md); otherwise delete the
-test or prove it through an integration or browser test. Fix flakes by waiting
-for conditions, not loosening tests.
+Keep tests that caught real bugs; add at most one feature test per PR.
+Run `bun tests/checks/test_check.ts --diff BASE --pr-body FILE --strict`;
+see its `--help` for tags and allowances. Never add a `test-check-allow`
+comment or allowance entry unless an independent test review passes the exact
+head; otherwise delete the test or prove it through an integration or browser
+test. Fix flakes by waiting for conditions, not loosening tests.

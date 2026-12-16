@@ -1,4 +1,4 @@
-// `recurse export`: read one instance into a tar archive (see README.md).
+// `recurse export`: read one instance into a tar archive.
 // Reads only, and only while the server is stopped (it holds the stores
 // open in SQLite EXCLUSIVE locking mode).
 import { randomBytes } from "node:crypto";

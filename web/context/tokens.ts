@@ -1,5 +1,5 @@
 // Latest finalized provider prompt occupancy for the compact model footer.
-// Output tokens and historical/aggregate billing are deliberately excluded.
+// Output tokens and historical/aggregate billing are excluded.
 import type { Conversation, TurnUsage } from "../types.js";
 
 function compactNumber(value: number, divisor: number, suffix: string): string {

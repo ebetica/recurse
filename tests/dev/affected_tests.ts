@@ -67,9 +67,11 @@ type Plan = {
   checks: string[];
 };
 
-/** Reverse dependency edges: path -> files whose text names that path.
- * Test files skip `//` comment lines: regression tags name run commands such as
- * tests/mobile_browser/index.ts, which are not dependencies. */
+function isTestSource(file: string): boolean {
+  return file.startsWith("tests/") && !/^tests\/(?:checks|dev)\//.test(file);
+}
+
+/** Reverse dependency edges: path -> files whose text names that path. */
 function dependents(
   files: string[],
   read: (path: string) => string,
@@ -90,10 +92,9 @@ function dependents(
     if (!SCANNED.test(file) && !read(file).startsWith("#!")) continue;
     const dir = posix.dirname(file);
     const text = read(file);
-    const test =
-      file.startsWith("tests/") && !/^tests\/(?:checks|dev)\//.test(file);
+    const test = isTestSource(file);
     const tokens = test
-      ? [...text.replace(/^\s*\/\/.*$/gm, "").matchAll(TOKEN)].map(
+      ? [...text.matchAll(TOKEN)].map(
           (match) => [match[0], false, true] as const,
         )
       : [...text.matchAll(QUOTED)].map((match) => {
@@ -556,8 +557,13 @@ if (import.meta.main) {
   } else lines.push(`# no coverage map${target ? ` at ${target}` : ""}`);
   const cache = new Map<string, string>();
   const read = (path: string) => {
-    if (!cache.has(path))
-      cache.set(path, readFileSync(posix.join(ROOT, path), "utf8"));
+    if (!cache.has(path)) {
+      const text = readFileSync(posix.join(ROOT, path), "utf8");
+      cache.set(
+        path,
+        isTestSource(path) ? text.replace(/^\s*\/\/.*$/gm, "") : text,
+      );
+    }
     return cache.get(path)!;
   };
   if (args[0] === "blame") {

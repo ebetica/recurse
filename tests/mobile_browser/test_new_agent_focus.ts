@@ -750,7 +750,7 @@ export const tests: BrowserTest[] = [
       await closeSettings();
       const tap = async (id: string) => {
         if (phone) {
-          await expectHitCorners(row(id), 44, {
+          await expectHitCorners(row(id), {
             horizontalInset: 3,
             verticalInset: 3,
           });

@@ -11,9 +11,11 @@ import { timingDetail, timingFailure } from "../observability/request_timing";
 
 import * as artifacts from "../artifacts";
 import { readAppState, writeAppState } from "../artifact_app_state";
+import { registerArtifactEditRoute } from "./artifact_edit_routes";
 import { artifactPreview } from "../artifacts/preview";
 import { themedHtml } from "../artifacts/theme";
 import { readTheme } from "../themes";
+import { ARTIFACT_IMAGE_UPLOAD_BYTES as ATTACH_MAX_BYTES } from "../shared/artifacts";
 import type { ArtifactContext } from "../artifacts";
 import {
   AttachmentError,
@@ -66,8 +68,6 @@ const ATTACH_TYPES: Readonly<Record<string, string>> = {
 const PREVIEW_CSP = "default-src 'none'; sandbox";
 const SVG_PREVIEW_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox";
-/** In-memory form uploads and local-image reads; streamed uploads go to 1 GiB. */
-const ATTACH_MAX_BYTES = 25 * 1024 * 1024;
 // Owner-bound, attacker-influenced bytes: never shared-cached or re-sniffed.
 const ARTIFACT_SAFE_HEADERS: Readonly<Record<string, string>> = {
   "cache-control": "private, no-store",
@@ -565,6 +565,7 @@ export function registerFileRoutes(
     {
       query: {
         path: { type: "str", required: true },
+        v: { type: "str" },
         document: { type: "str" },
         artifact: { type: "str" },
         thumbnail: { type: "bool", default: false },
@@ -1116,9 +1117,17 @@ export function registerFileRoutes(
     },
   );
 
+  registerArtifactEditRoute(
+    router,
+    deps,
+    artifactOwner,
+    artifactFailure,
+    readWhole,
+    ATTACH_TYPES,
+  );
   const appState = (ex: Exchange) => {
     if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
-      throw new HttpError(403, "only the operator can access saved app state");
+      throw new HttpError(403, "only the operator can access saved App state");
     return { owner: artifactOwner(ex.query.agent), id: ex.params.artifact_id! };
   };
   const appStateOptions = {
@@ -1154,7 +1163,7 @@ export function registerFileRoutes(
             ?.trim()
             .toLowerCase() !== "application/json"
         )
-          throw new HttpError(415, "Saved app state requires application/json");
+          throw new HttpError(415, "Saved App state requires application/json");
         deps.requireActionReady();
         const bytes = new Uint8Array(await ex.request.arrayBuffer());
         await deps.mutateExternalStorage(() =>

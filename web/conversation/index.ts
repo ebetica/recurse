@@ -12,6 +12,7 @@ export {
   advancePollGeneration,
   closeFocusedEvents,
   configureFocusedPoll,
+  enterConversation,
   noteWakePaint,
   pollGeneration,
   prefetchInFlight,

@@ -1,6 +1,8 @@
 // Render each file kind and manage lazy previews and viewer resources.
 import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
+import { ref } from "lit/directives/ref.js";
+import { styleMap } from "lit/directives/style-map.js";
 import {
   canDraw,
   imageFailure,
@@ -17,6 +19,7 @@ import {
   imageHref,
   loadTextPreview,
   mediaHref,
+  pathImageHref,
   reloadPreview,
   textPreviewHref,
   visibleFiles,
@@ -41,6 +44,7 @@ let hooks: PreviewHooks;
 
 export function configureFilePreviews(options: PreviewHooks): void {
   hooks = options;
+  document.addEventListener("load", rememberThumbnail, true);
 }
 
 export function detailImage(element: HTMLElement): HTMLImageElement | null {
@@ -76,7 +80,7 @@ export function iconButton(
 }
 
 const LOCAL_IMAGE =
-  /^\/api(?:\/backends\/[^/]+)?\/conversations\/[^/]+\/(?:path-image|attachments\/[^/]+\/preview)$/;
+  /^\/api(?:\/backends\/[^/]+)?\/conversations\/[^/]+\/(?:path-image|attachments\/[^/]+\/(?:preview|thumbnail))$/;
 
 /** The parsed href when it is Recurse's own image route, else null. */
 export function localImageRoute(image: string | null): URL | null {
@@ -112,6 +116,20 @@ function remember(src: string, aspect: number, width?: number): void {
     decodedOriginals.delete(decodedOriginals.keys().next().value!);
 }
 
+function rememberThumbnail(event: Event): void {
+  const image = event.target;
+  if (!(image instanceof HTMLImageElement) || !image.naturalHeight) return;
+  const src = image.getAttribute("src");
+  const url = localImageRoute(src);
+  if (
+    src &&
+    url &&
+    url.href === image.currentSrc &&
+    (url.pathname.endsWith("/thumbnail") || url.searchParams.has("thumbnail"))
+  )
+    remember(src, image.naturalWidth / image.naturalHeight);
+}
+
 /**
  * Width over height of an image the browser already holds, else null. An
  * image in the document's list of available images is complete synchronously.
@@ -129,8 +147,21 @@ function cachedAspect(src: string | null): number | null {
 }
 
 /** Width over height from the original or its thumbnail, when either is held. */
-export function knownAspect(image: string): number | null {
-  return cachedAspect(image) ?? cachedAspect(thumbnailHref(image));
+export function knownAspect(
+  image: string,
+  thumb = thumbnailHref(image),
+): number | null {
+  return cachedAspect(image) ?? cachedAspect(thumb);
+}
+
+// Check this element after Lit connects it, before the first paint. Dimensions
+// from a prior visit don't tell us whether the browser still has its pixels.
+function showPending(frame?: Element): void {
+  if (!frame) return;
+  queueMicrotask(() => {
+    const image = frame.querySelector("img");
+    if (image && !image.complete) frame.classList.add("loading");
+  });
 }
 
 export function previewTemplate(
@@ -146,14 +177,15 @@ export function previewTemplate(
     // the original, which box comments, crops and drawing measure.
     // Invariant: The detail frame takes its aspect and backdrop from a held
     // thumbnail, so the original never paints at a guessed size.
-    const thumb = thumbnailHref(image);
-    const aspect = detail ? knownAspect(image) : null;
-    const decoded = decodedOriginals.has(image);
+    const published =
+      file.id && file.image_url ? pathImageHref(cid, file) : null;
+    const thumb = thumbnailHref(published ?? image);
+    const aspect = detail ? knownAspect(image, thumb) : null;
     const vector =
       /\.svgz?$/i.test(file.name) || !!file.media_type?.includes("svg");
     const natural = !vector && decodedOriginals.get(image);
     const img = html`<img
-      class=${`files-image${detail && !decoded && !aspect ? " pending" : ""}`}
+      class=${`files-image${detail && !aspect ? " pending" : ""}`}
       alt=${file.name}
       src=${detail ? image : (thumb ?? image)}
       loading=${detail ? "eager" : "lazy"}
@@ -175,7 +207,6 @@ export function previewTemplate(
             );
           frame?.classList.remove("loading");
           frame?.style.setProperty("--image-aspect", String(aspect));
-          frame?.style.removeProperty("background-image");
           installImageZoom(loaded);
         }
       }}
@@ -199,21 +230,16 @@ export function previewTemplate(
     // a fresh frame instead of inheriting them.
     return detail
       ? keyed(
-          file.key,
+          file.storage === "path" ? image : file.key,
           html`<div class="image-zoom-viewport">
             <div
-              class=${`files-image-frame report-doc report-box-frame${decoded ? "" : " loading"}`}
-              style=${[
-                aspect || decoded
-                  ? `--image-aspect: ${aspects.get(image) ?? aspect}`
-                  : "",
-                thumb && aspect && !decoded
-                  ? `background-image: url("${thumb}")`
-                  : "",
-                natural ? `--image-natural-width: ${natural}px` : "",
-              ]
-                .filter(Boolean)
-                .join("; ")}
+              class="files-image-frame report-doc report-box-frame"
+              ${ref(showPending)}
+              style=${styleMap({
+                "--image-aspect": aspects.get(image) ?? aspect,
+                "--image-thumbnail": thumb && aspect ? `url("${thumb}")` : null,
+                "--image-natural-width": natural ? `${natural}px` : null,
+              })}
             >
               ${img}
             </div>

@@ -17,7 +17,6 @@ import {
   artifactRestoreUrl,
   isFullVersion,
 } from "./model.js";
-import { guardLeaveComments } from "../comments.js";
 import { reviewDocument } from "../document-review.js";
 import { DRAFT, state } from "../state.js";
 import {
@@ -34,11 +33,13 @@ import {
   commentKey,
   commentRoot,
   commentRoots,
+  comparisonSources,
   comments,
   currentCommentKey,
   dropComments,
   editPendingComment,
   editingPendingComment,
+  findQuote,
   notifyCommentChange,
   orderedComments,
   pendingFor,
@@ -54,6 +55,7 @@ import { commentBoxCoordinates, prepareCommentCrop } from "./comment-crops.js";
 import { queueComments } from "./comment-outbox.js";
 import { newestCommittedOffset } from "../row-thread-state/index.js";
 import { newClientMessageId } from "../composer/send.js";
+import { codeSelections } from "../comments/selection-text/index.js";
 import { artifactMount } from "./artifact-state.js";
 import type {
   ArtifactEl,
@@ -170,7 +172,24 @@ export function renderComments(pane: CommentPane): void {
   const list = pane.querySelector<HTMLElement>(".report-comments");
   // Invariant: A send can settle after its pane left the document view.
   if (!list) return;
-  const ordered = orderedComments(currentCommentKey(pane), commentRoot(pane));
+  const root = commentRoot(pane);
+  const ordered = orderedComments(currentCommentKey(pane), root);
+  const editor = root && codeSelections.get(root);
+  if (editor) {
+    const version = displayedInfo(pane)?.version;
+    editor.paint(
+      ordered
+        .filter((note) => note.version === version)
+        .map((note) => {
+          if (!note.textRange?.rendered) return note;
+          const range = findQuote(root, note);
+          return {
+            ...note,
+            textRange: range ? editor.select(range) : undefined,
+          };
+        }),
+    );
+  }
   render(
     [
       repeat(
@@ -211,24 +230,27 @@ interface CommentLocation {
 function locateComment(root: Element, range: Range): CommentLocation | null {
   const owner = root.ownerDocument || document;
   const walker = owner.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-  const nodes: Text[] = [];
+  const offsets = new Map<Node, number>();
+  const comparing = root.classList.contains("doc-comparison");
+  let block: Element | null = null;
   let full = "";
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node.parentElement?.closest(".files-box-hint")) continue;
-    nodes.push(node as Text);
+    if (comparing) {
+      const next = node.parentElement!.closest(".ProseMirror > *");
+      if (block && next !== block) full += "\n";
+      block = next;
+    }
+    offsets.set(node, full.length);
     full += node.textContent || "";
   }
   const toOffset = (container: Node, offset: number): number | null => {
-    let base = 0;
-    for (const node of nodes) {
-      if (node === container) {
-        const length = (node.textContent || "").length;
-        if (offset < 0 || offset > length) return null;
-        return base + offset;
-      }
-      base += (node.textContent || "").length;
-    }
-    return null;
+    const base = offsets.get(container);
+    return base === undefined ||
+      offset < 0 ||
+      offset > (container.textContent || "").length
+      ? null
+      : base + offset;
   };
   const start = toOffset(range.startContainer, range.startOffset);
   const end = toOffset(range.endContainer, range.endOffset);
@@ -283,9 +305,11 @@ function composeMessage(
     displayed.id,
   );
   const lines = [
-    displayed.noun === "file"
-      ? `Comments on file "${displayed.title}" (${displayed.path ? `path: ${displayed.path}` : `id: ${displayed.id}`}):`
-      : `Comments on artifact "${displayed.title}" (id: ${displayed.id}, version: ${displayed.version}, path: ${workingPath}${displayed.page ? `/${displayed.page}` : ""}):`,
+    displayed.markdownPreview
+      ? `Comments on file "${displayed.title}" (path: ${displayed.path}, version: ${displayed.version}, Markdown preview):`
+      : displayed.noun === "file"
+        ? `Comments on file "${displayed.title}" (${displayed.path ? `path: ${displayed.path}` : `id: ${displayed.id}`}):`
+        : `Comments on artifact "${displayed.title}" (id: ${displayed.id}, version: ${displayed.version}, path: ${workingPath}${displayed.page ? `/${displayed.page}` : ""}):`,
     "",
   ];
   let boxNumber = 0;
@@ -310,8 +334,31 @@ function composeMessage(
     let prefix: string | null = null;
     try {
       const root = commentRoot(pane);
-      const range = root && markedRange(root, note.cid);
-      const location = root && range ? locateComment(root, range) : null;
+      const code = root && codeSelections.get(root);
+      const range =
+        root &&
+        !code &&
+        !note.textRange?.rendered &&
+        !displayed.markdownPreview &&
+        markedRange(root, note.cid);
+      const markdown =
+        root &&
+        pane.querySelector(".doc-edit-button") &&
+        comparisonSources.get(root);
+      const line =
+        code?.line ??
+        (markdown
+          ? (start: number) => markdown.slice(0, start).split(/\r\n?|\n/).length
+          : null);
+      const location =
+        line &&
+        note.textRange &&
+        !note.textRange.rendered &&
+        !displayed.markdownPreview
+          ? { ...note.textRange, line: line(note.textRange.start) }
+          : root && range
+            ? locateComment(root, range)
+            : null;
       if (location)
         prefix = `- line ${location.line}, chars ${location.start}-${location.end}:`;
     } catch {
@@ -507,13 +554,6 @@ export function renderBar(pane: CommentPane): void {
   );
 }
 
-/** Only a floating, uncommitted edit can be lost when the viewer changes. */
-export function discardCurrent(pane: CommentPane, retry: () => void): boolean {
-  if (editorHasChanges(pane) && !guardLeaveComments(retry)) return false;
-  cancelSelectionComment(pane);
-  return true;
-}
-
 export async function restoreSelected(pane: ArtifactEl): Promise<void> {
   const rs = pane._rs,
     info = selectedInfo(pane),
@@ -529,7 +569,7 @@ export async function restoreSelected(pane: ArtifactEl): Promise<void> {
     return;
   if (
     !(await askToConfirm({
-      title: `Restore version ${version.slice(0, 8)} of “${info.title}”?`,
+      title: `Restore ${version.slice(0, 8)} as a new version of “${info.title}”?`,
       keep: "Cancel",
       confirm: "Restore",
     })) ||
@@ -567,7 +607,7 @@ export async function restoreSelected(pane: ArtifactEl): Promise<void> {
       throw new Error(
         await failureText("Couldn’t restore this version", response),
       );
-    rs.notice = "Published version restored";
+    rs.notice = "Restored as a new version";
     rs.noticeError = false;
     rs.versionMenuOpen = false;
     rs.versionsId = null;

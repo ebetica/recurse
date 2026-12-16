@@ -1,7 +1,8 @@
 import { expectHitCorners } from "./page_checks";
 import { closeImageTab } from "./files_support";
 import { expect } from "bun:test";
-import { expect as browserExpect } from "playwright/test";
+import { openPhonePane } from "./pane_layout";
+import { expect as browserExpect, type Locator } from "playwright/test";
 import {
   type BrowserTest,
   captureErrors,
@@ -10,14 +11,86 @@ import {
 } from "./harness";
 declare const requestAnimationFrame: any;
 
+async function loadGalleryPreviews(previews: Locator) {
+  await previews.nth(4).waitFor();
+  for (const image of await previews.locator("img").all()) {
+    await image.scrollIntoViewIfNeeded();
+    await image.evaluate((element: HTMLImageElement) => element.decode());
+  }
+}
+
 export const tests: BrowserTest[] = [
-  // Feature: #4091 images open in one image tab whose gallery steps in place, sized from the cached thumbnail.
+  // Feature: #4216 clicked images fill the window without cropping the image.
+  async function test_image_opens_fullscreen(browser, base) {
+    const { demo } = await postFixture(base, "seed-mixed-image-gallery");
+    for (const width of [1280, 412]) {
+      const page = await browser.newPage({
+        viewport: { width, height: 844 },
+        hasTouch: true,
+        isMobile: width === 412,
+      });
+      await page.goto(`${base}#agent=${demo}`);
+      const previews = page.locator("#messages .agent-attachment-preview");
+      await loadGalleryPreviews(previews);
+      const thumb = previews.nth(3);
+      await thumb.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await expectHitCorners(thumb);
+      await thumb.tap();
+      const pane = page.locator(".pane-col.file-tab:visible");
+      await pane
+        .getByRole("img", { name: "square.png" })
+        .evaluate((image: HTMLImageElement) => image.decode());
+      await browserExpect(pane).toHaveAttribute(
+        "role",
+        width === 412 ? "dialog" : "region",
+      );
+      expect((await pane.boundingBox())!.width).toBe(width);
+      await browserExpect(
+        pane.getByRole("button", { name: "Fit image" }),
+      ).toBeHidden();
+      const shots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
+      if (shots)
+        await page.screenshot({ path: `${shots}/fullscreen-${width}.png` });
+      if (width === 1280) {
+        await browserExpect(pane).toHaveClass(/fullscreen/);
+        await page.keyboard.press("Escape");
+        await browserExpect(pane).not.toHaveClass(/fullscreen/);
+      }
+      await closeImageTab(page);
+      await browserExpect(thumb).toBeVisible();
+      await page.evaluate(() => {
+        const view = globalThis as any;
+        view.document.addEventListener(
+          "load",
+          (event: any) => {
+            const frame = event.target.closest?.(
+              ".image-view .files-image-frame",
+            );
+            if (frame)
+              view.cachedFrame = {
+                spinner: view.getComputedStyle(frame, "::after").content,
+                opacity: view.getComputedStyle(event.target).opacity,
+              };
+          },
+          true,
+        );
+      });
+      await thumb.tap();
+      const observed = await page.waitForFunction(
+        () => (globalThis as any).cachedFrame,
+      );
+      expect(await observed.jsonValue()).toEqual({
+        spinner: "none",
+        opacity: "1",
+      });
+      await page.close();
+    }
+  },
+  // Regression: #4292 Files vanished on comment refresh; #4189 lost the #4091 gallery thumbnail and #4262 box gestures.
   async function test_image_tab_gallery(browser, base) {
-    const fixture = (await postFixture(base, "seed-mixed-image-gallery")) as {
-      demo: string;
-    };
     const shots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
     for (const phone of [false, true]) {
+      const fixture = await postFixture(base, "seed-mixed-image-gallery");
       const context = await browser.newContext(
         phone
           ? {
@@ -33,16 +106,12 @@ export const tests: BrowserTest[] = [
         waitUntil: "domcontentloaded",
       });
       const previews = page.locator("#messages .agent-attachment-preview");
-      await previews.nth(4).waitFor();
+      await loadGalleryPreviews(previews);
       expect(await previews.count()).toBe(5);
       for (const name of ["chart.svg", "diagram.svg"])
         await page
           .getByRole("button", { name: `Open ${name}`, exact: true })
           .waitFor();
-      for (const image of await previews.locator("img").all()) {
-        await image.scrollIntoViewIfNeeded();
-        await image.evaluate((element: any) => element.decode());
-      }
       await page.evaluate(() => {
         const view = globalThis as any;
         view.frames_ = [];
@@ -55,7 +124,7 @@ export const tests: BrowserTest[] = [
             view.frames_.push({
               aspect: Number(frame.style.getPropertyValue("--image-aspect")),
               natural: image.naturalWidth / image.naturalHeight,
-              backdrop: frame.style.backgroundImage,
+              backdrop: view.getComputedStyle(frame).backgroundImage,
               hidden: image.classList.contains("pending"),
             });
           },
@@ -75,6 +144,11 @@ export const tests: BrowserTest[] = [
           count,
         );
       await loaded(1);
+      let originals = Promise.withResolvers<void>();
+      await page.route("**/attachments/*/preview", async (route) => {
+        await originals.promise;
+        await route.continue();
+      });
       const point = await next.evaluate((button: any) => {
         const rect = button.getBoundingClientRect();
         return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
@@ -91,8 +165,15 @@ export const tests: BrowserTest[] = [
         names.push(
           await viewer.locator(".files-detail").getAttribute("aria-label"),
         );
+        if (names.at(-1) === "square.png") {
+          const frame = (await viewer
+            .locator(".files-image-frame")
+            .boundingBox())!;
+          originals.resolve();
+          expect(frame.width / frame.height).toBeCloseTo(1, 2);
+        }
         await loaded(step);
-        await expectHitCorners(next, undefined, {
+        await expectHitCorners(next, {
           scroll: false,
           horizontalInset: 4,
           verticalInset: 4,
@@ -132,15 +213,19 @@ export const tests: BrowserTest[] = [
       if (!phone) {
         await page.mouse.dblclick(viewport.x + 4, viewport.y + 20);
         await browserExpect(viewer).toBeVisible();
+        await browserExpect(
+          page.locator(".pane-col.fullscreen .image-view"),
+        ).toBeVisible();
+        await page.keyboard.press("Escape");
         await page.keyboard.press("Escape");
       } else await page.goBack();
       await viewer.waitFor({ state: "detached" });
       await browserExpect(previews.last()).toBeFocused();
       if (phone) {
-        await page.locator("#pane-fab").click();
-        await page.locator('.pane-menu-item[data-pane="files"]').click();
+        await openPhonePane(page, "Files");
       } else await page.locator('.rail-btn[data-pane="files"]').click();
       const pane = page.locator('.pane-col[data-pane="files"]');
+      originals = Promise.withResolvers<void>();
       await pane.getByText("square.png", { exact: true }).click();
       await viewer.locator(".files-position", { hasText: "of 5" }).waitFor();
       expect(
@@ -149,11 +234,11 @@ export const tests: BrowserTest[] = [
       if (phone) {
         await page.goBack();
         await pane.getByText("square.png", { exact: true }).click();
-        await viewer.locator(".files-detail").waitFor();
       }
-      const frameBox = (await viewer
-        .locator(".files-image-frame")
-        .boundingBox())!;
+      const frame = viewer.locator(".files-image-frame");
+      await browserExpect(frame).toBeVisible();
+      await browserExpect(frame).toHaveCSS("background-image", /thumbnail/);
+      const frameBox = (await frame.boundingBox())!;
       const from = {
         x: frameBox.x + frameBox.width * 0.3,
         y: frameBox.y + frameBox.height * 0.3,
@@ -183,14 +268,59 @@ export const tests: BrowserTest[] = [
         await page.keyboard.up("Control");
       }
       const draft = page.locator(".report-comment-popover textarea");
-      await browserExpect(draft).toBeVisible();
-      await page.keyboard.type("Typed at once");
+      try {
+        await browserExpect(draft).toBeVisible();
+        await page.keyboard.type("Typed at once");
+        await browserExpect(draft).toHaveValue("Typed at once");
+      } finally {
+        originals.resolve();
+      }
+      const original = viewer.getByRole("img", { name: "square.png" });
+      await original.evaluate((image: HTMLImageElement) => image.decode());
+      await browserExpect(original).toBeVisible();
       await browserExpect(draft).toHaveValue("Typed at once");
+      await browserExpect(frame).toHaveCSS("background-image", "none");
       if (shots)
         await page.screenshot({
           path: `${shots}/image-tab-comment-${phone ? 390 : 1280}.png`,
         });
-      await closeImageTab(page);
+      await page
+        .locator(".report-comment-popover")
+        .getByRole("button", { name: "Comment", exact: true })
+        .click();
+      const refresh = Promise.withResolvers<void>();
+      const filesUrl = `**/api/conversations/${fixture.demo}/files?*`;
+      if (phone)
+        await page.route(filesUrl, async (route) => {
+          await refresh.promise;
+          await route.continue();
+        });
+      const refreshing = phone && page.waitForRequest(filesUrl);
+      await viewer
+        .getByRole("button", { name: "Submit comments", exact: true })
+        .click();
+      await viewer.waitFor({ state: "detached" });
+      const sent = page.locator("#messages .msg.user", {
+        hasText: "Typed at once",
+      });
+      await browserExpect(sent.locator('img[alt$="-box-1.jpg"]')).toHaveCount(
+        1,
+      );
+      await browserExpect(sent).toContainText("600×600 original");
+      if (phone) {
+        await refreshing;
+        await page.locator("#pane-fab").tap();
+        const files = page.getByRole("menuitem", { name: /^Files\b/ });
+        try {
+          await browserExpect(files).toBeEnabled();
+          await files.tap();
+          await browserExpect(
+            pane.getByText("notes.txt", { exact: true }),
+          ).toBeVisible();
+        } finally {
+          refresh.resolve();
+        }
+      }
       await pane.getByText("notes.txt", { exact: true }).click();
       const notes = page.locator('.files-detail[aria-label="notes.txt"]');
       await browserExpect(notes.locator(".files-position")).toHaveText(/of 2$/);
@@ -328,6 +458,9 @@ export const tests: BrowserTest[] = [
         const pane = page.locator(".pane-col.file-tab:visible");
         const image = pane.locator(".files-image");
         await pane.locator(".image-zoom-viewport[data-image-zoom]").waitFor();
+        await pane
+          .getByRole("button", { name: "Exit fullscreen", exact: true })
+          .click();
         for (const fullscreen of [false, true]) {
           if (fullscreen) {
             await pane.locator(".pane-body").focus();
@@ -607,6 +740,7 @@ export const tests: BrowserTest[] = [
       expect((await image.boundingBox())!.width).toBeCloseTo(fitted.width, 0);
     }
     await page.clock.resume();
+    await page.keyboard.press("Escape");
     const pane = page.locator('.pane-col[data-pane="files"]');
     await page.locator('.rail-btn[data-pane="files"]').click();
     await pane.locator(".files-thumb").first().click();
@@ -638,7 +772,7 @@ export const tests: BrowserTest[] = [
     expect(errors).toEqual([]);
     await context.close();
   },
-  // Regression: #3103 keeps submitted comments in view; #3510 pans late holds; #3516 taps after held timers; preserves #2966 downloads, #2862 drafts, #2858 gestures, #2859 standalone uploads and #2978 compact labels.
+  // Regression: #4164 gallery arrows intercepted holds at image edges; #4133 Files skipped Chat; #3103 keep submissions in view; #3510 pan late holds; #3516 tap after held timers; #2966 downloads, #2862 drafts, #2858 gestures, #2859 uploads and #2978 labels.
   async function test_published_images_touch_gallery(browser, base) {
     const fixture = (await postFixture(
       base,
@@ -705,7 +839,7 @@ export const tests: BrowserTest[] = [
       exact: true,
     });
     await browserExpect(download).toBeVisible();
-    await expectHitCorners(download, undefined, {
+    await expectHitCorners(download, {
       horizontalInset: 4,
       verticalInset: 4,
     });
@@ -762,7 +896,10 @@ export const tests: BrowserTest[] = [
         touchPoints: [from],
         ...at(0),
       });
-      if (hold) await viewer.locator("mark.files-box-start").waitFor();
+      if (hold)
+        await browserExpect(
+          viewer.locator("mark.files-box-start"),
+        ).toBeVisible();
       for (const offset of [10, 30])
         await touch.send("Input.dispatchTouchEvent", {
           type: "touchMove",
@@ -1120,17 +1257,6 @@ export const tests: BrowserTest[] = [
     await scrollEnded;
     expect(await geometry()).toEqual(fittedGeometry);
     expect(await viewer.evaluate((element: any) => element.scrollTop)).toBe(0);
-    const targets = await viewer
-      .locator("button:visible")
-      .evaluateAll((buttons) =>
-        buttons.map((button) => {
-          const { width, height } = button.getBoundingClientRect();
-          return { width, height };
-        }),
-      );
-    expect(
-      targets.every(({ width, height }) => width >= 44 && height >= 44),
-    ).toBeTrue();
     await viewer
       .getByRole("button", { name: "Clear comments", exact: true })
       .tap();
@@ -1207,6 +1333,37 @@ export const tests: BrowserTest[] = [
       .waitFor();
     expect(await position.textContent()).toMatch(/^\d+ of \d+$/);
     expect(await pane.count()).toBe(0);
+    await page.goBack();
+    await viewer.waitFor({ state: "detached" });
+    await page.setViewportSize({ width: 412, height: 844 });
+    await page.locator("#pane-fab").tap();
+    await page.locator('.pane-menu-item[data-pane="files"]').tap();
+    await pane
+      .getByRole("button", { name: "Open published-3.png", exact: true })
+      .tap();
+    await viewer.locator("img.files-image").waitFor({ state: "visible" });
+    const photo = (await frame.boundingBox())!;
+    const edge = { x: photo.x + 30, y: photo.y + photo.height / 2 };
+    await dragBox(edge, true);
+    const region = (await frame.locator("mark.report-cbox").boundingBox())!;
+    expect(region.x).toBeCloseTo(edge.x, 0);
+    expect(region.y).toBeCloseTo(edge.y, 0);
+    expect(region.width).toBeCloseTo(30, 0);
+    expect(region.height).toBeCloseTo(30, 0);
+    await input.fill("Move this caption");
+    await popover.getByRole("button", { name: "Comment", exact: true }).tap();
+    const submit = viewer.getByRole("button", { name: "Submit comments" });
+    await expectHitCorners(submit);
+    await submit.tap();
+    const comment = page.locator("#messages .msg.user:not(.pending)", {
+      hasText: "Move this caption",
+    });
+    await comment
+      .locator('img[alt$="-box-1.jpg"]')
+      .waitFor({ state: "attached" });
+    expect(page.url()).toBe(`${base}#agent=${fixture.demo}`);
+    await browserExpect(page.locator("#panes")).toBeHidden();
+    await browserExpect(comment).toBeInViewport();
     expect(errors).toEqual([]);
     await context.close();
   },

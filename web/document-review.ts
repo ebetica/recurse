@@ -4,8 +4,19 @@
 // highlighted version, or picking a version under "New since" moves it.
 import { html, nothing, render, type TemplateResult } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
-import { clearDocumentChanges } from "./document-diff.js";
 import { CHECK_ICON } from "./icons.js";
+
+export const ADDED = "doc-diff-added";
+
+/** Remove the markers, leaving the plain document and any comment marks. */
+function clearDocumentChanges(root: Element): void {
+  for (const notice of root.querySelectorAll(".doc-diff-notice"))
+    notice.remove();
+  for (const ins of root.querySelectorAll(`ins.${ADDED}`))
+    ins.replaceWith(...ins.childNodes);
+  for (const element of root.querySelectorAll(`.${ADDED}`))
+    element.classList.remove(ADDED);
+}
 
 const reviewed = new Map<string, string>();
 const reviewers = new WeakMap<Element, () => void>();

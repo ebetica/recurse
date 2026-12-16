@@ -1,6 +1,7 @@
 // Environments agents run commands on: each row shows its address, connection and
-// certificate fingerprint. The token is sent once to add an environment and never
-// kept in the page.
+// certificate fingerprint; a launched one also its launcher, agent, state and last
+// error. The token is sent once to add an environment and never kept in the page.
+import type { LaunchedEnvironment } from "../../src/shared/api/index.js";
 import { call } from "../api.js";
 import { askToConfirm } from "../confirm-dialog.js";
 import { rememberEnvironments, type Environment } from "../environments.js";
@@ -30,6 +31,14 @@ function connection(environment: Environment): {
     error: true,
   };
 }
+
+const LAUNCHED_STATES: Record<LaunchedEnvironment["state"], string> = {
+  placed: "Not started",
+  starting: "Starting…",
+  running: "Running",
+  suspended: "Suspended",
+  stopping: "Stopping…",
+};
 
 async function detail(response: Response, fallback: string): Promise<string> {
   try {
@@ -100,10 +109,158 @@ export function buildEnvironmentsSection(body: HTMLElement): void {
   const addDetail = settingsDetail(add, "Add an environment");
   body.append(list, message, add);
 
+  const launchers = document.createElement("p");
+  launchers.className = "msg environment-launchers";
+  launchers.hidden = true;
+  list.after(launchers);
+
+  interface View {
+    label: string;
+    text: string;
+    error: boolean;
+    info: HTMLElement[];
+    verb: "Remove" | "Stop";
+    question: string;
+    usable: boolean | null;
+  }
+  const line = (text: string, className = "", tag = "div") => {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    element.textContent = text;
+    return element;
+  };
+  const configured = (environment: Environment): View => ({
+    label: environment.label,
+    ...connection(environment),
+    info: [
+      line(environment.address),
+      ...(environment.fingerprint
+        ? [
+            line(
+              `SHA-256 ${environment.fingerprint}`,
+              "environment-fingerprint",
+            ),
+          ]
+        : []),
+    ],
+    verb: "Remove",
+    question: `Remove ${environment.label}? Agents placed on it stop running commands until it's added again.`,
+    usable: true,
+  });
+  const launchedView = (
+    box: LaunchedEnvironment,
+    environment: Environment | undefined,
+  ): View => ({
+    label: box.label,
+    ...(box.state === "running" &&
+    environment !== undefined &&
+    environment.status !== "connected"
+      ? connection(environment)
+      : box.state === "placed" && box.error
+        ? { text: "Start failed", error: true }
+        : { text: LAUNCHED_STATES[box.state], error: false }),
+    info: [
+      line(
+        `Started by launcher ${box.launcher} for ${app.nodes[box.agent]?.title || box.agent}`,
+      ),
+      ...(box.state === "placed" || box.state === "suspended"
+        ? [
+            line(
+              `${box.state === "placed" ? "Starts" : "Resumes"} when its agent next runs a command`,
+            ),
+          ]
+        : []),
+      ...(environment ? [line(environment.address)] : []),
+      ...(box.error
+        ? [line(`Last error: ${box.error}`, "msg err environment-error", "p")]
+        : []),
+    ],
+    verb: "Stop",
+    question: `Stop ${box.label}? Its launcher shuts the computer down, and files on it that were not saved elsewhere are lost. If its agent runs another command, the launcher starts a new computer for it.`,
+    usable:
+      box.state === "placed"
+        ? null
+        : environment !== undefined &&
+          (box.state === "running" || box.state === "suspended"),
+  });
+  const shown = new Map<
+    string,
+    { item: HTMLElement; update(view: View): void; close(): void }
+  >();
+  const build = (first: View): HTMLElement => {
+    let view = first;
+    const item = document.createElement("div");
+    item.className = "remote-entry environment-entry";
+    item.dataset.environment = view.label;
+    const status = document.createElement("p");
+    status.className = "msg environment-status";
+    const info = document.createElement("div");
+    info.className = "remote-info";
+    const action = removal(view.label, view.verb, () => view.question, status);
+    const heading = document.createElement("div");
+    heading.className = "row";
+    heading.append(info);
+    const buttons = document.createElement("span");
+    buttons.className = "remote-buttons";
+    buttons.append(action);
+    item.append(status, heading, buttons);
+    const details = settingsDetail(item, view.label, () => view.text);
+    const update = (next: View) => {
+      view = next;
+      say(status, view.text, view.error);
+      info.replaceChildren(...view.info);
+      action.hidden = view.usable === null;
+      action.disabled = view.usable !== true || "busy" in action.dataset;
+      details.refresh();
+    };
+    update(view);
+    shown.set(view.label, { item, update, close: details.close });
+    return item;
+  };
+
   let revision = 0;
-  const paint = (rows: Environment[]) => {
-    list.hidden = rows.length === 0;
-    list.replaceChildren(...rows.map(row));
+  const paint = (
+    rows: Environment[],
+    names: string[],
+    launched: LaunchedEnvironment[],
+  ) => {
+    const views = [
+      ...rows.filter((environment) => !environment.launcher).map(configured),
+      ...launched.map((box) =>
+        launchedView(
+          box,
+          rows.find((environment) => environment.label === box.label),
+        ),
+      ),
+    ];
+    const labels = new Set(views.map((view) => view.label));
+    let lostFocus = false;
+    for (const [label, row] of shown)
+      if (!labels.has(label)) {
+        lostFocus ||= row.item.contains(document.activeElement);
+        row.close();
+        row.item.remove();
+        shown.delete(label);
+      }
+    views.forEach((view, index) => {
+      const row = shown.get(view.label);
+      row?.update(view);
+      const item = row?.item ?? build(view);
+      if (list.children[index] !== item)
+        list.insertBefore(item, list.children[index] ?? null);
+    });
+    list.hidden = list.childElementCount === 0;
+    if (lostFocus)
+      (
+        list.querySelector<HTMLElement>(":scope > * > .settings-row") ??
+        add.querySelector<HTMLElement>(".settings-row")
+      )?.focus();
+    say(
+      launchers,
+      names.length === 0
+        ? ""
+        : `Launchers: ${names.join(", ")}. An agent created on new:${names[0]} gets its own computer from that launcher, listed here until it stops.`,
+    );
   };
   const refresh = async (): Promise<void> => {
     const current = ++revision;
@@ -111,10 +268,10 @@ export function buildEnvironmentsSection(body: HTMLElement): void {
       const response = await call("GET /api/v1/environments");
       if (!response.ok)
         throw new Error(await detail(response, "Could not load environments"));
-      const rows = (await response.json()).environments;
+      const data = await response.json();
       if (current !== revision) return;
-      rememberEnvironments(rows);
-      if (!list.contains(document.activeElement)) paint(rows);
+      rememberEnvironments(data.environments);
+      paint(data.environments, data.launchers, data.launched);
       if (message.classList.contains("err")) say(message, "");
     } catch (error) {
       if (current === revision)
@@ -125,76 +282,59 @@ export function buildEnvironmentsSection(body: HTMLElement): void {
         );
     }
   };
-  const row = (environment: Environment): HTMLElement => {
-    const item = document.createElement("div");
-    item.className = "remote-entry environment-entry";
-    item.dataset.environment = environment.label;
-    const info = document.createElement("div");
-    info.className = "remote-info";
-    const state = connection(environment);
-    const status = document.createElement("p");
-    status.className = "msg environment-status";
-    say(status, state.text, state.error);
-    const address = document.createElement("div");
-    address.textContent = environment.address;
-    info.append(address);
-    if (environment.fingerprint) {
-      const print = document.createElement("div");
-      print.className = "environment-fingerprint";
-      print.textContent = `SHA-256 ${environment.fingerprint}`;
-      info.append(print);
-    }
+  const removal = (
+    label: string,
+    verb: "Remove" | "Stop",
+    question: () => string,
+    status: HTMLElement,
+  ): HTMLButtonElement => {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "settings-row danger";
-    remove.textContent = "Remove";
-    remove.setAttribute("aria-label", `Remove ${environment.label}`);
+    remove.textContent = verb;
+    remove.setAttribute("aria-label", `${verb} ${label}`);
     remove.onclick = async () => {
       const confirmed = await askToConfirm({
-        title: `Remove ${environment.label}? Agents placed on it stop running commands until it's added again.`,
+        title: question(),
         keep: "Keep",
-        confirm: "Remove",
+        confirm: verb,
       });
       if (!confirmed) return;
       remove.disabled = true;
+      remove.dataset.busy = "";
       try {
         const response = await call("DELETE /api/v1/environments/{label}", {
-          params: { label: environment.label },
+          params: { label },
         });
         if (!response.ok)
-          throw new Error(await detail(response, "Remove failed"));
+          throw new Error(await detail(response, `${verb} failed`));
         const data = await response.json();
         const agents = data.agents;
         say(
           message,
-          [
-            data.forgotten
-              ? ""
-              : `Removed ${environment.label}. It was not reachable, so it still lists this Recurse.`,
-            agents.length === 0
-              ? ""
-              : `${agents.length} ${agents.length === 1 ? "agent" : "agents"} still on ${environment.label}: ${agents.map((id) => app.nodes[id]?.title || id).join(", ")}.`,
-          ]
-            .filter(Boolean)
-            .join(" "),
+          data.stopping
+            ? ""
+            : [
+                data.forgotten
+                  ? ""
+                  : `Removed ${label}. It was not reachable, so it still lists this Recurse.`,
+                agents.length === 0
+                  ? ""
+                  : `${agents.length} ${agents.length === 1 ? "agent" : "agents"} still on ${label}: ${agents.map((id) => app.nodes[id]?.title || id).join(", ")}.`,
+              ]
+                .filter(Boolean)
+                .join(" "),
         );
         remove.blur();
         await refresh();
       } catch (error) {
         say(status, (error as Error).message, true);
         remove.disabled = false;
+      } finally {
+        delete remove.dataset.busy;
       }
     };
-    const heading = document.createElement("div");
-    heading.className = "row";
-    const buttons = document.createElement("span");
-    buttons.className = "remote-buttons";
-    buttons.append(remove);
-    heading.append(info);
-    item.append(status, heading, buttons);
-    list.append(item);
-    settingsDetail(item, environment.label, () => state.text);
-    return item;
+    return remove;
   };
 
   form.onsubmit = async (event) => {

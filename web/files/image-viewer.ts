@@ -17,20 +17,18 @@ import { parseConversationId } from "../backends/conversation-id/index.js";
 import { isTextEditorTarget } from "../../src/shared/keyboard_target.js";
 import { apiPath } from "../../src/shared/api/index.js";
 import { installBoxComments } from "../comments/box/index.js";
-import {
-  discardCurrent,
-  handleCommentShortcut,
-  type CommentPane,
-} from "../artifacts/index.js";
+import { handleCommentShortcut } from "../artifacts/index.js";
 import {
   closeFocusedPaneFromKeyboard,
+  setPaneFullscreen,
   openFileTab,
   openPane,
   replaceFileTab,
   syncPanes,
 } from "../panes.js";
 import { decodeFileTabKey, registerFileTabSource } from "../panes/index.js";
-import { leavePhonePane } from "../phone-nav.js";
+import { phoneNavigation } from "../phone-nav.js";
+import { leavePhonePane } from "../browser-history.js";
 import { requestUiStatus } from "../ui-events.js";
 import type { PaneContext, PaneNavigation } from "../types.js";
 import {
@@ -100,14 +98,8 @@ let tab: ImageTabElement | null = null;
 function tabKey(cid: string, file: SessionFile): string {
   if (file.id && file.storage !== "path")
     return JSON.stringify([cid, "file", file.id]);
-  const url = localImageRoute(file.image_url ?? null);
-  const path =
-    file.path ??
-    (url?.pathname.endsWith("/path-image")
-      ? url.searchParams.get("path")
-      : null);
-  if (path?.startsWith("/") && !url?.searchParams.has("document"))
-    return JSON.stringify([cid, "path", path]);
+  if (file.path?.startsWith("/"))
+    return JSON.stringify([cid, "path", file.path]);
   let token = tokens.get(file.key);
   if (!token)
     tokens.set(
@@ -122,6 +114,7 @@ function tabKey(cid: string, file: SessionFile): string {
 // Random, so a key saved before a reload never names a later image.
 const tokens = new Map<string, string>();
 
+let pathOpen = 0;
 function pathFile(cid: string, path: string): SessionFile {
   return {
     key: path,
@@ -135,7 +128,7 @@ function pathFile(cid: string, path: string): SessionFile {
     image_url: backendFor(cid).url(
       apiPath("GET /api/conversations/{cid}/path-image", {
         params: { cid: parseConversationId(cid).cid },
-        query: { path },
+        query: { path, v: `open-${++pathOpen}` },
       }),
     ),
   };
@@ -150,6 +143,11 @@ export function openImage(
   opener?: Shown["opener"],
 ): void {
   const seed: Shown = { cid, file, gallery, opener };
+  const options = {
+    userInitiated,
+    fullscreen: userInitiated,
+    cacheForBack: true,
+  };
   const key = tabKey(cid, file);
   if (tab?.isConnected && tab._image?.cid === cid) {
     const id = tab.dataset.pane!;
@@ -157,12 +155,10 @@ export function openImage(
       tab._image = seed;
       paint(tab);
     } else replaceFileTab(tab, key, seed);
-    if (userInitiated) openPane(id, { userInitiated });
+    if (userInitiated) openPane(id, options);
     return;
   }
-  if (
-    !openFileTab("image", key, seed, { userInitiated, preserveComments: true })
-  )
+  if (!openFileTab("image", key, seed, options))
     requestUiStatus("Close a file tab before opening another image.");
 }
 
@@ -303,7 +299,7 @@ function followInOpener({ cid, file, opener }: Shown): void {
 
 function closeTab(body: HTMLElement): void {
   if (!leavePhonePane(body.dataset.pane!))
-    closeFocusedPaneFromKeyboard(body.dataset.pane, true, true);
+    closeFocusedPaneFromKeyboard(body.dataset.pane, true);
 }
 
 function mount(body: ImageTabElement): void {
@@ -320,10 +316,11 @@ function mount(body: ImageTabElement): void {
   body.addEventListener("keydown", (event) =>
     handleCommentShortcut(event, body),
   );
-  // Submitted comments land in the chat, so the tab gives way to it.
+  // On phones the pane shell closes the tab. Going Back here as well
+  // would skip Chat when the image opened above another phone pane.
   body.addEventListener("comments-submitting", () => {
     if (body._image) body._image.stepped = false;
-    closeTab(body);
+    if (!phoneNavigation()) closeTab(body);
     scrollToLatest();
   });
 }
@@ -331,9 +328,7 @@ function mount(body: ImageTabElement): void {
 document.addEventListener(
   "keydown",
   (event) => {
-    // Escape and the arrows anywhere in the image tab, its heading included,
-    // close it (returning to where the image was opened, as Back does on
-    // phones), pan a zoomed image, or step the gallery at fit.
+    // Handle the heading too: Escape exits fullscreen before closing the tab.
     const target = event.target as Element | null;
     const body = target
       ?.closest?.(".pane-col")
@@ -350,8 +345,11 @@ document.addEventListener(
     )
       return;
     const viewport = body.querySelector<HTMLElement>(".image-zoom-viewport");
-    if (event.key === "Escape") closeTab(body);
-    else if (!viewport || !panZoomedImage(viewport, event.key)) {
+    if (event.key === "Escape") {
+      if (body.closest(".pane-col.fullscreen"))
+        setPaneFullscreen(body.dataset.pane!, false);
+      else closeTab(body);
+    } else if (!viewport || !panZoomedImage(viewport, event.key)) {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       stepImage(body, event.key === "ArrowLeft" ? -1 : 1);
     }
@@ -366,9 +364,23 @@ function paint(body: ImageTabElement): void {
   if (!shown) return;
   const { cid, file } = shown;
   const { groups, index } = position(shown);
-  // Invariant: Every image renders the same controls in the same places, so
-  // repeated clicks on Next never land on another button. Previous and Next
-  // are tall hit areas on the image's edges, leaving the top bar to the name.
+  const phone = phoneNavigation();
+  const arrows =
+    groups.length > 1
+      ? html`${iconButton(
+          "Previous image",
+          unsafeHTML(PREVIOUS_ICON),
+          () => stepImage(body, -1),
+          phone ? "image-previous" : "image-edge image-previous",
+          index <= 0,
+        )}${iconButton(
+          "Next image",
+          unsafeHTML(NEXT_ICON),
+          () => stepImage(body, 1),
+          phone ? "image-next" : "image-edge image-next",
+          index === groups.length - 1,
+        )}`
+      : nothing;
   render(
     html`<header class="viewer-topbar image-popout-bar">
         <span class="files-name" title=${file.name}>${file.name}</span>
@@ -377,6 +389,7 @@ function paint(body: ImageTabElement): void {
               >${index + 1} of ${groups.length}</span
             >`
           : nothing}
+        ${phone ? arrows : nothing}
         ${iconButton(
           "Download",
           unsafeHTML(FILE_DOWNLOAD_ICON),
@@ -396,22 +409,7 @@ function paint(body: ImageTabElement): void {
         data-file-key=${file.key}
         aria-label=${file.name}
       >
-        ${previewTemplate(cid, file, true, body)}
-        ${groups.length > 1
-          ? html`${iconButton(
-              "Previous image",
-              unsafeHTML(PREVIOUS_ICON),
-              () => stepImage(body, -1),
-              "image-edge image-previous",
-              index <= 0,
-            )}${iconButton(
-              "Next image",
-              unsafeHTML(NEXT_ICON),
-              () => stepImage(body, 1),
-              "image-edge image-next",
-              index === groups.length - 1,
-            )}`
-          : nothing}
+        ${previewTemplate(cid, file, true, body)} ${phone ? nothing : arrows}
       </article>
       <aside class="image-comment-sidebar" aria-label="Image comments">
         <h2 class="image-comment-heading">Comments</h2>
@@ -465,16 +463,8 @@ registerFileTabSource("image", (key, id) => {
       closeTab(body);
       return true;
     },
-    guardClose: (
-      element: HTMLElement,
-      preserveComments: boolean,
-      retry: () => void,
-    ) =>
-      // An open drawing closes first, asking before it drops marks.
-      !closeDrawingFromKeyboard() &&
-      (preserveComments ||
-        !(element as ImageTabElement)._rs ||
-        discardCurrent(element as CommentPane, retry)),
+    // An open drawing closes first, asking before it drops marks.
+    guardClose: () => !closeDrawingFromKeyboard(),
     prepare(seed: unknown) {
       const value = seed as Shown;
       if (value?.cid !== cid || tabKey(cid, value.file) !== key) return;
@@ -558,12 +548,21 @@ export async function openPathImage(
 ): Promise<void> {
   const published = (file: SessionFile | null | undefined) =>
     file?.storage === "path" && file.path === path && imageHref(cid, file);
-  let file = allFiles(entry(cid)).find(published) ?? null;
-  if (!file && id) file = await attachmentFile(cid, id);
+  const file = id
+    ? await attachmentFile(cid, id)
+    : allFiles(entry(cid)).find(published);
   // The user switched conversations while the lookup ran.
   if (cid !== state.selectedId) return;
-  if (published(file)) return openImage(cid, file!, null, true, "chat");
-  openImage(cid, pathFile(cid, path));
+  const live = pathFile(cid, path);
+  if (file && published(file))
+    return openImage(
+      cid,
+      { ...file, image_url: live.image_url },
+      null,
+      true,
+      "chat",
+    );
+  openImage(cid, live);
 }
 
 async function downloadImage(cid: string, file: SessionFile): Promise<void> {

@@ -4,9 +4,15 @@
 // EnvironmentClient per environment stays open while the server runs.
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import type { Connection } from "@earendil-works/pi-env";
 import { validEnvironmentLabel } from "../shared/environment_label";
 import { atomicJson, readJson } from "../utils";
 import { EnvironmentClient } from "./client";
+import {
+  LaunchedEnvironments,
+  runLauncher,
+  type LaunchedBox,
+} from "./launchers";
 import { HELLO_PATH, incompatibility, type Welcome } from "./protocol";
 import {
   DialError,
@@ -20,6 +26,8 @@ export const LOCAL_ENVIRONMENT = "local";
 const ADD_WAIT_MS = 15_000;
 const FORGET_WAIT_MS = 10_000;
 const SWEEP_WAIT_MS = 10_000;
+const RESUME_WAIT_MS = 120_000;
+const SUSPENDED = "suspended by its launcher";
 
 interface Entry {
   label: string;
@@ -29,6 +37,7 @@ interface Entry {
   fingerprint: string | null;
   /** This server's secret for the environment (hex, 256 bits). */
   secret: string;
+  launcher?: string;
 }
 
 interface File {
@@ -43,6 +52,7 @@ interface EnvironmentRow {
   status: "connected" | "connecting" | "unreachable" | "incompatible";
   reason?: string;
   release?: string;
+  launcher?: string;
 }
 
 /** A refused change; `code` says why an add failed. Only `unreachable` may pass on retry. */
@@ -73,7 +83,8 @@ function valid(value: unknown): value is File {
         typeof entry.address === "string" &&
         (entry.fingerprint === null ||
           /^[0-9A-F]{64}$/u.test(entry.fingerprint)) &&
-        /^[a-f0-9]{64}$/u.test(entry.secret),
+        /^[a-f0-9]{64}$/u.test(entry.secret) &&
+        (entry.launcher === undefined || typeof entry.launcher === "string"),
     )
   );
 }
@@ -89,6 +100,8 @@ type ServerSide = {
   worktreeMembership?: () => { id: string; workdir?: string }[] | null;
   /** The default environment's tunnel opened. */
   onHomeConnected?: () => void;
+  launchers?: { dir: string; connection: () => Promise<Connection> };
+  log?: (event: string, fields: Record<string, unknown>) => void;
 };
 
 export class ConfiguredEnvironments {
@@ -100,6 +113,9 @@ export class ConfiguredEnvironments {
   #listeners = new Set<() => void>();
   /** Clients being added, checked on each state change. */
   #watch = new Map<EnvironmentClient, () => void>();
+  #launched: LaunchedEnvironments | null = null;
+  #adding = new Set<string>();
+  #closed = false;
 
   private constructor(path: string, file: File, server: ServerSide) {
     this.path = path;
@@ -122,7 +138,38 @@ export class ConfiguredEnvironments {
     }
     if (!valid(file)) throw new Error(`${path} is invalid: fix or remove it`);
     const environments = new ConfiguredEnvironments(path, file, server);
-    for (const entry of file.machines) environments.#start(entry);
+    const launchers = server.launchers;
+    if (launchers)
+      environments.#launched = await LaunchedEnvironments.load(directory, {
+        dir: launchers.dir,
+        serverId: environments.serverId,
+        run: async (launcher, call, input) =>
+          runLauncher({
+            file: launcher,
+            call,
+            input: input as Record<string, unknown>,
+            env: process.env,
+            connection: await launchers.connection(),
+          }),
+        add: (label, address, token, launcher) =>
+          environments.add(label, address, token, launcher),
+        remove: (label) => environments.#remove(label),
+        suspend: (label) => environments.#clients.get(label)?.close(SUSPENDED),
+        resume: (label, address) => environments.#resume(label, address),
+        working: (label) => environments.#working(label),
+        adding: (label) => environments.#adding.has(label),
+        entry: (label) =>
+          environments.#file.machines.find((entry) => entry.label === label),
+        live: () => server.liveAgents?.() ?? null,
+        placed: (label) => server.placed?.(label) ?? [],
+        log: (event, fields) => server.log?.(event, fields),
+      });
+    for (const entry of file.machines)
+      if (environments.#launched?.suspended(entry.label)) {
+        const client = environments.#client(entry);
+        environments.#clients.set(entry.label, client);
+        client.close(SUSPENDED);
+      } else environments.#start(entry);
     return environments;
   }
 
@@ -130,12 +177,62 @@ export class ConfiguredEnvironments {
     return this.#file.server_id;
   }
 
-  /** Every environment label, the local environment first. */
-  labels(): string[] {
-    return [
-      LOCAL_ENVIRONMENT,
-      ...this.#file.machines.map((entry) => entry.label),
-    ];
+  labels(current?: string): string[] {
+    const labels = this.#file.machines
+      .filter((entry) => entry.launcher === undefined)
+      .map((entry) => entry.label);
+    const launched =
+      current !== undefined &&
+      this.#launched?.launcherOf(current) !== undefined;
+    return [LOCAL_ENVIRONMENT, ...labels, ...(launched ? [current] : [])];
+  }
+
+  async exists(label: string): Promise<boolean> {
+    if (this.#launched?.owns(label)) return this.#launched.usable(label);
+    if (this.has(label)) return true;
+    return (await this.#launched?.launcher(label)) !== undefined;
+  }
+
+  launcherOf(label: string): string | undefined {
+    return this.#launched?.launcherOf(label);
+  }
+
+  /** Rows, launcher names and launched boxes; a viewer sees only its own box, without its error. */
+  async overview(viewer?: string): Promise<{
+    environments: EnvironmentRow[];
+    launchers: string[];
+    launched: LaunchedBox[];
+  }> {
+    const boxes = this.#launched?.boxes() ?? [];
+    return {
+      environments: this.list(viewer),
+      launchers: (await this.#launched?.launchers()) ?? [],
+      launched:
+        viewer === undefined
+          ? boxes
+          : boxes
+              .filter((box) => box.label === viewer)
+              .map(({ error: _, ...box }) => box),
+    };
+  }
+
+  place(spec: string, agent: string): Promise<string> {
+    const launched = this.#launched;
+    if (launched === null)
+      return Promise.reject(new Error("this server has no launchers"));
+    return launched.place(spec, agent);
+  }
+
+  settle(agent: string): void {
+    this.#launched?.settle(agent);
+  }
+
+  async ready(label: string): Promise<void> {
+    await this.#launched?.ready(label);
+  }
+
+  stopUnused(): void {
+    this.#launched?.stopUnused();
   }
 
   has(label: string): boolean {
@@ -155,13 +252,20 @@ export class ConfiguredEnvironments {
     return () => this.#listeners.delete(listener);
   }
 
-  list(): EnvironmentRow[] {
-    return this.#file.machines.map((entry) => {
+  list(viewer?: string): EnvironmentRow[] {
+    const shown =
+      viewer === undefined
+        ? this.#file.machines
+        : this.#file.machines.filter(
+            (entry) => entry.launcher === undefined || entry.label === viewer,
+          );
+    return shown.map((entry) => {
       const state = this.#clients.get(entry.label)!.state;
       const row: EnvironmentRow = {
         label: entry.label,
         address: entry.address,
         fingerprint: entry.fingerprint,
+        ...(entry.launcher === undefined ? {} : { launcher: entry.launcher }),
         status:
           state.state === "connected"
             ? "connected"
@@ -181,90 +285,185 @@ export class ConfiguredEnvironments {
    * Add an environment: check its `hello` and certificate, open the tunnel with
    * the token, and store the entry only after the environment's first welcome.
    */
-  add(label: string, address: string, token: string): Promise<EnvironmentRow> {
+  add(
+    label: string,
+    address: string,
+    token: string,
+    launcher?: string,
+  ): Promise<EnvironmentRow> {
     return this.#serialized(async () => {
       if (!validEnvironmentLabel(label) || label === LOCAL_ENVIRONMENT)
         throw new EnvironmentError(
           "An environment label is 1-63 lowercase letters, digits or dashes, starts with a letter or digit, and is not local",
           422,
         );
-      if (this.#clients.has(label))
+      if (
+        this.#clients.has(label) ||
+        (launcher === undefined && this.#launched?.owns(label))
+      )
         throw new EnvironmentError(`environment ${label} already exists`, 409);
-      let parsed: ReturnType<typeof parseAddress>;
+      this.#adding.add(label);
       try {
-        parsed = parseAddress(address);
+        return await this.#pairNew(label, address, token, launcher);
+      } finally {
+        this.#adding.delete(label);
+      }
+    });
+  }
+
+  async #pairNew(
+    label: string,
+    address: string,
+    token: string,
+    launcher?: string,
+  ): Promise<EnvironmentRow> {
+    let parsed: ReturnType<typeof parseAddress>;
+    try {
+      parsed = parseAddress(address);
+    } catch (error) {
+      throw new EnvironmentError((error as Error).message, 422);
+    }
+    let probe: Awaited<ReturnType<typeof probeEnvironment>>;
+    try {
+      probe = await orLegacyPath(HELLO_PATH, (path) =>
+        probeEnvironment(parsed, path),
+      );
+    } catch (error) {
+      throw new EnvironmentError(
+        (error as Error).message,
+        422,
+        error instanceof DialError && error.permanent
+          ? "invalid_request"
+          : "unreachable",
+      );
+    }
+    const problem = incompatibility(probe.hello as unknown as Welcome);
+    if (problem !== null)
+      throw new EnvironmentError(`update ${label}: ${problem}`, 422);
+    const url = new URL(address);
+    url.hash = "";
+    const entry: Entry = {
+      label,
+      address: url.href.replace(/\/$/u, ""),
+      fingerprint: probe.fingerprint,
+      secret: randomBytes(32).toString("hex"),
+      ...(launcher === undefined ? {} : { launcher }),
+    };
+    const client = this.#client(entry, token);
+    const opened = await this.#opened(client, label, ADD_WAIT_MS);
+    if (opened !== null) {
+      // A slow environment may have paired this secret: ask it to forget, or
+      // the next add would be refused for a secret nobody kept.
+      if (client.state.state !== "refused") await this.#forget(client);
+      client.close();
+      throw new EnvironmentError(
+        opened,
+        422,
+        client.state.state === "refused" ? "refused" : "unreachable",
+      );
+    }
+    await atomicJson(this.path, {
+      ...this.#file,
+      machines: [...this.#file.machines, entry],
+    });
+    this.#file = { ...this.#file, machines: [...this.#file.machines, entry] };
+    this.#clients.set(label, client);
+    this.#changed();
+    return this.list().find((row) => row.label === label)!;
+  }
+
+  async #resume(label: string, address: string): Promise<void> {
+    const client = await this.#serialized(async () => {
+      const entry = this.#file.machines.find((item) => item.label === label);
+      if (entry === undefined)
+        throw new EnvironmentError(
+          `environment ${label} is not configured`,
+          404,
+        );
+      const url = new URL(address);
+      const pin = url.hash.slice("#sha256=".length).toUpperCase();
+      if (
+        url.protocol !== new URL(entry.address).protocol ||
+        (pin && pin !== entry.fingerprint)
+      )
+        throw new EnvironmentError(
+          `${label} came back with a different scheme or certificate`,
+          422,
+        );
+      url.hash = "";
+      const moved = { ...entry, address: url.href.replace(/\/$/u, "") };
+      try {
+        parseAddress(pinned(moved));
       } catch (error) {
         throw new EnvironmentError((error as Error).message, 422);
       }
-      let probe: Awaited<ReturnType<typeof probeEnvironment>>;
-      try {
-        probe = await orLegacyPath(HELLO_PATH, (path) =>
-          probeEnvironment(parsed, path),
-        );
-      } catch (error) {
-        throw new EnvironmentError(
-          (error as Error).message,
-          422,
-          error instanceof DialError && error.permanent
-            ? "invalid_request"
-            : "unreachable",
-        );
-      }
-      const problem = incompatibility(probe.hello as unknown as Welcome);
-      if (problem !== null)
-        throw new EnvironmentError(`update ${label}: ${problem}`, 422);
-      const url = new URL(address);
-      url.hash = "";
-      const entry: Entry = {
-        label,
-        address: url.href.replace(/\/$/u, ""),
-        fingerprint: probe.fingerprint,
-        secret: randomBytes(32).toString("hex"),
-      };
-      const client = this.#client(entry, token);
-      const opened = await new Promise<string | null>((resolve) => {
-        const timer = setTimeout(
-          () => resolve(`${label} did not answer within 15 s`),
-          ADD_WAIT_MS,
-        );
-        const check = () => {
-          const state = client.state;
-          if (state.state === "connected" || state.state === "refused") {
-            clearTimeout(timer);
-            resolve(state.state === "refused" ? state.reason : null);
-          }
-        };
-        this.#watch.set(client, check);
-        client.start();
-      });
-      this.#watch.delete(client);
-      if (opened !== null) {
-        // A slow environment may have paired this secret: ask it to forget, or
-        // the next add would be refused for a secret nobody kept.
-        if (client.state.state !== "refused") await this.#forget(client);
-        client.close();
-        throw new EnvironmentError(
-          opened,
-          422,
-          client.state.state === "refused" ? "refused" : "unreachable",
-        );
-      }
-      await atomicJson(this.path, {
-        ...this.#file,
-        machines: [...this.#file.machines, entry],
-      });
-      this.#file = { ...this.#file, machines: [...this.#file.machines, entry] };
-      this.#clients.set(label, client);
-      this.#changed();
-      return this.list().find((row) => row.label === label)!;
+      const machines = this.#file.machines.map((item) =>
+        item === entry ? moved : item,
+      );
+      await atomicJson(this.path, { ...this.#file, machines });
+      this.#file = { ...this.#file, machines };
+      if (this.#closed)
+        throw new EnvironmentError("the server is closing", 503);
+      this.#clients.get(label)?.close();
+      const next = this.#client(moved);
+      this.#clients.set(label, next);
+      return next;
     });
+    if (this.#closed) throw new EnvironmentError("the server is closing", 503);
+    const problem = await this.#opened(client, label, RESUME_WAIT_MS);
+    this.#changed();
+    if (problem === null) return;
+    client.close(SUSPENDED);
+    throw new EnvironmentError(problem, 422);
+  }
+
+  async #working(label: string): Promise<boolean> {
+    const client = this.#clients.get(label);
+    if (client?.state.state !== "connected") return true;
+    const commands = await client.commands().catch(() => null);
+    return commands === null || commands.some((item) => item.endedAt === null);
+  }
+
+  #opened(
+    client: EnvironmentClient,
+    label: string,
+    ms: number,
+  ): Promise<string | null> {
+    return new Promise<string | null>((resolve) => {
+      const timer = setTimeout(
+        () => resolve(`${label} did not answer within ${ms / 1000} s`),
+        ms,
+      );
+      const check = () => {
+        const state = client.state;
+        if (state.state === "connected" || state.state === "refused") {
+          clearTimeout(timer);
+          resolve(state.state === "refused" ? state.reason : null);
+        }
+      };
+      this.#watch.set(client, check);
+      client.start();
+    }).finally(() => this.#watch.delete(client));
   }
 
   /**
    * Forget this server there and delete the entry, even when unreachable;
    * `forgotten` says whether it heard, `agents` who is still placed on it.
    */
-  remove(
+  async remove(label: string): Promise<{
+    label: string;
+    forgotten: boolean;
+    stopping?: true;
+    agents: string[];
+  }> {
+    if (!this.#launched?.owns(label)) return this.#remove(label);
+    const agents = this.#server.placed?.(label) ?? [];
+    if (!(await this.#launched.remove(label)))
+      throw new EnvironmentError(`environment ${label} is not running`, 404);
+    return { label, forgotten: false, stopping: true, agents };
+  }
+
+  #remove(
     label: string,
   ): Promise<{ label: string; forgotten: boolean; agents: string[] }> {
     return this.#serialized(async () => {
@@ -319,6 +518,8 @@ export class ConfiguredEnvironments {
   }
 
   close(): void {
+    this.#closed = true;
+    this.#launched?.close();
     for (const client of this.#clients.values()) client.close();
     this.#clients.clear();
   }
@@ -338,6 +539,7 @@ export class ConfiguredEnvironments {
         const conversations = this.#server.worktreeMembership?.();
         if (conversations) this.#sweep(client, conversations);
         if (entry.label === this.home) this.#server.onHomeConnected?.();
+        if (entry.launcher !== undefined) this.stopUnused();
       },
     });
     return client;

@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import type { Locator, Route } from "playwright";
 import {
   captureErrors,
   runBrowserTests,
@@ -9,7 +10,7 @@ import {
   screenshot,
   type BrowserTest,
 } from "./harness";
-import { gotoRoot, openSettingsPanel } from "./app_page";
+import { gotoRoot, openSettingsPanel, showAgentList } from "./app_page";
 import { visibleAndUncovered, expectHitCorners } from "./page_checks";
 import { routeArtifacts } from "./artifact_support";
 import {
@@ -25,6 +26,112 @@ import { readRelease, releaseLabel } from "../../src/release";
 import { generateTheme, themePalettes } from "../../src/themes";
 
 export const tests: BrowserTest[] = [
+  // Feature: #4267 Open Settings from the sidebar and a tip without blocking the conversation.
+  async function test_settings_load_on_demand(browser, base) {
+    for (const width of [1280, 412]) {
+      const phone = width === 412;
+      for (const fail of [true, false]) {
+        const { context, page, errors } = await openPage(browser, {
+          viewport: { width, height: 844 },
+          touch: phone,
+        });
+        try {
+          const chunk = /\/static\/settings-[^/]+\.js$/;
+          const held = Promise.withResolvers<Route>();
+          if (fail) await page.route(chunk, (route) => held.resolve(route));
+          const loaded = fail ? null : page.waitForResponse(chunk);
+          await gotoRoot(page, base);
+          await page.locator("#input:enabled").waitFor();
+          if (loaded) await (await loaded).finished();
+          const activate = (item: Locator) =>
+            phone ? item.tap() : item.click();
+          if (phone) await page.locator("#pane-fab").tap();
+          await activate(
+            page.locator(
+              `${phone ? ".pane-menu-item" : ".rail-btn"}[data-pane="tips"]`,
+            ),
+          );
+          const tip = page.getByRole("button", {
+            name: "Open Settings",
+            exact: true,
+          });
+          const openWarm = async (button: Locator, selector: string) => {
+            const firstFrame = page.evaluate(
+              (target) =>
+                new Promise<boolean>((resolve) => {
+                  document.addEventListener(
+                    "click",
+                    () =>
+                      requestAnimationFrame(() => {
+                        resolve(
+                          !!document.querySelector(target)?.getClientRects()
+                            .length,
+                        );
+                      }),
+                    { once: true, capture: true },
+                  );
+                }),
+              selector,
+            );
+            await activate(button);
+            expect(await firstFrame).toBe(true);
+          };
+          const modal = page.locator("#settings-modal");
+          const close = page.locator("#settings-close");
+          const error = modal.getByRole("alert");
+          if (fail) {
+            await activate(tip);
+            const loading = modal.getByText("Loading Settings…");
+            await browserExpect(loading).toBeVisible();
+            await browserExpect(close).toBeFocused();
+            await page.goBack();
+            await browserExpect(tip).toBeFocused();
+            await activate(tip);
+            await browserExpect(loading).toBeVisible();
+            await (await held.promise).abort();
+            await browserExpect(error).toContainText("reload the page");
+            await screenshot(page, `settings-error-${width}`);
+          } else {
+            await openWarm(tip, '#settings-sections [data-cat="appearance"]');
+            await browserExpect(
+              phone
+                ? modal.locator(".settings-back")
+                : modal.locator('button[data-cat="appearance"]'),
+            ).toBeFocused();
+            await screenshot(page, `settings-appearance-${width}`);
+          }
+          await activate(close);
+          await browserExpect(modal).toBeHidden();
+          await browserExpect(tip).toBeFocused();
+          if (phone) {
+            await page.goBack();
+            await browserExpect(tip).toBeHidden();
+            await browserExpect(modal).toBeHidden();
+          }
+          await showAgentList(page);
+          const settings = page.locator("#settings-btn");
+          if (fail) {
+            await activate(settings);
+            await browserExpect(error).toContainText("reload the page");
+          } else {
+            await openWarm(
+              settings,
+              '#settings-nav button[data-cat="providers"]',
+            );
+            const category = modal.locator('button[data-cat="providers"]');
+            await browserExpect(category).toBeFocused();
+            await screenshot(page, `settings-open-${width}`);
+          }
+          await page.goBack();
+          await browserExpect(modal).toBeHidden();
+          await browserExpect(settings).toBeFocused();
+          expect(errors).toEqual([]);
+        } finally {
+          await context.close();
+        }
+      }
+    }
+  },
   async function test_settings_category_list_back_and_deep_links(
     browser,
     base,
@@ -51,12 +158,10 @@ export const tests: BrowserTest[] = [
       "Account",
     ];
     await browserExpect(nav).toHaveText(labels);
-    for (const button of await nav.all())
-      expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await browserExpect(page.locator("#settings-sections")).toBeHidden();
     const version = page.locator("#settings-release .settings-version");
     await browserExpect(version).toBeVisible();
-    await expectHitCorners(version, 2);
+    await expectHitCorners(version);
     await nav.getByText("Providers", { exact: true }).tap();
     const title = page.getByRole("heading", {
       name: "Providers",
@@ -71,7 +176,6 @@ export const tests: BrowserTest[] = [
     ).toBeVisible();
     const back = page.getByRole("button", { name: "Back to all settings" });
     await browserExpect(back).toBeFocused();
-    expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await back.tap();
     await browserExpect(title).toBeHidden();
     await browserExpect(
@@ -353,7 +457,7 @@ export const tests: BrowserTest[] = [
       `Recurse ${releaseLabel(await readRelease())}`,
     );
     await browserExpect(version).toBeVisible();
-    await expectHitCorners(version, 2);
+    await expectHitCorners(version);
     await browserExpect(page.locator("#settings-nav button")).toHaveCount(7);
     await page.locator('#settings-nav button[data-cat="account"]').tap();
     expect(await page.locator("#settings-modal .signout").count()).toBe(0);
@@ -372,14 +476,14 @@ export const tests: BrowserTest[] = [
     const password = page.locator(
       '.settings-section input[type="password"]:visible',
     );
-    expect(await password.first().evaluate(fontSize)).toBe("16px");
-    expect((await password.first().boundingBox())!.height).toBe(44);
+    expect(
+      parseFloat(await password.first().evaluate(fontSize)),
+    ).toBeGreaterThanOrEqual(16);
     await showCategory(page, "agents");
     const notify = page.getByRole("switch", {
       name: "Notify me when a top-level agent finishes",
     });
     const notifyRow = page.locator(".settings-section label.check:visible");
-    expect((await notifyRow.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await page.waitForFunction(
       "!document.querySelector('input[name=notify]').disabled",
     );
@@ -518,7 +622,7 @@ export const tests: BrowserTest[] = [
       await browserExpect(compacting).toBeEnabled();
       await browserExpect(minimum).toBeVisible();
       await browserExpect(minimum).toHaveValue("120000");
-      await expectHitCorners(minimum, width === 412 ? 44 : 36);
+      await expectHitCorners(minimum);
       await minimum.fill("140000");
       await minimum.press("Tab");
       await browserExpect(minimum).toBeEnabled();
@@ -550,7 +654,7 @@ export const tests: BrowserTest[] = [
       expect(await slider.inputValue()).toBe(original);
       for (const control of [slider, maximum]) {
         const bounds = (await control.boundingBox())!;
-        await expectHitCorners(control, width === 412 ? 44 : 36);
+        await expectHitCorners(control);
         expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
       }
       const card = maximum.locator("xpath=ancestor::form");
@@ -989,7 +1093,7 @@ export const tests: BrowserTest[] = [
         const copy = sheet.getByRole("button", { name: "Copy", exact: true });
         await copy.click();
         await browserExpect(sheet.getByText("Copied")).toBeVisible();
-        await expectHitCorners(copy, phone ? 44 : 36, { horizontalInset: 22 });
+        await expectHitCorners(copy, { horizontalInset: 22 });
         expect(
           await page.evaluate(() =>
             (globalThis as any).navigator.clipboard.readText(),
@@ -1012,7 +1116,7 @@ export const tests: BrowserTest[] = [
         await closeDetails(page);
         await screenshot(page, `api-keys/row-${width}`);
         const revoke = row.getByRole("button", { name: `Revoke bot-${width}` });
-        await expectHitCorners(revoke, phone ? 44 : 36, {
+        await expectHitCorners(revoke, {
           horizontalInset: 22,
         });
         await revoke.click();

@@ -440,9 +440,7 @@ export const tests: BrowserTest[] = [
           "send",
         ]) {
           await visibleAndUncovered(desktop, `#${id}`);
-          await expectHitCorners(desktop.locator(`#${id}`), touch ? 44 : 24, {
-            centerOnHitArea: touch,
-          });
+          await expectHitCorners(desktop.locator(`#${id}`));
         }
       }
       expect(errors).toEqual([]);

@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readFile,
   rm,
+  rmdir,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -18,6 +19,7 @@ import { git, searchArtifactGitIn } from "../../src/artifacts/store/git";
 import { context as resolveContext } from "../../src/artifacts/store/layout";
 import * as artifacts from "../../src/artifacts";
 import { makeContext } from "./fixtures/artifacts/operations";
+import { retire, sweep } from "../../src/utils/trash";
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -208,7 +210,7 @@ test("Git ref CAS, owner lookup, no-follow source reads, and tombstones work on 
   }
 });
 
-test("new content is a document or an app; older kinds stay readable", async () => {
+test("new documents, apps and slide decks publish; older kinds stay readable", async () => {
   const temp = await mkdtemp(join(tmpdir(), "recurse-artifacts-kinds-"));
   const legacy = makeContext(join(temp, "instance"));
   const context = { ...legacy, anyKind: false };
@@ -242,10 +244,58 @@ test("new content is a document or an app; older kinds stay readable", async () 
     ]);
     await writeFile(join(repo, "notes.txt"), "two");
     expect(await refusal(artifacts.publish(context, "agent-A", id))).toBe(
-      "ArtifactInvalid: an Artifact needs index.md (a document) or index.html (an app) at the top level",
+      "ArtifactInvalid: an Artifact needs index.md (Doc), slides.json (Slides) or index.html (App) at the top level",
     );
     expect((await artifacts.get(context, "agent-A", id)).version).toBe(
       old.version,
+    );
+    const commitDeck = async (element: object) => {
+      await writeFile(
+        join(repo, "slides.json"),
+        JSON.stringify({
+          format: "recurse-slides/1",
+          theme: "paper",
+          slides: [
+            {
+              id: "intro",
+              layout: "title",
+              elements: [
+                { id: "heading", type: "text", text: "# Chart", ...element },
+              ],
+            },
+          ],
+        }),
+      );
+      await Bun.$`git -C ${repo} add --all`.quiet();
+      return (
+        await Bun.$`git -C ${repo} commit -m "Update deck"`.quiet()
+      ).stderr.toString();
+    };
+    expect(await commitDeck({})).toMatch(/"command":\s*"publish"/);
+    const deck = await artifacts.get(context, "agent-A", id);
+    expect([deck.kind, deck.format, deck.entry]).toEqual([
+      "slides",
+      "slides",
+      "slides.json",
+    ]);
+    expect(
+      await commitDeck({
+        text: `Site${"|Count".repeat(39)}\n---${"|---".repeat(39)}${"\nMarsh".repeat(30)}`,
+      }),
+    ).toContain(
+      "slides[0].elements[0].text exceeds the 1000-cell Markdown table budget",
+    );
+    expect(await commitDeck({ w: 1300 })).toContain(
+      "slides[0].elements[0].w must be a number between 1 and 1280",
+    );
+    expect(
+      await commitDeck({ type: "image", text: undefined, src: "../chart.svg" }),
+    ).toContain("slides[0].elements[0].src must be a relative path");
+    expect(await commitDeck({ onclick: "alert()" })).toContain(
+      "slides[0].elements[0].onclick is not a supported field",
+    );
+    expect((await artifacts.get(context, "agent-A", id)).version).toBe(
+      deck.version,
     );
     await writeFile(join(repo, "index.md"), "# Chart\n");
     const hook = join(repo, ".git", "hooks", "post-commit");
@@ -307,7 +357,7 @@ test("new content is a document or an app; older kinds stay readable", async () 
         }),
       ),
     ).toBe(
-      'ArtifactInvalid: a new Artifact starts from a Markdown (.md) or HTML (.html) file, not "chart.svg"',
+      'ArtifactInvalid: create a Doc from Markdown (.md) or an App from HTML (.html), not "chart.svg"',
     );
     const page = join(temp, "page.html");
     await writeFile(page, "<p>hello</p>");
@@ -317,6 +367,10 @@ test("new content is a document or an app; older kinds stay readable", async () 
       source: page,
     });
     expect([app.format, app.entry]).toEqual(["html", "index.html"]);
+    await writeFile(join(app.repo_path, "index.md"), "# Chart");
+    await writeFile(join(app.repo_path, "slides.json"), "invalid");
+    const mixed = await artifacts.publish(context, "agent-A", app.id);
+    expect([mixed.format, mixed.entry]).toEqual(["html", "index.html"]);
     expect(
       (
         await artifacts.pageBytes(context, "agent-A", String(app.id))
@@ -327,6 +381,84 @@ test("new content is a document or an app; older kinds stay readable", async () 
     ).toHaveLength(2);
   } finally {
     await rm(temp, { recursive: true, force: true });
+  }
+});
+
+// Regression: #4135 published Markdown could exhaust the viewer before sanitization.
+test("a costly Markdown commit leaves the last readable Artifact published", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "artifact-markdown-"));
+  const trash = await mkdtemp(join(tmpdir(), "artifact-markdown-trash-"));
+  const context = makeContext(join(temp, "instance"));
+  const owner = "agent-A";
+  try {
+    const source = join(temp, "source.md");
+    await writeFile(
+      source,
+      `# First
+
+[site]: https://example.org/ "See > "
+
+${"It's a [site] ('guide' to reading).\n\n".repeat(500)}
+"See above for details."`,
+    );
+    const item = await artifacts.create(context, {
+      owner,
+      title: "Guide",
+      source,
+    });
+    const repo = String(item.repo_path);
+    for (const [file, markdown, reason] of [
+      [
+        "index.md",
+        `${"a|".repeat(500)}\n${"-|".repeat(500)}\n${"a\n".repeat(2000)}`,
+        "table cells",
+      ],
+      [
+        "guide.markdown",
+        `[x]: / "${"'\n".repeat(1500)}"\n\n${"[x] ".repeat(1000)}`,
+        "reference links",
+      ],
+      ["punctuation.md", "!".repeat(100000), "paragraph"],
+      ["spans.md", "`code` ".repeat(30000), "paragraph"],
+      [
+        "tabs.md",
+        "intro\n" + ("-\t" + "!".repeat(500) + "\n").repeat(25),
+        "paragraph",
+      ],
+      [
+        "continued.md",
+        `> [x]:\n> (docs)\n>"see ]: here\n>\n>${"'".repeat(3000)}"\n\n${"[x] ".repeat(1000)}`,
+        "reference links",
+      ],
+      [
+        "links.md",
+        "[".repeat(1000) + "item" + "](url)".repeat(1000),
+        "nesting",
+      ],
+      ["nested.md", "(".repeat(2000) + "item" + ")".repeat(2000), "nesting"],
+      ["emphasis.md", "*".repeat(2000) + "word" + "*".repeat(2000), "emphasis"],
+      [
+        "title.md",
+        `\\[x\\]\n[x]: (docs)>example "one\n\nmore\n${"'".repeat(3000)}"\n\n${"[x] ".repeat(1000)}`,
+        "reference links",
+      ],
+    ] as const) {
+      await writeFile(join(repo, file), markdown);
+      await Bun.$`git -C ${repo} add --all`.quiet();
+      const result = await Bun.$`git -C ${repo} commit -m ${file}`.quiet();
+      expect(result.stderr.toString()).toContain(
+        `${file}: Too complex to format`,
+      );
+      expect(result.stderr.toString()).toContain(reason);
+      expect(
+        (await artifacts.get(context, owner, String(item.id))).version,
+      ).toBe(item.version);
+      await writeFile(join(repo, file), "# Fixed");
+    }
+  } finally {
+    retire(temp, trash);
+    sweep(trash, 1);
+    await rmdir(trash);
   }
 });
 
@@ -556,6 +688,96 @@ test("server-side Git never runs commands from repository config or hooks", asyn
     await rm(temp, { recursive: true, force: true });
   }
 }, 60_000);
+
+// Regression: #4125 A delayed post-commit publisher moved the published ref behind a newer commit.
+test("a delayed post-commit publish never rolls back a newer publication", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "artifact-hook-race-"));
+  const context = makeContext(join(temp, "instance"));
+  try {
+    const item = await artifacts.create(context, {
+      owner: "agent-A",
+      title: "Concurrent hooks",
+      source: { path: "index.md", bytes: new TextEncoder().encode("first\n") },
+    });
+    const repo = item.repo_path;
+    await writeFile(join(repo, "index.md"), "second\n");
+    await Bun.$`git -C ${repo} -c core.hooksPath=/dev/null commit -qam second`;
+    await writeFile(join(repo, "index.md"), "third\n");
+    await writeFile(
+      join(temp, "git"),
+      `#!/bin/sh
+set -eu
+case " $* " in
+  *" ls-tree "*)
+    if test -f ${shellQuote(join(temp, "restore"))}; then
+      rm ${shellQuote(join(temp, "restore"))}
+      git -C ${shellQuote(repo)} update-ref refs/recurse/published ${item.version} $(git -C ${shellQuote(repo)} rev-parse refs/recurse/published)
+    elif mkdir ${shellQuote(join(temp, "once"))} 2>/dev/null; then
+      cd ${shellQuote(repo)}
+      git -c core.hooksPath=/dev/null commit -qam third
+      git update-ref refs/recurse/versions/$(git rev-parse HEAD) HEAD
+      git update-ref refs/recurse/published HEAD $(git rev-parse refs/recurse/published)
+    fi;;
+  *" update-ref --no-deref refs/recurse/published "*|*" update-ref --stdin "*)
+    if test -f ${shellQuote(join(temp, "advance"))}; then
+      cd ${shellQuote(repo)}
+      git -c core.hooksPath=/dev/null commit -qam fifth
+    fi;;
+esac
+exec git "$@"
+`,
+      { mode: 0o700 },
+    );
+    searchArtifactGitIn([temp]);
+    try {
+      await artifacts.publish(context, item.owner, item.id, {
+        committed: true,
+      });
+    } catch (error) {
+      expect(error).toBeInstanceOf(artifacts.ArtifactConflict);
+    }
+    const published = await artifacts.get(context, item.owner, item.id);
+    const latest = (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
+    expect(await Bun.$`git -C ${repo} show HEAD:index.md`.text()).toBe(
+      "third\n",
+    );
+    expect(published.version).toBe(latest);
+    await writeFile(join(repo, "index.md"), "fourth\n");
+    await Bun.$`git -C ${repo} -c core.hooksPath=/dev/null commit -qam fourth`;
+    await writeFile(join(repo, "index.md"), "fifth\n");
+    await writeFile(join(temp, "advance"), "");
+    try {
+      await artifacts.publish(context, item.owner, item.id, {
+        committed: true,
+      });
+    } catch (error) {
+      expect(error).toBeInstanceOf(artifacts.ArtifactConflict);
+    }
+    expect(await Bun.$`git -C ${repo} show HEAD:index.md`.text()).toBe(
+      "fifth\n",
+    );
+    expect((await artifacts.get(context, item.owner, item.id)).version).toBe(
+      latest,
+    );
+    await rm(join(temp, "advance"));
+    const fifth = await Bun.$`git -C ${repo} rev-parse HEAD`.text();
+    await writeFile(join(temp, "restore"), "");
+    try {
+      await artifacts.publish(context, item.owner, item.id, {
+        committed: true,
+      });
+    } catch (error) {
+      expect(error).toBeInstanceOf(artifacts.ArtifactConflict);
+    }
+    expect(await Bun.$`git -C ${repo} rev-parse HEAD`.text()).toBe(fifth);
+    expect((await artifacts.get(context, item.owner, item.id)).version).toBe(
+      item.version,
+    );
+  } finally {
+    searchArtifactGitIn();
+    await rm(temp, { recursive: true, force: true });
+  }
+});
 
 test("a post-commit publish never lands inside a deletion, and a stale receipt stops hiding its repository", async () => {
   const temp = await mkdtemp(join(tmpdir(), "recurse-artifacts-delete-race-"));

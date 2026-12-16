@@ -13,7 +13,7 @@ import { constants } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import {
-  RECURSE_SETTINGS_SKILL,
+  BUILTIN_SKILLS,
   skillPathsForWorkdir,
 } from "../../coding_backend/skills";
 import { slowSpan } from "../../observability/slow-span";
@@ -113,7 +113,7 @@ export async function loadPromptResources(
       cwd,
       agentDir,
       skillPaths: [
-        RECURSE_SETTINGS_SKILL,
+        ...BUILTIN_SKILLS,
         ...(await skillPathsForWorkdir(cwd, home)),
         ...skillPaths,
       ],

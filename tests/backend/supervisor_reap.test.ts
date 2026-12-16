@@ -195,10 +195,6 @@ function setup(spec: Json, overrides: Partial<ReapDeps> = {}) {
       calls.push(["deliver", cid, content, o]);
       return "m1";
     },
-    deliverUpward: async (conv, content, o) => {
-      calls.push(["upward", conv.id, content, o]);
-      return true;
-    },
     paths: {
       msgDir: join(root, "msgs"),
       trashDir: join(root, "trash"),
@@ -475,18 +471,46 @@ test("a failed taken-over deletion notice is logged, the intent dropped", async 
   ).toBe(true);
 });
 
+// Regression: #4201 a deletion report reopened child locks and unlinked them during revive
 test("member lock files are unlinked after retire", async () => {
-  const spec = { rows: [{ id: "solo", parent: "boss" }, { id: "boss" }] };
-  const env = setup(spec);
-  await seed(env, spec);
-  writeFileSync(join(env.root, "mute-locks", "solo.lock"), "");
-  writeFileSync(join(env.root, "title-locks", "solo.lock"), "");
-  expect(await env.reap.reap("solo", null)).toEqual(["solo"]);
-  expect(existsSync(join(env.root, "mute-locks", "solo.lock"))).toBe(false);
-  expect(existsSync(join(env.root, "title-locks", "solo.lock"))).toBe(false);
-  expect(existsSync(join(env.world.agentStore.baseDir, "solo.sqlite"))).toBe(
-    false,
-  );
+  const locks: string[] = [];
+  const notices: string[][] = [];
+  const world = await switchoverWorld({
+    write(record) {
+      if (record.message.includes("event=durable_send_admitted"))
+        notices.push(locks.filter((file) => existsSync(file)));
+    },
+  });
+  const { conversations, config, reap } = world.instance;
+  try {
+    await conversations.save({ id: "boss", backend: "durable" });
+    for (const id of ["solo", "quiet"]) {
+      await conversations.save({
+        id,
+        parent: "boss",
+        backend: "durable",
+        muted: id === "quiet",
+      });
+      for (const dir of [
+        config.paths.MUTE_LOCK_DIR,
+        config.paths.TITLE_LOCK_DIR,
+      ]) {
+        const path = join(dir, id + ".lock");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path, "");
+        locks.push(path);
+      }
+      expect(await reap.reap(id)).toEqual([id]);
+      expect(world.instance.nodes.existing(id)).toBeNull();
+      expect(locks.filter((file) => existsSync(file))).toEqual([]);
+      expect(
+        existsSync(join(conversations.agentStore.baseDir, id + ".sqlite")),
+      ).toBe(false);
+      expect(notices).toEqual([[]]);
+    }
+  } finally {
+    await world.close();
+  }
 });
 
 const PY = process.execPath;

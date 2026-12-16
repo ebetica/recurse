@@ -78,6 +78,8 @@ function callEnvironment(
 const OUTPUT_CHUNK_BYTES = 256 * 1024;
 const MAX_TIMER_MS = 3_600_000;
 const WAIT_POLL_MS = 2_000;
+/** A wait this long no longer holds the waiting agent's ancestors' reports. */
+const LONG_WAIT_SECONDS = 3600;
 
 type DurableShellScope = {
   /** Stable per Recurse conversation; one registry per key. */
@@ -114,6 +116,8 @@ export type ShellsOptions = {
   report?(error: unknown): void;
   /** The codemode tool background scripts run. */
   script?(): ToolRegistration | undefined;
+  /** A wait of at least LONG_WAIT_SECONDS started (true) or ended (false). */
+  longWait?(waiting: boolean): void;
 };
 
 type Ownership = {
@@ -416,7 +420,7 @@ export function createShells(host: ShellsOptions) {
     return entry;
   }
 
-  // closing: abort, shutdown or release drops the watch on purpose.
+  // closing: abort, shutdown or release drops the watch.
   function unwatch(shellId: string, closing = false): void {
     const entry = watches.get(shellId);
     if (!entry) return;
@@ -917,6 +921,8 @@ export function createShells(host: ShellsOptions) {
   const wait = defineTool({
     name: "wait",
     callers: ["model"],
+    // Invariant: Nothing else in the run works while it waits (report_holds.ts).
+    executionMode: "sequential",
     description: WAIT_DESCRIPTION,
     parameters: Type.Object({}),
     async execute(_args, api, context): Promise<ToolExecutionResult> {
@@ -960,6 +966,7 @@ export function createShells(host: ShellsOptions) {
         changed = true;
         wake();
       });
+      let long = false;
       try {
         for (;;) {
           changed = false;
@@ -968,6 +975,10 @@ export function createShells(host: ShellsOptions) {
           if (signal?.aborted) return text("Wait aborted.");
           if (Date.now() >= deadline) break;
           if (changed) continue;
+          if (!long && seconds >= LONG_WAIT_SECONDS) {
+            long = true;
+            host.longWait?.(true);
+          }
           await new Promise<void>((resolve) => {
             const timer = setTimeout(
               done,
@@ -983,6 +994,7 @@ export function createShells(host: ShellsOptions) {
           });
         }
       } finally {
+        if (long) host.longWait?.(false);
         await inbox?.stop();
       }
       // Spec: A timeout consumes this schedule step for all running background
@@ -1142,6 +1154,7 @@ export async function recoverInterruptedCommands(
       modelStep("ShellHandoff", "Recover", record.id);
       await removed;
     }
+    await store.removeStaleTemps();
     await rmdir(store.dir).catch(() => undefined);
   }
   return pending;

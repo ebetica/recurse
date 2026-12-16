@@ -66,6 +66,7 @@ import {
   PRS_REFRESH_EVENT,
   UI_REFRESH_EVENT,
   requestUiRefresh,
+  requestUiStatus,
 } from "./ui-events.js";
 
 const PANE_ID = "diff";
@@ -334,6 +335,32 @@ window.addEventListener(PRS_REFRESH_EVENT, (event: Event) => {
   if (typeof id === "string" && state.selectedId === id && cache.has(id))
     loadPullRequests(id);
 });
+
+export function openFileChanges(id: string, path: string): void {
+  const entry = cache.get(id);
+  const summary = [entry?.local, entry?.summary].find((s) =>
+    s?.files?.some((f) => s.cwd?.replace(/\/$/, "") + "/" + f.path === path),
+  );
+  if (!summary?.cwd || state.selectedId !== id) {
+    requestUiStatus("This file isn’t listed in the current Changes view.");
+    return;
+  }
+  const relative = path.slice(summary.cwd.replace(/\/$/, "").length + 1);
+  openPane(PANE_ID, { userInitiated: true });
+  if (!paneEl || shownId !== id) return;
+  const filter = paneEl.querySelector<HTMLInputElement>(".diff-filter");
+  if (filter) {
+    filter.value = "";
+    filterChanges(paneEl);
+  }
+  const row = Array.from(
+    paneEl.querySelectorAll<HTMLButtonElement>(".diff-file-toggle"),
+  ).find((item) => item.querySelector(".diff-path")?.textContent === relative);
+  if (!row) return;
+  if (row.getAttribute("aria-expanded") === "false") row.click();
+  focusPaneControl(PANE_ID, row);
+  row.scrollIntoView({ block: "nearest" });
+}
 
 export function openPullRequestFinder(): void {
   const id = state.selectedId;

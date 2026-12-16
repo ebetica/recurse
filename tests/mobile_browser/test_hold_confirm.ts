@@ -158,7 +158,7 @@ export const tests: BrowserTest[] = [
     expect(errors).toEqual([]);
     await context.close();
   },
-  // Regression: #3472 a slide released on Delete's clipped part never arms or confirms it.
+  // Regression: #4289 Artifacts moved Delete during the #3472 slide over its clipped part.
   async function test_menu_slide_skips_deletes_clipped_part(browser, base) {
     const context = await browser.newContext({
       viewport: { width: 412, height: 915 },
@@ -170,6 +170,13 @@ export const tests: BrowserTest[] = [
     const deletes: string[] = [];
     page.on("request", (request) => {
       if (request.method() === "DELETE") deletes.push(request.url());
+    });
+    const list = `${base}api/artifacts?agent=main`;
+    let release!: () => void;
+    const discovery = new Promise<void>((resolve) => (release = resolve));
+    await page.route(list, async (route) => {
+      await discovery;
+      await route.fulfill({ json: [] });
     });
     await openFixtureConversation(page, base, idle);
     await page.locator("#trash-btn.on").waitFor({ state: "attached" });
@@ -193,8 +200,18 @@ export const tests: BrowserTest[] = [
     const trash = page.locator("#trash-btn");
     await browserExpect(trash).toHaveAccessibleName("Delete agent");
     const box = (await trash.boundingBox())!;
+    const response = page.waitForResponse(list);
+    release();
+    await (await response).finished();
+    await browserExpect(
+      page.locator("#pane-menu-panels").getByRole("menuitem"),
+    ).toHaveText(["Explorer", "Tips"]);
+    expect((await trash.boundingBox())!.y).toBe(box.y);
+    const background = await trash.evaluate(
+      (button) => getComputedStyle(button).backgroundColor,
+    );
     await touch("touchMove", box.x + box.width / 2, box.y + box.height / 2);
-    await page.locator("#trash-btn.hot").waitFor();
+    await browserExpect(trash).not.toHaveCSS("background-color", background);
     await touch("touchCancel");
     const height = Math.round(box.y);
     await page.setViewportSize({ width: 412, height });

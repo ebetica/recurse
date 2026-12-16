@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { openPhonePane } from "./pane_layout";
 import { answerDialog } from "./page_checks";
 import { mkdir } from "node:fs/promises";
 import { runBrowserTests, type BrowserTest } from "./harness";
@@ -55,8 +56,7 @@ export const tests: BrowserTest[] = [
             .evaluate((node) => node.getBoundingClientRect().y),
         ).toBeGreaterThanOrEqual(0);
         if (width === 390) {
-          await page.locator("#pane-fab").click();
-          await page.locator('.pane-menu-item[data-pane="diff"]').click();
+          await openPhonePane(page, "Changes");
         } else await page.locator('.rail-btn[data-pane="diff"]').click();
         await page
           .locator('.diff-row.add[data-line="1"] .diff-add-comment')

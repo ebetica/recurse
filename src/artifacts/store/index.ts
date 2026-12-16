@@ -20,6 +20,8 @@ export {
   normalizedOwner,
   normalizedTitle,
   openRepository,
+  pinRepositoryGitDir,
+  withOwnerLock,
   ownedBytes,
   pythonInt,
   readFileBounded,
@@ -55,8 +57,14 @@ export {
   mediaForName,
   sourceEntry,
 } from "./formats";
-export { GIT_OUTPUT_MAX, decode, git } from "./git";
+export { GIT_OUTPUT_MAX, decode, decodeStrict, git } from "./git";
 export { cachedInfo, listArtifacts, resolveOwner } from "./metadata";
+export { DRAFT_LIMIT, KEY, receipts, type Receipt } from "./edit_receipts";
+export {
+  deliverDocEdits,
+  prepareRestoreNote,
+  queueDocEdit,
+} from "./edit_notes";
 export {
   createRepositoryDirectory,
   migrateArtifactDirectories,
@@ -74,6 +82,7 @@ export {
   expectVersion,
   head,
   initRepo,
+  isAncestor,
   publishRef,
   published,
   resolveVersion,

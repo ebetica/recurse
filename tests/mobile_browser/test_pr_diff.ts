@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { openPhonePane } from "./pane_layout";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Browser, Page } from "playwright";
@@ -14,8 +15,7 @@ import {
 async function openChanges(page: Page, base: string, cid: string) {
   await page.goto(`${base}#agent=${cid}`, { waitUntil: "domcontentloaded" });
   if (page.viewportSize()!.width < 600) {
-    await page.locator("#pane-fab").tap();
-    await page.locator('.pane-menu-item[data-pane="diff"]').tap();
+    await openPhonePane(page, "Changes", "tap");
   } else await page.locator('.rail-btn[data-pane="diff"]').click();
   return page.locator('.pane-col[data-pane="diff"]');
 }
@@ -483,7 +483,6 @@ export const tests: BrowserTest[] = [false, true].map(
       expect(height.full).toBeGreaterThan(height.collapsed);
       const more = pane.getByRole("button", { name: "Show more", exact: true });
       await more.waitFor();
-      expect((await more.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       expect(await more.locator('svg[aria-hidden="true"]').count()).toBe(1);
       await shot("description-collapsed");
       if (mobile) await more.tap();

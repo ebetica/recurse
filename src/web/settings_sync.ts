@@ -1,7 +1,7 @@
 // Explicit operator-only push, separate from the browser proxy. A signed,
 // expiring preview binds both values to confirmation without storing secrets.
 // Calls have per-call and whole-request deadlines; nothing is enqueued.
-// MCP is deliberately excluded: definitions can run commands outside review.
+// MCP is excluded: definitions can run commands outside review.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { ConnectedBackends } from "../backends/connected";
 import { SYNC_KINDS, stable, type SyncItem } from "../backends/settings_sync";

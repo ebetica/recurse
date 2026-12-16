@@ -485,17 +485,19 @@ export class McpServers {
               taken.has(name),
             );
             taken.add(name);
+            const namespace = {
+              name: mcpNamespace(connection.name),
+              description: `MCP server ${connection.name}`,
+              ...(connection.instructions
+                ? { instructions: connection.instructions }
+                : {}),
+            };
             const definition = createMcpToolDefinition({
               server: connection.name,
               tool,
               name,
               exposure: "codemode",
-              namespace: {
-                name: mcpNamespace(connection.name),
-                ...(connection.instructions
-                  ? { instructions: connection.instructions }
-                  : {}),
-              },
+              namespace,
               timeoutMs: connection.timeoutMs,
               getClient: async () => connection,
             });
@@ -548,7 +550,7 @@ export class McpServers {
                 },
               }),
               server: connection.name,
-              namespace: definition.namespace,
+              namespace,
             };
           }),
     );

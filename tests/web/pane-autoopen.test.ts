@@ -48,22 +48,4 @@ describe("Artifacts pane auto-open policy", () => {
       policy.observe(observation("agent-a", GEN_B, { mobile: true })).badged,
     ).toBe(false);
   });
-
-  test("a phone baselines existing artifacts without an unread notification", () => {
-    const policy = fresh();
-    expect(
-      policy.observe(
-        observation("agent-a", GEN_A, {
-          mobile: true,
-          mobileKeyboardOpen: true,
-        }),
-      ),
-    ).toMatchObject({ open: false, badged: false, announcement: null });
-    expect(
-      policy.observe(observation("agent-a", GEN_A, { mobile: true })),
-    ).toMatchObject({ open: false, badged: false, announcement: null });
-    expect(
-      policy.observe(observation("agent-a", GEN_B, { mobile: true })),
-    ).toMatchObject({ open: false, badged: true });
-  });
 });

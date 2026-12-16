@@ -6,7 +6,7 @@
  * that runs when a run starts (`before_agent_start`), on model requests
  * (`context`), tool calls (`tool_call`), results (`tool_result`), answers
  * (`agent_before_settle`, `agent_settled`) and compactions
- * (`session_before_compact`); see src/extensions/extra/hooks/README.md. An
+ * (`session_before_compact`). An
  * agent's own ("agent") hooks are the .ts files in hooks/agents/<id>/ of the server's
  * data folder (on the server, even when you run on an environment; `list` shows
  * their paths); add, edit or remove them with your file tools there, for

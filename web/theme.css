@@ -45,6 +45,35 @@
   --page: #fff;
   --media-backdrop: #000;
 }
+/* Presentation colors are part of the deck, independent of the app palette. */
+.slide-canvas[data-palette="paper"] {
+  --slide-background: #fffdf7;
+  --slide-surface: #eeeae0;
+  --slide-text: #202329;
+  --slide-muted: #5f625e;
+  --slide-accent: #166e61;
+}
+.slide-canvas[data-palette="ink"] {
+  --slide-background: #121723;
+  --slide-surface: #222b3e;
+  --slide-text: #fafaff;
+  --slide-muted: #b6c0d4;
+  --slide-accent: #8ee7dc;
+}
+.slide-canvas[data-palette="slate"] {
+  --slide-background: #e9eef4;
+  --slide-surface: #ffffff;
+  --slide-text: #192841;
+  --slide-muted: #4c5c70;
+  --slide-accent: #334bb5;
+}
+.slide-canvas[data-palette="bold"] {
+  --slide-background: #392587;
+  --slide-surface: #5239a8;
+  --slide-text: #ffffff;
+  --slide-muted: #ded6ff;
+  --slide-accent: #ffdd55;
+}
 @media (prefers-reduced-motion: reduce) {
   :root { --motion-fast: 0ms; --motion-move: 0ms; --motion-enter: 0ms; }
 }

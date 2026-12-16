@@ -568,59 +568,56 @@ button.agent {
   font-size: 0.78125rem;
   color: var(--muted);
 }
-#draft-tag {
-  display: inline-flex;
-  align-items: center;
+.draft-choices {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: var(--space-3);
+  margin-top: var(--space-3);
+  font-size: 0.78125rem;
+  line-height: 1.4;
+}
+.draft-choices > div {
   max-width: 100%;
-  min-height: 44px;
-  padding: var(--space-2) var(--space-3);
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 0.78125rem;
-  cursor: pointer;
 }
-#draft-tag:focus-visible {
-  background: var(--panel-2);
-  color: var(--text);
+.draft-choices > div:empty {
+  display: none;
 }
-@media (hover: hover) {
-  #draft-tag:hover {
-    background: var(--panel-2);
-    color: var(--text);
-  }
+.draft-choices .choice-pill {
+  position: relative;
+  margin-block: var(--space-3);
+  padding-inline: var(--space-4);
 }
-#draft-tag:focus-visible {
-  outline: 2px solid var(--accent-dim);
+.draft-choices .choice-pill::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--space-3)) 0;
 }
-#draft-permissions,
-#draft-environment {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-height: 44px;
-  padding: 0 var(--space-3);
-  color: var(--muted);
-  font-size: 0.78125rem;
+.draft-choices .choice-pill span {
+  color: color-mix(in srgb, var(--muted) 60%, var(--text));
 }
-#draft-permissions select,
-#draft-environment select {
-  min-height: 36px;
-  padding: 0 var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
+.draft-choices .choice-pill strong {
+  font-weight: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-@media (pointer: coarse) {
-  #draft-permissions select,
-  #draft-environment select {
-    min-height: 44px;
-  }
+.draft-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-width: calc(100vw - 24px);
+  max-height: min(50dvh, 360px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.draft-menu .menu-item::after {
+  content: "";
+  margin-inline-start: auto;
+  width: 1em;
+  flex: none;
+}
+.draft-menu [aria-checked="true"]::after {
+  content: "✓" / "";
 }
 
 /* The title-bar fade shows only while content continues under the bar. */

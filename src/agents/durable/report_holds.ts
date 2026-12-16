@@ -1,6 +1,7 @@
 // Parent reports held while their child or a local descendant works (the rule
-// is in delivery.ts). Holders are open conversations only, and every way one
-// stops holding rechecks all held reports.
+// is in delivery.ts). Holders are open conversations only; a run in a wait of an
+// hour or more is not working. Every way one stops holding rechecks all held
+// reports.
 import type { LiveRow } from "./follow.ts";
 
 interface HeldReporter {
@@ -13,6 +14,7 @@ type Holding = "turn" | "report";
 export class ReportHolds {
   private readonly reporters = new Map<string, HeldReporter>();
   private readonly held = new Set<HeldReporter>();
+  private readonly longWaits = new Map<string, number>();
 
   constructor(
     private readonly rows: ReadonlyMap<string, LiveRow>,
@@ -27,6 +29,14 @@ export class ReportHolds {
 
   unwatch(cid: string, reporter: HeldReporter): void {
     if (this.reporters.get(cid) === reporter) this.reporters.delete(cid);
+  }
+
+  /** While `cid`'s run waits an hour or more, its run holds no report. */
+  longWait(cid: string, waiting: boolean): void {
+    const count = (this.longWaits.get(cid) ?? 0) + (waiting ? 1 : -1);
+    if (count > 0) this.longWaits.set(cid, count);
+    else this.longWaits.delete(cid);
+    if (waiting) this.release(cid);
   }
 
   /** `reporter`'s report waits; the next release rechecks it. */
@@ -77,7 +87,8 @@ export class ReportHolds {
     if (row === undefined) return null;
     // Invariant: A deletion holds until its end releases (reap.ts), after the
     // parent's notice; closing its Harness releases nothing.
-    if (row.runId !== undefined || this.deleting(cid)) return "turn";
+    if (this.deleting(cid)) return "turn";
+    if (row.runId !== undefined && !this.longWaits.has(cid)) return "turn";
     const input = queued || row.pending.length > 0;
     if (input && row.modelError === undefined) return "turn";
     return this.reporters.get(cid)?.caughtUp === false ? "report" : null;

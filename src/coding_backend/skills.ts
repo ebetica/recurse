@@ -12,6 +12,11 @@ export const RECURSE_SETTINGS_SKILL = fileURLToPath(
   new URL("../../skills/recurse-settings/SKILL.md", import.meta.url),
 );
 
+export const BUILTIN_SKILLS = [
+  RECURSE_SETTINGS_SKILL,
+  fileURLToPath(new URL("../../skills/slides/SKILL.md", import.meta.url)),
+];
+
 interface SkillInfo {
   name: string;
   description: string;
@@ -49,7 +54,7 @@ export async function listSkills(
     cwd: o.cwd,
     agentDir,
     skillPaths: [
-      RECURSE_SETTINGS_SKILL,
+      ...BUILTIN_SKILLS,
       ...(await skillPathsForWorkdir(o.cwd, o.home)),
       ...(o.skillPaths ?? []),
     ],

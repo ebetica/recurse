@@ -1,14 +1,15 @@
 // One file viewer per pane body, shared by inline Explorer and file tabs.
 // Draft text stays in memory and the save request; the agent sees only the path.
+// Reading modes keep separate comment anchors. Preview sends the formatted
+// quote and file version, not line numbers from the rendered document.
 import { html, nothing, render, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
-import { live } from "lit/directives/live.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor } from "../backends/index.js";
+import { loadExplorerStyle } from "../explorer-style.js";
 import { apiPath } from "../../src/shared/api/index.js";
 import { openFileTab, openPane } from "../panes.js";
 import { copyText } from "../tool_details.js";
-import { highlightSource } from "../source-preview.js";
 import {
   fileViewModes,
   HTML_OFFLINE_NOTE,
@@ -16,24 +17,21 @@ import {
   isHtmlFile,
   PREVIEW_TOO_LARGE,
 } from "../html-file-view.js";
-import { renderDocumentMarkdown } from "../document-markdown.js";
+import { documentEdit } from "../document-edit.js";
 import { sendOperatorMessage } from "../conversation/index.js";
 import {
-  claimComments,
-  commentRendering,
-  createCommentState,
-  currentCommentKey,
-  discardCurrent,
+  commentKey,
+  comments,
+  notifyCommentChange,
+  keepUnsentSelection,
   dropComments,
   pendingFor,
-  reanchor,
-  renderComments,
-  syncSelectionDraft,
   type CommentPane,
 } from "../artifacts/index.js";
 import { commentMount } from "../comments/selection-draft/index.js";
 import { installBoxComments } from "../comments/box/index.js";
 import {
+  bindFileComments,
   mountViewers,
   openImage,
   previewTemplate,
@@ -45,6 +43,7 @@ import { askToConfirm } from "../confirm-dialog.js";
 import type { PaneCacheDef, PaneNavigation } from "../types.js";
 import type { ExplorerPreview } from "../../src/shared/explorer_types.js";
 import { absolutePath, endpoint, read } from "./io.js";
+import { openFileChanges } from "../diff.js";
 import { can } from "../access.js";
 
 interface ExplorerElement extends HTMLElement {
@@ -64,12 +63,23 @@ export interface Viewer {
   formattedLoading?: "open" | "switch";
   htmlFrameFailed?: boolean;
   markdownRender?: AbortController;
+  markdownEditor?: ReturnType<
+    typeof import("../markdown-editor/index.js").mountEditor
+  >;
+  editingMarkdown?: boolean;
+  code?: {
+    host: HTMLElement;
+    controller: AbortController;
+    editor?: ReturnType<typeof import("../code-editor/index.js").mountCode>;
+    focusOffset?: number;
+  };
+  revealFolder?: (path: string) => void;
   tabSeed?: ExplorerPreview;
   previewError: string;
   previewLoading: boolean;
   previewRequest?: AbortController;
   /** Editor text; `editBase` is the opened version, null for a new file. */
-  editing: boolean;
+  editing: symbol | false;
   draft: string;
   editBase: string | null;
   saving: boolean;
@@ -105,16 +115,15 @@ const draftKey = (view: Viewer): string => `${view.cid}\n${filePath(view)}`;
 let askingDiscard = false;
 const dropDraft = (view: Viewer): void => {
   unsaved.delete(draftKey(view));
+  view.markdownRender?.abort();
+  view.code?.controller.abort();
+  view.code = undefined;
   Object.assign(view, { editing: false, draft: "", saveError: "" });
 };
 
 /** Unsaved text asks first and returns false; Discard drops it, then `retry`. */
-function closeEditor(
-  view: Viewer | undefined,
-  retry: () => void,
-  canLeave = () => true,
-): boolean {
-  if (!view?.editing) return canLeave();
+function closeEditor(view: Viewer | undefined, retry: () => void): boolean {
+  if (!view?.editing) return true;
   if (view.draft !== (view.editBase === null ? "" : view.previewText)) {
     if (askingDiscard) return false;
     askingDiscard = true;
@@ -130,7 +139,6 @@ function closeEditor(
     });
     return false;
   }
-  if (!canLeave()) return false;
   dropDraft(view);
   return true;
 }
@@ -142,21 +150,13 @@ export function hasUnsaved(...file: [] | [cid: string, path: string]): boolean {
 
 export function guardViewerClose(
   element: HTMLElement,
-  preserveComments: boolean,
   retry: () => void,
-  leaveComments = () =>
-    !(element as ExplorerElement)._rs ||
-    discardCurrent(element as CommentPane, retry),
 ): boolean {
   const view = viewers.get(element);
-  return closeEditor(
-    view,
-    () => {
-      view?.repaint();
-      retry();
-    },
-    () => preserveComments || leaveComments(),
-  );
+  return closeEditor(view, () => {
+    view?.repaint();
+    retry();
+  });
 }
 
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
@@ -241,21 +241,14 @@ async function loadFile(
 ): Promise<void> {
   if (!more && !closeEditor(view, () => void loadFile(view, path, more)))
     return;
-  if (
-    !more &&
-    view.element._rs &&
-    !discardCurrent(
-      view.element as CommentPane,
-      () => void loadFile(view, path),
-    )
-  )
-    return;
   if (!more) {
+    keepUnsentSelection(view.element);
     if (!view.file) view.filePaths = view.listedPaths();
     view.notice = "";
     view.file = path;
     view.preview = undefined;
     view.previewText = "";
+    view.editingMarkdown = false;
     view.formattedPreview = false;
     view.htmlFrameFailed = false;
   }
@@ -284,6 +277,15 @@ async function loadPreview(
       await readFileChunk(view, path, controller.signal);
     if (view.formattedLoading)
       await completeFormattedPreview(view, path, controller.signal);
+    else if (!previewFormat(path) && stage !== "source") {
+      while (
+        !controller.signal.aborted &&
+        view.preview?.kind === "text" &&
+        view.preview.size <= MAX_PREVIEW &&
+        view.preview.next !== null
+      )
+        await readFileChunk(view, path, controller.signal);
+    }
   } catch (error) {
     if (!controller.signal.aborted)
       view.previewError =
@@ -337,7 +339,11 @@ async function completeFormattedPreview(
 ) {
   while (!signal.aborted && !view.disposed) {
     const item = view.preview;
-    if (item?.kind !== "text" || item.size > MAX_PREVIEW) return;
+    if (item?.kind !== "text") return;
+    if (item.size > MAX_PREVIEW) {
+      view.formattedPreview = previewFormat(path) === "Markdown";
+      return;
+    }
     if (item.next === null) {
       view.formattedPreview = true;
       return;
@@ -349,37 +355,40 @@ async function completeFormattedPreview(
 function continueFormattedPreview(view: Viewer, path: string) {
   view.formattedLoading = undefined;
   const item = view.preview;
-  if (!previewFormat(path) || item?.kind !== "text" || item.size > MAX_PREVIEW)
+  if (item?.kind !== "text") return;
+  if (item.size > MAX_PREVIEW) {
+    view.formattedPreview = previewFormat(path) === "Markdown";
     return;
+  }
+  if (!previewFormat(path)) {
+    if (item.next !== null) void loadPreview(view, path, "remaining");
+    return;
+  }
   if (item.next === null) view.formattedPreview = true;
   else void loadPreview(view, path, "remaining");
 }
 
-async function startEditing(view: Viewer): Promise<void> {
-  while (view.preview?.kind === "text" && view.preview.next !== null) {
-    await loadFile(view, view.file!, true);
-    if (view.previewError || view.disposed) return;
-  }
-  const item = view.preview;
-  if (!item?.canonicalPath || item.kind === "binary") return;
+function createFile(view: Viewer) {
   Object.assign(view, {
-    editing: true,
-    draft: item.kind === "missing" ? "" : view.previewText,
-    editBase: item.kind === "missing" ? null : item.version,
+    editing: Symbol(),
+    draft: "",
+    editBase: null,
     saveError: "",
     conflict: false,
     notice: "",
-    formattedPreview: false,
+    formattedPreview: previewFormat(view.file!) === "Markdown",
+    editingMarkdown: previewFormat(view.file!) === "Markdown",
   });
   view.repaint();
-  view.element.querySelector<HTMLElement>(".explorer-editor")?.focus();
 }
 
 async function saveFile(view: Viewer, overwrite = false): Promise<void> {
   if (view.saving || !view.editing) return;
+  const { editing, preview } = view;
+  const path = filePath(view);
   const query = pinned(view, {
-    path: filePath(view),
-    canonicalPath: view.preview!.canonicalPath,
+    path,
+    canonicalPath: preview!.canonicalPath,
   });
   if (view.editBase) query.version = view.editBase;
   if (overwrite) query.overwrite = "true";
@@ -395,6 +404,7 @@ async function saveFile(view: Viewer, overwrite = false): Promise<void> {
       body: text,
     });
     if (!response.ok) {
+      if (view.editing !== editing) return;
       view.conflict =
         response.status === 409 &&
         [
@@ -409,71 +419,100 @@ async function saveFile(view: Viewer, overwrite = false): Promise<void> {
             : "Could not save the file; try again.";
       return;
     }
-    unsaved.delete(draftKey(view));
-    Object.assign(view, {
-      editing: view.draft !== text,
-      editBase: data.version,
-      preview: data,
-      previewText: data.text ?? "",
-      notice: view.draft === text ? "Saved." : "",
-    });
+    // A discarded draft's PUT can finish after Cancel or another Edit.
+    // Refresh only its own preview, never a later editor's draft or base.
+    if (view.preview === preview && view.file && filePath(view) === path) {
+      // PUT returns only the first chunk. Keep the saved document paired with its new version.
+      if (data.next !== null && data.kind === "text")
+        Object.assign(data, { next: null, text });
+      view.preview = data;
+      view.previewText = data.text ?? "";
+      if (!view.editing) {
+        view.markdownRender?.abort();
+        view.code?.controller.abort();
+        view.code = undefined;
+      }
+      if (view.editing === editing) {
+        view.editBase = data.version;
+        if (view.draft === text) {
+          unsaved.delete(draftKey(view));
+          if (preview && previewFormat(path) === "Markdown") {
+            keepUnsentSelection(view.element as CommentPane);
+            const key = commentKey(view.cid, fileCommentId(path, true));
+            const notes = key && comments.get(key);
+            if (notes) {
+              for (const note of notes.values())
+                if (note.version === draftVersion(preview.version))
+                  note.version = data.version;
+              notifyCommentChange(view.element as CommentPane);
+            }
+          }
+          view.editing = false;
+          view.notice = "Saved.";
+        }
+      }
+      view.repaint();
+    }
     const told = await sendOperatorMessage(view.cid, {
-      content: `I edited ${filePath(view)}`,
+      content: `I edited ${path}`,
     }).catch(() => null);
-    if (!told?.ok)
+    if (!told?.ok && view.preview === data && !view.editing)
       view.notice = "Saved, but the agent wasn’t told. Tell it yourself.";
   } catch {
-    view.saveError = "Could not save the file; try again.";
+    if (view.editing === editing)
+      view.saveError = "Could not save the file; try again.";
   } finally {
     view.saving = false;
     view.repaint();
   }
 }
 
-function editor(view: Viewer): TemplateResult {
-  return html`${view.saveError
-      ? html`<p class="explorer-status" role="alert">
-          ${view.saveError}
-          ${view.conflict
-            ? html`<button class="btn sm" @click=${() => saveFile(view, true)}>
-                Overwrite
-              </button>`
-            : nothing}
-        </p>`
-      : nothing}
-    <textarea
-      class="explorer-editor"
-      aria-label="File text"
-      spellcheck="false"
-      autocomplete="off"
-      autocapitalize="off"
-      .value=${live(view.draft)}
-      @input=${(event: Event) => {
-        view.draft = (event.target as HTMLTextAreaElement).value;
-        unsaved.add(draftKey(view));
-      }}
-      @keydown=${(event: KeyboardEvent) => {
-        if ((event.metaKey || event.ctrlKey) && event.key === "s") {
-          event.preventDefault();
-          void saveFile(view);
-        }
-      }}
-    ></textarea>`;
+function changeDraft(view: Viewer, text: string, signal: AbortSignal) {
+  if (signal.aborted) return;
+  const wasEditing = view.editing;
+  if (!wasEditing) {
+    view.editing = Symbol();
+    view.editBase = view.preview!.version;
+    view.notice = "";
+    view.saveError = "";
+    view.conflict = false;
+  }
+  view.draft = text;
+  if (view.editBase !== null && !view.saving && text === view.previewText) {
+    unsaved.delete(draftKey(view));
+    view.editing = false;
+    view.saveError = "";
+    view.conflict = false;
+  } else unsaved.add(draftKey(view));
+  if (!wasEditing || !view.editing)
+    queueMicrotask(() => {
+      if (signal.aborted) return;
+      keepUnsentSelection(view.element);
+      view.repaint();
+    });
 }
 
-export function backToFiles(view: Viewer): void {
-  if (view.tabId) {
-    openPane("explorer", { focusTarget: "body" });
-    return;
+function saveError(view: Viewer): TemplateResult {
+  return html`<p class="explorer-status" role="alert">
+    ${view.saveError}
+    ${view.conflict
+      ? html`<button class="btn sm" @click=${() => saveFile(view, true)}>
+          Overwrite
+        </button>`
+      : nothing}
+  </p>`;
+}
+
+export function backToFiles(view: Viewer, folder?: string): void {
+  if (view.tabId) openPane("explorer", { focusTarget: "body" });
+  else {
+    if (!closeEditor(view, () => backToFiles(view, folder))) return;
+    keepUnsentSelection(view.element);
+    view.previewRequest?.abort();
+    view.file = null;
+    view.repaint();
   }
-  if (
-    !closeEditor(view, () => backToFiles(view)) ||
-    !discardCurrent(view.element as CommentPane, () => backToFiles(view))
-  )
-    return;
-  view.previewRequest?.abort();
-  view.file = null;
-  view.repaint();
+  if (folder !== undefined) view.revealFolder?.(folder);
 }
 
 /** PDFs written only in ASCII still preview as PDFs, not as text. */
@@ -482,7 +521,7 @@ const pdfAsFile = (preview: ExplorerPreview): ExplorerPreview =>
     ? { ...preview, kind: "binary", text: undefined, next: null }
     : preview;
 
-/** A binary file the Files renderers can show, chosen by extension as Files does. */
+/** A binary file the Files renderers can show, identified by extension as in Files. */
 function binaryFile(view: Viewer): SessionFile | null {
   const item = view.preview;
   if (item?.kind !== "binary") return null;
@@ -524,21 +563,43 @@ function binaryFile(view: Viewer): SessionFile | null {
   };
 }
 
+function readOnlyReason(item: ExplorerPreview) {
+  if (
+    !can("message") ||
+    (previewFormat(item.path) === "Markdown" && !can("operate"))
+  )
+    return "This view has read-only access.";
+  if (!item.canonicalPath)
+    return "This server doesn’t identify the save destination.";
+  if (item.size > MAX_PREVIEW)
+    return "Read only. Editing is limited to 256 KB.";
+  return item.next !== null ? "Load the whole file to edit it." : null;
+}
+
 function preview(view: Viewer): TemplateResult {
   const binary = binaryFile(view);
   const item = view.preview;
   const format = previewFormat(view.file!);
   const switching = view.formattedLoading === "switch";
   const showingHtml = view.formattedPreview && format === "HTML";
+  const markdown = view.formattedPreview && format === "Markdown";
   const destination = visiblePath(item?.canonicalPath || filePath(view));
   const slash = destination.lastIndexOf("/") + 1;
   const aliased =
     !!item?.canonicalPath && item.canonicalPath !== filePath(view);
+  const text =
+    !view.formattedLoading &&
+    (item?.kind === "text" || (view.editing && item?.kind === "missing"));
+  const code = text && !markdown;
+  const readingMarkdown = markdown && !view.editingMarkdown;
+  const reason = text && readOnlyReason(item);
+  const writable = text && !showingHtml && !reason && !!item.canonicalPath;
+  const showPath = !!view.editing || (writable && aliased);
   const modes =
     view.formattedLoading !== "open" &&
     !view.editing &&
     item?.kind === "text" &&
-    format;
+    format === "HTML";
   return html`<div
       class="explorer-filebar"
       data-theme-protected="file-destination"
@@ -552,18 +613,18 @@ function preview(view: Viewer): TemplateResult {
         ${unsafeHTML(BACK_ICON)}
       </button>
       <button
-        class="explorer-filename ${view.editing
+        class="explorer-filename ${showPath
           ? "editing"
           : ""} ${view.pathExpanded ? "expanded" : ""}"
         title=${destination}
-        aria-label=${`${view.editing && aliased ? "Saves to " : ""}${destination}`}
+        aria-label=${`${showPath && aliased ? "Saves to " : ""}${destination}`}
         aria-expanded=${String(view.pathExpanded)}
         @click=${() => {
           view.pathExpanded = !view.pathExpanded;
           view.repaint();
         }}
       >
-        ${view.editing && aliased
+        ${showPath && aliased
           ? html`<span class="explorer-saves-to">Saves to</span>`
           : nothing}
         <bdi dir="ltr"
@@ -596,42 +657,43 @@ function preview(view: Viewer): TemplateResult {
                 return;
               }
               if (preview === view.formattedPreview) return;
+              keepUnsentSelection(view.element);
               if (preview && item.next !== null) {
                 void loadPreview(view, view.file!, "switch");
                 return;
               }
               view.formattedPreview = preview;
               view.repaint();
-              if (format === "Markdown") syncSelectionDraft();
             },
           )
         : nothing}
-      ${view.editing
+      ${code && !showingHtml
         ? html`<button
-              class="btn sm"
-              @click=${() => {
-                if (closeEditor(view, () => view.repaint())) view.repaint();
-              }}
-            >
-              Cancel
-            </button>
-            <button
-              class="btn sm primary"
-              ?disabled=${view.saving}
-              @click=${() => saveFile(view)}
-            >
-              ${view.saving ? "Saving…" : "Save"}
-            </button>`
+            class="btn sm quiet"
+            title="Find (Ctrl+F or Cmd+F)"
+            @click=${() => view.code?.editor?.find()}
+          >
+            Find
+          </button>`
         : nothing}
-      ${!view.editing &&
-      can("message") &&
-      item?.kind === "text" &&
-      item.canonicalPath &&
-      item.size <= MAX_PREVIEW &&
-      !view.formattedLoading &&
-      !showingHtml
-        ? html`<button class="btn sm" @click=${() => startEditing(view)}>
-            Edit
+      ${view.editing && format !== "Markdown"
+        ? html`<button
+            class="btn sm"
+            @click=${() => {
+              if (closeEditor(view, () => view.repaint())) view.repaint();
+            }}
+          >
+            Cancel
+          </button>`
+        : nothing}
+      ${view.editing || (writable && !readingMarkdown)
+        ? html`<button
+            class="btn sm primary"
+            title="Save (Ctrl+S or Cmd+S)"
+            ?disabled=${view.saving || !view.editing}
+            @click=${() => saveFile(view)}
+          >
+            ${view.saving ? "Saving…" : "Save"}
           </button>`
         : nothing}
       ${item?.kind === "missing" || view.editing
@@ -649,6 +711,7 @@ function preview(view: Viewer): TemplateResult {
             >${unsafeHTML(FILE_DOWNLOAD_ICON)}</a
           >`}
     </div>
+    ${code && !showingHtml && view.revealFolder ? breadcrumbs(view) : nothing}
     ${modes && (item.size > MAX_PREVIEW || view.htmlFrameFailed)
       ? html`<p class="html-file-note" role="status">
           ${item.size > MAX_PREVIEW ? PREVIEW_TOO_LARGE : HTML_PREVIEW_FAILED}
@@ -657,7 +720,18 @@ function preview(view: Viewer): TemplateResult {
     ${view.formattedLoading
       ? html`<p class="explorer-status" role="status">Loading preview…</p>`
       : nothing}
-    ${view.editing ? editor(view) : nothing}
+    ${view.saveError ? saveError(view) : nothing}
+    ${reason && !showingHtml && !view.previewLoading && item.canonicalPath
+      ? html`<p class="explorer-status">${reason}</p>`
+      : nothing}
+    ${code && !view.previewLoading && (!showingHtml || view.code)
+      ? keyed(
+          JSON.stringify([view.file, !!reason, !!item.canonicalPath]),
+          html`<div class="explorer-code explorer-source-only" aria-busy="true">
+            Loading editor…
+          </div>`,
+        )
+      : nothing}
     ${item && !item.canonicalPath && !item.folderMissing
       ? html`<p class="explorer-status" role="alert">
           Update this backend before editing files; it doesn’t identify the save
@@ -672,7 +746,7 @@ function preview(view: Viewer): TemplateResult {
           ${can("message")
             ? html`<button
                 class="btn sm primary explorer-more"
-                @click=${() => startEditing(view)}
+                @click=${() => createFile(view)}
               >
                 Create file
               </button>`
@@ -703,12 +777,6 @@ function preview(view: Viewer): TemplateResult {
             This file cannot be shown as text. Download it to open it.
           </p>`
         : nothing}
-    ${item?.kind === "text" && !view.editing && !view.formattedLoading
-      ? html`<pre
-          class="explorer-source report-doc explorer-source-only"
-          tabindex="0"
-        ><code></code></pre>`
-      : nothing}
     ${view.previewLoading && !view.formattedLoading
       ? html`<p class="explorer-status explorer-source-only" role="status">
           Loading file…
@@ -734,64 +802,171 @@ function preview(view: Viewer): TemplateResult {
                 Download the file to read the rest.
               </p>`}`
       : nothing}
-    ${item?.kind === "text" &&
-    !view.editing &&
-    !view.formattedLoading &&
-    !(view.formattedPreview && format === "Markdown")
-      ? html`<div class="report-comments explorer-source-only"></div>
-          <div class="report-bar explorer-source-only"></div>`
-      : nothing}
     ${showingHtml
       ? html`<p class="html-file-note">${HTML_OFFLINE_NOTE}</p>
           <div class="explorer-html-preview"></div>`
       : nothing}
-    ${view.formattedPreview && format === "Markdown"
+    ${text &&
+    format === "Markdown" &&
+    (markdown || view.markdownRender) &&
+    !view.previewLoading
       ? keyed(
-          item?.version,
-          html`<div class="explorer-markdown artifact-doc"></div>`,
+          view.file,
+          html`<div class="explorer-markdown" ?hidden=${!markdown}></div>`,
         )
+      : nothing}
+    ${item?.kind === "text" &&
+    (!view.editing || markdown) &&
+    !view.formattedLoading &&
+    !showingHtml
+      ? html`<div class="report-comments"></div>`
+      : nothing}
+    ${text && !showingHtml
+      ? html`<div class="doc-review-actions">
+          ${!view.editing || markdown
+            ? html`<div class="report-bar"></div>`
+            : nothing}
+          ${format === "Markdown" &&
+          (view.editingMarkdown || (writable && !view.previewLoading))
+            ? documentEdit(
+                !!view.editingMarkdown,
+                () => {
+                  keepUnsentSelection(view.element);
+                  if (!markdown)
+                    view.markdownEditor?.replace(
+                      view.editing ? view.draft : view.previewText,
+                    );
+                  view.editingMarkdown = !view.editingMarkdown;
+                  view.formattedPreview = true;
+                  view.repaint();
+                },
+                false,
+                {
+                  source: !markdown,
+                  toggle() {
+                    keepUnsentSelection(view.element);
+                    const offset = markdown
+                      ? view.markdownEditor?.sourceOffset()
+                      : view.code?.editor?.offset();
+                    view.formattedPreview = !markdown;
+                    view.repaint();
+                    if (markdown && view.code)
+                      view.code.focusOffset = offset ?? 0;
+                    if (!markdown)
+                      view.markdownEditor?.resumeFormatted(
+                        view.editing ? view.draft : view.previewText,
+                        offset,
+                      );
+                  },
+                },
+              )
+            : nothing}
+        </div>`
       : nothing}`;
 }
 
-function syncComments(view: Viewer): void {
+// Rendered and literal Markdown have different text offsets, even when a
+// selected quote occurs in both. Guard both drafts when leaving the file.
+function fileCommentId(path: string, markdownPreview: boolean) {
+  return markdownPreview ? `explorer:markdown:${path}` : `explorer:${path}`;
+}
+export function fileCommentKeys(cid: string, path: string) {
+  return [false, true].map((mode) =>
+    commentKey(cid, fileCommentId(path, mode)),
+  );
+}
+function viewerCommentKeys(view: Viewer) {
   const item = view.preview;
-  const code = view.element.querySelector(".explorer-source code");
-  const binary = view.element.querySelector(".explorer-binary");
-  const path =
-    (code || binary) && item ? absolutePath(item.root, item.path) : null;
-  const id = path ? `explorer:${path}` : null;
-  view.element._rs ??= createCommentState(view.cid);
-  Object.assign(view.element._rs, {
-    agentId: view.cid,
-    selId: id,
-    contentInfo:
-      path && item
-        ? {
-            noun: "file",
-            id,
-            title: item.path.split("/").at(-1)!,
-            path,
-            version: item.version,
-          }
-        : null,
+  return item
+    ? fileCommentKeys(view.cid, absolutePath(item.root, item.path))
+    : [];
+}
+function draftVersion(base: string | null) {
+  return base ? `unsaved draft based on ${base}` : "unsaved new file";
+}
+function syncComments(view: Viewer): void {
+  const { element, preview: item } = view;
+  const markdownPreview = !!element.querySelector(
+    ".explorer-markdown:not([hidden])",
+  );
+  if (
+    !item ||
+    (view.editing && !markdownPreview) ||
+    !element.querySelector(".report-doc")
+  )
+    return bindFileComments(element, view.cid, null);
+  const path = absolutePath(item.root, item.path);
+  bindFileComments(element, view.cid, {
+    noun: "file",
+    id: fileCommentId(path, markdownPreview),
+    alternateId:
+      previewFormat(item.path) === "Markdown"
+        ? fileCommentId(path, !markdownPreview)
+        : undefined,
+    markdownPreview,
+    title: item.path.split("/").at(-1)!,
+    path,
+    version: view.editing ? draftVersion(item.version) : item.version,
   });
-  const pane = view.element as CommentPane;
-  if (!id) {
-    if (commentMount.current === pane) commentMount.current = null;
-    return;
-  }
-  if (code) showSource(view, code);
-  claimComments(pane, commentRendering);
-  reanchor(pane, id);
-  renderComments(pane);
 }
 
-function showSource(view: Viewer, code: Element): void {
-  const shown = code.textContent ?? "";
-  if (!view.previewText.startsWith(shown)) code.textContent = view.previewText;
-  else if (shown.length < view.previewText.length)
-    code.append(view.previewText.slice(shown.length));
-  if (!view.formattedPreview) highlightSource(code, view.preview!.path);
+function breadcrumbs(view: Viewer) {
+  const parts = view.file!.split("/");
+  parts.pop();
+  return html`<nav class="code-path" aria-label="Containing folders">
+    ${[view.root.split("/").at(-1) || "Working folder", ...parts].map(
+      (name, i) =>
+        html`<button
+          class="btn sm quiet"
+          @click=${() => backToFiles(view, parts.slice(0, i).join("/"))}
+        >
+          ${visiblePath(name)}
+        </button>`,
+    )}
+  </nav>`;
+}
+
+function syncCode(view: Viewer) {
+  const host = view.element.querySelector<HTMLElement>(".explorer-code");
+  if (view.code?.host === host) return;
+  view.code?.controller.abort();
+  view.code = undefined;
+  const item = view.preview;
+  if (!host || !item) return;
+  const controller = new AbortController();
+  view.code = { host, controller };
+  const path = view.element.querySelector<HTMLElement>(".code-path");
+  if (path) path.scrollLeft = path.scrollWidth;
+  const { signal } = controller;
+  void import("../code-editor/index.js")
+    .then(({ mountCode }) => {
+      if (signal.aborted) return;
+      const editor = mountCode(host, {
+        path: item.path,
+        text: view.editing ? view.draft : view.previewText,
+        readonly: !!readOnlyReason(item),
+        signal,
+        phone,
+        diff: () => openFileChanges(view.cid, filePath(view)),
+        save: () => void saveFile(view),
+        change(text) {
+          if (!view.markdownEditor && previewFormat(item.path) === "Markdown")
+            view.markdownRender?.abort();
+          changeDraft(view, text, signal);
+        },
+      });
+      view.code!.editor = editor;
+      host.removeAttribute("aria-busy");
+      if (item.kind === "missing" || view.code!.focusOffset !== undefined)
+        editor.focus(view.code!.focusOffset);
+      syncComments(view);
+    })
+    .catch(() => {
+      if (signal.aborted) return;
+      host.removeAttribute("aria-busy");
+      host.textContent =
+        "Could not load the code editor. Reopen this file to try again.";
+    });
 }
 
 function syncHtmlPreview(view: Viewer): void {
@@ -825,23 +1000,61 @@ function syncHtmlPreview(view: Viewer): void {
     });
 }
 
-function syncMarkdownPreview(view: Viewer): void {
+function syncMarkdown(view: Viewer): void {
   const container =
     view.element.querySelector<HTMLElement>(".explorer-markdown");
-  if (container?.firstChild && !view.markdownRender?.signal.aborted) return;
+  const editing =
+    !!view.editingMarkdown && !!view.preview && !readOnlyReason(view.preview);
+  container?.classList.toggle("explorer-markdown-editor", editing);
+  if (container?.firstChild && !view.markdownRender?.signal.aborted) {
+    view.markdownEditor?.dom.classList.toggle("report-doc", !container.hidden);
+    view.markdownEditor?.setEditing(editing);
+    return;
+  }
+  if (container?.hidden) return;
   view.markdownRender?.abort();
   if (!container || !view.preview) return;
   const controller = new AbortController();
   view.markdownRender = controller;
   container.replaceChildren();
   const { root, path } = view.preview;
-  renderDocumentMarkdown(container, view.previewText, {
+  const options = {
     title: path.split("/").at(-1)!,
     agentId: view.cid,
     signal: controller.signal,
     documentPath: absolutePath(root, path),
     doubleClickImages: true,
-  });
+  };
+  const text = view.editing ? view.draft : view.previewText;
+  container.textContent = "Loading Markdown…";
+  void import("../markdown-editor/index.js")
+    .then(({ mountEditor }) => {
+      if (controller.signal.aborted) return;
+      view.markdownEditor = mountEditor(
+        container,
+        { ...options, externalSource: true, reading: true },
+        text,
+        (text) => changeDraft(view, text, controller.signal),
+        () => void saveFile(view),
+      );
+      controller.signal.addEventListener(
+        "abort",
+        () => {
+          view.markdownEditor = undefined;
+        },
+        { once: true },
+      );
+      syncMarkdown(view);
+      syncComments(view);
+    })
+    .catch(() => {
+      if (controller.signal.aborted) return;
+      view.formattedPreview = false;
+      controller.abort();
+      view.saveError =
+        "Couldn’t open the formatted editor. You can still edit the Markdown source.";
+      view.repaint();
+    });
 }
 
 export function renderExplorer(
@@ -863,12 +1076,13 @@ export function renderExplorer(
     </section>`,
     view.element,
   );
+  syncMarkdown(view);
+  syncCode(view);
   syncComments(view);
   if (view.element.querySelector(".explorer-binary"))
     mountViewers(view.element);
   else releaseViewers(view.element);
   syncHtmlPreview(view);
-  syncMarkdownPreview(view);
 }
 
 export function viewerAt(element: HTMLElement): Viewer | undefined {
@@ -922,8 +1136,11 @@ function stopViewer(view: Viewer): void {
 
 export const viewerCache: Pick<
   PaneCacheDef,
-  "version" | "generation" | "resume"
+  "version" | "generation" | "resume" | "dispose"
 > = {
+  dispose(element) {
+    viewers.get(element)?.code?.controller.abort();
+  },
   version: 1,
   generation: () => "staged-comments",
   resume(element) {
@@ -951,23 +1168,38 @@ export function viewerFor(
     tabId?: string;
     repaint?: () => void;
     listedPaths?: () => string[];
+    revealFolder?: (path: string) => void;
   },
 ): Viewer {
-  if (!document.getElementById("explorer-style")) {
-    const link = document.createElement("link");
-    link.id = "explorer-style";
-    link.rel = "stylesheet";
-    link.href = "/static/explorer.css";
-    document.head.append(link);
-  }
+  loadExplorerStyle();
   const prior = viewers.get(element);
   if (prior && prior.cid === cid && !prior.disposed) return prior;
   if (!boxComments.has(element)) {
     boxComments.add(element);
     installBoxComments(element);
+    element.addEventListener("keydown", (event) => {
+      const current = viewers.get(element);
+      if (
+        current?.editing &&
+        current.formattedPreview &&
+        !current.editingMarkdown &&
+        (event.ctrlKey || event.metaKey) &&
+        event.key.toLowerCase() === "s"
+      ) {
+        event.preventDefault();
+        void saveFile(current);
+      }
+    });
+    // Keep the file open if the other reading mode still has comments.
+    element.addEventListener("comments-submitting", (event) => {
+      const current = viewers.get(element);
+      if (current && viewerCommentKeys(current).some(pendingFor))
+        event.stopPropagation();
+    });
   }
   if (prior) {
     stopViewer(prior);
+    prior.code?.controller.abort();
     prior.disposed = true;
   }
   const view: Viewer = {
@@ -979,6 +1211,7 @@ export function viewerFor(
     tabId: options.tabId,
     repaint: options.repaint ?? (() => renderExplorer(view)),
     listedPaths: options.listedPaths ?? (() => []),
+    revealFolder: options.revealFolder,
     file: null,
     filePaths: [],
     notice: "",
@@ -1004,10 +1237,8 @@ export function leaveViewer(element: HTMLElement): void {
   if (!view) return;
   stopViewer(view);
   view.disposed = true;
-  const key = view.element._rs
-    ? currentCommentKey(view.element as CommentPane)
-    : null;
-  if (key && !pendingFor(key)) dropComments(key);
+  for (const key of viewerCommentKeys(view))
+    if (key && !pendingFor(key)) dropComments(key);
   if (commentMount.current === element) commentMount.current = null;
 }
 
@@ -1022,6 +1253,7 @@ export function seedTab(
   if (view.tabSeed !== preview) {
     view.tabSeed = preview;
     view.preview = pdfAsFile(preview);
+    view.editingMarkdown = !!view.editing;
     view.previewText = view.preview.text ?? "";
     view.previewError = "";
     view.formattedPreview = false;

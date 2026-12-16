@@ -63,7 +63,7 @@ async function withArtifactGitDirectory<T>(
   } catch (error) {
     if (error instanceof ArtifactError) throw error;
     if (isMissing(error)) throw new ArtifactNotFound("artifact not found");
-    throw new ArtifactCorrupt("saved app state is unavailable");
+    throw new ArtifactCorrupt("saved App state is unavailable");
   } finally {
     for (const handle of handles.reverse()) await handle.close();
   }
@@ -90,7 +90,7 @@ async function readStateBytes(
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.nlink > 1)
-      throw new ArtifactInvalid("Saved app state requires a regular file");
+      throw new ArtifactInvalid("Saved App state requires a regular file");
     if (info.size > APP_STATE_MAX_BYTES)
       throw new ArtifactLimit(APP_STATE_TOO_LARGE);
     const bytes = new Uint8Array(info.size + 1);
@@ -106,7 +106,7 @@ async function readStateBytes(
       offset += bytesRead;
     }
     if (offset > info.size)
-      throw new ArtifactInvalid("Saved app state changed while reading");
+      throw new ArtifactInvalid("Saved App state changed while reading");
     return bytes.subarray(0, offset);
   } finally {
     await handle.close();

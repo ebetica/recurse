@@ -27,7 +27,8 @@ test("a messaging link sends, uploads and edits as a guest only in its subtree",
   const prompts: string[] = [];
   const faux = fauxProvider();
   faux.setResponses([
-    async (request) => {
+    async function respond(request) {
+      faux.appendResponses([respond]);
       prompts.push(JSON.stringify(request.messages));
       return fauxAssistantMessage("guest reply");
     },
@@ -250,13 +251,17 @@ test("a messaging link sends, uploads and edits as a guest only in its subtree",
       off: true,
     });
     expect((await save(guest, child, "again.txt")).status).toBe(403);
-    const calls = faux.state.callCount;
-    const off = await deliver(guest, child);
+    const content = "refused guest message while safety is off";
+    const off = await deliver(guest, child, { content });
     expect([off.status, await off.json()]).toEqual([
       403,
       { detail: "safety review is off for this agent" },
     ]);
-    expect(faux.state.callCount).toBe(calls);
+    await until(() => app.instance.durable.metadata(child).status === "idle");
+    expect(
+      JSON.stringify(await app.instance.durable.view(child)),
+    ).not.toContain(content);
+    expect(prompts.join("\n")).not.toContain(content);
   } finally {
     await running.close();
     await app.instance.shutdown();

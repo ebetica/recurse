@@ -14,6 +14,7 @@ import {
 } from "node:crypto";
 import { open, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { describeTurnFailure } from "./agents/view";
 
 const PUSH_FILE_NAME = "recurse-push.json";
 const MAX_DEVICES = 20;
@@ -106,7 +107,7 @@ export function finishedNotice(
       .find(Boolean) ?? "";
   const body =
     report.error !== null
-      ? `Failed: ${line(report.error)}`
+      ? `Failed: ${describeTurnFailure(report.error)}`
       : report.aborted
         ? "Stopped."
         : line(report.finalText ?? "") || "Finished.";

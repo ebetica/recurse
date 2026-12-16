@@ -1,6 +1,6 @@
 /** Guard release, bootstrap, build and agent CLIs run outside the server.
  * src/local.ts (including its --help preflight) runs after dependency setup
- * and intentionally loads the server-launch graph; it is not a standalone CLI.
+ * and loads the server-launch graph; it is not a standalone CLI.
  */
 import { readFileSync, realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";

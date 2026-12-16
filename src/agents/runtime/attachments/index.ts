@@ -1,5 +1,9 @@
 // Attachment store, publication and preview helpers for other modules.
-export { inlineMediaType, MAX_UPLOAD_BODY_BYTES } from "./base";
+export {
+  inlineMediaType,
+  inlineRasterMediaType,
+  MAX_UPLOAD_BODY_BYTES,
+} from "./base";
 export { homeBlob, openHomeBlob, setUploadHome } from "./home_blobs";
 export {
   checkFreeSpace,

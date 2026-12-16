@@ -123,7 +123,13 @@ function documentWork<T>(
 }
 
 function markdownCodeStyles(): string {
-  const selectors = [".content code", ".content pre", ".content pre code"];
+  const selectors = [
+    ".content code",
+    ".content pre",
+    ".content pre code",
+    ".content code.markdown-plain",
+    ".markdown-notice",
+  ];
   const rules: string[] = [];
   for (const sheet of document.styleSheets) {
     try {
@@ -153,7 +159,7 @@ function markdownCodeStyles(): string {
 
 const documentTags = (
   "p br h1 h2 h3 h4 h5 h6 strong em b i u s ul ol li table thead tbody th tr td " +
-  "pre code blockquote hr img div span section a"
+  "pre code blockquote hr img div span small section a"
 ).split(" ");
 const documentAttrs = ["src", "alt", "class", "scope", "colspan", "rowspan"];
 

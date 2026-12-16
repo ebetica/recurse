@@ -1,18 +1,22 @@
 /**
- * Runs docs/agents/test-review.md per case file; prints verdict recall.
- * Usage: bun tests/dev/test_review_eval.ts CASES_DIR [--effort N --parallel N]
+ * Measure a supplied test-review rubric against labelled cases.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const [dir, ...args] = process.argv.slice(2);
+const [dir, rubric, ...args] = process.argv.slice(2);
+if (!dir || dir === "--help" || !rubric || rubric.startsWith("-")) {
+  console.log(`Usage: bun tests/dev/test_review_eval.ts CASES_DIR RUBRIC [--effort N --parallel N]
+RUBRIC is the reviewer prompt to evaluate. Use the same rule IDs R1–R9 as the
+case labels and require VERDICT: PASS or VERDICT: FLAG, then one rule ID at
+the start of each finding.`);
+  process.exit(dir === "--help" ? 0 : 1);
+}
 const flag = (name: string, fallback: string) =>
   args.includes(name) ? args[args.indexOf(name) + 1]! : fallback;
 const effort = flag("--effort", "3");
 const parallel = Number(flag("--parallel", "5"));
-const rules = readFileSync(
-  join(import.meta.dir, "../../docs/agents/test-review.md"),
-);
+const rules = readFileSync(rubric, "utf8");
 const cli = join(process.env.RECURSE_SRC!, "tools/subagent.ts");
 
 async function subagent(...argv: string[]) {

@@ -12,7 +12,7 @@ import {
   screenshot,
   type BrowserTest,
 } from "./harness";
-import { focusComposer, waitForLayout } from "./app_page";
+import { focusComposer, startNewAgent, waitForLayout } from "./app_page";
 import {
   checkedHitPoint,
   checkedTap,
@@ -412,6 +412,60 @@ export const tests: BrowserTest[] = [
         if (!testFailed) throw error;
         console.error("Composer file mentions workspace cleanup failed", error);
       }
+    }
+  },
+  // Regression: #4222 Send retries appeared in unrelated conversations.
+  async function test_send_status_follows_selection(browser, base) {
+    const { context, page } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
+    try {
+      for (const agent of ["retrying", "healthy"])
+        await postFixture(base, "seed-model-selection-error", {
+          agent,
+          model: "fauxordinary/faux-1",
+        });
+      await page.route(`${base}api/conversations/retrying/deliver`, (route) =>
+        route.fulfill({ status: 502 }),
+      );
+      await page.goto(`${base}#agent=retrying`);
+      await page.locator('.agent.selected[data-id="retrying"]').waitFor();
+      const input = page.locator("#input");
+      const status = page.locator("#send-status");
+      await input.fill("Keep trying");
+      await input.press("Enter");
+      await browserExpect(status).toContainText("1 pending");
+      await page.locator('.agent[data-id="healthy"]').click();
+      await browserExpect(status).toBeHidden();
+      await input.fill("Reply only Healthy reply");
+      await input.press("Enter");
+      await page.getByText("Healthy reply", { exact: true }).waitFor();
+      await browserExpect(status).toBeHidden();
+      await page.locator('.agent[data-id="retrying"]').click();
+      await browserExpect(status).toContainText("1 pending");
+      await page.route(
+        `${base}api/conversations`,
+        (route) =>
+          route.fulfill({ status: 400, json: { detail: "Creation refused" } }),
+        { times: 1 },
+      );
+      await startNewAgent(page);
+      await browserExpect(status).toBeHidden();
+      await input.fill("Reply only Recovered draft");
+      await input.press("Enter");
+      await browserExpect(status).toContainText("Creation refused");
+      await startNewAgent(page);
+      await browserExpect(status).toBeHidden();
+      const reopen = page.getByRole("button", { name: /Reopen unsent draft/ });
+      await browserExpect(reopen).toBeVisible();
+      await startNewAgent(page);
+      await expectHitCorners(reopen);
+      await reopen.click();
+      await browserExpect(status).toContainText("Creation refused");
+      await status.click();
+      await page.getByText("Recovered draft", { exact: true }).waitFor();
+    } finally {
+      await context.close();
     }
   },
   async function offlineMessagesPersistAndDeliverOnce(browser, base) {
@@ -815,7 +869,7 @@ export const tests: BrowserTest[] = [
               composer.locator("#model-trigger"),
               composer.locator("#context-indicator"),
             ])
-              await expectHitCorners(control, 44, { scroll: false });
+              await expectHitCorners(control, { scroll: false });
             expect(
               await input.evaluate((el) => {
                 const { left, right, top, bottom } = el.getBoundingClientRect();

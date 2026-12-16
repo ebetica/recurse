@@ -1,7 +1,7 @@
 // Private home connections in Pi's credential directory; atomic 0600 writes.
 // Only operator sign-in contacts pending URLs; agent requests store no key.
 // Health is probed on demand; rejected keys persistently stop automatic calls.
-// See README.md for credential, pending-state and recovery boundaries.
+// Pending addresses require confirmation at the same URL, even after restart.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, open, rename, unlink, lstat } from "node:fs/promises";
 import { join } from "node:path";

@@ -24,6 +24,8 @@ export const APP_CSS_SOURCES = [
   "web/prompt/style.css",
   "web/context/style.css",
   "web/artifacts/style.css",
+  "web/markdown-editor/style.css",
+  "web/slides/style.css",
   "web/theme.css",
   "web/panes/powerbar.css",
   "web/app.css",

@@ -20,7 +20,7 @@
 .image-view .icon-btn.image-edge { position: absolute; top: calc((100% - var(--image-comment-bar-height)) / 2); transform: translateY(-50%); width: 48px; height: 64px; background: var(--panel); color: var(--text); border: 1px solid var(--border); }
 .image-view .image-previous { left: var(--space-1); }
 .image-view .image-next { right: var(--space-1); }
-.image-view .image-edge[aria-disabled="true"] { opacity: .4; }
+.image-view :is(.image-previous, .image-next)[aria-disabled="true"] { opacity: .4; cursor: default; }
 /* A swiped image follows the finger, springs back, and the next slides in. */
 .image-view .image-zoom-viewport.swipe-settle { transition: transform var(--motion-fast) ease-out; }
 .image-view .image-zoom-viewport.swipe-enter-next { animation: swipe-enter-next var(--motion-move) ease-out; }
@@ -30,8 +30,8 @@
 .image-zoom-reset[hidden] { display: none; }
 :is(.image-popout, .image-view) .files-detail { flex: 1; min-height: 0; display: flex; }
 :is(.image-popout, .image-view) .image-zoom-viewport { flex: 1; min-width: 0; min-height: 0; container-type: size; }
-:is(.image-popout, .image-view) .files-image-frame { --image-aspect: 1;
-  width: min(100cqw, calc(100cqh * var(--image-aspect)), var(--image-natural-width, 100cqw)); }
+:is(.image-popout, .image-view) .files-image-frame { --image-aspect: 1; --image-natural-width: 100cqw;
+  width: min(100cqw, calc(100cqh * var(--image-aspect)), var(--image-natural-width)); }
 :is(.image-popout, .image-view) .image-zoom-viewport .files-image { width: 100%; max-height: none; background: none; }
 :is(.image-popout, .image-view) .report-comments:empty, :is(.image-popout, .image-view) .report-bar:empty { display: none; }
 .image-comment-heading { display: none; }
@@ -142,7 +142,9 @@
   overflow: hidden; touch-action: none; min-height: 120px; }
 .image-zoom-viewport .files-image-frame { flex: none; max-width: 100%; transform-origin: center;
   background-position: center; background-size: 100% 100%; background-repeat: no-repeat; }
-.image-zoom-viewport .files-image.pending { opacity: 0; }
+.image-zoom-viewport .files-image-frame.loading { aspect-ratio: var(--image-aspect);
+  --image-thumbnail: none; background-image: var(--image-thumbnail); }
+.image-zoom-viewport .loading .files-image.pending { opacity: 0; }
 .image-zoom-viewport .files-image-frame.loading::after { content: ""; position: absolute; top: var(--space-3); right: var(--space-3);
   width: 20px; height: 20px; box-sizing: border-box; border: 2px solid var(--text); border-top-color: transparent; border-radius: 50%;
   opacity: .7; animation: files-image-spin .8s linear infinite; pointer-events: none; }

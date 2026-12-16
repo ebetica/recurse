@@ -92,7 +92,7 @@ function withPlatformKeyOnly(provider: Provider): Provider {
 /** ChatGPT's token endpoint may echo the refresh token in its error body, so a
  * failed refresh reports only the HTTP status. Abort and timeout errors pass
  * through; any other error after an abort becomes the abort reason. Pi's login
- * is deliberately not wrapped: Recurse signs in via src/auth/codex.ts. */
+ * is not wrapped: Recurse signs in via src/auth/codex.ts. */
 function withStatusOnlyCodexRefresh(provider: Provider): Provider {
   const oauth = provider.auth.oauth;
   if (!oauth) return provider;

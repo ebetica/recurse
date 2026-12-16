@@ -156,17 +156,18 @@
 #context-mini:not([aria-valuenow]) { background: none; border: 1px dashed var(--muted); }
 #model-row { display: none; min-width: 0; }
 #model-row.on { display: flex; }
-#model-trigger { display: inline-flex; align-items: center; justify-content: center;
-  width: calc(16ch + 3 * var(--space-2)); max-width: 100%; min-height: 28px;
+#model-trigger { width: calc(16ch + 3 * var(--space-2)); }
+.choice-pill { display: inline-flex; align-items: center; justify-content: center;
+  max-width: 100%; min-height: 28px;
   gap: var(--space-2); padding: 0 var(--space-2); border: 0;
   border-radius: 999px; color: var(--text); white-space: nowrap;
   background: color-mix(in srgb, var(--text) 7%, var(--panel-2));
   font: inherit; cursor: pointer; }
-#model-trigger:is(:focus-visible, :active, [aria-expanded="true"]) {
+.choice-pill:is(:focus-visible, :active, [aria-expanded="true"]) {
   box-shadow: inset 0 0 0 1px var(--muted); }
-#model-trigger:focus-visible { outline: 2px solid var(--accent-dim); }
+.choice-pill:focus-visible { outline: 2px solid var(--accent-dim); }
 @media (hover: hover) {
-  #model-trigger:hover { box-shadow: inset 0 0 0 1px var(--muted); }
+  .choice-pill:hover { box-shadow: inset 0 0 0 1px var(--muted); }
 }
 #model-trigger.pending .model-name { font-weight: 700; }
 #model-trigger .model-name { max-width: 9ch; overflow: hidden; text-overflow: ellipsis; }

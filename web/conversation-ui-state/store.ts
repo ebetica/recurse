@@ -322,7 +322,7 @@ export class ConversationUiStateStore implements UiStateStoreState {
       }
       ownerFields.set(key, storageSlot);
     }
-    markDirtyFor(this, ownerId, retention, key);
+    markDirtyFor(this, ownerId, retention, key, panes[key]);
     return true;
   }
 

@@ -3,6 +3,17 @@
 # recorded traces), or the invariant a control must violate (exit 12).
 # Overrides replace a constant of the spec's .cfg (Name=value), its invariant
 # list (INVARIANTS=A,B) or drop its liveness property (PROPERTY=).
+artifact-trace         ArtifactEdit trace
+artifact-save          ArtifactEdit exhaust
+artifact-tabs          ArtifactEdit exhaust Tabs=2 Edits=2 AgentEdits=0 CanRestore=FALSE
+artifact-typing        ArtifactEdit exhaust Edits=2
+artifact-hooks         ArtifactEdit exhaust AgentEdits=2 Faults=0
+artifact-cas           ArtifactEdit NoSilentOverwrite   Bug="NoCas" PROPERTY= INVARIANTS=NoSilentOverwrite
+artifact-retry         ArtifactEdit NoDoubleApply       Bug="NoIdempotency" PROPERTY= INVARIANTS=NoDoubleApply
+artifact-restore       ArtifactEdit RestoreIsNewVersion Bug="RestoreMovesRef" PROPERTY= INVARIANTS=RestoreIsNewVersion
+artifact-dirty         ArtifactEdit AgentWorkKept       Bug="OverwriteDirtyTree" PROPERTY= INVARIANTS=AgentWorkKept
+artifact-early         ArtifactEdit PublishedForward    Bug="PublishBeforeCommit" PROPERTY= INVARIANTS=PublishedForward
+artifact-hook          ArtifactEdit PublishedForward    Bug="StaleHookPublish" PROPERTY= INVARIANTS=PublishedForward CanRestore=FALSE
 conversation                 ConversationRun exhaust                  PROPERTY=
 conversation-sends           ConversationRun exhaust                  Messages={1,2} Devices={} Caching=FALSE
 conversation-cache           ConversationRun exhaust                  PROPERTY= Messages={1} Devices={}

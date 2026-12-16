@@ -9,23 +9,18 @@ import { parseConversationId } from "../backends/conversation-id/index.js";
 import { openFileTab } from "../panes.js";
 import { decodeFileTabKey, registerFileTabSource } from "../panes/index.js";
 import { ATTACHMENT_FILE_ICON, FILE_DOWNLOAD_ICON } from "../icons.js";
+import { scrollDocumentFragment } from "../document-scroll.js";
 import {
-  renderDocumentMarkdown,
-  scrollDocumentFragment,
   imagePlaceholder,
   revealArtifactImage,
-} from "../document-markdown.js";
+} from "../document-media/index.js";
 import {
   artifactFileUrl,
   artifactRelativePath,
   isMarkdownPath,
 } from "./model.js";
 import { artifactWorkingPath } from "../../src/shared/artifacts/index.js";
-import {
-  commentRendering,
-  discardCurrent,
-  renderComments,
-} from "./comment-bar.js";
+import { commentRendering, renderComments } from "./comment-bar.js";
 import { claimComments, reanchor } from "./selection-comments.js";
 import { createCommentState, type CommentPane } from "./artifact-state.js";
 import { commentMount } from "../comments/selection-draft/index.js";
@@ -115,10 +110,6 @@ registerFileTabSource("artifact", (key, id) => {
       fragment = typeof value === "string" ? value : "";
       if (shown?.isConnected) scrollDocumentFragment(shown, fragment);
     },
-    guardClose: (element, preserveComments, retry) =>
-      preserveComments ||
-      !(element as CommentPane)._rs ||
-      discardCurrent(element as CommentPane, retry),
     available: (ctx) => ctx.agentId === target.agent,
     render(element, ctx) {
       if (ctx.agentId !== target.agent) {
@@ -187,7 +178,8 @@ registerFileTabSource("artifact", (key, id) => {
       body.textContent = "Loading…";
       void (async () => {
         const type = kind(target.path);
-        if (type === "markdown") body.classList.add("files-markdown");
+        if (type === "markdown")
+          body.classList.add("files-markdown", "doc-comparison");
         if (type === "document") {
           body.textContent = "";
           const module = await import("../document-preview.js");
@@ -245,38 +237,43 @@ registerFileTabSource("artifact", (key, id) => {
           }
           const text = await response.text();
           if (signal.aborted) return;
-          body.textContent = "";
-          if (type === "markdown")
-            renderDocumentMarkdown(body, text, {
-              title: target.path,
-              agentId: target.agent,
-              artifactId: target.artifact,
-              documentPath: target.path,
-              onImageFrame: registerInlineBoxFrame,
-              signal,
-              resolveRelative: (path) => {
-                const sibling = artifactRelativePath(target.path, path);
-                return sibling
-                  ? artifactFileUrl(
-                      target.agent,
-                      target.artifact,
-                      sibling,
-                      target.version,
-                    )
-                  : null;
+          if (type === "markdown") {
+            const { mountDoc } = await import("./doc-view.js");
+            if (signal.aborted) return;
+            mountDoc(
+              body,
+              {
+                title: target.path,
+                agentId: target.agent,
+                artifactId: target.artifact,
+                documentPath: target.path,
+                onImageFrame: registerInlineBoxFrame,
+                signal,
+                resolveRelative: (path) => {
+                  const sibling = artifactRelativePath(target.path, path);
+                  return sibling
+                    ? artifactFileUrl(
+                        target.agent,
+                        target.artifact,
+                        sibling,
+                        target.version,
+                      )
+                    : null;
+                },
+                openRelative: (path, hash) => {
+                  const sibling = artifactRelativePath(target.path, path);
+                  return (
+                    !!sibling &&
+                    openArtifactFile({ ...target, path: sibling }, hash)
+                  );
+                },
               },
-              openRelative: (path, hash) => {
-                const sibling = artifactRelativePath(target.path, path);
-                return (
-                  !!sibling &&
-                  openArtifactFile({ ...target, path: sibling }, hash)
-                );
-              },
-            });
-          else {
+              text,
+            );
+          } else {
             const pre = document.createElement("pre");
             pre.textContent = text;
-            body.append(pre);
+            body.replaceChildren(pre);
             highlightSource(pre, target.path);
           }
         }

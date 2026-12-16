@@ -328,12 +328,19 @@ export function parseOwnerIndex(raw: string | null): ParsedOwnerIndex {
 export function slotOwnerIn(
   raw: string | null,
   retention: UiStateRetention,
-): { id: string; touched: number; generation?: string } | null {
+): {
+  id: string;
+  touched: number;
+  generation?: string;
+  hasDraft: boolean;
+} | null {
   const max =
     retention === "local" ? MAX_LOCAL_RECORD_CHARS : MAX_SESSION_RECORD_CHARS;
   if (!raw || raw.length > max) return null;
   try {
     const value = JSON.parse(raw) as Record<string, unknown>;
+    const panes = value.panes as Record<string, StoredPaneState> | undefined;
+    const drafts = panes?.["artifact.drafts"]?.value;
     return typeof value.owner === "string" &&
       validOwnerId(value.owner) &&
       typeof value.touched === "number" &&
@@ -344,6 +351,11 @@ export function slotOwnerIn(
       ? {
           id: value.owner,
           touched: value.touched,
+          hasDraft:
+            retention === "local" &&
+            !!drafts &&
+            typeof drafts === "object" &&
+            Object.keys(drafts).length > 0,
           ...(typeof value.generation === "string"
             ? { generation: value.generation }
             : {}),

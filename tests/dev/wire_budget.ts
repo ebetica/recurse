@@ -65,6 +65,12 @@ import {
   stopPrivateServer,
   type PrivateServer,
 } from "./private_server";
+import {
+  harness,
+  startProvider,
+  planText,
+  type WirePlan as Plan,
+} from "./scripted_provider";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const BUDGETS = join(import.meta.dir, "wire_budget.json");
@@ -75,7 +81,7 @@ const HEADROOM: Record<string, number> = {
 };
 const SLACK = { bytes: 8192, requests: 8 };
 const crc32 = (zlib as unknown as { crc32(data: Uint8Array): number }).crc32;
-const PLAN_RE = /WIRE-PLAN:([A-Za-z0-9_-]+)/;
+const { log, run, until, markdown } = harness("wire");
 const sleep = (ms: number) => Bun.sleep(ms);
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -124,171 +130,7 @@ const idleSeconds = Number(flags["idle-seconds"]);
 if (!Number.isFinite(idleSeconds) || idleSeconds <= 0)
   throw new Error("--idle-seconds must be a positive number");
 
-function log(text: string): void {
-  console.log(`[wire ${new Date().toISOString().slice(11, 19)}] ${text}`);
-}
-
-async function run(cmd: string[], cwd: string, env?: Record<string, string>) {
-  const child = Bun.spawn(cmd, { cwd, env, stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (code !== 0) throw new Error(`${cmd.join(" ")} exited ${code}: ${err}`);
-  return out;
-}
-
-async function until<T>(
-  check: () => Promise<T | null | undefined | false>,
-  what: string,
-  ms = 120_000,
-  intervalMs = 100,
-): Promise<T> {
-  const deadline = Date.now() + ms;
-  for (;;) {
-    const value = await check().catch(() => null);
-    if (value) return value;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await sleep(intervalMs);
-  }
-}
-
-interface Plan {
-  calls: { name: string; arguments: Record<string, unknown> }[];
-  reply: string;
-  chunks: number;
-  delayMs: number;
-  promptTokens?: number;
-}
 const encoder = new TextEncoder();
-const textOf = (content: unknown): string =>
-  typeof content === "string"
-    ? content
-    : Array.isArray(content)
-      ? content.map((part) => part?.text ?? "").join("\n")
-      : "";
-const chunk = (delta: object, finish: string | null = null) => ({
-  id: "wire",
-  object: "chat.completion.chunk",
-  created: 0,
-  model: "scripted",
-  choices: [{ index: 0, delta, finish_reason: finish }],
-});
-
-function streamed(
-  parts: object[],
-  delayMs: number,
-  promptTokens = 1000,
-): Response {
-  return new Response(
-    new ReadableStream({
-      async start(controller) {
-        for (const part of parts) {
-          controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify(part)}\n\n`),
-          );
-          if (delayMs) await sleep(delayMs);
-        }
-        controller.enqueue(
-          encoder.encode(
-            `data: ${JSON.stringify({ ...chunk({}), choices: [], usage: { prompt_tokens: promptTokens, completion_tokens: 100, total_tokens: promptTokens + 100 } })}\n\ndata: [DONE]\n\n`,
-          ),
-        );
-        controller.close();
-      },
-    }),
-    { headers: { "content-type": "text/event-stream" } },
-  );
-}
-
-function reply(
-  text: string,
-  chunks = 1,
-  delayMs = 0,
-  promptTokens = 1000,
-): Response {
-  const size = Math.ceil(text.length / Math.max(1, chunks));
-  const parts: object[] = [chunk({ role: "assistant", content: "" })];
-  for (let at = 0; at < text.length; at += size)
-    parts.push(chunk({ content: text.slice(at, at + size) }));
-  parts.push(chunk({}, "stop"));
-  return streamed(parts, delayMs, promptTokens);
-}
-
-function startProvider() {
-  return Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    idleTimeout: 0,
-    async fetch(request) {
-      const body = (await request.json()) as Json;
-      const messages: Json[] = body.messages ?? [];
-      const system = messages
-        .filter((m) => m.role === "system" || m.role === "developer")
-        .map((m) => textOf(m.content))
-        .join("\n");
-      if (system.includes("You are pi-safety")) return reply("OK");
-      const last = messages.findLastIndex(
-        (m) => m.role === "user" && PLAN_RE.test(textOf(m.content)),
-      );
-      if (last < 0 || !body.tools?.length) return reply("Wire conversation");
-      const plan = JSON.parse(
-        Buffer.from(
-          PLAN_RE.exec(textOf(messages[last].content))![1]!,
-          "base64url",
-        ).toString(),
-      ) as Plan;
-      const after = messages.slice(last + 1);
-      if (after.some((m) => m.role === "assistant" && !m.tool_calls?.length))
-        return reply("Done.");
-      const step = after.filter((m) => m.role === "assistant").length;
-      const call = plan.calls[step];
-      if (!call)
-        return reply(plan.reply, plan.chunks, plan.delayMs, plan.promptTokens);
-      return streamed(
-        [
-          chunk({
-            role: "assistant",
-            tool_calls: [
-              {
-                index: 0,
-                id: `call_${step}_${Math.random().toString(36).slice(2)}`,
-                type: "function",
-                function: {
-                  name: call.name,
-                  arguments: JSON.stringify(call.arguments),
-                },
-              },
-            ],
-          }),
-          chunk({}, "tool_calls"),
-        ],
-        0,
-      );
-    },
-  });
-}
-
-const planText = (plan: Partial<Plan>, ask = "Run the plan."): string =>
-  `${ask}\nWIRE-PLAN:${Buffer.from(JSON.stringify({ calls: [], reply: "Done.", chunks: 1, delayMs: 0, ...plan })).toString("base64url")}`;
-
-/** Deterministic Markdown of about `bytes` characters. */
-function markdown(bytes: number, salt: string): string {
-  const parts: string[] = [];
-  for (let i = 0, size = 0; size < bytes; i++) {
-    const block = [
-      `## Section ${i} (${salt})\n\nThe change keeps **each module** to one job; see \`src/module_${i}.ts\` for details.\n`,
-      `- item one for ${salt}\n- item two with \`code\`\n- item three, a longer note about latency and caching\n`,
-      '```ts\nexport function handler(input: string): number {\n  return input.split(",").length;\n}\n```\n',
-      `| route | p50 | p95 |\n| --- | --- | --- |\n| /api/tree | ${i} | ${i * 3} |\n`,
-    ][i % 4]!;
-    parts.push(block);
-    size += block.length + 1;
-  }
-  return parts.join("\n");
-}
-
 /** An RGB PNG of noise (incompressible, like a photo) or a flat colour. */
 function png(width: number, height: number, noise: boolean, seed: number) {
   const rows = new Uint8Array((width * 3 + 1) * height);
@@ -363,20 +205,28 @@ const createAgent = async (parent: string | null = null): Promise<string> =>
   String((await api("/api/conversations", parent ? { parent } : {})).id);
 
 async function idle(cid: string): Promise<void> {
-  await until(async () => {
-    const conv = await api(`/api/conversations/${cid}`);
-    return conv.status === "idle" && !conv.active_run;
-  }, `${cid} to finish its turn`);
+  await until(
+    async () => {
+      const conv = await api(`/api/conversations/${cid}`);
+      return conv.status === "idle" && !conv.active_run;
+    },
+    120_000,
+    `${cid} to finish its turn`,
+  );
 }
 
 async function turn(cid: string, plan: Partial<Plan>, ask?: string) {
   await api(`/api/conversations/${cid}/deliver`, {
     content: planText(plan, ask),
   });
-  await until(async () => {
-    const conv = await api(`/api/conversations/${cid}`);
-    return conv.status !== "idle" || conv.active_run;
-  }, `${cid} to start`).catch(() => undefined);
+  await until(
+    async () => {
+      const conv = await api(`/api/conversations/${cid}`);
+      return conv.status !== "idle" || conv.active_run;
+    },
+    120_000,
+    `${cid} to start`,
+  ).catch(() => undefined);
   await idle(cid);
 }
 
@@ -970,7 +820,7 @@ async function main(): Promise<void> {
   );
   await mkdir(out, { recursive: true });
   const paths: Paths = { root, data: join(root, "data"), out };
-  const provider = startProvider();
+  const provider = startProvider({ name: "wire" });
   let owned: { pid: number; exited: Promise<number> } | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   let closing: Promise<void> | undefined;

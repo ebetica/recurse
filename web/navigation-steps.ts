@@ -10,13 +10,14 @@ import {
 import { listEl } from "./dom.js";
 import {
   installNavigationSteps,
-  navigate,
+  selectionMoving,
   type Transition,
 } from "./navigation/index.js";
-import { guardLeaveComments, showPendingComments } from "./comments.js";
+import { stageOpenComment, showPendingComments } from "./comments.js";
 import { disarmDelete, refreshUpBtn } from "./agent-controls.js";
 import {
   abandonBackgroundWarming,
+  enterConversation,
   refreshConv,
   renderDraft,
   renderEmptyAgentList,
@@ -34,8 +35,7 @@ import {
   switchComposerOwner,
 } from "./composer/index.js";
 import { focusAgentTree, noteSelection } from "./sidebar/index.js";
-import { currentParent, syncHistoryToSelection } from "./agent-history.js";
-import { phoneListEntry } from "./phone-nav.js";
+import { historyMode, writeHistory } from "./agent-history.js";
 import { showOpenedRow } from "./sidebar.js";
 
 /** Whether a navigation sends its focused read now. */
@@ -45,11 +45,7 @@ function reads({ intent }: Transition): boolean {
   // Reclaim and outbox run inside a poll that reads next; recovery and an
   // emptied list have nothing to read; a hidden Side frame stays paused.
   const { cause } = intent;
-  return (
-    cause === "delete" ||
-    cause === "traverse" ||
-    (cause === "boot" && !embedded)
-  );
+  return cause === "delete" || (cause === "boot" && !embedded);
 }
 const recovers = ({ intent }: Transition) =>
   intent.kind === "correct" && intent.cause === "recover";
@@ -59,24 +55,15 @@ const keepsAttachments = (move: Transition) =>
 installNavigationSteps({
   focus: () => (listEl.contains(document.activeElement) ? "list" : "other"),
   run: {
-    "confirm-loss": ({ intent }) =>
-      guardLeaveComments(() => {
-        // The dialog can outlast the target: a poll may remove or move it.
-        if (intent.kind !== "open") return;
-        const agent =
-          intent.via === "up"
-            ? currentParent()
-            : intent.via === "cursor"
-              ? state.cursorId
-              : intent.agent;
-        if (agent && (intent.via === "up" || state.nodes[agent]))
-          navigate({ ...intent, agent });
-      }),
     leave(move) {
+      if (move.intent.kind === "show-list") return stageOpenComment();
       const { from, to } = move;
-      if (to.agent !== from.agent) disarmDelete();
+      if (to.agent !== from.agent) {
+        stageOpenComment();
+        disarmDelete();
+      }
       if (to.agent !== from.agent || to.agent !== state.cursorId)
-        window.dispatchEvent(new Event("recurse:selection-change"));
+        selectionMoving.emit();
       if (from.agent && from.agent !== to.agent && from.agent !== DRAFT)
         saveThreadViewport();
       // Invariant: Recovery skips the outgoing snapshot; the composer already
@@ -123,14 +110,16 @@ installNavigationSteps({
       state.selectedRunning =
         Boolean(cached?.active_run) || cached?.status === "running";
       if (!cached) state.currentConv = null;
+      const thread =
+        id !== DRAFT ? enterConversation(id, keepsAttachments(move)) : null;
+      // Read before painting: a long cached thread must not delay the read.
+      if (reads(move)) refreshConv();
       // Invariant: Warm cached threads stay interactive while reconciling.
       // Cold switches stand down old chrome; draft promotion is already this
       // conversation and must never dim or become inert.
-      if (id !== DRAFT) showSelectedConversation(id, keepsAttachments(move));
+      if (id !== DRAFT)
+        showSelectedConversation(id, thread, keepsAttachments(move));
       else renderDraft();
-      // Dispatch the focused read before the panes step mounts saved panes;
-      // its hold keeps closed-pane probes from taking a connection first.
-      if (reads(move)) refreshConv();
       // Invariant: A first visit to a working folder fetches its skills, which
       // backgroundWork does not hold; send it after the focused read.
       preloadSkills();
@@ -140,15 +129,7 @@ installNavigationSteps({
     focus({ to }) {
       if (to.focus === "list") focusAgentTree();
     },
-    history: ({ intent }) =>
-      syncHistoryToSelection(
-        intent.kind === "correct" &&
-          // Outbox restore shows its agent above the phone list. An accepted
-          // delete is the reader's own step unless they are on the phone list:
-          // desktop gains a Back step and phone panes close.
-          intent.cause !== "outbox" &&
-          (intent.cause !== "delete" || phoneListEntry()),
-      ),
+    history: (move) => writeHistory(historyMode(move)),
     chrome({ to, clears }) {
       try {
         if (clears) localStorage.removeItem(LAST_AGENT_KEY);

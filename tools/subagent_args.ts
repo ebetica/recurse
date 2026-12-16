@@ -29,8 +29,9 @@ options:
                    are not reported to you. Cannot combine with --remote
   --environment LABEL
                    run the child's tools in this environment (default: your
-                   current one); see Settings → Environments. Cannot combine
-                   with --remote
+                   current one); see Settings → Environments. new:NAME starts
+                   a fresh one with the operator's launcher NAME, stopped
+                   once no live agent uses it. Cannot combine with --remote
   --worktree name  give the child a fresh managed worktree (held by the child)
                    instead of sharing your directory; source defaults to your cwd
   --worktree-source path

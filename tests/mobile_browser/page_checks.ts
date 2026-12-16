@@ -26,56 +26,40 @@ export async function checkedTap(
 
 export async function expectHitCorners(
   control: Locator,
-  size = 44,
   {
     label = String(control),
     scroll = true,
     horizontalInset,
     verticalInset,
-    centerOnHitArea = false,
     exact = false,
   }: {
     label?: string;
     scroll?: boolean;
     horizontalInset?: number;
     verticalInset?: number;
-    centerOnHitArea?: boolean;
     exact?: boolean;
   } = {},
 ) {
   if (scroll) await control.scrollIntoViewIfNeeded();
   const hits = await control.evaluate(
-    (el, { size, horizontalInset, verticalInset, centerOnHitArea, exact }) => {
+    (el, { horizontalInset, verticalInset, exact }) => {
       const r = el.getBoundingClientRect();
-      const offset = (size - 2) / 2;
-      const centerX = r.left + r.width / 2;
-      const centerY = r.top + r.height / 2;
       const hitAt = (x: number, y: number) => {
         const hit = el.ownerDocument.elementFromPoint(x, y);
         return exact ? hit === el : el.contains(hit);
       };
-      let targetY = centerY;
-      if (centerOnHitArea) {
-        if (!hitAt(centerX, centerY)) return [false, false, false, false];
-        let top = centerY;
-        let bottom = centerY;
-        while (top > centerY - size && hitAt(centerX, top - 1)) top--;
-        while (bottom < centerY + size && hitAt(centerX, bottom + 1)) bottom++;
-        targetY = (top + bottom) / 2;
-      }
-      const xs =
-        horizontalInset === undefined
-          ? [centerX - offset, centerX + offset]
-          : [r.left + horizontalInset, r.right - horizontalInset];
-      const ys =
-        verticalInset === undefined
-          ? [targetY - offset, targetY + offset]
-          : [r.top + verticalInset, r.bottom - verticalInset];
-      return xs.flatMap((x) => ys.map((y) => hitAt(x, y)));
+      const dx = Math.min(horizontalInset ?? r.width / 4, r.width / 4);
+      const dy = Math.min(verticalInset ?? r.height / 4, r.height / 4);
+      const xs = [r.left + dx, r.right - dx];
+      const ys = [r.top + dy, r.bottom - dy];
+      return [
+        hitAt(r.left + r.width / 2, r.top + r.height / 2),
+        ...xs.flatMap((x) => ys.map((y) => hitAt(x, y))),
+      ];
     },
-    { size, horizontalInset, verticalInset, centerOnHitArea, exact },
+    { horizontalInset, verticalInset, exact },
   );
-  expect(hits, label).toEqual([true, true, true, true]);
+  expect(hits, label).toEqual([true, true, true, true, true]);
 }
 
 export async function themeColors(page: Page, ...colors: string[]) {

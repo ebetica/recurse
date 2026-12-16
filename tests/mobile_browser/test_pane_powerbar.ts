@@ -1,5 +1,9 @@
 import { expect } from "bun:test";
-import { waitForPaneScroll, waitForPaneTransition } from "./pane_layout";
+import {
+  openPhonePane,
+  waitForPaneScroll,
+  waitForPaneTransition,
+} from "./pane_layout";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { WorkdirGit } from "../../src/workdir_git";
@@ -71,8 +75,7 @@ export const tests: BrowserTest[] = [
             .first()
             [act]();
         } else if (width === 412) {
-          await page.locator("#pane-fab").tap();
-          await page.locator(`.pane-menu-item[data-pane="${id}"]`).tap();
+          await openPhonePane(page, "Changes", "tap");
         } else {
           await page.locator(`.rail-btn[data-pane="${id}"]`).click();
         }

@@ -12,6 +12,7 @@ export type {
   ApiKeyRow,
   ShareLinkRow,
   ConfiguredEnvironment,
+  LaunchedEnvironment,
   Delivered,
   Download,
   EventStream,

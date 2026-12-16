@@ -2,6 +2,7 @@
 // lists the offered panes, then what each pane can show as `kind/name` rows,
 // so one query matches the kind and the name together. Every item is searched;
 // at most 50 matching items per pane are shown.
+import { selectionMoving } from "./navigation/index.js";
 import { agentFinderKeyAction } from "./agent-finder.js";
 import { closeAgentFinder } from "./agent-finder/ui.js";
 import { normalizeSearchText, textRank, titleTokens } from "./fuzzy-match.js";
@@ -202,6 +203,4 @@ document.addEventListener("pointerdown", (event) => {
   if (paneFinderOpen() && !finder?.contains(event.target as Node))
     closePaneFinder(false);
 });
-window.addEventListener("recurse:selection-change", () =>
-  closePaneFinder(false),
-);
+selectionMoving.on(() => closePaneFinder(false));

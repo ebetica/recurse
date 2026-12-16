@@ -5,7 +5,7 @@ EXTENDS Naturals, FiniteSets
 \* the parent graph, each agent's stored set, the named definitions and the
 \* default. Each admission is a predicate that its action and the invariants
 \* share, so the invariants check every admission enabled in every reachable
-\* state, not only the ones taken. See README.md for the requirements R1-R8, bounds and controls.
+\* state, not only the ones taken.
 \* Code records each action with modelStep("Permissions", ...) at the site
 \* that takes it; permissions-trace conforms the recorded traces.
 CONSTANTS Bug, Agents, Tools, Environments, MaxEffort, Names, Bounded

@@ -72,6 +72,9 @@ function captureFocus(root: HTMLElement): () => void {
       focused.focus({ preventScroll: true });
     if (field && caret && caret[0] !== null)
       field.setSelectionRange(caret[0], caret[1], caret[2] ?? undefined);
+    // moveBefore keeps focus but may collapse a contenteditable selection.
+    if (focused?.isContentEditable && document.activeElement === focused)
+      focused.dispatchEvent(new Event("editor-reparented"));
   };
 }
 
@@ -495,7 +498,12 @@ export function createDockHost(
       if (event.button !== 0 || !event.isPrimary) return;
       finishSelection();
       const target = event.target as Element;
-      if (target.closest("input, textarea, [contenteditable]")) return;
+      if (
+        target.closest(
+          'input, textarea, [contenteditable]:not([contenteditable="false"])',
+        )
+      )
+        return;
       selectionScope = target.closest(".dock-panel, #sidebar");
       if (!selectionScope) return;
       selectionScope.classList.add("dock-selection-scope");
@@ -636,7 +644,7 @@ export function createDockHost(
     const target = event.target as Element;
     if (
       target.closest(
-        "button, input, textarea, select, summary, a, [contenteditable], [role=button], [role=menuitem], [role=menuitemradio]",
+        'button, input, textarea, select, summary, a, [contenteditable]:not([contenteditable="false"]), [role=button], [role=menuitem], [role=menuitemradio]',
       )
     )
       return;
@@ -654,6 +662,13 @@ export function createDockHost(
     !panel.group.panels.some(
       (tab) => tab.id === "chat" || tab.id === "explorer",
     );
+  const fileTarget = (chat: IDockviewPanel): IDockviewPanel | undefined => {
+    const readingWidth = 480;
+    return (
+      api.panels.find((panel) => panel.id.startsWith("file:")) ??
+      (chat.group.api.width >= 2 * readingWidth ? undefined : chat)
+    );
+  };
   const targetGroup = (): IDockviewPanel | undefined => {
     const last = recent
       .map((id) => api.getPanel(id))
@@ -778,7 +793,11 @@ export function createDockHost(
       const chat = api.getPanel("chat");
       const near =
         opening?.group.activePanel ||
-        (spec.id === "chat" ? undefined : (spec.file && chat) || targetGroup());
+        (spec.id === "chat"
+          ? undefined
+          : spec.file && chat
+            ? fileTarget(chat)
+            : targetGroup());
       const reference = near || chat || api.activePanel;
       const active =
         document.activeElement instanceof HTMLElement

@@ -75,6 +75,12 @@ export async function showAgentList(page: Page): Promise<void> {
   await page.locator("#sidebar:not([inert])").waitFor();
 }
 
+export async function reselect(page: Page, id: string): Promise<void> {
+  await page
+    .locator(`.agent[data-id="${id}"]`)
+    .evaluate((element) => (element as any).click());
+}
+
 export async function openSettingsPanel(page: Page): Promise<void> {
   await showAgentList(page);
   await page.locator("#settings-btn").click();

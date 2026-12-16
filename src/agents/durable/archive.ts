@@ -32,6 +32,35 @@ export interface ArchivedAgent {
   origin_path?: string;
 }
 
+export function archivedAgent(
+  cid: string,
+  key: string,
+  reason: ArchiveReason,
+  conv: Record<string, unknown>,
+  parentTitle?: (parent: string) => unknown,
+): ArchivedAgent {
+  const parent = typeof conv.parent === "string" ? conv.parent : null;
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  return {
+    archive_id: `${cid}.${key}`,
+    cid,
+    reason,
+    title: text(conv.title),
+    parent,
+    parent_title: parent ? text(parentTitle?.(parent)) : null,
+    top_level: parent === null,
+    model: text(conv.model),
+    effort: text(conv.effort),
+    level: typeof conv.level === "number" ? conv.level : null,
+    workdir: text(conv.workdir),
+    created: typeof conv.created === "number" ? conv.created : null,
+    archived: Date.now() / 1000,
+    ...(conv.permissions !== undefined && {
+      permissions: conv.permissions,
+    }),
+  };
+}
+
 const PAGE_LIMIT = 50;
 const MAX_QUERY = 96;
 const STORE_FILES = [

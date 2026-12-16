@@ -91,7 +91,7 @@ export const isBuiltIn = (name: string): boolean => name in BUILT_IN_SETS;
 
 const SET_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const TOOL_RE = /^(?:mcp:[A-Za-z0-9_.-]{1,64}|[a-z][a-z0-9_]{0,63})$/;
-const ENVIRONMENT_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const ENVIRONMENT_RE = /^(?:new:[a-z0-9][a-z0-9-]{0,29}|[A-Za-z0-9_.-]{1,64})$/;
 
 function invalid(message: string): Error {
   const error = new Error(message);
@@ -150,7 +150,7 @@ export function validSet(
       )
     )
       throw invalid(
-        `${label}: environments must be a list of environment labels`,
+        `${label}: environments must be a list of environment labels or new:<launcher>`,
       );
     set.environments = [...new Set(environments as string[])];
   }
@@ -282,9 +282,14 @@ export function settingsActions(set: PermissionSet): Set<string> {
   );
 }
 
-/** Whether `set` allows tools on environment `label`. */
-export const allowsEnvironment = (set: PermissionSet, label: string): boolean =>
-  set.environments === undefined || set.environments.includes(label);
+export const allowsEnvironment = (
+  set: PermissionSet,
+  label: string,
+  launcher?: string,
+): boolean =>
+  set.environments === undefined ||
+  set.environments.includes(label) ||
+  (launcher !== undefined && set.environments.includes(`new:${launcher}`));
 
 /** Why an agent with `record` can't be placed on environment `label`. */
 export const placementRefusal = (record: PermissionRecord, label: string) =>

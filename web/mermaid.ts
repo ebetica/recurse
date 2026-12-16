@@ -4,7 +4,7 @@
 // Connected staging stays outside the app's flex layout and is always removed.
 import { CLOSE_ICON } from "./icons.js";
 import { installFrameZoom } from "./image-preview/index.js";
-import { viewerHistoryDismiss } from "./phone-nav.js";
+import { viewerHistoryDismiss } from "./browser-history.js";
 
 // Recognizes bare and MIME-style Mermaid fence language names.
 const LANG_RE =

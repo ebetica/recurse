@@ -274,10 +274,7 @@ export class RegistryStore {
     return out;
   }
 
-  // Prune old terminated records and stale temp files. Keep running shells;
-  // acknowledged records are removed immediately by acknowledgeCompletions.
-  async prune(now = Date.now()): Promise<void> {
-    await this.flush();
+  async removeStaleTemps(): Promise<void> {
     let names: string[];
     try {
       names = await readdir(this.dir);
@@ -291,6 +288,13 @@ export class RegistryStore {
         } catch {}
       }
     }
+  }
+
+  // Prune old terminated records and stale temp files. Keep running shells;
+  // acknowledged records are removed immediately by acknowledgeCompletions.
+  async prune(now = Date.now()): Promise<void> {
+    await this.flush();
+    await this.removeStaleTemps();
     // Invariant: Never age/cap unacknowledged notices before their delivery is
     // durable.
     const terminated = (await this.readAll()).filter(

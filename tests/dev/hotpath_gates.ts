@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { retire } from "../../src/utils/trash";
 import { counters, delta, processTicks, quiet } from "./hotpath_cpu";
+import { startProvider, type Call } from "./scripted_provider";
 import {
+  freePort,
   killDataDirGroups,
   privateEnv,
   scriptedModel,
@@ -21,7 +23,7 @@ const data = join(root, "data");
 const tracePath = join(root, "trace.json");
 const logPath = join(root, "server.log");
 console.log(`Hotpath gate scratch: ${root}`);
-type Call = { name: string; arguments: Record<string, unknown> };
+
 let calls: Call[] = [
   { name: "bash", arguments: { command: "printf foreground-ok" } },
   {
@@ -39,65 +41,14 @@ let calls: Call[] = [
 let completed = false;
 let results: string[] = [];
 let searchDelay = false;
-const provider = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    const body = (await request.json()) as {
-      messages: { role: string; content?: unknown; tool_calls?: unknown[] }[];
-      tools?: unknown[];
-    };
-    const messages = body.messages;
-    const safety = messages.some(
-      (m) =>
-        ["system", "developer"].includes(m.role) &&
-        JSON.stringify(m.content).includes("You are pi-safety"),
-    );
-    const last = messages.findLastIndex(
-      (m) =>
-        m.role === "user" && JSON.stringify(m.content).includes("HOTPATH-GATE"),
-    );
-    const after = messages.slice(last + 1);
-    const step = after.filter(
-      (m) => m.role === "assistant" && m.tool_calls?.length,
-    ).length;
-    const call =
-      !safety && last >= 0 && body.tools?.length ? calls[step] : undefined;
-    if (last >= 0 && !safety)
-      results = after
-        .filter((m) => m.role === "tool")
-        .map((m) => JSON.stringify(m.content));
-    if (last >= 0 && !safety && !call) completed = true;
+const provider = startProvider({
+  name: "hotpath",
+  async next(step, tools, output) {
+    results = output;
+    const call = tools ? calls[step] : undefined;
+    if (!call) completed = true;
     if (call && searchDelay) await Bun.sleep(1100);
-    const delta = call
-      ? {
-          role: "assistant",
-          tool_calls: [
-            {
-              index: 0,
-              id: `call_${step}`,
-              type: "function",
-              function: {
-                name: call.name,
-                arguments: JSON.stringify(call.arguments),
-              },
-            },
-          ],
-        }
-      : { role: "assistant", content: safety ? "OK" : "Done." };
-    const chunk = (value: object, finish: string | null) => ({
-      id: "hotpath",
-      object: "chat.completion.chunk",
-      created: 0,
-      model: "scripted",
-      choices: [{ index: 0, delta: value, finish_reason: finish }],
-    });
-    return new Response(
-      [chunk(delta, null), chunk({}, call ? "tool_calls" : "stop")]
-        .map((part) => `data: ${JSON.stringify(part)}\n\n`)
-        .join("") + "data: [DONE]\n\n",
-      { headers: { "content-type": "text/event-stream" } },
-    );
+    return call;
   },
 });
 let owned: { pid: number; exited: Promise<number> } | undefined;
@@ -194,13 +145,7 @@ try {
     "data",
   ])
     await mkdir(join(root, dir), { recursive: true });
-  const probe = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: () => new Response(),
-  });
-  const port = probe.port!;
-  await probe.stop(true);
+  const port = await freePort();
   const env = privateEnv(root, data, {
     PORT: String(port),
     RECURSE_HOTPATH_KEY: "loopback-only",

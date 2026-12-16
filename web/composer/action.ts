@@ -1,4 +1,5 @@
 // DOM owner for the shared Send/Stop composer button.
+import { selectionMoving } from "../navigation/index.js";
 import { sendEl, titleEl } from "../dom.js";
 import { attachHoldTip } from "../hold-tip.js";
 import { SEND_ICON, STOP_ICON } from "../icons.js";
@@ -187,7 +188,7 @@ export function activateComposerControl(): ComposerControlIntent {
   return result.intent;
 }
 
-window.addEventListener("recurse:selection-change", () => {
+selectionMoving.on(() => {
   setComposerStopAvailability(false, null);
 });
 document.addEventListener(

@@ -1,7 +1,7 @@
 // Agent file tools reach files through a pi-env daemon, a child of the server:
 // one lazy connection per open Harness, closed with it. The daemon exits with
-// its stdin, and its binary is this install's package copy, never PATH. On a
-// remote environment they use the agent's tunnel connection there instead.
+// its stdin. Resolve this install's binary once at startup, never via PATH.
+// Remote environments use the agent's tunnel connection instead.
 import {
   Connection,
   localDaemon,
@@ -11,9 +11,10 @@ import { asConnection, type EnvironmentClient } from "../../../environments";
 
 /** The file namespace of the local environment. */
 const LOCAL_ID = "pi-env:local";
+const DAEMON_PATH = localDaemon();
 
 export function localEnvironment(onLog: (text: string) => void): Connection {
-  return new Connection({ command: [localDaemon()], onLog });
+  return new Connection({ command: [DAEMON_PATH], onLog });
 }
 
 export function localFiles(

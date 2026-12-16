@@ -61,7 +61,7 @@ export async function writeAll(
   }
 }
 
-/** Atomic manifest publication; intentionally no fsync. */
+/** Atomic manifest publication; no fsync. */
 export async function writeManifestJson(
   ownerFd: FileHandle,
   name: string,

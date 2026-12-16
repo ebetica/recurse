@@ -78,9 +78,9 @@ async function openChanges(
   }
   await page.locator("#conv-title").waitFor();
   if (mobile) {
-    await page.locator("#pane-fab").tap();
     const item = page.locator('.pane-menu-item[data-pane="diff"]');
     await item.waitFor({ state: "attached", timeout: 15_000 });
+    await page.locator("#pane-fab").tap();
     await item.tap();
     expect(await page.locator("#pane-menu.on").count()).toBe(0);
   } else await page.locator('.rail-btn[data-pane="diff"]').click();

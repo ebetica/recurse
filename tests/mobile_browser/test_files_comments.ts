@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { openPhonePane } from "./pane_layout";
 import type { Locator } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
@@ -28,7 +29,10 @@ async function expectPinnedReviewed(
   const reviewed = pane.getByRole("button", { name: "Reviewed", exact: true });
   const scroller = mobile ? pane : pane.locator(".pane-body");
   await reviewed.waitFor();
-  await expectHitCorners(reviewed, mobile ? 44 : 36, { scroll: false });
+  await browserExpect(
+    pane.getByRole("button", { name: "Edit", exact: true }),
+  ).toHaveCount(0);
+  await expectHitCorners(reviewed, { scroll: false });
   const relativePosition = () =>
     reviewed.evaluate((button, mobile) => {
       const viewport = button.closest(mobile ? ".pane-col" : ".pane-body")!;
@@ -51,7 +55,7 @@ async function expectPinnedReviewed(
   await page.mouse.wheel(0, await scroller.evaluate((el) => el.scrollHeight));
   const last = pane.getByText("End of the plan.", { exact: true });
   await browserExpect(last).toBeInViewport({ ratio: 1 });
-  await expectHitCorners(reviewed, mobile ? 44 : 36, { scroll: false });
+  await expectHitCorners(reviewed, { scroll: false });
   const end = await relativePosition();
   expect(end.right).toBe(start.right);
   expect(Math.abs(end.bottom - start.bottom)).toBeLessThanOrEqual(1);
@@ -60,11 +64,7 @@ async function expectPinnedReviewed(
   return reviewed;
 }
 
-async function commentNearReviewed(
-  pane: Locator,
-  reviewed: Locator,
-  width: number,
-) {
+async function commentNearReviewed(pane: Locator, reviewed: Locator) {
   const page = pane.page();
   const heading = pane.getByRole("heading", {
     name: "Milestone 26",
@@ -73,7 +73,7 @@ async function commentNearReviewed(
   const textBounds = () =>
     heading.evaluate((el) => {
       const range = document.createRange();
-      range.selectNodeContents(el);
+      range.selectNodeContents(el.lastChild!);
       const { left, right, top, bottom } = range.getBoundingClientRect();
       return { left, right, top, bottom };
     });
@@ -92,16 +92,11 @@ async function commentNearReviewed(
   await browserExpect
     .poll(async () => Math.abs((await textBounds()).bottom - target))
     .toBeLessThan(2);
-  await expectHitCorners(reviewed, width < 700 ? 44 : 36, { scroll: false });
+  await expectHitCorners(reviewed, { scroll: false });
   return composer;
 }
 
-async function expectOneBar(
-  pane: Locator,
-  reviewed: Locator,
-  width: number,
-  shot: string,
-) {
+async function expectOneBar(pane: Locator, reviewed: Locator, shot: string) {
   const bar = pane.locator(".doc-review-actions");
   await bar.locator(".report-sendbar.on").waitFor();
   await pane
@@ -110,7 +105,7 @@ async function expectOneBar(
     .waitFor({ state: "hidden" });
   expect(await bar.locator(".doc-reviewed").count()).toBe(1);
   await screenshot(pane.page(), shot);
-  await expectHitCorners(reviewed, width < 700 ? 44 : 36, { scroll: false });
+  await expectHitCorners(reviewed, { scroll: false });
   const middles = await bar.evaluate((el) =>
     [...el.querySelectorAll(".report-sendbar-label, button")]
       .filter((item) => item.getClientRects().length)
@@ -665,8 +660,7 @@ export const tests: BrowserTest[] = [
     expect(await pane.locator(".report-comment-input").inputValue()).toBe(
       "Unsent draft",
     );
-    await page.keyboard.press("Escape");
-    await pane.waitFor({ state: "detached" });
+    await closeImageTab(page);
     await openListedFile(page, "browser-image.png");
     pane = page.locator(".pane-col.file-tab:visible");
     await pane
@@ -685,6 +679,9 @@ export const tests: BrowserTest[] = [
     expect(await pane.locator(".report-comment blockquote").textContent()).toBe(
       "Box on image",
     );
+    await pane
+      .getByRole("button", { name: "Exit fullscreen", exact: true })
+      .click();
     await page.locator(`.agent[data-id="${fixture.empty}"]`).click();
     await browserExpect(page).toHaveURL(`${base}#agent=${fixture.empty}`);
     await page.goBack();
@@ -810,7 +807,7 @@ export const tests: BrowserTest[] = [
     expect(errors).toEqual([]);
     await phone.context.close();
   },
-  // Regression: #3699 an unchanged Files refresh keeps the focused Markdown comment draft; #3380 the latest version highlights changes since review.
+  // Regression: #4207 a publish dropped Edit mid-press; #4167 same-second publishes compared the wrong Doc; #3699 refresh lost comment drafts; #3380 review highlights changes.
   async function test_markdown_changes_since_reviewed(browser, base) {
     const agent = "files-document-review";
     const sections = Array.from(
@@ -881,7 +878,7 @@ export const tests: BrowserTest[] = [
         `files-markdown-reviewed-${width}`,
       );
       if (mobile) {
-        const editor = await commentNearReviewed(reader, reviewed, width);
+        const editor = await commentNearReviewed(reader, reviewed);
         await page.setViewportSize({ width, height: 440 });
         await page.waitForFunction(() => {
           const review = document
@@ -922,12 +919,11 @@ export const tests: BrowserTest[] = [
         await browserExpect(input).toHaveValue(
           "Check the count.\nConfirm the dates.\nShare the next steps.\n",
         );
-        await expectHitCorners(reviewed, 44, { scroll: false });
+        await expectHitCorners(reviewed, { scroll: false });
         await editor.getByRole("button", { name: "Comment" }).click();
         await expectOneBar(
           reader,
           reviewed,
-          width,
           `files-markdown-reviewed-comment-${width}`,
         );
         await page.emulateMedia({ reducedMotion: "reduce" });
@@ -975,15 +971,19 @@ export const tests: BrowserTest[] = [
     }
 
     const owner = "artifact-document-review";
+    const publishedAt = "2026-08-01T12:00:01Z";
     const older = await postFixture(base, "publish-review-artifact", {
       agent: owner,
+      publishedAt,
       markdown: plan("two"),
     });
     const seen = await postFixture(base, "publish-review-artifact", {
       agent: owner,
       id: older.id,
+      publishedAt,
       markdown: plan("three"),
     });
+    expect(older.version < seen.version).toBe(true);
     const { context, page, errors } = await openPage(browser, {
       viewport: { width: 1280, height: 844 },
     });
@@ -993,8 +993,28 @@ export const tests: BrowserTest[] = [
     await page.locator('.rail-btn[data-pane="report"]').click();
     const pane = page.locator('.pane-col[data-pane="report"]');
     const doc = pane.locator(".report-doc");
+    const comparePrevious = async (pane: Locator, note: string) => {
+      await pane
+        .getByRole("textbox", { name: "Doc text" })
+        .getByText(note, { exact: true })
+        .waitFor();
+      await pane.getByRole("button", { name: "Version history" }).click();
+      await pane
+        .getByRole("menuitem", { name: "Show changes since previous version" })
+        .click();
+    };
     await doc.locator("p", { hasText: "Keep this paragraph" }).waitFor();
     expect(await page.locator(".doc-changes").count()).toBe(0);
+    await pane.getByRole("button", { name: "Edit", exact: true }).hover();
+    await page.mouse.down();
+    await page.route(
+      `${base}api/artifacts/${older.id}/file?*`,
+      async (route) => {
+        await page.mouse.up();
+        await route.continue();
+      },
+      { times: 1 },
+    );
     await postFixture(base, "publish-review-artifact", {
       agent: owner,
       id: older.id,
@@ -1006,14 +1026,15 @@ export const tests: BrowserTest[] = [
         new browser.CustomEvent("recurse:ui-refresh", { detail: { agentId } }),
       );
     }, owner);
+    await comparePrevious(pane, "A note for the wide screen.");
     await doc
       .locator("p.doc-diff-added", { hasText: "A note for the wide screen." })
       .waitFor();
+    const compare = page.locator(".doc-changes select");
+    expect(await compare.inputValue()).toBe(seen.version);
     expect(await doc.locator("ins.doc-diff-added").allTextContents()).toEqual([
       "two",
     ]);
-    const compare = page.locator(".doc-changes select");
-    expect(await compare.inputValue()).toBe(seen.version);
     await compare.selectOption(older.version);
     await page.waitForFunction(
       "!document.querySelector('.report-doc ins.doc-diff-added') && !!document.querySelector('.report-doc p.doc-diff-added')",
@@ -1024,7 +1045,26 @@ export const tests: BrowserTest[] = [
       expect(await doc.locator("ins.doc-diff-added").count()).toBe(
         highlighted ? 1 : 0,
       );
-      await dispatchArtifactSelection(page, "mouse", "are two decisions", doc);
+      await doc.getByRole("heading", { name: "Plan", exact: true }).click();
+      const [start, end] = await doc
+        .getByText("There are two decisions left.", { exact: true })
+        .evaluate((paragraph) => {
+          const range = document.createRange();
+          range.setStart(paragraph.firstChild!, "There ".length);
+          const last = paragraph.lastChild!;
+          range.setEnd(last, last.textContent!.length - " left.".length);
+          const lines = range.getClientRects();
+          const firstRect = lines[0]!;
+          const lastRect = lines[lines.length - 1]!;
+          return [
+            { x: firstRect.left + 1, y: firstRect.top + firstRect.height / 2 },
+            { x: lastRect.right - 1, y: lastRect.top + lastRect.height / 2 },
+          ] as const;
+        });
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(end.x, end.y, { steps: 8 });
+      await page.mouse.up();
       const popover = page.locator(".report-comment-popover");
       await popover.locator("textarea").fill("Check this decision count");
       await popover.getByRole("button", { name: "Comment" }).click();
@@ -1061,8 +1101,7 @@ export const tests: BrowserTest[] = [
         waitUntil: "domcontentloaded",
       });
       if (mobile) {
-        await page.locator("#pane-fab").click();
-        await page.locator('.pane-menu-item[data-pane="report"]').click();
+        await openPhonePane(page, "Artifacts");
       } else await page.locator('.rail-btn[data-pane="report"]').click();
       const pane = page.locator('.pane-col[data-pane="report"]');
       const doc = pane.locator(".report-doc");
@@ -1085,6 +1124,9 @@ export const tests: BrowserTest[] = [
           new CustomEvent("recurse:ui-refresh", { detail: { agentId } }),
         );
       }, owner);
+      await doc.getByText(note, { exact: true }).waitFor();
+      await pane.getByRole("button", { name: "Edit", exact: true }).click();
+      await comparePrevious(pane, note);
       const added = doc.locator("p.doc-diff-added", { hasText: note });
       await added.waitFor();
       const reviewed = await expectPinnedReviewed(
@@ -1092,13 +1134,12 @@ export const tests: BrowserTest[] = [
         width,
         `artifact-markdown-reviewed-${width}`,
       );
-      const editor = await commentNearReviewed(pane, reviewed, width);
+      const editor = await commentNearReviewed(pane, reviewed);
       await editor.locator("textarea").fill("Check this heading");
       await editor.getByRole("button", { name: "Comment" }).click();
       await expectOneBar(
         pane,
         reviewed,
-        width,
         `artifact-markdown-reviewed-comment-${width}`,
       );
       if (mobile) await reviewed.tap();

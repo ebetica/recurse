@@ -13,8 +13,7 @@ import {
 interface NavigationSteps {
   /** Where keyboard focus is when a navigation starts. */
   focus(): Transition["from"]["focus"];
-  /** Each step's work; returning false stops the navigation there. */
-  run: Record<Step, (transition: Transition) => boolean | void>;
+  run: Record<Step, (transition: Transition) => void>;
 }
 
 let installed: NavigationSteps | null = null;
@@ -44,7 +43,7 @@ export function previousAgent(): string {
   return previous;
 }
 
-/** Runs `intent`; false when a step (an unsent-comment refusal) stopped it. */
+/** Runs `intent`; false if the app has not wired every step. */
 export function navigate(intent: Intent): boolean {
   const steps = installed;
   if (!steps || missingSteps().length) {
@@ -68,7 +67,7 @@ export function navigate(intent: Intent): boolean {
       state.selectedId = move.to.agent;
       state.cursorId = move.to.agent;
     }
-    if (steps.run[step](move) === false) return false;
+    steps.run[step](move);
   }
   return true;
 }

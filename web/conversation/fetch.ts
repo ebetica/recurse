@@ -17,6 +17,7 @@ import {
   shouldCacheConversationResponse,
 } from "./cache/index.js";
 import {
+  conversationSwitched,
   focusedRead,
   noteRefreshApplied,
   noteRefreshFailed,
@@ -359,27 +360,35 @@ function renderConv(conv: Conversation): void {
   renderThread(conv);
 }
 
-export function showSelectedConversation(
+export function enterConversation(
   id: string,
   preserveAttachments: boolean,
-): void {
+): Conversation | null {
   confirmingMissingMetadata = false;
-  noteConversationSwitch(id, showCached(id) || preserveAttachments);
+  const conv = state.convCache.view(id) ?? null;
+  if (conv) state.currentConv = conv;
+  focusedRead.stopReadAuthoritativeId = null;
+  focusedRead.freshness = conversationSwitched(
+    id,
+    !!conv || preserveAttachments,
+  );
+  return conv;
+}
+
+export function showSelectedConversation(
+  id: string,
+  cached: Conversation | null,
+  preserveAttachments: boolean,
+): void {
+  if (cached) {
+    state.openConvHash = convHash(cached);
+    renderConv(cached);
+    notePaneConversationRendered(id);
+  }
+  noteConversationSwitch(id, !!cached || preserveAttachments);
   // Invariant: The newly opened agent owns the one SSE subscription; the
   // previously open one closes here so only the focused conversation streams.
   retargetFocusedEvents(id);
-}
-
-// Paints a cached thread immediately and seeds its reconciliation hash.
-// Returns false on first visit.
-function showCached(id: string): boolean {
-  const conv = state.convCache.view(id);
-  if (!conv) return false;
-  state.currentConv = conv;
-  state.openConvHash = convHash(conv);
-  renderConv(conv);
-  notePaneConversationRendered(id);
-  return true;
 }
 
 // Only reads that apply run state can supersede a stream or Stop lookup.

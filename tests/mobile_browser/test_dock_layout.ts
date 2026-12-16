@@ -1,5 +1,6 @@
 import { expect } from "bun:test";
-import { rename } from "node:fs/promises";
+import { mkdtemp, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect as browserExpect } from "playwright/test";
 import {
   openPage,
@@ -13,6 +14,78 @@ import { gotoRoot, startNewAgent, waitForLayout } from "./app_page";
 import { dockControls } from "./pane_layout";
 
 export const tests: BrowserTest[] = [
+  // Regression: #4140 Opening a file hid its reply even when both fit beside each other.
+  async function test_reply_files_beside_wide_chat(browser, base, data) {
+    const workdir = await mkdtemp(join(data, "data", "wide-chat-"));
+    const { agent } = await postFixture(base, "seed-file-edit", {
+      agent: "wide-chat",
+      workdir,
+    });
+    const title =
+      "quarterly-planning-notes-and-engineering-milestones-for-next-year.md";
+    const paths = [title, "plan.md"].map((name) => join(workdir, name));
+    for (const path of paths) await writeFile(path, `# ${path}`);
+    const page = await browser.newPage({
+      viewport: { width: 1920, height: 915 },
+    });
+    await page.goto(`${base}#agent=${agent}`);
+    await page
+      .locator("#input:enabled")
+      .fill(`Reply only Compare ${paths.join(" and ")}`);
+    await page.locator("#send").click();
+    const reply = page.locator(".msg.assistant").last();
+    for (const path of paths) {
+      await reply.locator(`a[data-file-path="${path}"]`).click();
+      await page.getByRole("heading", { name: path }).waitFor();
+      await browserExpect(reply).toBeVisible();
+    }
+    const groups = page.locator(".dv-groupview");
+    await browserExpect(groups).toHaveCount(2);
+    const files = groups.filter({
+      has: page.getByRole("tab", { name: "plan.md", exact: true }),
+    });
+    await browserExpect(files.locator(".dv-tab")).toHaveText([
+      title,
+      "plan.md",
+    ]);
+    expect((await files.boundingBox())!.x).toBeGreaterThan(
+      (await reply.boundingBox())!.x,
+    );
+    for (const width of [1280, 1440]) {
+      const desktop = await browser.newPage({
+        viewport: { width, height: 915 },
+      });
+      await desktop.goto(`${base}#agent=${agent}`);
+      const message = desktop.locator(".msg.assistant").last();
+      await message.locator(`a[data-file-path="${paths[0]}"]`).click();
+      await desktop.getByRole("heading", { name: paths[0] }).waitFor();
+      await browserExpect(desktop.locator(".dv-groupview")).toHaveCount(
+        width === 1440 ? 2 : 1,
+      );
+      await browserExpect(message).toBeVisible({ visible: width === 1440 });
+      if (width === 1280) {
+        const tab = desktop.getByRole("tab", { name: title, exact: true });
+        await browserExpect(tab.locator(".dv-default-tab")).toHaveAttribute(
+          "title",
+          title,
+        );
+        expect(
+          await tab.evaluate((el) => el.getBoundingClientRect().width),
+        ).toBeLessThanOrEqual(240);
+        const label = tab.locator(".dv-default-tab-content");
+        await browserExpect(label).toHaveCSS("text-overflow", "ellipsis");
+        expect(
+          await label.evaluate((el) => el.scrollWidth > el.clientWidth),
+        ).toBe(true);
+        await desktop.getByRole("tab", { name: "Chat", exact: true }).click();
+        await tab.click();
+        await browserExpect(tab).toHaveAttribute("aria-selected", "true");
+        await tab.getByRole("button", { name: `Close ${title}` }).click();
+        await browserExpect(tab).toHaveCount(0);
+      }
+      await desktop.close();
+    }
+  },
   // Regression: #3553 The saved desktop layout appears before conversation or file responses.
   async function test_saved_layout_is_ready_on_the_first_frame(browser, base) {
     const { demo } = await postFixture(base, "seed-published-markdown");

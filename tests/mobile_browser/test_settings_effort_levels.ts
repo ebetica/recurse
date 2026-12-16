@@ -1035,7 +1035,7 @@ export const tests: BrowserTest[] = [
     await expectHitCorners(box);
     const bounds = (await box.boundingBox())!;
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
-    expect(await box.evaluate(fontSize)).toBe("16px");
+    expect(parseFloat(await box.evaluate(fontSize))).toBeGreaterThanOrEqual(16);
     expect(await box.getAttribute("autocapitalize")).toBe("off");
     expect(await box.getAttribute("autocorrect")).toBe("off");
     await box.tap();

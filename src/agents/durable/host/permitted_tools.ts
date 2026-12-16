@@ -47,16 +47,15 @@ async function realTarget(path: string): Promise<string> {
   }
 }
 
-/** Whether a write to `path` (from `cwd`) lands in the local hooks folder. */
-async function writesHooks(dataDir: string, cwd: string, path: unknown) {
+async function writesCode(folders: string[], cwd: string, path: unknown) {
   const value = typeof path === "string" ? piToolPath(path) : undefined;
   if (value === undefined) return true;
-  const hooks = resolve(dataDir, "hooks");
   const target = resolve(cwd, value);
-  return (
-    inside(hooks, target) ||
-    inside(await realTarget(hooks), await realTarget(target))
-  );
+  const real = await realTarget(target);
+  for (const folder of folders)
+    if (inside(folder, target) || inside(await realTarget(folder), real))
+      return true;
+  return false;
 }
 
 /** The environment a call reads or writes outside its arguments; null: none. */
@@ -115,6 +114,7 @@ export function permitTools(
   cid: string,
   hooks: {
     dataDir: string;
+    piAgentDir?: string;
     cwd: () => Promise<string>;
     environment: () => string;
     /** Whether tools take an `environment` argument (more than one environment). */
@@ -123,6 +123,7 @@ export function permitTools(
     home: () => string | null;
     /** Home and the agent's scratch folders; absent: paths are never expanded. */
     homeData?: () => HomeData;
+    launcherOf?: (label: string) => string | undefined;
   },
 ): Registry {
   const { set } = record;
@@ -201,7 +202,14 @@ export function permitTools(
             const refused = [
               ...environments,
               ...(implicit === null ? [] : [implicit]),
-            ].find((environment) => !allowsEnvironment(set, environment));
+            ].find(
+              (environment) =>
+                !allowsEnvironment(
+                  set,
+                  environment,
+                  hooks.launcherOf?.(environment),
+                ),
+            );
             if (refused !== undefined)
               return end(placementRefusal(record, refused));
             for (const environment of environments.length
@@ -258,15 +266,20 @@ export function permitTools(
               (call.name === "write" ||
                 call.name === "edit" ||
                 call.name === "copy") &&
-              (await writesHooks(
-                hooks.dataDir,
+              (await writesCode(
+                [
+                  resolve(hooks.dataDir, "hooks"),
+                  ...(hooks.piAgentDir === undefined
+                    ? []
+                    : [resolve(hooks.piAgentDir, "launchers")]),
+                ],
                 await hooks.cwd(),
                 // A copy's `to` is resolved locally, whatever its environment:
                 // refusing a remote target too is the safe side.
                 call.name === "copy" ? call.arguments.to : call.arguments.path,
               ))
                 ? {
-                    block: `${call.name} is refused: without the shell tools this agent can't write hooks, which run as code.`,
+                    block: `${call.name} is refused: without the shell tools this agent can't write hooks or environment launchers, which run as code.`,
                   }
                 : undefined,
           }),

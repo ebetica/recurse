@@ -1,7 +1,7 @@
 // The new-agent environment picker: shown only when this Recurse has more than
 // one environment, and preselected to the parent's environment (else the local one),
 // as subagent creation defaults.
-import { html, render } from "lit";
+import { draftChoice } from "./draft-choice.js";
 import { environments } from "../environments.js";
 import { state } from "../state.js";
 import type { Draft } from "../types.js";
@@ -15,30 +15,18 @@ export async function showDraftEnvironment(draft: Draft): Promise<void> {
     return;
   const fallback =
     (draft.parent && state.nodes[draft.parent]?.machine) || "local";
-  const chosen = draft.machine ?? fallback;
-  render(
-    html`<label id="draft-environment"
-      >Environment
-      <select
-        @change=${(event: Event) => {
-          const label = (event.currentTarget as HTMLSelectElement).value;
-          draft.machine = label === fallback ? undefined : label;
-        }}
-      >
-        ${[
-          ...new Set([
-            "local",
-            ...list.map((environment) => environment.label),
-            fallback,
-          ]),
-        ].map(
-          (label) =>
-            html`<option value=${label} ?selected=${label === chosen}>
-              ${label}
-            </option>`,
-        )}
-      </select></label
-    >`,
+  const labels = new Set([
+    "local",
+    ...list.map(({ label }) => label),
+    fallback,
+  ]);
+  draftChoice(
     host,
+    "Environment",
+    [...labels],
+    draft.machine ?? fallback,
+    (label) => {
+      draft.machine = label === fallback ? undefined : label;
+    },
   );
 }

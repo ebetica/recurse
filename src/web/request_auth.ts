@@ -5,7 +5,10 @@
 
 import { constants } from "node:fs";
 import { BRAND_ICON_NAMES } from "../branding";
-import { APP_STATE_MAX_BYTES } from "../shared/artifacts";
+import {
+  APP_STATE_MAX_BYTES,
+  ARTIFACT_EDIT_MAX_BYTES,
+} from "../shared/artifacts";
 import { open, readFile, rename } from "node:fs/promises";
 import { isIP, isIPv6 } from "node:net";
 import { join } from "node:path";
@@ -504,11 +507,12 @@ export function agentMarked(ex: Exchange): boolean {
 }
 
 function operatorConversationPath(path: string): boolean {
-  return /^\/api\/conversations\/[^/]+\/(safety|take-over|pin|promote|path-image|unread)$/.test(
+  return /^\/api\/conversations\/[^/]+\/(safety|take-over|pin|promote|path-image|unread|remove-blocked-prompt)$/.test(
     path.replace(/\/+$/, ""),
   );
 }
 
+const editPath = /^\/api\/(?:backends\/[^/]+\/)?artifacts\/[^/]+\/edit\/?$/;
 const appStatePath =
   /^\/api\/(?:backends\/[^/]+\/)?artifacts\/[^/]+\/app-state\/?$/;
 
@@ -525,6 +529,7 @@ function operatorOnlyPath(path: string): boolean {
     normalized.startsWith("/api/pi/") ||
     ["/login", "/logout", "/api/password"].includes(normalized) ||
     appStatePath.test(normalized) ||
+    editPath.test(normalized) ||
     operatorConversationPath(normalized)
   );
 }
@@ -592,6 +597,8 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
       ex.bodyLimit = MAX_UPLOAD_BODY_BYTES;
     if (ex.request.method === "PUT" && appStatePath.test(ex.path))
       ex.bodyLimit = APP_STATE_MAX_BYTES;
+    if (ex.request.method === "PUT" && editPath.test(ex.path))
+      ex.bodyLimit = ARTIFACT_EDIT_MAX_BYTES;
     if (
       ex.request.method === "PUT" &&
       /^\/api\/(?:backends\/[^/]+\/)?conversations\/[^/]+\/tree\/file\/?$/.test(

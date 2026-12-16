@@ -113,16 +113,23 @@ if (mode === "survive") {
       return 0;
     }
   };
+  const store =
+    killAt === "old-owner" ? new RegistryStore(stateDir, "agent-1") : undefined;
   const deadline = Date.now() + 10_000;
-  while (!read("fg.pid") || !read("escaped.pid")) {
+  while (
+    !read("fg.pid") ||
+    !read("escaped.pid") ||
+    (store && (await store.readAll()).length !== 2)
+  ) {
     if (delaySetsid && read("fg.pid") && !read("escaped.pid"))
       writeFileSync(join(logDir, "release"), "");
     if (Date.now() > deadline)
-      throw new Error("the foreground command did not start");
+      throw new Error(
+        "the shell processes or ownership records were not ready",
+      );
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  if (killAt === "old-owner") {
-    const store = new RegistryStore(stateDir, "agent-1");
+  if (store) {
     for (const record of await store.readAll()) {
       if (
         !(await store.write({

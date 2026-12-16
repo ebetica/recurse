@@ -1,7 +1,7 @@
 // Full-screen view of one reply code block, opened by its Expand button. It
 // reuses the image viewer's dialog shell and phone Back handling.
 import { CLOSE_ICON } from "../icons.js";
-import { viewerHistoryDismiss } from "../phone-nav.js";
+import { viewerHistoryDismiss } from "../browser-history.js";
 
 export function openCodeViewer(wrap: HTMLElement, opener: HTMLElement): void {
   const pre = wrap.querySelector("pre");

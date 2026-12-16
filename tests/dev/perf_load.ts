@@ -14,8 +14,8 @@
  * with uncommitted diffs, and live background shells.
  *
  * Load: virtual users that open and switch conversations as the web app does
- * (tree poll, focused read, view window, SSE polling at the server's retry
- * cadence), read /diff, the Artifacts list, versions and files, settings and
+ * (tree poll, focused read, view window, live SSE timed to the first snapshot
+ * or rows frame), read /diff, the Artifacts list, versions and files, settings and
  * remotes, while senders run streaming turns. Each concurrency level runs for
  * --duration seconds and reports p50/p95/p99 per route, errors, server CPU and
  * RSS (sampled from /proc), event-loop stalls and lag windows, slow spans and
@@ -51,10 +51,18 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { openSseConnection } from "../../web/connection/sse-transport";
 import { toolHelp } from "../../tools/_help.ts";
 import { retire } from "../../src/utils/trash";
 import * as artifacts from "../../src/artifacts";
 import {
+  harness,
+  startProvider,
+  planMessage as encodePlan,
+  type Call,
+} from "./scripted_provider";
+import {
+  freePort,
   killDataDirGroups,
   privateEnv,
   scriptedModel,
@@ -64,7 +72,7 @@ import {
 } from "./private_server";
 
 const ROOT = resolve(import.meta.dir, "../..");
-const PLAN_RE = /PERF-PLAN:([A-Za-z0-9_-]+)/;
+const { log, run, until, markdown } = harness("perf");
 const sleep = (ms: number) => Bun.sleep(ms);
 const now = () => performance.now();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -132,28 +140,6 @@ const random = () => {
 const pick = <T>(items: readonly T[]): T =>
   items[Math.floor(random() * items.length)]!;
 
-function log(text: string): void {
-  console.log(`[perf ${new Date().toISOString().slice(11, 19)}] ${text}`);
-}
-
-async function run(cmd: string[], cwd: string, env?: Record<string, string>) {
-  const child = Bun.spawn(cmd, {
-    cwd,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-    detached: true,
-  });
-  const [out, err, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (code !== 0)
-    throw new Error(`${cmd.slice(0, 3).join(" ")} exited ${code}: ${err}`);
-  return out;
-}
-
 /** Bounded parallel map. */
 async function pool<T>(
   items: readonly T[],
@@ -179,7 +165,10 @@ class Samples {
   add(ms: number, error?: string, bytes = 0) {
     this.ms.push(ms);
     this.bytes += bytes;
-    if (error) this.errors.set(error, (this.errors.get(error) ?? 0) + 1);
+    if (error) this.addError(error);
+  }
+  addError(error: string) {
+    this.errors.set(error, (this.errors.get(error) ?? 0) + 1);
   }
   summary() {
     const sorted = [...this.ms].sort((a, b) => a - b);
@@ -220,201 +209,19 @@ class Phase {
 let phase = new Phase("setup");
 const phases: Json[] = [];
 
-interface Plan {
-  id: string;
-  calls: { name: string; arguments: Record<string, unknown> }[];
-  reply: number;
-  chunks: number;
-  delayMs: number;
-}
 const replied = new Map<string, () => void>();
 const firstRequest = new Map<string, () => void>();
 const providerStats = { requests: 0, review: 0, other: 0 };
 
-function textOf(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content))
-    return content
-      .map((part) => (typeof part?.text === "string" ? part.text : ""))
-      .join("\n");
-  return "";
-}
-
-function markdown(bytes: number, salt: string): string {
-  const parts: string[] = [];
-  let size = 0;
-  for (let i = 0; size < bytes; i++) {
-    const block =
-      i % 4 === 0
-        ? `## Section ${i} (${salt})\n\nThe change keeps **each module** to one job; see \`src/module_${i}.ts\` for the [details](#section-${i}).\n`
-        : i % 4 === 1
-          ? `- item one for ${salt}\n- item two with \`code\`\n- item three, a longer note about latency and caching\n`
-          : i % 4 === 2
-            ? '```ts\nexport function handler(input: string): number {\n  return input.split(",").length;\n}\n```\n'
-            : `| route | p50 | p95 |\n| --- | --- | --- |\n| /api/tree | ${i} | ${i * 3} |\n| /view | ${i + 1} | ${i * 4} |\n`;
-    parts.push(block);
-    size += block.length + 1;
-  }
-  return parts.join("\n");
-}
-
-const encoder = new TextEncoder();
-const chunk = (delta: object, finish: string | null = null) => ({
-  id: "perf",
-  object: "chat.completion.chunk",
-  created: 0,
-  model: "scripted",
-  choices: [{ index: 0, delta, finish_reason: finish }],
-});
-
-function streamed(parts: object[], delayMs: number, done?: () => void) {
-  return new Response(
-    new ReadableStream({
-      async start(controller) {
-        try {
-          for (const part of parts) {
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify(part)}\n\n`),
-            );
-            if (delayMs) await sleep(delayMs);
-          }
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({ id: "perf", object: "chat.completion.chunk", created: 0, model: "scripted", choices: [], usage: { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 } })}\n\ndata: [DONE]\n\n`,
-            ),
-          );
-          controller.close();
-        } catch {}
-        done?.();
-      },
-    }),
-    { headers: { "content-type": "text/event-stream" } },
-  );
-}
-
-function answer(
-  text: string,
-  stream: boolean,
-  chunks = 1,
-  delayMs = 0,
-  done?: () => void,
-) {
-  if (!stream) {
-    done?.();
-    return Response.json({
-      id: "perf",
-      object: "chat.completion",
-      created: 0,
-      model: "scripted",
-      choices: [
-        {
-          index: 0,
-          message: { role: "assistant", content: text },
-          finish_reason: "stop",
-        },
-      ],
-      usage: {
-        prompt_tokens: 1000,
-        completion_tokens: 100,
-        total_tokens: 1100,
-      },
-    });
-  }
-  const size = Math.ceil(text.length / Math.max(1, chunks));
-  const parts: object[] = [{ ...chunk({ role: "assistant", content: "" }) }];
-  for (let at = 0; at < text.length; at += size)
-    parts.push(chunk({ content: text.slice(at, at + size) }));
-  parts.push(chunk({}, "stop"));
-  return streamed(parts, delayMs, done);
-}
-
-function startProvider() {
-  return Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    idleTimeout: 0,
-    async fetch(request) {
-      const body = (await request.json()) as Json;
-      providerStats.requests++;
-      const messages: Json[] = body.messages ?? [];
-      const stream = body.stream !== false;
-      const system = messages
-        .filter((m) => m.role === "system" || m.role === "developer")
-        .map((m) => textOf(m.content))
-        .join("\n");
-      if (system.includes("You are pi-safety")) {
-        providerStats.review++;
-        return answer("OK", stream);
-      }
-      let last = -1;
-      messages.forEach((m, i) => {
-        if (m.role === "user" && PLAN_RE.test(textOf(m.content))) last = i;
-      });
-      const after = messages.slice(last + 1);
-      const finished = after.some(
-        (m) =>
-          m.role === "assistant" && !m.tool_calls?.length && textOf(m.content),
-      );
-      if (last < 0 || finished || !body.tools?.length) {
-        providerStats.other++;
-        return answer("Perf conversation", stream);
-      }
-      const plan = JSON.parse(
-        Buffer.from(
-          PLAN_RE.exec(textOf(messages[last].content))![1]!,
-          "base64url",
-        ).toString(),
-      ) as Plan;
-      const step = after.filter(
-        (m) => m.role === "assistant" && m.tool_calls?.length,
-      ).length;
-      if (step === 0) firstRequest.get(plan.id)?.();
-      const call = plan.calls[step];
-      if (call)
-        return streamed(
-          [
-            chunk({
-              role: "assistant",
-              tool_calls: [
-                {
-                  index: 0,
-                  id: `call_${plan.id}_${step}`,
-                  type: "function",
-                  function: {
-                    name: call.name,
-                    arguments: JSON.stringify(call.arguments),
-                  },
-                },
-              ],
-            }),
-            chunk({}, "tool_calls"),
-          ],
-          0,
-        );
-      return answer(
-        markdown(plan.reply, plan.id),
-        stream,
-        plan.chunks,
-        plan.delayMs,
-        () => replied.get(plan.id)?.(),
-      );
-    },
-  });
-}
-
 let planCounter = 0;
 function planMessage(
-  calls: Plan["calls"],
+  calls: Call[],
   reply = 3000,
   chunks = 12,
   delayMs = 15,
 ): { id: string; content: string } {
   const id = `p${++planCounter}x${Math.floor(random() * 1e6)}`;
-  const plan: Plan = { id, calls, reply, chunks, delayMs };
-  return {
-    id,
-    content: `Perf load turn ${id}: please run the planned tools and summarize.\nPERF-PLAN:${Buffer.from(JSON.stringify(plan)).toString("base64url")}`,
-  };
+  return encodePlan({ id, calls, reply, chunks, delayMs });
 }
 
 const bash = (command: string, extra: Record<string, unknown> = {}) => ({
@@ -432,18 +239,6 @@ interface Paths {
   root: string;
   data: string;
   out: string;
-}
-
-/** Agents' tools reach the server at the PORT it publishes, fixed up front. */
-function freePort(): number {
-  const probe = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: () => new Response(),
-  });
-  const port = probe.port!;
-  void probe.stop(true);
-  return port;
 }
 
 function serverEnv(paths: Paths, port: number): Record<string, string> {
@@ -589,21 +384,6 @@ async function within(promise: Promise<void>, ms: number, what: string) {
       );
     }),
   ]).finally(() => clearTimeout(timer));
-}
-
-async function until<T>(
-  check: () => Promise<T | null | undefined | false>,
-  ms: number,
-  what: string,
-  intervalMs = 250,
-): Promise<T> {
-  const deadline = now() + ms;
-  for (;;) {
-    const value = await check().catch(() => null);
-    if (value) return value;
-    if (now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await sleep(intervalMs);
-  }
 }
 
 /** Send one planned turn and wait until the conversation is idle again. */
@@ -841,31 +621,66 @@ const settingsRoutes = [
   "/api/version",
 ];
 
+function openEvents(cid: string) {
+  const ready = Promise.withResolvers<boolean>();
+  let started: number;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finish = (error?: string, data = "") => {
+    if (!timer) {
+      if (error)
+        phase.routes.get("events")!.addError(`after first frame: ${error}`);
+      return;
+    }
+    clearTimeout(timer);
+    timer = undefined;
+    phase.record("events", now() - started, error, data.length);
+    ready.resolve(!error);
+  };
+  const stream = openSseConnection(
+    `${server.base}/api/conversations/${cid}/events?text_deltas=true&viewing=true`,
+    {
+      fetchImpl(url, init) {
+        started = now();
+        timer = setTimeout(() => {
+          finish("timeout");
+          stream?.close();
+        }, 120_000);
+        const headers = new Headers(init?.headers);
+        headers.set("cookie", server.cookie);
+        return fetch(url, { ...init, headers });
+      },
+    },
+    {
+      onEvent(kind, id, data) {
+        if (kind === "error") {
+          finish("stream error");
+          stream?.close();
+        } else if (timer && (kind === "snapshot" || kind === "rows")) {
+          finish(undefined, data);
+          phase.routes.get("events")!.sample ||= `${kind} ${id}`;
+        }
+      },
+      onFailure: (status) => finish(String(status ?? "network")),
+    },
+  );
+  return {
+    ready: ready.promise,
+    close() {
+      clearTimeout(timer);
+      stream?.close();
+    },
+  };
+}
+
 async function tab(world: World, stopAt: number): Promise<void> {
   const etags = new Map<string, string>();
   let focused = pick(world.ids);
-  let cursor: string | null = null;
-  const events = async () => {
-    while (now() < stopAt) {
-      const target = focused;
-      const response = await call(
-        "events",
-        `/api/conversations/${target}/events`,
-        {
-          headers: cursor ? { "last-event-id": cursor } : {},
-        },
-      );
-      if (target === focused)
-        cursor = /^id: (.*)$/m.exec(response.text)?.[1] ?? null;
-      const retry = Number(/^retry: (\d+)/m.exec(response.text)?.[1] ?? 3000);
-      await sleep(Math.min(retry, Math.max(0, stopAt - now())));
-    }
-  };
-  const stream = events();
+  let stream = openEvents(focused);
   let nextSwitch = now() + 2000 + random() * 6000;
   while (now() < stopAt) {
     const started = now();
     await Promise.all([
+      stream.ready,
       call("tree", "/api/tree", {}, etags),
       call(
         "conversation",
@@ -885,8 +700,9 @@ async function tab(world: World, stopAt: number): Promise<void> {
               ? world.sides
               : world.ids;
       focused = pick(pool);
-      cursor = null;
+      stream.close();
       const switchStarted = now();
+      stream = openEvents(focused);
       await Promise.all([
         call(
           "conversation",
@@ -894,7 +710,7 @@ async function tab(world: World, stopAt: number): Promise<void> {
           {},
           etags,
         ),
-        call("events", `/api/conversations/${focused}/events`),
+        stream.ready,
       ]);
       phase.record("switch", now() - switchStarted);
       const extra = random();
@@ -948,7 +764,7 @@ async function tab(world: World, stopAt: number): Promise<void> {
       Math.max(0, Math.min(1500 - (now() - started), stopAt - now())),
     );
   }
-  await stream;
+  stream.close();
 }
 
 async function sender(
@@ -1163,11 +979,13 @@ async function coldStart(
       return tree.status === 200 && tree.json().length >= world.ids.length;
     }),
     watch("focused_conversation", async () => {
-      const [conv, events] = await Promise.all([
+      const stream = openEvents(focused);
+      const [conv, ready] = await Promise.all([
         call("conversation", `/api/conversations/${focused}?focused=1`),
-        call("events", `/api/conversations/${focused}/events`),
+        stream.ready,
       ]);
-      return conv.status === 200 && events.status === 200;
+      stream.close();
+      return conv.status === 200 && ready;
     }),
     artifact
       ? watch("artifacts", async () => {
@@ -1381,7 +1199,12 @@ async function main(): Promise<void> {
   await mkdir(out, { recursive: true });
   const paths: Paths = { root, data: join(root, "data"), out };
   const fresh = !existsSync(join(root, "world.json"));
-  const provider = startProvider();
+  const provider = startProvider({
+    name: "perf",
+    stats: providerStats,
+    firstRequest,
+    replied,
+  });
   const discard = () => {
     if (!flags.keep && !flags.data) retire(root, join(tmpdir(), ".trash"));
   };
@@ -1405,7 +1228,7 @@ async function main(): Promise<void> {
   let world: World | undefined;
   try {
     await prepare(paths, provider.port!, fresh);
-    const env = serverEnv(paths, freePort());
+    const env = serverEnv(paths, await freePort());
     log(`data ${root}, report ${out}`);
     if (flags.browser) {
       log("building web/dist; the server reads it at startup");

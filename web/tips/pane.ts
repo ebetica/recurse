@@ -24,7 +24,7 @@ import { paneItem } from "../panes/navigation.js";
 import { copyText } from "../tool_details.js";
 import { DRAFT, embedded, state as appState } from "../state.js";
 import type { PaneContext, PaneNavigation } from "../types.js";
-import { tipsForDevice, type Tip, type TipControl } from "./list.js";
+import type { Tip, TipControl } from "./list.js";
 
 const PANE_ID = "tips";
 const STORAGE_KEY = "recurse.tips";
@@ -95,8 +95,33 @@ function update(change: (next: Saved) => void, sync = true): void {
   if (sync && before !== saved.due) syncPanes();
 }
 
+let list: typeof import("./list.js") | undefined;
+let loading = false;
+export async function prefetchTips(): Promise<void> {
+  if (list || loading) return;
+  loading = true;
+  try {
+    list = await import("./list.js");
+  } catch {
+    if (openBody)
+      render(
+        html`<p role="alert">
+          Tips could not load. Reload the page to try again.
+        </p>`,
+        openBody,
+      );
+    return;
+  } finally {
+    loading = false;
+  }
+  if (openBody) {
+    openTips(openBody);
+    syncPanes();
+  } else if (saved.usedMs >= HOUR_MS) update(checkDue);
+}
+
 function deviceTips(): readonly Tip[] {
-  return tipsForDevice(phone.matches ? "phone" : "desktop");
+  return list!.tipsForDevice(phone.matches ? "phone" : "desktop");
 }
 
 function unseenAfter(tips: readonly Tip[], from: number): Tip | undefined {
@@ -105,6 +130,13 @@ function unseenAfter(tips: readonly Tip[], from: number): Tip | undefined {
     if (!saved.seen.includes(tip.id)) return tip;
   }
   return undefined;
+}
+
+function checkDue(next: Saved): void {
+  if (next.off || next.due || next.usedMs < HOUR_MS) return;
+  if (!list) return void prefetchTips();
+  next.usedMs = 0;
+  next.due = !!unseenAfter(deviceTips(), -1);
 }
 
 // Spec: Only time with a tab visible and Tips closed counts toward the hour.
@@ -124,9 +156,7 @@ function creditVisibleTime(): void {
     next.countedTo = Math.max(now, counted);
     if (next.off || next.due || now <= start) return;
     next.usedMs += now - start;
-    if (next.usedMs < HOUR_MS) return;
-    next.usedMs = 0;
-    next.due = !!unseenAfter(deviceTips(), -1);
+    checkDue(next);
   });
 }
 
@@ -247,7 +277,7 @@ function controlAvailable(control: TipControl): boolean {
 }
 
 function navigate(body: HTMLElement, command: PaneNavigation): boolean {
-  if (phone.matches) return false;
+  if (!list || phone.matches) return false;
   const all = body.querySelector<HTMLDetailsElement>(".tips-all")!;
   if (command === "back" || command === "filter") {
     notice = "";
@@ -309,6 +339,7 @@ function navigate(body: HTMLElement, command: PaneNavigation): boolean {
 }
 
 function paint(body: HTMLElement): void {
+  if (!list) return;
   const tips = deviceTips();
   const index = Math.max(
     0,
@@ -421,6 +452,21 @@ function paint(body: HTMLElement): void {
   );
 }
 
+function openTips(body: HTMLElement) {
+  // Spec: Opening after the dot moves to the next unseen tip; otherwise the
+  // current tip stays, so a pane restored on navigation does not move on.
+  const tips = deviceTips();
+  const index = tips.findIndex((tip) => tip.id === saved.current);
+  const next =
+    saved.due || index < 0 ? (unseenAfter(tips, index) ?? tips[0]) : null;
+  update((after) => {
+    after.due = false;
+    after.usedMs = 0;
+  }, false);
+  if (next) show(next.id);
+  else paint(body);
+}
+
 registerPane({
   id: PANE_ID,
   title: "Tips",
@@ -429,20 +475,10 @@ registerPane({
   attention: () => !!saved.due,
   navigate,
   render(body: HTMLElement) {
-    // Spec: Opening after the dot moves to the next unseen tip; otherwise the
-    // current tip stays, so a pane restored on navigation does not move on.
     openBody = body;
     visibleSince = visibleNow();
-    const tips = deviceTips();
-    const index = tips.findIndex((tip) => tip.id === saved.current);
-    const next =
-      saved.due || index < 0 ? (unseenAfter(tips, index) ?? tips[0]) : null;
-    update((after) => {
-      after.due = false;
-      after.usedMs = 0;
-    }, false);
-    if (next) show(next.id);
-    else paint(body);
+    if (list) openTips(body);
+    else void prefetchTips();
   },
   refresh: (body: HTMLElement) => paint(body),
   leave(body: HTMLElement) {

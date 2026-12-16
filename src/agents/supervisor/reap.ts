@@ -207,12 +207,6 @@ export interface ReapDeps {
       nextTurnOnly?: boolean;
     },
   ): Promise<string | null>;
-  /** SupervisorDelivery.deliverUpward. */
-  deliverUpward(
-    conv: ConversationRecord,
-    content: string,
-    options: { source?: string; requestLegacyRun?: boolean },
-  ): Promise<boolean>;
   paths: ReapPaths;
   log: RuntimeLogger;
   /** time.time(), seconds. */
@@ -1085,24 +1079,21 @@ export class SupervisorReap {
       notifyParent &&
       notifyParent !== requestedBy &&
       root &&
+      !truthy(root.muted) &&
       typeof root.side_of !== "string" &&
       deleted.includes(cid)
     ) {
       await fenced(
         () =>
-          this.deps.deliverUpward(
-            root,
+          this.deps.deliver(
+            notifyParent,
             deletionNotice(cid, root, deleted, sessions),
             { source: "report", requestLegacyRun: false },
           ),
         signal,
       );
-      // Invariant: the notice's guards made a node for the deleted root;
-      // drop it so membership (worktree sweeps) no longer lists it.
-      this.deps.nodes.dropNode(cid);
     }
     this.deps.durable?.reportHolds.release();
-    await this.unlinkLockFiles(cid);
     return [deleted, cleanup, rootFailure];
   }
 

@@ -8,6 +8,7 @@ export interface ArtifactRecord {
   owner_agent_id: string;
   title: string;
   format: string;
+  kind?: "slides";
   status: "ready" | "draft";
   entry: string | null;
   filename: string;
@@ -23,6 +24,7 @@ export interface ArtifactVersion {
   status: "ready";
   created_at: string;
   message: string;
+  autosave?: boolean;
 }
 
 export interface ArtifactDeletion {

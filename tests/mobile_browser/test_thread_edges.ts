@@ -231,8 +231,8 @@ const codeHeaderClearOfCode: BrowserTest = async (browser, base) => {
       await context.close();
       continue;
     }
-    await expectHitCorners(copy, 44, { centerOnHitArea: true });
-    await expectHitCorners(expand, 44, { centerOnHitArea: true });
+    await expectHitCorners(copy);
+    await expectHitCorners(expand);
     await checkedTap(copy);
     await block.getByRole("button", { name: "Code copied" }).waitFor();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(

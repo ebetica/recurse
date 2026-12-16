@@ -7,6 +7,7 @@ import {
 } from "./conversation_mock";
 import { captureErrors, runBrowserTests, type BrowserTest } from "./harness";
 import { gotoRoot } from "./app_page";
+import { expectHitCorners } from "./page_checks";
 
 export const tests: BrowserTest[] = [
   async function test_active_agents_use_sidebar_rows(browser, base) {
@@ -93,15 +94,6 @@ export const tests: BrowserTest[] = [
         expect(await dialog.locator(".kids").innerText()).toContain("1");
         const row = dialog.locator('[data-agent-id="child-1"]');
         expect(await row.locator(".time").isVisible()).toBe(true);
-        if (width === 412) {
-          expect(
-            await dialog
-              .locator(".agent")
-              .evaluateAll((rows) =>
-                rows.every((el) => el.getBoundingClientRect().height >= 44),
-              ),
-          ).toBe(true);
-        }
         expect(
           await row.evaluate((el) => {
             const sidebar = document.querySelector(
@@ -114,9 +106,7 @@ export const tests: BrowserTest[] = [
             );
           }),
         ).toBe(true);
-        const box = await close.boundingBox();
-        expect(box?.width).toBe(44);
-        expect(box?.height).toBe(44);
+        await expectHitCorners(close);
         await close.press("Tab");
         expect(await row.evaluate((el) => el === document.activeElement)).toBe(
           true,

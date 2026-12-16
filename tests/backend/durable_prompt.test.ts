@@ -92,7 +92,7 @@ test("Durable sections are byte-identical to Pi's custom-prompt path", async () 
       state.contextFiles.some((file) => file.path === join(repo, "AGENTS.md")),
     ).toBe(true);
     expect(new Set(state.skills.map((skill) => skill.name))).toEqual(
-      new Set(["prompt-test", "recurse-settings"]),
+      new Set(["prompt-test", "recurse-settings", "slides"]),
     );
   } finally {
     await rm(root, { recursive: true, force: true });

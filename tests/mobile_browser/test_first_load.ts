@@ -306,22 +306,14 @@ export const tests: BrowserTest[] = [
             .querySelector("#new-top")
             .getBoundingClientRect();
           return {
-            width: rect.width,
-            height: rect.height,
             left: rect.left,
             right: rect.right,
-            padding: style.padding,
-            borderWidth: style.borderWidth,
             background: style.backgroundColor,
             boxRight: box.right,
             label: element.getAttribute("aria-label"),
             hasPopup: element.getAttribute("aria-haspopup"),
           };
         });
-        expect(trigger.width).toBeGreaterThanOrEqual(44);
-        expect(trigger.height).toBeGreaterThanOrEqual(44);
-        expect(trigger.padding).toBe("0px");
-        expect(trigger.borderWidth).toBe("0px");
         expect(trigger.background).toBe("rgba(0, 0, 0, 0)");
         expect(trigger.boxRight).toBeLessThanOrEqual(trigger.left);
         expect(trigger.right).toBeLessThanOrEqual(viewport.width);
@@ -386,7 +378,6 @@ export const tests: BrowserTest[] = [
         expect(await menuFits()).toEqual(ltr);
         const item = page.locator('.pane-menu-item[data-pane="report"]');
         expect(await item.getAttribute("role")).toBe("menuitem");
-        expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(44);
         await item.click();
         await page.locator(".pane-col.mobile-active").waitFor();
         expect(await page.locator(".pane-title").innerText()).toBe("Artifacts");

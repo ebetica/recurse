@@ -16,7 +16,7 @@ import recorded from "./fixtures/activity-lines.json";
 import thinking from "./fixtures/activity-thinking.json";
 
 export function expectActivityRowCorners(row: Locator) {
-  return expectHitCorners(row, 44, { horizontalInset: 1, verticalInset: 1 });
+  return expectHitCorners(row, { horizontalInset: 1, verticalInset: 1 });
 }
 
 async function expectSingleSpacedActivity(rows: Locator) {

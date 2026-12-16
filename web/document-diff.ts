@@ -3,6 +3,7 @@
 // removed text is never shown. Changed blocks pair with a similar old block at
 // their level (so moves stay unmarked), then refine by item, cell and word.
 import { diffArrays } from "diff";
+import { ADDED } from "./document-review.js";
 
 const CONTAINERS = new Set([
   "UL",
@@ -18,7 +19,45 @@ const ATOMS =
   ".artifact-image-frame, .artifact-blocked-image, button, img, iframe, .katex, [data-math-placeholder], svg";
 const WORD = /[\p{L}\p{N}_'’]+|\s+|[^\s\p{L}\p{N}_'’]/gu;
 const PAIR_SIMILARITY = 0.45;
-const ADDED = "doc-diff-added";
+// Myers costs about (tokens on both sides) x (edits); this caps one comparison.
+const MAX_DIFF_WORK = 5_000_000;
+let work = 0;
+type MarkText = (node: Text, start: number, end: number) => void;
+let pending: ((markText?: MarkText) => void)[] = [];
+
+class TooLarge extends Error {}
+
+function spend(units: number): void {
+  work += units;
+  if (work > MAX_DIFF_WORK) throw new TooLarge();
+}
+
+/** Myers diff within the remaining work; [] once it needs over `limit` edits. */
+function diff(before: string[], after: string[], limit = Infinity) {
+  const size = before.length + after.length + 1;
+  spend(size);
+  if (Math.abs(before.length - after.length) > limit) return [];
+  const affordable = Math.floor((MAX_DIFF_WORK - work) / size);
+  const maxEditLength = Math.min(affordable, limit);
+  const changes = diffArrays(before, after, { maxEditLength });
+  if (!changes) {
+    if (limit >= affordable) throw new TooLarge();
+    spend(size * limit);
+    return [];
+  }
+  for (const change of changes)
+    if (change.added || change.removed) spend(size * change.count);
+  return changes;
+}
+
+/** Caches per element; text and media do not change while marking. */
+function memo<T>(compute: (element: Element) => T) {
+  const cache = new WeakMap<Element, T>();
+  return (element: Element) => {
+    if (!cache.has(element)) cache.set(element, compute(element));
+    return cache.get(element)!;
+  };
+}
 
 /** Original image sources by element, recorded before URL attributes go. */
 export const diffKeys = new WeakMap<Element, string>();
@@ -31,36 +70,46 @@ const mediaKey = (element: Element) =>
   element.getAttribute("data-math-placeholder") ??
   undefined;
 
-function blockKey(element: Element): string {
+const blockKey = memo((element): string => {
   const own = mediaKey(element);
   if (own !== undefined) return own;
-  const media = [...element.querySelectorAll("*")]
+  const all = element.querySelectorAll("*");
+  const media = [...all]
     .map(mediaKey)
     .filter((key) => key !== undefined)
     .join(" ");
-  return `${element.tagName}|${squash(element.textContent || "")}|${media}`;
-}
+  const text = element.textContent || "";
+  // Ancestors repeat their descendants; walking one costs about ten tokens.
+  spend(10 * all.length + text.length + media.length);
+  return `${element.tagName}|${squash(text)}|${media}`;
+});
+
+const wordsOf = memo((element) =>
+  (
+    squash(element.textContent || "")
+      .toLowerCase()
+      .match(WORD) ?? []
+  ).filter((word) => word !== " "),
+);
+
+const itemsOf = memo((element) => [...element.querySelectorAll("li, tr, p")]);
 
 function similarity(a: Element, b: Element): number {
-  const words = (element: Element) =>
-    (
-      squash(element.textContent || "")
-        .toLowerCase()
-        .match(WORD) ?? []
-    ).filter((word) => word !== " ");
-  const left = words(a);
-  const right = words(b);
+  const left = wordsOf(a);
+  const right = wordsOf(b);
   if (!left.length && !right.length) return 1;
+  const total = left.length + right.length;
   let same = 0;
-  for (const change of diffArrays(left, right))
+  for (const change of diff(left, right, total * (1 - PAIR_SIMILARITY)))
     if (!change.added && !change.removed) same += change.count;
-  return (2 * same) / (left.length + right.length);
+  return (2 * same) / total;
 }
 
 /** Lists and tables pair when they share at least one similar row or item. */
 function sharesChild(old: Element, current: Element): boolean {
-  const before = [...old.querySelectorAll("li, tr, p")];
-  const after = [...current.querySelectorAll("li, tr, p")];
+  const before = itemsOf(old);
+  const after = itemsOf(current);
+  spend(before.length + after.length);
   const keys = new Set(before.map(blockKey));
   if (after.some((item) => keys.has(blockKey(item)))) return true;
   if (before.length * after.length > 2500) return false;
@@ -95,7 +144,11 @@ function tokens(root: Element): Token[] {
             end: match.index + match[0].length,
           });
       } else if (child instanceof Element) {
-        if (child.parentNode === root && child.matches(NESTED)) continue;
+        if (
+          child.matches(".doc-fold") ||
+          (child.parentNode === root && child.matches(NESTED))
+        )
+          continue;
         if (child.matches(ATOMS))
           list.push({
             key: `\0${blockKey(child)}`,
@@ -112,7 +165,7 @@ function tokens(root: Element): Token[] {
 }
 
 /** Wrap each run of new tokens in an <ins> marker. */
-function wrap(added: Token[]): void {
+function wrap(added: Token[], markText?: MarkText): void {
   const byNode = new Map<Text | Element, Token[]>();
   for (const token of added) {
     const list = byNode.get(token.node) ?? [];
@@ -129,6 +182,10 @@ function wrap(added: Token[]): void {
       const element = ins();
       node.replaceWith(element);
       element.append(node);
+      continue;
+    }
+    if (markText && !node.parentElement?.closest(".doc-verbatim")) {
+      for (const { start, end } of list) markText(node, start, end);
       continue;
     }
     const fragment = document.createDocumentFragment();
@@ -149,7 +206,7 @@ function wrap(added: Token[]): void {
 }
 
 function markAdded(element: Element): void {
-  element.classList.add(ADDED);
+  pending.push(() => element.classList.add(ADDED));
 }
 
 function children(
@@ -162,7 +219,7 @@ function children(
   const added: Element[] = [];
   let oi = 0;
   let ni = 0;
-  for (const change of diffArrays(olds.map(blockKey), news.map(blockKey))) {
+  for (const change of diff(olds.map(blockKey), news.map(blockKey))) {
     if (change.removed) removed.push(...olds.slice(oi, (oi += change.count)));
     else if (change.added) added.push(...news.slice(ni, (ni += change.count)));
     else {
@@ -201,9 +258,8 @@ function refine(old: Element, current: Element): void {
 
 function words(old: Element, current: Element): void {
   const after = tokens(current);
-  const changes = diffArrays(tokens(old), after, {
-    comparator: (left, right) => left.key === right.key,
-  });
+  const key = (token: Token) => token.key;
+  const changes = diff(tokens(old).map(key), after.map(key));
   const added: Token[] = [];
   let index = 0;
   changes.forEach((change, at) => {
@@ -219,21 +275,25 @@ function words(old: Element, current: Element): void {
     if ((change.added || lone) && run.some((token) => token.key !== " "))
       added.push(...run);
   });
-  wrap(added);
+  if (added.length) pending.push((markText) => wrap(added, markText));
 }
 
-/** Mark what in `current` is new since `old`. */
+/** Mark what in `current` is new since `old`; false when too costly to compare. */
 export function markDocumentChanges(
-  old: DocumentFragment,
-  current: DocumentFragment,
-): void {
-  children(old, current);
-}
-
-/** Remove the markers, leaving the plain document and any comment marks. */
-export function clearDocumentChanges(root: Element): void {
-  for (const ins of root.querySelectorAll(`ins.${ADDED}`))
-    ins.replaceWith(...ins.childNodes);
-  for (const element of root.querySelectorAll(`.${ADDED}`))
-    element.classList.remove(ADDED);
+  old: DocumentFragment | Element,
+  current: DocumentFragment | Element,
+  markText?: MarkText,
+): boolean {
+  try {
+    children(old, current);
+    // Marks wait for the whole comparison, so a failed one changes nothing.
+    for (const mark of pending) mark(markText);
+    return true;
+  } catch (error) {
+    if (!(error instanceof TooLarge)) throw error;
+    return false;
+  } finally {
+    work = 0;
+    pending = [];
+  }
 }

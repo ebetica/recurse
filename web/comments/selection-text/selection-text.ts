@@ -1,3 +1,25 @@
+// Code selections use file offsets, including offscreen lines and CRLF.
+export interface TextOffsets {
+  start: number;
+  end: number;
+  insideBlock?: { start?: number; end?: number };
+  rendered?: boolean;
+}
+export const codeSelections = new WeakMap<
+  Element,
+  {
+    select(range: Range): TextOffsets & { text: string };
+    line?(start: number): number;
+    paint(
+      notes: {
+        cid: string;
+        quote?: string;
+        textRange?: TextOffsets;
+      }[],
+    ): void;
+  }
+>();
+
 /** Bound a trailing paragraph break without changing native text selection. */
 export function selectionCommentRange(
   selection: Selection,

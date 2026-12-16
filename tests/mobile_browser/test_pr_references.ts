@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { openPhonePane } from "./pane_layout";
 import { answerDialog } from "./page_checks";
 import type { Browser, Page } from "playwright";
 import { expect as browserExpect } from "playwright/test";
@@ -334,8 +335,7 @@ async function phoneView(browser: Browser, base: string): Promise<Page> {
     hasTouch: true,
   });
   await view.goto(`${base}#agent=pr-branch`);
-  await view.locator("#pane-fab").tap();
-  await view.locator('.pane-menu-item[data-pane="diff"]').tap();
+  await openPhonePane(view, "Changes", "tap");
   return view;
 }
 if (import.meta.main) await runBrowserTests([["pr-references", tests]]);

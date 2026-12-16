@@ -1,6 +1,7 @@
 // Shared storage and live-state support used by the conversation host.
 export {
   AgentArchive,
+  archivedAgent,
   type ArchivedAgent,
   type ArchiveReason,
 } from "./archive";

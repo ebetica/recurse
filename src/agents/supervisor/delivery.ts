@@ -414,7 +414,6 @@ export class SupervisorDelivery {
     return conversations.withTitleGuard(cid, (titleToken) =>
       configActions.withMuteGuard(cid, async (muteToken, nodeToken) => {
         const latest = conversations.load(cid);
-        // Invariant: Reap notices retain the deleted root snapshot.
         const edge = latest ?? conv;
         const muteChanged = await configActions.applyPendingMute(
           edge,

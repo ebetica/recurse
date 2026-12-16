@@ -27,7 +27,7 @@ export function recordThreadScroll(): void {
 }
 
 /** Scrolls toward `top`; steps toward it are recorded as the app's. True
- * when the thread has to move. */
+ * when the jump still needs a scrollend. */
 export function jumpThreadScroll(
   top: number,
   behavior: ScrollBehavior,
@@ -37,10 +37,13 @@ export function jumpThreadScroll(
     0,
     Math.min(top, scrollEl.scrollHeight - scrollEl.clientHeight),
   );
+  // A short jump may round to no movement and never fire scrollend.
+  if (Math.abs(jumpTarget - recorded) <= 1) {
+    writeThreadScroll(jumpTarget);
+    return false;
+  }
   scrollEl.scrollTo({ top, behavior });
-  // Invariant: A jump that moves nothing gets no scrollend to end it.
-  if (Math.abs(jumpTarget - recorded) <= 1) jumpTarget = null;
-  return jumpTarget !== null;
+  return true;
 }
 
 /** Counts the thread as jumping from a row jump's release until it starts
@@ -73,7 +76,7 @@ export function threadScrolledByReader(): boolean {
   const top = scrollEl.scrollTop;
   const previous = recorded;
   recorded = top;
-  if (!scrollEl.clientHeight || Math.abs(top - previous) <= 1) return false;
+  if (!scrollEl.clientHeight || top === previous) return false;
   const target = jumpTarget;
   if (
     target !== null &&

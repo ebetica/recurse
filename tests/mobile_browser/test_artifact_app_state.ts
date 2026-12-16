@@ -3,6 +3,8 @@ import { expect as browserExpect } from "playwright/test";
 import { type ToolResultMessage } from "@earendil-works/pi-ai";
 import {
   postFixture,
+  openPage,
+  screenshot,
   rootAgentId,
   runBrowserTests,
   type BrowserTest,
@@ -106,9 +108,9 @@ export const tests: BrowserTest[] = [
       output: { type: "text", text: '{"attendees":1}' },
     });
     await frame.getByRole("button", { name: "Save too much" }).click();
-    await browserExpect(feedback).toHaveText("Saved app state exceeds 256 KiB");
+    await browserExpect(feedback).toHaveText("Saved App state exceeds 256 KiB");
     await frame.getByRole("button", { name: "Save invalid value" }).click();
-    await browserExpect(feedback).toHaveText("Saved app state must be JSON");
+    await browserExpect(feedback).toHaveText("Saved App state must be JSON");
     await move.click();
     await browserExpect(count).toHaveText("2");
     const refusal = await count.evaluate(async (_, connect) => {
@@ -122,7 +124,7 @@ export const tests: BrowserTest[] = [
     }, connect);
     expect(refusal).toEqual({
       type: "refused",
-      error: "Refresh the Artifact to reconnect saved app state",
+      error: "Refresh the App to reconnect saved App state",
     });
     await count.evaluate(async (_, id) => {
       const send = MessagePort.prototype.postMessage;
@@ -177,7 +179,7 @@ export const tests: BrowserTest[] = [
     await browserExpect(count).toHaveText("3");
     await count.evaluate(() => void setTimeout(() => location.reload()));
     await browserExpect(feedback).toHaveText(
-      "Refresh the Artifact to reconnect saved app state",
+      "Refresh the App to reconnect saved App state",
     );
     await page.getByRole("button", { name: "Refresh artifact" }).click();
     await browserExpect(count).toHaveText("3");
@@ -383,6 +385,108 @@ export const tests: BrowserTest[] = [
     expect(dialogs).toEqual(["hello"]);
     await page.close();
   },
+  // Feature: #4228 Restore older content while another editor has a pending draft.
+  async function test_restore_artifact_version(browser, base) {
+    for (const width of [1280, 412]) {
+      const phone = width === 412;
+      const { id, agent } = await postFixture(base, "seed-doc-editor", {
+        markdown: "# Survey\n\nOne bird\n",
+      });
+      const url = `${base}#agent=${agent}&artifact=${id}`;
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 844 },
+        touch: phone,
+      });
+      const other = await openPage(browser);
+      try {
+        await page.goto(url);
+        await page.getByRole("button", { name: "Edit", exact: true }).click();
+        const body = page.getByRole("textbox", { name: "Doc text" });
+        const edit = base + "api/artifacts/" + id + "/edit";
+        for (const word of [" sings", " loudly"]) {
+          await body.getByText(/^One bird/).click();
+          await page.keyboard.press("End");
+          await page.keyboard.insertText(word);
+          await page.keyboard.press("Control+s");
+          await browserExpect(
+            page.locator(".doc-mode [role=status]"),
+          ).toHaveText("Saved");
+        }
+        await other.page.goto(url);
+        await other.page
+          .getByRole("button", { name: "Edit", exact: true })
+          .click();
+        const draft = other.page.getByRole("textbox", { name: "Doc text" });
+        await draft.getByText("One bird sings loudly").click();
+        const release = Promise.withResolvers<void>();
+        await other.page.route(
+          edit,
+          async (route) => {
+            await release.promise;
+            await route.continue();
+          },
+          { times: 1 },
+        );
+        const pending = other.page.waitForRequest(edit);
+        await other.page.keyboard.press("End");
+        await other.page.keyboard.insertText(" at dawn");
+        await other.page.keyboard.press("Control+s");
+        await pending;
+        try {
+          const act = phone ? "tap" : "click";
+          const history = page.getByRole("button", { name: "Version history" });
+          await history[act]();
+          const menu = page.getByRole("menu", { name: "Version history" });
+          const group = menu.getByRole("menuitem", { name: /2 autosaves/ });
+          const items = menu.getByRole("menuitemradio");
+          await browserExpect(group).toHaveAttribute("aria-expanded", "false");
+          await expectHitCorners(group);
+          await browserExpect(items).toHaveCount(1);
+          await screenshot(page, "autosaves-" + width);
+          if (phone) await group.tap();
+          else await group.press("Enter");
+          await browserExpect(group).toHaveAttribute("aria-expanded", "true");
+          await browserExpect(items).toHaveCount(3);
+          await expectHitCorners(items.nth(1));
+          await screenshot(page, "expanded-" + width);
+          if (phone) await items.nth(1).tap();
+          else {
+            await page.keyboard.press("ArrowDown");
+            await page.keyboard.press("ArrowDown");
+            await browserExpect(items.nth(1)).toBeFocused();
+            await page.keyboard.press("Enter");
+          }
+          await history[act]();
+          await menu
+            .getByRole("menuitem", { name: /^Restore selected/ })
+            [act]();
+          const restore = page
+            .getByRole("dialog")
+            .getByRole("button", { name: "Restore", exact: true });
+          await expectHitCorners(restore);
+          await restore[act]();
+          const restored = page.locator(
+            '.pane-col[data-pane="report"] .report-doc',
+          );
+          await browserExpect(restored).toContainText("One bird sings");
+          await browserExpect(restored).not.toContainText("loudly");
+          await history[act]();
+          await browserExpect(items.first()).toContainText("Restore version");
+          await browserExpect(group).toBeVisible();
+          await screenshot(page, "restored-" + width);
+        } finally {
+          release.resolve();
+        }
+        const sides = other.page.locator(".doc-conflict .doc-side");
+        await browserExpect(sides.first()).toContainText("at dawn");
+        await browserExpect(sides.last()).toContainText("One bird sings");
+        expect([...errors, ...other.errors]).toEqual([]);
+      } finally {
+        await other.context.close();
+        await context.close();
+      }
+    }
+  },
   // Regression: #3827 Restore shows the server’s missing-git error.
   async function test_artifacts_without_git(browser, base) {
     const agent = rootAgentId();
@@ -406,7 +510,7 @@ export const tests: BrowserTest[] = [
       isMobile: true,
     });
     const tap = async (control: Locator) => {
-      await expectHitCorners(control, 44, {
+      await expectHitCorners(control, {
         horizontalInset: 4,
         verticalInset: 4,
       });

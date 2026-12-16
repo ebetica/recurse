@@ -6,7 +6,7 @@ EXTENDS Naturals, Sequences, TLC
 \* output pins, monitor read and eviction, the shell's atomic store record
 \* and its mutation queue, the bash call's watch and handoff to a durable
 \* shell task, that task's checkpoints and notices, and recovery after the
-\* host dies. See README.md for bounds and controls. Code records every
+\* host dies. Code records every
 \* action but Crash with modelStep("ShellHandoff", ...);
 \* tests/dev/model_trace.ts conforms the traces without hidden steps.
 \* `group` is TRUE from spawn until code proves the group gone. Crash is the

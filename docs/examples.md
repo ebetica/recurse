@@ -105,5 +105,5 @@ Skills and extensions are Pi's; Pi's documentation on
 
 Recurse is open source. Run `recurse` with no argument to work on Recurse
 itself, and ask the agent for the change you want. The rules agents follow
-when they change Recurse are in [`docs/agents/`](agents/develop.md). Recurse runs on Linux and on
-Apple Silicon Macs ([macOS notes](../src/utils/macos.md)); an optional Modal deployment lives in playground/modal.
+when they change Recurse are in [`docs/agents/`](../AGENTS.md). Recurse runs on Linux and on
+Apple Silicon Macs ([macOS notes](../src/utils/)); an optional Modal deployment lives in playground/modal.

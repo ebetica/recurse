@@ -1,4 +1,6 @@
 import { expect } from "bun:test";
+import { openPhonePane } from "./pane_layout";
+import { expect as browserExpect } from "playwright/test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as artifacts from "../../src/artifacts";
@@ -18,10 +20,124 @@ import {
   openListedFile,
   openReplyFile,
   renderedText,
+  closeFileTab,
   closeImageTab,
 } from "./files_support";
 
 export const tests: BrowserTest[] = [
+  // Feature: #4258 Open a Markdown preview from Files without flashing a reader placeholder.
+  async function test_read_only_markdown_previews(browser, base) {
+    const markdown =
+      "# Field guide\n\nNesting sites\n\n<details><summary>Survey</summary>\n\nSeven nests.\n\n</details>\n";
+    const demo = "files-preview-toggle";
+    await postFixture(base, "publish-document-review", {
+      agent: demo,
+      text: markdown,
+    });
+    for (const width of [1280, 412]) {
+      const context = await browser.newContext({
+        viewport: { width, height: 844 },
+        hasTouch: true,
+        isMobile: width === 412,
+      });
+      const page = await context.newPage();
+      await page.goto(`${base}#agent=${demo}`);
+      if (width === 1280) await showFilesList(page);
+      else {
+        await openPhonePane(page, "Files", "tap");
+      }
+      const open = page.getByRole("button", {
+        name: "Open plan.md",
+        exact: true,
+      });
+      await open.waitFor();
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => requestIdleCallback(() => resolve())),
+      );
+      const loading = await page.evaluateHandle(() => {
+        const state = {
+          seen: false,
+          observer: new MutationObserver(() => {
+            for (const el of document.querySelectorAll<HTMLElement>(
+              ".files-detail .files-text-wrap",
+            ))
+              if (el.checkVisibility() && el.innerText.trim() === "Loading…")
+                state.seen = true;
+          }),
+        };
+        state.observer.observe(document.body, {
+          childList: true,
+          subtree: true,
+        });
+        return state;
+      });
+      await open.tap();
+      const preview = page.locator(".files-markdown:visible");
+      await preview.getByText("Survey", { exact: true }).waitFor();
+      expect(
+        await loading.evaluate((state) => {
+          state.observer.disconnect();
+          return state.seen;
+        }),
+      ).toBeFalse();
+      const writes: string[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() !== "GET" &&
+          /\/(artifacts|attachments|files)\//.test(request.url())
+        )
+          writes.push(request.url());
+      });
+      await browserExpect(
+        preview.locator(
+          '.ProseMirror[contenteditable="false"] .doc-toggle-summary',
+        ),
+      ).toHaveText("Survey");
+      const content = preview.getByText("Seven nests.");
+      await browserExpect(content).toBeHidden();
+      await preview.getByRole("button", { name: "Expand Survey" }).tap();
+      await browserExpect(content).toBeVisible();
+      await screenshot(page, `preview-toggle-${width}`);
+      expect(writes).toEqual([]);
+      await context.close();
+    }
+  },
+  // Regression: #4257 republishing a live image left the old bitmap in the viewer.
+  async function test_republished_live_image(browser, base) {
+    const publish = (width: number) =>
+      postFixture(base, "publish-live-image", { width });
+    const { demo } = await publish(100);
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
+    try {
+      await gotoRoot(page, base);
+      await page.locator(`.agent[data-id="${demo}"]`).click();
+      const image = page.locator(".image-view .files-image-frame img:visible");
+      const open = async (index: number, width: number) => {
+        await page
+          .locator('#messages button[aria-label="Open live.png"]')
+          .nth(index)
+          .click();
+        await browserExpect(image).toHaveJSProperty("naturalWidth", width);
+      };
+      await open(0, 100);
+      await page
+        .getByRole("button", { name: "Exit fullscreen", exact: true })
+        .click();
+      await page.locator('.dv-tab[data-dock-panel="chat"]').click();
+      await publish(150);
+      await open(1, 150);
+      await closeFileTab(page);
+      await page.locator(".image-view").waitFor({ state: "detached" });
+      await publish(200);
+      await open(2, 200);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  },
   // Feature: #2593 #3369 published diffs retain syntax, changed lines and pinned desktop file headers.
   async function test_published_diff_has_syntax_and_line_colours(
     browser,
@@ -155,7 +271,7 @@ export const tests: BrowserTest[] = [
       }
     }
   },
-  // Regression: #3397 a Markdown picture click must open the shared viewer without consuming a text-selection drag.
+  // Regression: #3397 a Markdown picture click opens the viewer without consuming a selection drag; #4171 select directly in a Doc.
   async function test_markdown_picture_clicks(browser, base, data) {
     const headings =
       "# Picture navigation\n\n## The chart\n\n### Details\n\n#### Labels\n\n##### Source\n\n###### About this example";
@@ -210,7 +326,8 @@ export const tests: BrowserTest[] = [
         .evaluate(headingScale);
       await section.click();
       const report = page.locator('.pane-col[data-pane="report"]');
-      const markdown = report.locator(".artifact-markdown");
+      await report.getByRole("button", { name: "Edit", exact: true }).click();
+      const markdown = report.getByRole("textbox", { name: "Doc text" });
       const picture = report.locator(
         'img[alt="Artifact picture"]:not([hidden])',
       );
@@ -222,7 +339,7 @@ export const tests: BrowserTest[] = [
         replyHeadings,
         documentHeadings: await markdown.evaluate(headingScale),
         imageWidthPercent: await picture.evaluate((image) => {
-          const body = image.closest(".artifact-markdown")!.querySelector("p")!;
+          const body = image.closest(".ProseMirror")!.querySelector("p")!;
           return Math.round(
             (100 * image.getBoundingClientRect().width) /
               body.getBoundingClientRect().width,
@@ -236,6 +353,7 @@ export const tests: BrowserTest[] = [
         ),
       });
       await screenshot(page, `artifact-markdown-layout-${width}`);
+      await report.getByRole("button", { name: "Done", exact: true }).click();
       if (width === 1280) {
         const text = (await report
           .getByText("Before image: select this sentence.", { exact: true })
@@ -297,7 +415,7 @@ export const tests: BrowserTest[] = [
       [1280, 412].map((width) => ({
         width,
         replyHeadings: [1.25, 1.1, 1.02, 1, 0.83, 0.67],
-        documentHeadings: [2, 1.5, 1.25, 1, 0.875, 0.85],
+        documentHeadings: [1.333, 1.133, 1, 1, 1, 1],
         imageWidthPercent: 50,
         imageHeightPercent: 25,
       })),
@@ -309,10 +427,10 @@ export const tests: BrowserTest[] = [
     base,
     data,
   ) {
-    for (const width of [390, 1280]) {
+    for (const width of [412, 1280]) {
       const { context, page, errors } = await openPage(browser, {
         viewport: { width, height: 844 },
-        touch: width === 390,
+        touch: width === 412,
       });
       const fixture = (await postFixture(base, "seed-published-markdown")) as {
         demo: string;
@@ -322,7 +440,7 @@ export const tests: BrowserTest[] = [
       page.on("request", (request) => {
         if (!request.url().startsWith(base)) remote.push(request.url());
       });
-      if (width === 390)
+      if (width === 412)
         await page.route("**/attachments/*/thumbnail", (route) =>
           route.fulfill({ status: 404, body: "not found" }),
         );
@@ -373,7 +491,7 @@ export const tests: BrowserTest[] = [
           '.files-markdown img[alt="Local diagram"]',
         );
         expect(await image.getAttribute("src")).toMatch(
-          width === 390 ? /\/preview$/ : /\/thumbnail$/,
+          width === 412 ? /\/preview$/ : /\/thumbnail$/,
         );
         expect((await image.boundingBox())!.height).toBeGreaterThan(360);
         expect((await image.boundingBox())!.width).toBeGreaterThan(0);
@@ -429,16 +547,36 @@ export const tests: BrowserTest[] = [
           );
           await screenshot(page, "files-heading-jump-desktop");
         }
+        const fold = pane.getByRole("button", {
+          name: "Collapse Weekly report",
+        });
+        await fold.scrollIntoViewIfNeeded();
         await screenshot(page, `files-detail-markdown-${width}`);
+        await fold.click();
+        await browserExpect(
+          detail.locator(".files-markdown strong"),
+        ).toBeHidden();
+        await browserExpect(
+          detail.locator(`.files-markdown ${MERMAID_DIAGRAM}`),
+        ).toBeHidden();
+        await browserExpect(
+          detail.locator(".files-markdown .katex-display"),
+        ).toBeHidden();
+        await pane
+          .getByRole("button", { name: "Expand Weekly report" })
+          .click();
+        await browserExpect(
+          detail.locator(".files-markdown strong"),
+        ).toBeVisible();
         await dispatchArtifactSelection(
           page,
-          width === 390 ? "touch" : "mouse",
+          width === 412 ? "touch" : "mouse",
           "Weekly report",
         );
         const popover = page.locator(".report-comment-popover:not([hidden])");
         await popover.waitFor();
         await popover.locator("textarea").fill("Explain the report");
-        if (width !== 390) {
+        if (width !== 412) {
           const input = popover.locator("textarea");
           await input.click();
           expect(
@@ -533,8 +671,7 @@ export const tests: BrowserTest[] = [
               .getByRole("button", { name: "Download", exact: true })
               .click();
             expect(await (await downloading).failure()).toBeNull();
-            await page.keyboard.press("Escape");
-            await viewer.waitFor({ state: "detached" });
+            await closeImageTab(page);
           };
           await enlarge(image, "markdown-image-files-desktop");
           await enlarge(

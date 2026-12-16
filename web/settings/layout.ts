@@ -72,9 +72,10 @@ export function closeSettingsDetails(): void {
   openSheets.length = 0;
 }
 
-document.addEventListener(
+window.addEventListener(
   "keydown",
   (event) => {
+    // A lazy-loaded sheet must handle Escape before the document closes Settings.
     while (
       openSheets.length &&
       (!openSheets.at(-1)!.isConnected || !openSheets.at(-1)!.open)

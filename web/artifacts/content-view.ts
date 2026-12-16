@@ -12,21 +12,33 @@ import {
   ARTIFACT_APP_ALLOW,
   ARTIFACT_APP_SANDBOX,
 } from "../../src/shared/artifacts/index.js";
-import { nextArtifactFrameDescriptionId } from "../document-media/index.js";
+import { loadSlideViewer } from "../slides/index.js";
+import { openSlides } from "./slide-editor.js";
 import {
   imagePlaceholder,
+  nextArtifactFrameDescriptionId,
   revealArtifactImage,
-  renderDocumentMarkdown,
-} from "../document-markdown.js";
+} from "../document-media/index.js";
+import type { DocumentMarkdownOptions } from "../document-markdown.js";
 import { watchReview, type DocumentChanges } from "../document-review.js";
 import { registerInlineBoxFrame } from "../comments/box/index.js";
 import { setNotice } from "./artifact-detail.js";
+import { canEditDoc, editableSlides, editingDoc } from "./doc-mode.js";
+import { renderComments } from "./comment-bar.js";
+import { entry as listEntry, refreshList } from "./list-cache.js";
 import { openArtifactFile } from "./file-links.js";
 import { artifactLinkUrl } from "../deep-link.js";
 import { invalidatePaneCache } from "../panes.js";
 import { watchPageErrors } from "./page-errors.js";
 import { attachAppState, reloadAppFrame } from "./app-state-bridge.js";
-import { cancelSelectionComment } from "./selection-comments.js";
+import {
+  cancelSelectionComment,
+  comparisonSources,
+  pendingCommentVersion,
+  saveBeforeComment,
+  keepUnsentSelection,
+  reanchor,
+} from "./selection-comments.js";
 import type { ArtifactInfo } from "./model.js";
 import { artifactMount, type ArtifactEl } from "./artifact-state.js";
 
@@ -139,7 +151,15 @@ export async function renderContent(
   info: ArtifactInfo,
   content: string | null,
   changes: { changes: DocumentChanges; previous: string } | null = null,
+  editing = editingDoc(pane, info),
 ): Promise<boolean> {
+  const rs = pane._rs;
+  const editSlides = editableSlides(pane, info);
+  const edit = editing || editSlides;
+  if (edit && rs.editor) {
+    rs.editor.applyRemote(info.version!, content ?? "");
+    return true;
+  }
   cancelSelectionComment(pane);
   pane._rs.contentAbort?.abort();
   const controller = new AbortController();
@@ -149,11 +169,11 @@ export async function renderContent(
   pane._rs.changes = changes?.changes ?? null;
   watchReview(body, pane._rs.changes);
   if (info.format === "markdown") {
-    const agent = pane._rs.agentId!,
-      version = pane._rs.selectedVersion;
+    const agent = pane._rs.agentId!;
+    let version = info.version;
     const entry = info.entry || info.filename;
     const documentPath = pane._rs.selectedPage || entry;
-    renderDocumentMarkdown(body, content || "", {
+    const options: DocumentMarkdownOptions = {
       title: info.title,
       signal: controller.signal,
       agentId: pane._rs.agentId!,
@@ -162,15 +182,16 @@ export async function renderContent(
       onImageFrame: registerInlineBoxFrame,
       previous: changes?.previous,
       openRelative: (path, fragment) => {
+        const selected = rs.selectedVersion ?? version;
         const sibling = artifactRelativePath(documentPath, path);
         return (
-          !!version &&
+          !!selected &&
           !!sibling &&
           openArtifactFile(
             {
               agent,
               artifact: info.id,
-              version,
+              version: selected,
               owner: info.owner_agent_id,
               path: sibling,
             },
@@ -197,13 +218,217 @@ export async function renderContent(
             ),
           ).hash;
         }
-        const url = artifactFileUrl(agent, info.id, sibling, version);
+        const url = artifactFileUrl(
+          agent,
+          info.id,
+          sibling,
+          rs.selectedVersion ?? version,
+        );
         return image ? refreshUrl(pane, url) : url;
       },
-    });
+    };
+    const { mountDoc } = await import("./doc-view.js");
+    if (controller.signal.aborted) return false;
+    const doc = mountDoc(body, options, content ?? "");
+    const surface = doc.view.dom;
+    if (changes) {
+      watchReview(body, {
+        ...changes.changes,
+        onReviewed: () => {
+          doc.view.clearComparison();
+          changes.changes.onReviewed();
+        },
+      });
+      body.classList.add("doc-comparison");
+      controller.signal.addEventListener(
+        "abort",
+        () => {
+          body.classList.remove("doc-comparison");
+          comparisonSources.delete(body);
+        },
+        { once: true },
+      );
+    }
+    if (content) comparisonSources.set(changes ? body : surface, content);
+    let session: AbortController | undefined;
+    let finish:
+      | (() => Promise<{ version: string; text: string } | undefined>)
+      | undefined;
+    async function begin() {
+      const { startEditing } = await import("./doc-editor.js");
+      if (controller.signal.aborted || !canEditDoc(pane, info)) return false;
+      session = new AbortController();
+      const signal = AbortSignal.any([controller.signal, session.signal]);
+      const editor = await startEditing(
+        body,
+        doc.view,
+        { ...options, signal },
+        {
+          agent,
+          id: info.id,
+          path: documentPath,
+          version: version!,
+          files: { [documentPath]: content ?? "" },
+          status(message) {
+            if (rs.docStatus === message) return;
+            rs.docStatus = message;
+            pane.renderShell();
+          },
+          discarded() {
+            controller.abort();
+            rs.shownKey = null;
+          },
+          async published(saved) {
+            const listed = listEntry(agent).list.find(
+              (item) => item.id === info.id,
+            );
+            if (listed && !controller.signal.aborted) {
+              listed.version = saved;
+              if (rs.contentInfo && !pendingCommentVersion(pane)) {
+                rs.contentInfo = { ...rs.contentInfo, version: saved };
+                rs.selectedVersion = saved;
+              }
+            }
+            await refreshList(agent, true);
+            if (
+              !controller.signal.aborted &&
+              !listEntry(agent).error &&
+              rs.selectedVersion !== saved &&
+              rs.shownKey
+            ) {
+              rs.shownKey = null;
+              await pane.showArtifact();
+            }
+          },
+        },
+      );
+      if (!editor || signal.aborted) return false;
+      comparisonSources.delete(surface);
+      doc.attach(editor);
+      rs.editor = editor;
+      finish = editor.finish;
+      saveBeforeComment.set(surface, async () => {
+        const saved = await editor.finish();
+        if (!saved || controller.signal.aborted || editor.dirty) return false;
+        if (saved.version === rs.contentInfo?.version) return true;
+        setNotice(
+          pane,
+          "Submit or discard comments on the earlier version first.",
+          true,
+        );
+        return false;
+      });
+      signal.addEventListener(
+        "abort",
+        () => {
+          saveBeforeComment.delete(surface);
+          finish = undefined;
+          rs.editor = undefined;
+          rs.docStatus = undefined;
+        },
+        { once: true },
+      );
+      return true;
+    }
+    if (edit && !(await begin())) return false;
+    if (!changes && canEditDoc(pane, info)) {
+      rs.switchDoc = async () => {
+        if (rs.switchingDoc || controller.signal.aborted) return;
+        keepUnsentSelection(pane);
+        if (!finish && rs.loadingKey) {
+          rs.editRequested = true;
+          pane.renderShell();
+          return;
+        }
+        rs.switchingDoc = true;
+        pane.renderShell();
+        try {
+          if (finish) {
+            if (rs.loadingKey) {
+              await new Promise<void>((resolve) => {
+                rs.afterDocRefresh = resolve;
+              });
+              if (controller.signal.aborted) return;
+              rs.afterDocRefresh = undefined;
+            }
+            const saved = await finish();
+            if (!saved || controller.signal.aborted) return;
+            content = saved.text;
+            version = saved.version;
+            rs.contentInfo = { ...info, version };
+            rs.selectedVersion = version;
+            rs.editRequested = false;
+            session?.abort();
+            doc.attach(undefined);
+            comparisonSources.set(surface, content);
+          } else if (!(await begin())) return;
+          reanchor(pane, info.id);
+          renderComments(pane);
+        } catch {
+          setNotice(
+            pane,
+            "Couldn’t switch views. Refresh the Doc to try again.",
+            true,
+          );
+        } finally {
+          rs.switchingDoc = false;
+          pane.renderShell();
+        }
+      };
+      controller.signal.addEventListener(
+        "abort",
+        () => {
+          rs.afterDocRefresh?.();
+          rs.afterDocRefresh = undefined;
+          rs.switchDoc = undefined;
+          rs.editRequested = false;
+        },
+        { once: true },
+      );
+    }
   } else if (info.format === "html") {
     appendLiveEmbed(body, info, pane, controller.signal);
-  } else if (info.format === "text" || info.format === "code") {
+  } else if (
+    info.format === "text" ||
+    info.format === "code" ||
+    info.format === "slides"
+  ) {
+    const agent = pane._rs.agentId!;
+    if (editSlides) {
+      if (
+        await openSlides(
+          pane,
+          info,
+          body,
+          content ?? "",
+          (path) =>
+            refreshUrl(
+              pane,
+              artifactFileUrl(agent, info.id, path, pane._rs.selectedVersion),
+            ),
+          controller.signal,
+        )
+      )
+        return true;
+      if (controller.signal.aborted) return false;
+    }
+    if (info.format === "slides" && info.version) {
+      const { mountSlides } = await loadSlideViewer();
+      if (controller.signal.aborted) return false;
+      if (
+        mountSlides(
+          body,
+          content ?? "",
+          (path) =>
+            refreshUrl(
+              pane,
+              artifactFileUrl(agent, info.id, path, info.version),
+            ),
+          controller.signal,
+        )
+      )
+        return true;
+    }
     const pre = document.createElement("pre");
     pre.className = "artifact-plain";
     const code = document.createElement("code");

@@ -186,20 +186,6 @@ export function readHistoryView(
   return { agent: readAgentLink(hash).id || "", draft: false };
 }
 
-// Distinguishes chosen navigation from app corrections of the current entry.
-// Boot restore, history replay and removal recovery never add phantom Back
-// steps.
-export function historyDisposition(
-  entry: HistoryView,
-  next: HistoryView,
-  correcting: boolean,
-): "push" | "replace" {
-  if (correcting) return "replace";
-  return entry.agent === next.agent && entry.draft === next.draft
-    ? "replace"
-    : "push";
-}
-
 interface BootSelection {
   /** The agent to open, or null to stay on the default view. */
   select: string | null;

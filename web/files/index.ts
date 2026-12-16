@@ -17,6 +17,7 @@ export {
   revalidate,
   scheduleFetch,
   visibleFiles,
+  warmMarkdown,
   type CacheEntry,
 } from "./collection.js";
 export {
@@ -40,6 +41,7 @@ export {
 } from "./image-viewer.js";
 export { coarsePointer, installSwipe } from "./swipe.js";
 export {
+  bindFileComments,
   configureFileComments,
   syncComments,
   type FileCommentElement,

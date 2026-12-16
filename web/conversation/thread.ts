@@ -2,7 +2,10 @@
 // Focused reads render the thread after updating chrome; other callers repaint.
 // Holds keep rows or bottom; unrecorded offsets release them.
 // Phone thread drags blur the field; scrolling/composer gestures do not.
+import { selectionMoving } from "../navigation/index.js";
 import { can } from "../access.js";
+import { setRemovableReply } from "../thread-render/index.js";
+import { removeBlockedPrompt } from "./remove-blocked-prompt.js";
 import { outboxBubbles } from "../composer/outbox.js";
 import { showModelResponse } from "../model-response.js";
 import { activeDescendantCount } from "../active-agents.js";
@@ -124,7 +127,7 @@ const pausedImages = new WeakMap<
   { owner: string; src: string }
 >();
 
-window.addEventListener("recurse:selection-change", () => {
+selectionMoving.on(() => {
   const owner = state.selectedId;
   if (!owner) return;
   const pending = Array.from(
@@ -747,6 +750,15 @@ function threadTemplate(
           </div>`
         : nothing;
   const blocks = turnGroupBlocks(loaded, conv.parent ?? null);
+  const lastTurn = loaded.at(-1);
+  const session = rowThreads.get(conv.id)?.sessionKey;
+  const failed =
+    !running && can("operate") && session && lastTurn?.status === "error"
+      ? lastTurn.segments.findLast((segment) => segment.assistant)?.assistant
+      : undefined;
+  setRemovableReply(failed?.prompt_blocked ? failed : null, (reply) =>
+    removeBlockedPrompt(conv.id, session!, reply),
+  );
   const pending = (conv.pending || []).filter(
     (message) => !isDeliveryReceipt(message),
   );

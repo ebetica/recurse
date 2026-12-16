@@ -1,5 +1,20 @@
 import type { Page } from "playwright";
 
+export async function openPhonePane(
+  page: Page,
+  title: "Changes" | "Files" | "Artifacts",
+  action: "click" | "tap" = "click",
+) {
+  await page.locator('#conv-title[role="button"]').waitFor();
+  const item = page
+    .locator("#pane-menu")
+    .getByRole("menuitem", { includeHidden: true, disabled: false })
+    .filter({ hasText: new RegExp(`^${title}\\b`) });
+  await item.waitFor({ state: "attached" });
+  await page.locator("#pane-fab")[action]();
+  await item.filter({ visible: true })[action]();
+}
+
 let scrollCheck = 0;
 
 export async function waitForPaneScroll(

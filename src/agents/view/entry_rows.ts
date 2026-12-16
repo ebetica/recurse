@@ -3,7 +3,11 @@
 
 import type { ModelResponse } from "../../shared/conversation_view";
 import { modelResponse } from "./model_response";
-import { describeTurnFailure, isRefusal } from "./failure_sentences";
+import {
+  describeTurnFailure,
+  isPromptBlocked,
+  isRefusal,
+} from "./failure_sentences";
 import type { JsonObject } from "./session_entries";
 import {
   oneLine,
@@ -686,7 +690,10 @@ function customMessageBlock(entryId: string, entry: JsonObject): Block[] {
       }),
     ];
   }
-  if (entry.customType === "recurse.auto-retry") {
+  if (
+    entry.customType === "recurse.auto-retry" ||
+    entry.customType === "recurse.removed"
+  ) {
     const shown = text(entry.content);
     return entry.display === false || !pythonStrip(shown)
       ? []
@@ -799,6 +806,8 @@ export function entryRows(entryId: string, entry: JsonObject): EntryRows {
     // Invariant: Durable leaves a refused run out of later requests
     // (durable/refusals.ts); the view marks it so the thread can say so.
     if (role === "assistant" && isRefusal(messageValue)) stopReason = "refused";
+    else if (role === "assistant" && isPromptBlocked(messageValue))
+      stopReason = "prompt_blocked";
   }
   const rows = [
     block(entryId, "text", role, shown, originOf(shown, role, content), {

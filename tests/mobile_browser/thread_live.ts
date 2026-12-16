@@ -11,20 +11,23 @@ import {
   turn,
 } from "./conversation_mock";
 import { recordJumpHighlight, seedRevealThread } from "./thread_helpers";
-import { captureErrors, postFixture, type BrowserTest } from "./harness";
-import { gotoRoot, waitForLayout } from "./app_page";
+import {
+  captureErrors,
+  openPage,
+  postFixture,
+  type BrowserTest,
+} from "./harness";
+import { gotoRoot, reselect, waitForLayout } from "./app_page";
 import { visibleAndUncovered } from "./page_checks";
+
+const PHONE = { viewport: { width: 390, height: 844 }, touch: true };
+const DESKTOP = { viewport: { width: 1280, height: 800 }, touch: false };
+const PHONE_AND_DESKTOP = [PHONE, DESKTOP];
 
 export const liveTests: BrowserTest[] = [
   async function test_running_tail_renders_latest_reply(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
+    const { context, page, errors } = await openPage(browser, PHONE);
     try {
-      const page = await context.newPage();
-      const errors = captureErrors(page);
       const response = await page.request.post(
         `${base}__browser-test/seed-reveal-backfill`,
       );
@@ -46,14 +49,8 @@ export const liveTests: BrowserTest[] = [
     browser,
     base,
   ) {
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
+    const { context, page, errors } = await openPage(browser, PHONE);
     try {
-      const page = await context.newPage();
-      const errors = captureErrors(page);
       const messages = [
         "First interruption",
         "Second interruption",
@@ -62,20 +59,7 @@ export const liveTests: BrowserTest[] = [
       const messageIds = Object.fromEntries(
         messages.map((content, index) => [content, `steer-${index + 1}`]),
       );
-      const tree = [
-        {
-          id: "main",
-          parent: null,
-          updated: 1,
-          title: "Agent",
-          kind: null,
-          status: "running",
-          children: 0,
-          queued: 0,
-          preview: "",
-          muted: false,
-        },
-      ];
+      const tree = [{ ...fixtureTree("main", "running")[0], title: "Agent" }];
       const currentTurn: any = turn("turn-main", "Opening request", "");
       currentTurn.ended_at = null;
       currentTurn.open = true;
@@ -111,9 +95,7 @@ export const liveTests: BrowserTest[] = [
       const pollPhase = async (text: string) => {
         thread.draft.text = text;
         revision++;
-        await page
-          .locator('.agent[data-id="main"]')
-          .evaluate((element) => (element as HTMLElement).click());
+        await reselect(page, "main");
         await page
           .locator(".msg.assistant .content", { hasText: text })
           .waitFor();
@@ -318,12 +300,8 @@ export const liveTests: BrowserTest[] = [
         })),
       ],
     };
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
+    const { context, page, errors } = await openPage(browser, DESKTOP);
     try {
-      const page = await context.newPage();
-      const errors = captureErrors(page);
       await mockConversation(page, base, "main", () => thread);
       await gotoRoot(page, base);
       const paragraphs = page.locator(
@@ -381,12 +359,8 @@ export const liveTests: BrowserTest[] = [
         },
       ],
     };
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
+    const { context, page, errors } = await openPage(browser, DESKTOP);
     try {
-      const page = await context.newPage();
-      const errors = captureErrors(page);
       await mockConversation(page, base, "main", () => thread);
       const instance = "fixture:main:0";
       const frame = (kind: string, revision: number, blocks: any[]) =>
@@ -500,12 +474,8 @@ export const liveTests: BrowserTest[] = [
         active_count: 1,
       },
     };
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
+    const { context, page, errors } = await openPage(browser, DESKTOP);
     try {
-      const page = await context.newPage();
-      const errors = captureErrors(page);
       await mockConversation(page, base, "main", () => thread);
       await gotoRoot(page, base);
       await page
@@ -573,12 +543,8 @@ export const liveTests: BrowserTest[] = [
       pending: [],
       draft: { turn: "next-live", text: "Trying again.", tools: 0 },
     };
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
+    const { context, page, errors } = await openPage(browser, DESKTOP);
     try {
-      const page = await context.newPage();
-      const errors = captureErrors(page);
       await mockConversation(page, base, "main", () => thread);
       await gotoRoot(page, base);
       const outcome = page.locator(
@@ -679,27 +645,15 @@ export const liveTests: BrowserTest[] = [
         },
       ],
     };
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
+    const { context, page, errors } = await openPage(browser, DESKTOP);
     try {
-      const page = await context.newPage();
-      const errors = captureErrors(page);
       await page.route(`${base}api/tree*`, (route) =>
         route.fulfill({
           json: [
             {
-              id: "main",
-              parent: null,
+              ...fixtureTree("main", thread.status)[0],
               title: "Agent",
-              kind: null,
-              status: thread.status,
               active_run: thread.active_run,
-              updated: 1,
-              children: 0,
-              queued: 0,
-              preview: "",
-              muted: false,
               safety_off: false,
             },
           ],
@@ -726,9 +680,7 @@ export const liveTests: BrowserTest[] = [
       rows[4].running = false;
       rows[4].result = "finished";
       thread.status = "idle";
-      await page
-        .locator('.agent[data-id="main"]')
-        .evaluate((element) => (element as HTMLElement).click());
+      await reselect(page, "main");
       await page.locator("#status-bar .working").waitFor({ state: "detached" });
       expect(await page.locator(".turn-foot .turn-summary").count()).toBe(0);
       const hidden = page.locator(".activity-group-summary .turn-summary");
@@ -743,18 +695,9 @@ export const liveTests: BrowserTest[] = [
     }
   },
   async function test_eye_toggle_keeps_summary_line_boxes(browser, base) {
-    for (const [viewport, mobile, touch] of [
-      [{ width: 390, height: 844 }, true, true],
-      [{ width: 1280, height: 800 }, false, false],
-    ] as const) {
-      const context = await browser.newContext({
-        viewport,
-        isMobile: mobile,
-        hasTouch: touch,
-      });
+    for (const device of PHONE_AND_DESKTOP) {
+      const { context, page, errors } = await openPage(browser, device);
       try {
-        const page = await context.newPage();
-        const errors = captureErrors(page);
         await seedRevealThread(page, base);
         const summaries = page
           .locator(".activity-boundary")
@@ -790,18 +733,9 @@ export const liveTests: BrowserTest[] = [
     browser,
     base,
   ) {
-    for (const [viewport, mobile, touch] of [
-      [{ width: 390, height: 844 }, true, true],
-      [{ width: 1280, height: 800 }, false, false],
-    ] as const) {
-      const context = await browser.newContext({
-        viewport,
-        isMobile: mobile,
-        hasTouch: touch,
-      });
+    for (const device of PHONE_AND_DESKTOP) {
+      const { context, page, errors } = await openPage(browser, device);
       try {
-        const page = await context.newPage();
-        const errors = captureErrors(page);
         await seedRevealThread(page, base);
         const chunk = page
           .locator(".activity-group-summary .activity-group-toggle")
@@ -878,36 +812,23 @@ export const liveTests: BrowserTest[] = [
       draft: null,
       pending: [],
     };
-    for (const [viewport, mobile] of [
-      [{ width: 1280, height: 800 }, false],
-      [{ width: 390, height: 844 }, true],
-    ] as const) {
+    for (const device of PHONE_AND_DESKTOP.toReversed()) {
       thread.status = "idle";
       thread.active_run = null;
-      const context = await browser.newContext({
-        viewport,
-        isMobile: mobile,
-        hasTouch: mobile,
-      });
+      const { context, page, errors } = await openPage(browser, device);
       try {
-        const page = await context.newPage();
-        const errors = captureErrors(page);
         await mockConversation(page, base, "main", () => thread);
         await page.route(`${base}api/conversations/main/deliver`, (route) =>
           route.fulfill({ json: { message_id: "plain-1" } }),
         );
         await gotoRoot(page, base);
         await page.locator('.agent[data-id="main"]').waitFor();
-        await page
-          .locator('.agent[data-id="main"]')
-          .evaluate((element) => (element as HTMLElement).click());
+        await reselect(page, "main");
         const row = page.locator(".msg.assistant .content", { hasText: reply });
         await row.waitFor();
         thread.status = "running";
         thread.active_run = "run-1";
-        await page
-          .locator('.agent[data-id="main"]')
-          .evaluate((element) => (element as HTMLElement).click());
+        await reselect(page, "main");
         await page.locator("#conv-status.running").waitFor();
         expect(await row.innerText()).toBe(reply);
         expect(await row.locator(".reveal-chunk").count()).toBe(0);
@@ -963,14 +884,8 @@ export const liveTests: BrowserTest[] = [
         { role: "user", content: "is anyone there?", id: "m-queued-1" },
       ],
     };
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
+    const { context, page, errors } = await openPage(browser, PHONE);
     try {
-      const page = await context.newPage();
-      const errors = captureErrors(page);
       await mockConversation(page, base, "main", () => thread);
       await gotoRoot(page, base);
       const queued = page.locator(".status-bar-box.is-queued", {
@@ -996,9 +911,7 @@ export const liveTests: BrowserTest[] = [
           error: "PiRPCError: provider not configured",
         },
       ];
-      await page
-        .locator('.agent[data-id="main"]')
-        .evaluate((element) => (element as HTMLElement).click());
+      await reselect(page, "main");
       await page.locator(".pending-failure").waitFor();
       expect(await page.locator(".status-bar-box.is-queued").count()).toBe(0);
       expect(await page.locator(".pending-failure").count()).toBe(1);
@@ -1034,14 +947,8 @@ export const liveTests: BrowserTest[] = [
         items: [],
       },
     };
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
+    const { context, page, errors } = await openPage(browser, PHONE);
     try {
-      const page = await context.newPage();
-      const errors = captureErrors(page);
       await page.route(`${base}api/tree*`, (route) =>
         route.fulfill({
           json: [
@@ -1095,18 +1002,13 @@ export const liveTests: BrowserTest[] = [
     browser,
     base,
   ) {
-    for (const [viewport, mobile] of [
-      [{ width: 1280, height: 800 }, false],
-      [{ width: 390, height: 844 }, true],
-    ] as const) {
-      const context = await browser.newContext({
-        viewport,
-        isMobile: mobile,
-        hasTouch: mobile,
-      });
+    for (const device of PHONE_AND_DESKTOP.toReversed()) {
+      const {
+        context,
+        page: shortPage,
+        errors: shortErrors,
+      } = await openPage(browser, device);
       try {
-        const shortPage = await context.newPage();
-        const shortErrors = captureErrors(shortPage);
         const empty = await postFixture(base, "seed-scroll-pin", {
           history: false,
         });
@@ -1215,7 +1117,7 @@ export const liveTests: BrowserTest[] = [
         expect(pinned.jump).toBe(true);
         expect(pinned.bar!.top).toBeGreaterThanOrEqual(pinned.scroll!.bottom);
         expect(pinned.bar!.bottom).toBeLessThanOrEqual(pinned.composer!.top);
-        if (mobile) {
+        if (device.touch) {
           const edges = () =>
             page.evaluate(() => {
               const box = (selector: string) =>
@@ -1264,31 +1166,40 @@ export const liveTests: BrowserTest[] = [
         const box = (await page.locator("#scroll").boundingBox())!;
         const x = Math.round(box.x + box.width / 2);
         const y = Math.round(box.y + box.height / 2);
-        if (mobile) {
+        const cdp = device.touch ? await context.newCDPSession(page) : null;
+        let timestamp: number | undefined;
+        const touch = (type: "touchStart" | "touchMove" | "touchEnd", dy = 0) =>
+          cdp!.send("Input.dispatchTouchEvent", {
+            type,
+            timestamp:
+              timestamp === undefined ? undefined : (timestamp += 0.025),
+            touchPoints: type === "touchEnd" ? [] : [{ x, y: y + dy }],
+          });
+        const finishDrag = async () => {
           await page.locator("#scroll").evaluate((element) => {
+            delete element.dataset.testTouchScrollEnded;
             element.addEventListener(
               "scrollend",
-              () => (element.dataset.testTouchScrollEnded = "true"),
+              () => {
+                element.dataset.testTouchScrollEnded = String(
+                  element.scrollTop,
+                );
+              },
               { once: true },
             );
           });
-          const cdp = await context.newCDPSession(page);
-          const touch = (
-            type: "touchStart" | "touchMove" | "touchEnd",
-            dy: number,
-          ) =>
-            cdp.send("Input.dispatchTouchEvent", {
-              type,
-              touchPoints: type === "touchEnd" ? [] : [{ x, y: y + dy }],
-            });
-          await touch("touchStart", -200);
-          for (let dy = -180; dy <= 200; dy += 20) await touch("touchMove", dy);
-          await touch("touchEnd", 200);
-          await page.waitForFunction(
+          await touch("touchEnd");
+          const offset = await page.waitForFunction(
             () =>
               document.querySelector<HTMLElement>("#scroll")!.dataset
-                .testTouchScrollEnded === "true",
+                .testTouchScrollEnded,
           );
+          return Number(await offset.jsonValue());
+        };
+        if (cdp) {
+          await touch("touchStart", -200);
+          for (let dy = -180; dy <= 200; dy += 20) await touch("touchMove", dy);
+          await finishDrag();
         } else {
           await page.evaluate(() => {
             document.querySelector("#scroll")!.scrollTop -= 400;
@@ -1306,13 +1217,30 @@ export const liveTests: BrowserTest[] = [
         expect(grown.sent.top).toBe(reading.sent.top);
         expect(grown.bar!.top).toBeGreaterThanOrEqual(grown.scroll!.bottom);
 
+        let beforeQueue = reading;
+        if (cdp) {
+          timestamp = Date.now() / 1000 - 1;
+          await touch("touchStart");
+          for (let dy = 40; dy <= 52; dy += 2) await touch("touchMove", dy);
+          await waitForLayout(page);
+          beforeQueue = await geometry();
+        }
         await page.locator("#input").fill("Queued while working.");
         await page.locator("#send").click();
         await page
           .locator("#messages .msg.user", { hasText: "Queued while working." })
           .waitFor({ state: "attached" });
         await waitForLayout(page);
-        expect((await geometry()).scrollTop).toBe(reading.scrollTop);
+        expect((await geometry()).scrollTop).toBe(beforeQueue.scrollTop);
+        if (cdp) {
+          const settled = await finishDrag();
+          await page
+            .locator("#input")
+            .fill("First line\nSecond line\nThird line");
+          await waitForLayout(page);
+          expect((await geometry()).scrollTop).toBe(settled);
+          await page.locator("#input").clear();
+        }
         await page.locator("#scroll-btn.visible").click();
         await page.waitForFunction(() => {
           const scroll = document.querySelector("#scroll")!;
@@ -1369,7 +1297,14 @@ export const liveTests: BrowserTest[] = [
         await page.locator("#input").fill("Continue.");
         await page.locator("#send").click();
         await page.locator("#send.stop").waitFor();
+        const firstBubble = page
+          .locator("#messages .msg.user .bubble", { hasText: "Continue." })
+          .first();
+        const bubbleTop = () =>
+          firstBubble.evaluate((bubble) => bubble.getBoundingClientRect().top);
         await page.locator("#input").fill("Continue.");
+        await waitForLayout(page);
+        const pinnedBubbleTop = await bubbleTop();
         await page.locator("#send").click();
         await page.waitForFunction(
           () =>
@@ -1389,6 +1324,7 @@ export const liveTests: BrowserTest[] = [
         await page.locator("#status-bar").waitFor({ state: "hidden" });
         await waitForLayout(page);
         expect((await geometry()).scrollTop).toBe(queuedHandoffTop);
+        expect(await bubbleTop()).toBe(pinnedBubbleTop);
         expect(errors).toEqual([]);
       } finally {
         await context.close();

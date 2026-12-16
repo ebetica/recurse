@@ -165,7 +165,7 @@ function completeMenuItem(item: MenuItem): void {
   if (item.kind === "command") {
     // Invariant: The runner can refuse synchronously (a cancelled /clear
     // confirmation or the same action already in flight). In that case retain
-    // the token/menu so an explicit operator choice never turns into lost
+    // the token/menu so a cancelled action never turns into lost
     // composer text.
     const valueBefore = inputEl.value;
     const focused = document.activeElement;
@@ -365,7 +365,7 @@ const skillLoader = new SkillLoader(
 );
 
 // Warm the registry for whichever real agent backs the current composer. This
-// is intentionally fire-and-forget: opening an agent starts discovery without
+// is fire-and-forget: opening an agent starts discovery without
 // delaying its thread, and the same loader serves the picker if `/` is typed
 // while the request is still in flight.
 export function preloadSkills(force = false): void {

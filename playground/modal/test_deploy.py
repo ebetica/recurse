@@ -52,7 +52,7 @@ while True:
 
 class SignIn(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(401)
+        self.send_response(self.server.code)
         self.send_header("Content-Length", "7")
         self.end_headers()
         self.wfile.write(b"Sign in")
@@ -66,6 +66,7 @@ class DeployTest(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix="modal-test-"))
         self.addCleanup(shutil.rmtree, root)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SignIn)
+        server.code = 401
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -175,6 +176,12 @@ class DeployTest(unittest.TestCase):
         wrappers = [line for line in (root / "deploys").read_text().splitlines()
                     if line.startswith("deploy --strategy recreate")]
         self.assertEqual(len(wrappers), 3)
+        server.code = 504
+        self.assertEqual(deploy().returncode, 1)
+        failed = json.loads(status_file.read_text())
+        self.assertEqual(failed["result"], "failed")
+        self.assertIn("modal container list", failed["error"])
+        self.assertIn("deploy.py unblock demo", failed["error"])
         self.assertTrue(wrappers[0].endswith(f"modal_app.py pin={sha} name=Demo"), wrappers[0])
 
     def test_only_unfinished_durable_work_keeps_an_open_session_warm(self):
@@ -295,8 +302,20 @@ process.exit(0);
             "requests": [{"id": "m1", "agent": "a1", "label": "Laptop", "sender": "s1", "title": None,
                           "content": "private words", "interrupt": False}]}))
 
+        commits = []
+        commit_seconds = 9
+
         async def commit():
-            pass
+            token = wrapper.sleep_dict.get("writer")
+            commits.append(token)
+            loop = asyncio.get_running_loop()
+            done = loop.create_future()
+            loop.call_soon(done.set_result, None)
+            clock = loop.time
+            loop.time = lambda: clock() + commit_seconds
+            await done
+            self.assertIsNone(wrapper.sleep_dict.get(f"stopped:{token}"))
+
         bun = root / "bun"
         bun.write_text(f"#!{sys.executable}\n"
                        "import json, os, signal, sys, time\n"
@@ -337,6 +356,8 @@ process.exit(0);
         self.assertEqual((started["RECURSE_SLEEP_CHECK_URL"], started["RECURSE_SLEEP_WHEN_IDLE"]), (check_url, "1"))
         self.assertEqual(wrapper.sleep_dict.get("awake"), web.sleep_token)
         asyncio.run(web.stop())
+        self.assertEqual(commits, [web.sleep_token])
+        self.assertEqual(wrapper.sleep_dict.get(f"stopped:{web.sleep_token}"), web.sleep_token)
         self.assertEqual(wrapper.sleep_dict.get("asleep")["token"], web.sleep_token)
         self.assertNotIn("private words", json.dumps(wrapper.sleep_dict.data))
         app = wrapper.sleep_check()
@@ -404,7 +425,13 @@ process.exit(0);
                 broken.web()
         self.assertFalse(hasattr(broken, "child"))
         Path(f"{bun}.env").unlink()
-        asyncio.run(start().stop())
+        timed_out = start()
+        commit_seconds = 30
+        with self.assertRaises(asyncio.TimeoutError):
+            asyncio.run(timed_out.stop())
+        blocked()
+        self.assertEqual(deploy.main(["unblock", "demo"]), 0)
+        commit_seconds = 9
 
         def interrupted(key, value, **kwargs):
             if key == "writer":

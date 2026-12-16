@@ -11,18 +11,20 @@ unset CHAT_REPO_URL RECURSE_SELF_DEPLOY
 cd "$(dirname "$0")/.."
 
 stage_web() {
-  bun run format:check
   bun run test
   bun run build
 }
 
-# Backend and extension formatting, types and tests.
+# Backend and extension types and tests; the static gate already checked
+# formatting.
 stage_ts() {
-  bun run format:backend:check
   # The static gate checks types with tsgo; tsc stays the reference here.
-  bun run typecheck
-  bun run typecheck:backend
-  bun run typecheck:browser-tests
+  local pids=() pid status=0
+  bun run typecheck & pids+=($!)
+  bun run typecheck:backend & pids+=($!)
+  bun run typecheck:browser-tests & pids+=($!)
+  for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+  ((status == 0))
   # Compose the whole TypeScript server without listening, against a
   # throwaway state root.
   bun src/server.ts --check
@@ -58,7 +60,7 @@ stage_provider() {
   bun tests/mobile_browser/index.ts --workers 1 provider-replay
 }
 
-# Backend tests that cover the macOS port (src/utils/macos.md). /var and /tmp are
+# Backend tests that cover the macOS port. /var and /tmp are
 # links on macOS, so tests get the resolved temporary directory. Every step
 # runs even after a failure, and a summary names the failed steps.
 macos_step() {

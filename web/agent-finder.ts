@@ -250,7 +250,7 @@ class AgentMentionIndex {
     const out = new Map<string, RelationshipRank>();
     const seen = new Set<string>([anchor.id]);
 
-    // Invariant: "Subagents" deliberately means every descendant. Breadth-first
+    // Invariant: "Subagents" means every descendant. Breadth-first
     // traversal gives stable nearest-first depth order and cannot recurse
     // through a cycle.
     let level = [...(this.children.get(anchor.id) || [])];

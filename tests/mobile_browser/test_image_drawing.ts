@@ -411,9 +411,9 @@ const attachmentStartup: BrowserTest = async (browser, base) => {
       expect(await page.locator("#attachments").textContent()).toBe(
         "File not attached: the conversation was not ready. Please attach it again.",
       );
-      expect(
-        await page.locator("#attachments [role=alert]").isVisible(),
-      ).toBeTrue();
+      await browserExpect(
+        page.locator("#attachments [role=alert]"),
+      ).toBeVisible();
       expect(await page.locator("#attach").isDisabled()).toBeTrue();
       expect(await page.locator("#file-input").isDisabled()).toBeTrue();
       expect(uploads).toEqual([]);

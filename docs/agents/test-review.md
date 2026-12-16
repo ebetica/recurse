@@ -1,4 +1,4 @@
-This page is written for agents running inside Recurse; see the [human docs](../README.md).
+This page is written for agents running inside Recurse; see the [human docs](../develop.md).
 
 # Test review
 

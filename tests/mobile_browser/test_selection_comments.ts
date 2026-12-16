@@ -47,9 +47,13 @@ async function selectWithMouse(
     await page.mouse.move(box.x + 60, box.y + box.height / 2, { steps: 10 });
     await page.mouse.up();
   } else {
-    await page.mouse.click(box.x + 15, box.y + box.height / 2, {
-      clickCount: method === "double" ? 2 : 3,
-    });
+    await page.mouse.click(
+      box.x + (method === "double" ? 15 : 38),
+      box.y + box.height / 2,
+      {
+        clickCount: method === "double" ? 2 : 3,
+      },
+    );
   }
 }
 
@@ -492,6 +496,7 @@ async function editArtifactComment(
   page: Page,
   paragraph: Locator,
   mobile: boolean,
+  pinned: boolean,
   original: string,
   edited: string,
 ): Promise<void> {
@@ -536,16 +541,16 @@ async function editArtifactComment(
   }
   await input.fill(edited);
   await activate(save);
+  const entry = page.getByRole("button", { name: `Edit comment: ${edited}` });
+  const target = mark;
+  const focusComment = async () => {
+    await link.focus();
+    await page.keyboard.press("Tab");
+    await browserExpect(target).toBeFocused();
+  };
   await browserExpect(popover).toBeHidden();
-  await browserExpect(mark).toBeFocused();
-  await link.focus();
-  await page.keyboard.press("Tab");
-  await browserExpect(mark).toBeFocused();
-  await browserExpect(mark).toHaveCSS("outline-style", "solid");
-  await shot(
-    page,
-    mobile ? "artifact-highlight-phone.png" : "artifact-highlight-desktop.png",
-  );
+  await browserExpect(target).toBeFocused();
+  await focusComment();
   await page.keyboard.press("Enter");
   await browserExpect(input).toHaveValue(edited);
   await input.fill("");
@@ -554,13 +559,17 @@ async function editArtifactComment(
   ).toBeDisabled();
   await browserExpect(save).toBeDisabled();
   await input.press("Escape");
-  await browserExpect(mark).toBeFocused();
+  await browserExpect(target).toBeFocused();
+  await browserExpect(target).toHaveCSS("outline-style", "solid");
+  await shot(
+    page,
+    mobile ? "artifact-highlight-phone.png" : "artifact-highlight-desktop.png",
+  );
   await browserExpect(submit).toBeEnabled();
   await page.keyboard.press("Space");
   await browserExpect(input).toHaveValue(edited);
   await input.press("Escape");
-  await browserExpect(mark).toBeFocused();
-  const entry = page.getByRole("button", { name: `Edit comment: ${edited}` });
+  await browserExpect(target).toBeFocused();
   await browserExpect(entry).toContainText(edited);
   if (mobile) await expectHitCorners(entry);
   await activate(entry);
@@ -604,9 +613,7 @@ async function editArtifactComment(
     const cards = page.locator(".report-comment");
     await browserExpect(cards).toHaveCount(3);
     await browserExpect(paragraph.getByRole("button")).toHaveCount(1);
-    await link.focus();
-    await page.keyboard.press("Tab");
-    await browserExpect(mark).toBeFocused();
+    await focusComment();
     await page.keyboard.press("Enter");
     await browserExpect(input).toHaveValue(edited);
     await input.press("Escape");
@@ -640,8 +647,8 @@ async function editArtifactComment(
     exact: true,
   });
   await browserExpect(destination).not.toBeInViewport();
-  if (mobile) await link.tap();
-  else await link.press("Enter");
+  if (pinned && !mobile) await link.press("Enter");
+  else await activate(link);
   await browserExpect(destination).toBeInViewport();
   await browserExpect(popover).toBeHidden();
 }
@@ -653,7 +660,8 @@ async function checkArtifactCommentSend(
   for (const mobile of [false, true]) {
     for (const moves of [true, false]) {
       for (const submit of ["button", "Control+Enter", "Meta+Enter"]) {
-        const edit = moves && submit === "button";
+        const edit = submit === "button";
+        const pinned = edit && !moves;
         const markdown = edit
           ? Array.from(
               { length: 100 },
@@ -680,9 +688,14 @@ async function checkArtifactCommentSend(
           );
           const page = await context.newPage();
           const errors = captureErrors(page);
-          await gotoRoot(page, base);
-          const link = page.locator(`a[href="#artifact=${item.id}"]`);
-          await link.click();
+          if (pinned) {
+            await page.goto(
+              `${base}#agent=${rootAgentId()}&artifact=${item.id}&version=${item.version}`,
+            );
+          } else {
+            await gotoRoot(page, base);
+            await page.locator(`a[href="#artifact=${item.id}"]`).click();
+          }
           const paragraph = page.locator(".report-doc p").nth(50);
           await paragraph.scrollIntoViewIfNeeded();
           const paneSelector = '.pane-col[data-pane="report"]';
@@ -769,7 +782,14 @@ async function checkArtifactCommentSend(
               );
           }
           if (edit) {
-            await editArtifactComment(page, paragraph, mobile, initial, note);
+            await editArtifactComment(
+              page,
+              paragraph,
+              mobile,
+              pinned,
+              initial,
+              note,
+            );
             await paragraph.scrollIntoViewIfNeeded();
             await waitForPaneScroll(page, scrollerSelector, paneSelector);
           }
@@ -835,7 +855,7 @@ async function checkArtifactCommentSend(
 }
 
 export const tests: BrowserTest[] = [
-  // Regression: #4122 Escape staged bare selections; #3128 Cmd/Ctrl+Enter stages selection comments before sending the batch; #3108 submitting Artifact comments preserves the document and reading position. (also #3064 controls stay outside native selections; #2949 Escape in the composer does not stage an Artifact selection; #2600 final paragraphs extend past chrome and reopening keeps them attached; Feature #2377 font-scale changes preserve toolbar spacing.)
+  // Regression: #4167 Doc editing intercepted selection Escape and stole focus after comment Save; #4122 Escape staged bare selections; #3128 Cmd/Ctrl+Enter stages selection comments before sending the batch; #3108 submitting Artifact comments preserves the document and reading position. (also #3064 controls stay outside native selections; #2949 Escape in the composer does not stage an Artifact selection; #2600 final paragraphs extend past chrome and reopening keeps them attached; Feature #2377 font-scale changes preserve toolbar spacing.)
   async function test_selection_comments_artifact_mouse_clicks(browser, base) {
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
@@ -896,6 +916,7 @@ export const tests: BrowserTest[] = [
         await page.evaluate(() =>
           (globalThis as any).getSelection().removeAllRanges(),
         );
+        await page.locator('.pane-col[data-pane="report"] .pane-body').focus();
         await page.keyboard.press("g");
         await page.keyboard.press("h");
         await page.evaluate(() =>
@@ -972,7 +993,9 @@ export const tests: BrowserTest[] = [
         hasText: source,
       });
       await reply.waitFor();
-      await page.locator(`a[href="#artifact=${item.id}"]`).click();
+      await page.goto(
+        `${base}#agent=${rootAgentId()}&artifact=${item.id}&version=${item.version}`,
+      );
       const frame = page.locator("iframe.report-embed");
       await page
         .frameLocator("iframe.report-embed")
@@ -1192,7 +1215,7 @@ export const tests: BrowserTest[] = [
     for (const word of ["Highlight", "later"]) {
       await cancelTouchOnWord(paragraph, word);
       await browserExpect(offer).toBeVisible();
-      await expectHitCorners(offer, 44, { scroll: false });
+      await expectHitCorners(offer, { scroll: false });
       if (!quoted) await shot(page, "chat-long-press-comment-412.png");
       await offer.tap();
       quoted += `${quoted ? "\n" : ""}> ${word}\n`;
@@ -1232,7 +1255,7 @@ export const tests: BrowserTest[] = [
         word,
       );
       await browserExpect(offer).toBeVisible();
-      await expectHitCorners(offer, 44, { scroll: false });
+      await expectHitCorners(offer, { scroll: false });
       if (word === "Highlight")
         await shot(page, "artifact-long-press-comment-412.png");
       await popover.getByRole("textbox").fill(`Discuss ${word}`);

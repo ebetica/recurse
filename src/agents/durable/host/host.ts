@@ -7,6 +7,7 @@ import type { ViewPage } from "../../../shared/conversation_view";
 import type { QueuedAction } from "../../../shared/api/index";
 import {
   AgentArchive,
+  archivedAgent,
   IdleHarnesses,
   ReportHolds,
   RequestCaptureWorker,
@@ -19,7 +20,7 @@ import { ServerStoppingError } from "../stopping_error";
 import { needsRecovery } from "./recovery";
 import { Promotions, type PromotionRecord } from "./promotion";
 import type { AbortScope } from "../../../utils/tasks";
-import { modelStep } from "../../../utils";
+import { modelStep, withTimeout } from "../../../utils";
 import { join } from "node:path";
 import { pendingUserFields, unavailable } from "../../view";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -28,7 +29,7 @@ import type { ProviderSpec } from "../../../models";
 import type { Config } from "../../../config";
 import { Hooks, type RunningHook } from "../../../extensions/extra/hooks";
 import type { SidebarScript } from "../../../sidebar_script";
-import type { LiveState } from "@earendil-works/pi-durable";
+import type { EntryId, LiveState } from "@earendil-works/pi-durable";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 import type {
   DurableViews,
@@ -63,7 +64,7 @@ import { runtime, type Runtime } from "./load.ts";
 import { openHarness, openSide, type Opened } from "./open.ts";
 import { CONTEXT_RETENTION_MS } from "./registry.ts";
 import { cancel, send, type SendOptions } from "./send.ts";
-import { requestClear, retireCleared, type ClearState } from "./clear.ts";
+import { requestClear, maybeRotate, type ClearState } from "./clear.ts";
 import { forgetFork, retire } from "./delete.ts";
 import { closeAll, closeHarness } from "./close.ts";
 import { importArchive, importPi, supportsImport } from "./import.ts";
@@ -151,6 +152,10 @@ export interface DurableHostDeps extends PromotionRecord {
   applyTitle?(cid: string, title: string): void;
   /** Add one committed reply's provider usage to the agent's lifetime total. */
   usageRecorded?(cid: string, usage: Rec): void;
+  deliverDocEdits?(
+    owner: string,
+    send: (text: string, messageId: string) => Promise<boolean>,
+  ): Promise<false | void | (() => Promise<void>)>;
   /** Persist the time of a newly admitted trusted operator message. */
   operatorMessageAdmitted?(cid: string, at: number): void;
   /** Deliver a return_to_main message to the sender's main conversation. */
@@ -168,6 +173,8 @@ export interface DurableHostDeps extends PromotionRecord {
   /** The Settings cap on a model's context window. */
   maximumContextWindow?(): number;
   models?: MutableModels;
+  /** ArtifactContext.markdownCheckWorker for this host's artifact tool. */
+  markdownCheckWorker?: string;
   /** Records the subscription usage limits that model responses report. */
   usageLimits?: Pick<UsageLimits, "login" | "record">;
   /** Settings' custom providers (model-providers.json), from Config's cache. */
@@ -347,11 +354,7 @@ export class DurableHost {
       serial: (cid, step) => this.serial(cid, step),
       close: async (cid, opened) => {
         // Invariant: Opens and sends wait for verified close.
-        const closing = closeHarness(this, cid, opened).then(() => {
-          if (this.opened.get(cid) === opened) this.opened.delete(cid);
-          this.deps.log("durable_idle_close", { cid });
-        });
-        this.recovering.set(cid, closing);
+        const closing = this.recoverClose(cid, opened, "idle");
         await closing;
         if (this.recovering.get(cid) === closing) this.recovering.delete(cid);
       },
@@ -434,29 +437,16 @@ export class DurableHost {
       const move = async () => {
         if (retained) {
           const { conv, key } = retained;
-          const parent = typeof conv.parent === "string" ? conv.parent : null;
-          const text = (value: unknown) =>
-            typeof value === "string" ? value : null;
-          await this.archive.keep(join(this.storagePath(cid), ".."), {
-            archive_id: `${cid}.${key}`,
-            cid,
-            reason,
-            title: text(conv.title),
-            parent,
-            parent_title: parent
-              ? text(this.deps.load(parent, ["title"])?.title)
-              : null,
-            top_level: parent === null,
-            model: text(conv.model),
-            effort: text(conv.effort),
-            level: typeof conv.level === "number" ? conv.level : null,
-            workdir: text(conv.workdir),
-            created: typeof conv.created === "number" ? conv.created : null,
-            archived: Date.now() / 1000,
-            ...(conv.permissions !== undefined && {
-              permissions: conv.permissions,
-            }),
-          });
+          await this.archive.keep(
+            join(this.storagePath(cid), ".."),
+            archivedAgent(
+              cid,
+              key,
+              reason,
+              conv,
+              (parent) => this.deps.load(parent, ["title"])?.title,
+            ),
+          );
         }
         return finish();
       };
@@ -627,6 +617,23 @@ export class DurableHost {
     return timed("conversation_open_wait", () => opened);
   }
 
+  private recoverClose(
+    cid: string,
+    opened: Promise<Opened> | undefined,
+    reason: "idle" | "retry" | "failed",
+  ): Promise<void> {
+    const closing = closeHarness(this, cid, opened, reason !== "idle").then(
+      () => {
+        if (this.opened.get(cid) === opened) this.opened.delete(cid);
+        if (reason === "idle") this.deps.log("durable_idle_close", { cid });
+        else if (reason === "failed" || this.recovering.get(cid) === closing)
+          this.recovering.delete(cid);
+      },
+    );
+    this.recovering.set(cid, closing);
+    return closing;
+  }
+
   private getOpened(cid: string, background = false): Promise<Opened> {
     if (this.closing)
       return Promise.reject(new ServerStoppingError("server is stopping"));
@@ -638,13 +645,7 @@ export class DurableHost {
         () => this.getOpened(cid, background),
         () => {
           if (this.recovering.get(cid) === recovery) {
-            const opened = this.opened.get(cid);
-            const retry = closeHarness(this, cid, opened, true).then(() => {
-              if (this.opened.get(cid) === opened) this.opened.delete(cid);
-              if (this.recovering.get(cid) === retry)
-                this.recovering.delete(cid);
-            });
-            this.recovering.set(cid, retry);
+            this.recoverClose(cid, this.opened.get(cid), "retry");
           }
           return this.recovering
             .get(cid)!
@@ -673,7 +674,7 @@ export class DurableHost {
     return opened;
   }
 
-  private watchFailure(cid: string, opened: Promise<Opened>): void {
+  watchFailure(cid: string, opened: Promise<Opened>): void {
     void opened.then(
       (handle) => {
         this.readyOpened.set(opened, handle);
@@ -683,11 +684,7 @@ export class DurableHost {
             cid,
             error: String(end.error),
           });
-          const cleanup = closeHarness(this, cid, opened, true).then(() => {
-            if (this.opened.get(cid) === opened) this.opened.delete(cid);
-            this.recovering.delete(cid);
-          });
-          this.recovering.set(cid, cleanup);
+          const cleanup = this.recoverClose(cid, opened, "failed");
           void cleanup.catch((error) =>
             this.deps.log("durable_recovery_failed", {
               cid,
@@ -754,76 +751,37 @@ export class DurableHost {
     return cancel(this, cid, requestId);
   }
 
+  /**
+   * Leave the newest blocked prompt's failed turns out of later requests
+   * (refusals.ts); `session` is the view page's session for this storage.
+   */
+  async removeBlockedPrompt(
+    cid: string,
+    session: string,
+    reply: number,
+  ): Promise<number | "compacting" | null> {
+    const generation = session.startsWith(`${cid}:d-`)
+      ? session.slice(cid.length + 3)
+      : null;
+    if (generation === null || this.deleting(cid)) return null;
+    const { removeBlockedPrompt } = await runtime();
+    return this.serial(cid, async () =>
+      removeBlockedPrompt(
+        (await this.open(cid)).conversation,
+        generation,
+        reply as EntryId,
+        context,
+      ),
+    );
+  }
+
   /** Clear once queued input has run and reports are delivered (clear.ts). */
   clear(cid: string): Promise<QueuedAction | null> {
     return requestClear(this, cid);
   }
 
-  // Rotate requested clear only when idle, queue empty and reports delivered.
-  // Failed close keeps storage for retry. Report passes must not kick reporting
-  // again, or each pass would trigger the next forever.
-  async maybeRotate(cid: string, reported = false): Promise<void> {
-    const clear = this.clears.get(cid);
-    const opened = this.opened.get(cid);
-    if (
-      clear === undefined ||
-      clear.rotated ||
-      opened === undefined ||
-      this.rotating.has(cid) ||
-      this.closing ||
-      this.deleting(cid)
-    )
-      return;
-    const handle = await opened.catch(() => null);
-    if (handle === null || !handle.ready) return;
-    const { InboxDoc, LiveDoc } = await runtime();
-    const idle = async () =>
-      (await handle.harness.snapshot(LiveDoc, handle.conversation.id, context))
-        ?.run === undefined &&
-      !(
-        await handle.harness.snapshot(InboxDoc, handle.conversation.id, context)
-      )?.items.length;
-    if (!(await idle())) return;
-    if (handle.reporter !== null) {
-      if (!reported) await handle.reporter.kick();
-      if (!handle.reporter.caughtUp) return;
-    }
-    if (!(await idle())) return;
-    // Invariant: Commits and report passes call this concurrently: only the
-    // first past the last await rotates.
-    if (
-      this.rotating.has(cid) ||
-      this.opened.get(cid) !== opened ||
-      this.clears.get(cid) !== clear ||
-      clear.rotated ||
-      this.closing ||
-      this.deleting(cid)
-    )
-      return;
-    this.rotating.add(cid);
-    this.deps.log("durable_clear", { cid, held: clear.held.length });
-    // Invariant: Rotation retires the storage that holds the forks.
-    this.deps.clearingSides?.(cid);
-    const rotation = (async () => {
-      try {
-        // A run's agent_settled hooks read their cwd from this session.
-        await this.hooks.prepared(cid);
-        await closeHarness(this, cid, opened);
-        await retireCleared(this, cid, clear);
-        this.deps.cwdChanged?.(cid, null);
-        return await openHarness(this, cid);
-      } finally {
-        this.rotating.delete(cid);
-        this.idle.retain(cid);
-        this.viewChanged(cid);
-      }
-    })();
-    this.opened.set(cid, rotation);
-    this.watchFailure(cid, rotation);
-    rotation.catch((error) => {
-      if (this.opened.get(cid) === rotation) this.opened.delete(cid);
-      this.deps.log("durable_clear_failed", { cid, error: String(error) });
-    });
+  maybeRotate(cid: string, reported = false): Promise<void> {
+    return maybeRotate(this, cid, reported, () => openHarness(this, cid));
   }
 
   /** Queued rows, then the rows a clear holds. */
@@ -973,19 +931,10 @@ export class DurableHost {
     if (!this.environments?.has(label)) return true;
     const client = this.environments.client(label);
     if (client.state.state !== "connected") return false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        client.stopGroup(pgid).then(() => true),
-        new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), 15_000);
-        }),
-      ]);
-    } catch {
-      return false;
-    } finally {
-      clearTimeout(timer);
-    }
+    return withTimeout(() => client.stopGroup(pgid), 15_000).then(
+      () => true,
+      () => false,
+    );
   }
 
   /** The latest captured request, for the inspector (host/reads.ts). */
@@ -1209,26 +1158,13 @@ export class DurableHost {
     cid: string,
     callIds: readonly string[],
   ): ReturnType<PublishedFiles> {
-    const { publishedCallFiles } =
+    const { filesForCalls } =
       await import("../../runtime/attachments/published.ts");
     const conv = this.deps.load(cid)!;
     const path = this.deps.collectionPath
       ? this.deps.collectionPath(conv)
       : this.collection(cid, {});
-    const lookup = await publishedCallFiles(path, cid);
-    const result: typeof lookup.files = Object.create(null);
-    // Invariant: Pi names nested calls by appending /key to their parent id.
-    for (const [call, items] of Object.entries(lookup.files)) {
-      let owner: string | undefined;
-      for (const id of callIds)
-        if (
-          (call === id || call.startsWith(`${id}/`)) &&
-          (owner === undefined || id.length > owner.length)
-        )
-          owner = id;
-      if (owner !== undefined) (result[owner] ??= []).push(...items);
-    }
-    return { files: result, complete: lookup.complete };
+    return filesForCalls(path, cid, callIds);
   }
 
   /** A prompt's context files and skills, read off the event loop. */
@@ -1258,7 +1194,7 @@ export class DurableHost {
     if (this.closing) throw new ServerStoppingError("server is stopping");
     if (this.deleting(cid)) return unavailable();
     const pending = this.opened.get(cid);
-    let opened =
+    const opened =
       pending &&
       !this.recovering.has(cid) &&
       !this.rotating.has(cid) &&
@@ -1268,34 +1204,8 @@ export class DurableHost {
     if (opened) this.idle.retain(cid);
     const files = (callIds: readonly string[]) =>
       this.publishedFiles(cid, callIds);
-    const { storageView } = await import("./view");
-    let page = opened ? null : await storageView(this, cid, options, files);
-    if (page === null) {
-      opened ??= await this.open(cid);
-      const { DurableViews } = await runtime();
-      page = await (this.views ??= new DurableViews()).page(
-        cid,
-        opened.harness,
-        opened.conversation,
-        context,
-        {
-          pending: this.pendingRows(cid),
-          pending_actions: this.pendingActions(cid),
-        },
-        options,
-        files,
-        () => this.viewChanged(cid),
-      );
-    }
-    const state = this.metadata(cid);
-    return {
-      ...page,
-      turn_status: state.status,
-      active_run: state.active_run,
-      active_run_start: state.active_run_start,
-      run_state_clock: state.run_state_clock,
-      running_hooks: state.running_hooks,
-    };
+    const { view } = await import("./view");
+    return view(this, cid, options, opened, files);
   }
 
   // Overlay live run, queue and effective safety state on metadata.

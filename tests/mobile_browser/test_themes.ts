@@ -12,6 +12,7 @@ import {
   closeWithRoutes,
   postFixture,
   runBrowserTests,
+  screenshot,
   type BrowserTest,
 } from "./harness";
 import {
@@ -80,6 +81,65 @@ async function themeCornersHit(target: Locator): Promise<boolean> {
 }
 
 export const tests: BrowserTest[] = [
+  // Feature: #4283 Show the saved colours and fonts on the first conversation frame after reload.
+  async function test_first_theme_frame(browser, base) {
+    const page = await browser.newPage();
+    const url = `${base}api/settings/theme`;
+    const before = await (await page.request.get(url)).json();
+    try {
+      await page.addInitScript(() => {
+        const app = globalThis as any;
+        app.readBodyTheme = () => {
+          const { backgroundColor, color, fontFamily, fontSize } =
+            getComputedStyle(document.body);
+          return { backgroundColor, color, fontFamily, fontSize };
+        };
+        app.firstThemeFrame = new Promise((resolve) => {
+          function frame() {
+            if (document.body) resolve(app.readBodyTheme());
+            else requestAnimationFrame(frame);
+          }
+          requestAnimationFrame(frame);
+        });
+      });
+      for (const [appearance, theme] of [
+        ["light", "GitHub Light"],
+        ["dark", "Nord"],
+      ] as const) {
+        await page.emulateMedia({
+          colorScheme: appearance === "light" ? "dark" : "light",
+        });
+        const saved = await page.request.post(url, {
+          data: { theme, appearance },
+        });
+        expect(saved.ok()).toBe(true);
+        for (const width of [1280, 412]) {
+          await page.setViewportSize({ width, height: 844 });
+          await gotoRoot(page, base);
+          await focusComposer(page);
+          const expected = await page.evaluate(() =>
+            (globalThis as any).readBodyTheme(),
+          );
+          const bg = themePalettes.find((p) => p.name === theme)!.background;
+          expect(expected.backgroundColor).toBe(
+            (await themeColors(page, bg))[0],
+          );
+          await reloadConversation(page);
+          const first = await page.evaluate(
+            () => (globalThis as any).firstThemeFrame,
+          );
+          expect(first).toEqual(expected);
+          await focusComposer(page);
+          await screenshot(page, `theme-first-${width}-${appearance}`);
+        }
+      }
+    } finally {
+      await page.request.post(url, {
+        data: { theme: before.theme, appearance: before.appearance },
+      });
+      await page.close();
+    }
+  },
   // Feature: #3387 custom CSS previews, persists through Settings and native tools, and cannot fetch resources or conceal file destinations.
   async function test_optional_theme_css(browser, base, data) {
     const path = join(data, "data/config/themes.json");
@@ -317,8 +377,7 @@ export const tests: BrowserTest[] = [
           await link.click();
           const view = page.locator(".pane-col.file-tab .explorer").last();
           const destinationBar = view.locator(".explorer-filename");
-          await browserExpect(destinationBar).toHaveText(destination);
-          await view.getByRole("button", { name: "Edit", exact: true }).click();
+
           await browserExpect(destinationBar).toHaveText(
             `Saves to ${destination}`,
           );
@@ -332,9 +391,6 @@ export const tests: BrowserTest[] = [
               ),
             )
             .toBe(true);
-          await view
-            .getByRole("button", { name: "Cancel", exact: true })
-            .click();
           await page
             .getByRole("button", { name: "Close notes.txt", exact: true })
             .click();

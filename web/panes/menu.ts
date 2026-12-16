@@ -18,6 +18,7 @@ export function createPaneMenu({
   onBackdrop: () => void;
 }) {
   const isOpen = () => menuEl.classList.contains("on");
+  let pendingItems: (() => void) | undefined;
 
   function renderItems(
     avail: readonly PaneDef[],
@@ -27,26 +28,44 @@ export function createPaneMenu({
     pick: (id: string) => void,
   ): void {
     const panelItems = $("#pane-menu-panels")!;
-    panelItems.innerHTML = "";
-    for (const p of avail) {
-      const b = document.createElement("button");
+    const ids = new Set(avail.map((p) => p.id));
+    const buttons =
+      panelItems.querySelectorAll<HTMLButtonElement>(".pane-menu-item");
+    // Discovery must not move a target under a finger.
+    if (isOpen()) {
+      for (const b of buttons) {
+        b.disabled = !ids.has(b.dataset.pane!);
+        if (b.disabled && b === hotItem) clearHot();
+      }
+      pendingItems = () => renderItems(avail, badges, attentive, open, pick);
+      return;
+    }
+    const kept = new Map<string, HTMLButtonElement>();
+    for (const b of buttons)
+      if (ids.has(b.dataset.pane!)) kept.set(b.dataset.pane!, b);
+      else b.remove();
+    for (const [index, p] of avail.entries()) {
+      const b = kept.get(p.id) ?? document.createElement("button");
       const attention = attentive.includes(p);
       b.className =
         "menu-item pane-menu-item" +
         (open.has(p.id) ? " active" : "") +
-        (attention ? " attention" : "");
+        (attention ? " attention" : "") +
+        (b === hotItem ? " hot" : "");
       b.dataset.pane = p.id;
       b.setAttribute("role", "menuitem");
       const badge = badges.get(p.id) || "";
       const label = badge ? `${p.title || p.id} (${badge})` : p.title || p.id;
       if (attention) b.setAttribute("aria-label", `${label} available`);
+      else b.removeAttribute("aria-label");
       b.innerHTML = p.icon || PANE_ICON;
       b.querySelector("svg")?.setAttribute("aria-hidden", "true");
       const text = document.createElement("span");
       text.textContent = label;
       b.appendChild(text);
       b.onclick = () => pick(p.id);
-      panelItems.appendChild(b);
+      if (panelItems.children[index] !== b)
+        panelItems.insertBefore(b, panelItems.children[index] ?? null);
     }
   }
 
@@ -113,6 +132,8 @@ export function createPaneMenu({
     menuEl.classList.remove("on");
     fabEl.setAttribute("aria-expanded", "false");
     clearHot();
+    pendingItems?.();
+    pendingItems = undefined;
     if (!overlayOpen()) backdropEl.classList.remove("on");
   }
 

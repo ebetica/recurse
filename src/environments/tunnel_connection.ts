@@ -1,7 +1,7 @@
 // A pi-env connection over one tunnel channel, usable by RemoteExecutionEnv.
 // A session is one attachment to the agent's daemon; a reset or daemon exit
 // fails pending requests as lost. `close` cancels its pending requests and
-// detaches, so the environment keeps the daemon; `stop` ends it (README).
+// detaches, so the environment keeps the daemon; `stop` ends it.
 import {
   RemoteError,
   type Connection,

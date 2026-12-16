@@ -55,6 +55,7 @@ export interface ArtifactHome {
     env: Record<string, string>,
     max: number,
     ms: number,
+    input?: string,
   ): Promise<
     { code: number; stdout: Uint8Array; stderr: Uint8Array } | "over" | null
   >;
@@ -73,6 +74,8 @@ export interface ArtifactContext {
   readonly gitTimeoutMs?: number;
   // Permit legacy tree shapes for replay tests.
   readonly anyKind?: boolean;
+  // Replace the Markdown check worker module, so a test can hold it.
+  readonly markdownCheckWorker?: string;
 }
 
 export type ResolvedContext = ArtifactContext & {

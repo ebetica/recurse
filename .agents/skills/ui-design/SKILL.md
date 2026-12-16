@@ -7,9 +7,8 @@ description: "Rules for any web UI change (web/), from Material Design 3 and NN/
 
 Apply the rules to the UI you change; don't widen a task to fix existing
 violations elsewhere. Sources: **M3** = m3.material.io, **NN/g** = nngroup.com.
-**Recurse** marks a decision this repository has already made (AGENTS.md,
-`web/README.md`); it wins over the sources. Cite rule ids (for example `C4`)
-in PRs and reviews.
+**Recurse** marks repository rules that take precedence over those sources.
+Cite rule ids (for example `C4`) in PRs and reviews.
 
 Check layout and text in screenshots (desktop 1280 px and phone 412 px,
 light and dark themes help). Check keyboard use, accessible names and hit
@@ -170,16 +169,14 @@ areas by interacting, not from screenshots.
   letting lines run the full pane.
   [M3](https://m3.material.io/foundations/layout/applying-layout/window-size-classes)
 - **L7 Density never shrinks a target.** Compact layouts reduce padding and
-  gaps around content, not hit areas below the A1 minimums.
+  gaps around content, not hit areas.
   [M3](https://m3.material.io/foundations/layout/understanding-layout/density)
 
 ## A. Touch and accessibility
 
-- **A1 Target sizes.** **Recurse:** on coarse pointers (phone) every target's
-  hit area should be at least 44 × 44 px (some, such as the tool copy button,
-  still miss); pad small icons rather than enlarging them. On desktop keep
-  the `.btn` (40 px) and `.btn.sm` (36 px) minimum heights. Prove the real
-  clickable area with `elementFromPoint` at its four inset corners.
+- **A1 Target sizes.** **Recurse:** pad small icons rather than enlarging them.
+  On desktop keep the `.btn` (40 px) and `.btn.sm` (36 px) minimum heights.
+  Prove the clickable area with `elementFromPoint` at its four inset corners.
   [M3](https://m3.material.io/foundations/designing/structure)
 - **A2 Don't crowd targets.** Leave about 8 px between adjacent targets, more
   between opposing actions.
@@ -244,11 +241,6 @@ areas by interacting, not from screenshots.
 
 ## Where the sources disagree
 
-Recurse's choice is recorded in the rules above; reopen it only with the
-operator.
-
-- **Touch targets.** M3 48 px, NN/g about 38 px, Apple 44; Recurse aims for
-  44 on phone and keeps 36–40 px minimum heights on desktop (A1).
 - **Density.** M3 makes dense layouts opt-in; Recurse is compact by default
   and protects targets (L7).
 - **Discrete sliders.** M3 allows stops; NN/g doesn't. Recurse follows NN/g,

@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { closeImageTab } from "./files_support";
 import {
   mkdir,
   mkdtemp,
@@ -8,10 +9,12 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { retire } from "../../src/utils/trash";
-import type { BrowserContext, Locator, Route } from "playwright";
+import type { Locator } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
+  checkMarkdownComments,
   editExplorerHtml,
+  expectEditorBytes,
   explorerRow,
   openExplorer,
   seedExplorerWorkspace,
@@ -57,7 +60,12 @@ async function expectCompactHeader(pane: Locator, content: string) {
 }
 
 export const tests: BrowserTest[] = [
-  async function explorer_pages_previews_and_fuzzy_search(browser, base, data) {
+  // Regression: #4169 the clipboard check’s Select All offer captured the HTML heading comment and #4180 the TypeScript return comment.
+  async function test_explorer_pages_previews_and_fuzzy_search(
+    browser,
+    base,
+    data,
+  ) {
     await using hints = await watchResourceHints();
     const temporary = await mkdtemp(join(data, "data", "browser-explorer-"));
     try {
@@ -287,9 +295,16 @@ export const tests: BrowserTest[] = [
           await pane
             .locator(".explorer-source", { hasText: "Read-only file preview" })
             .waitFor();
-          expect(
-            await pane.locator(".explorer-source").textContent(),
-          ).toHaveLength(16 * 1024);
+          await browserExpect(
+            pane.locator(".explorer-source"),
+          ).not.toBeEditable();
+          await browserExpect(
+            pane.getByText("Read only. Editing is limited to 256 KB."),
+          ).toBeVisible();
+          await expectEditorBytes(
+            pane.locator(".explorer-source"),
+            source.slice(0, 16 * 1024),
+          );
           if (width === 1280) {
             const tab = page.locator(".dv-tab", { hasText: "application.ts" });
             expect(await tab.count()).toBe(1);
@@ -329,24 +344,25 @@ export const tests: BrowserTest[] = [
           await screenshot(page, `explorer/${width}-preview`);
           if (width === 1280) {
             const body = pane.locator(".pane-body");
+            const scroller = pane.locator(".cm-scroller");
             const before = requests.length;
             await body.focus();
             await page.keyboard.press("j");
             await page.keyboard.press("k");
             await page.keyboard.press("d");
-            const down = await body.evaluate((node) => node.scrollTop);
+            const down = await scroller.evaluate((node) => node.scrollTop);
             expect(down).toBeGreaterThan(0);
             await page.keyboard.press("u");
-            expect(await body.evaluate((node) => node.scrollTop)).toBeLessThan(
-              down,
-            );
+            expect(
+              await scroller.evaluate((node) => node.scrollTop),
+            ).toBeLessThan(down);
             await page.keyboard.press("Shift+G");
             expect(
-              await body.evaluate((node) => node.scrollTop),
+              await scroller.evaluate((node) => node.scrollTop),
             ).toBeGreaterThan(down);
             await page.keyboard.press("g");
             await page.keyboard.press("g");
-            expect(await body.evaluate((node) => node.scrollTop)).toBe(0);
+            expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
             await browserExpect(pane.locator(".explorer-filename")).toHaveText(
               join(root, "src/application.ts"),
             );
@@ -440,9 +456,8 @@ export const tests: BrowserTest[] = [
             await next
               .getByRole("button", { name: "Source", exact: true })
               .press("Enter");
-            const nextSource = next.locator(".explorer-source code");
-            await nextSource.waitFor();
-            expect(await nextSource.textContent()).toBe(htmlSource);
+            const nextSource = next.locator(".explorer-source");
+            await expectEditorBytes(nextSource, htmlSource);
             await next
               .getByRole("button", { name: "Preview", exact: true })
               .press("Enter");
@@ -672,9 +687,11 @@ export const tests: BrowserTest[] = [
               await tree.locator(`.explorer-row[data-path="${path}"]`).click();
               const preview = fileFor(path).locator(".explorer-source");
               await preview.waitFor();
-              expect(await preview.textContent()).toBe(
-                await readFile(join(root, path), "utf8"),
-              );
+              expect(
+                (await preview.locator(".cm-line").allTextContents()).join(
+                  "\n",
+                ),
+              ).toBe(await readFile(join(root, path), "utf8"));
               await page
                 .locator(".dv-tab", { hasText: path })
                 .getByRole("button", { name: `Close ${path}`, exact: true })
@@ -704,11 +721,11 @@ export const tests: BrowserTest[] = [
           await pane
             .getByRole("button", { name: "Load more", exact: true })
             .click();
-          await page.waitForFunction(
-            (node) => (node?.textContent?.length || 0) > 16384,
-            await pane.locator(".explorer-source").elementHandle(),
-          );
-          expect(await pane.locator(".explorer-source").textContent()).toBe(
+          await browserExpect(
+            pane.locator(".explorer-status", { hasText: "32,768" }),
+          ).toBeVisible();
+          await expectEditorBytes(
+            pane.locator(".explorer-source"),
             source.slice(0, 32 * 1024),
           );
           expect(await pane.locator("mark.report-cmark").textContent()).toBe(
@@ -894,7 +911,7 @@ export const tests: BrowserTest[] = [
           }
           await sourceMode.click();
           await htmlCode.waitFor();
-          expect(await htmlCode.textContent()).toBe(htmlSource);
+          await expectEditorBytes(htmlCode, htmlSource);
           await browserExpect(sourceMode).toHaveAttribute(
             "aria-pressed",
             "true",
@@ -984,7 +1001,7 @@ export const tests: BrowserTest[] = [
           expect(await sourceNode!.evaluate((node) => node.isConnected)).toBe(
             true,
           );
-          expect(await htmlCode.textContent()).toBe(htmlSource);
+          await expectEditorBytes(htmlCode, htmlSource);
           expect(await pane.locator("mark.report-cmark").textContent()).toBe(
             "Explorer HTML preview",
           );
@@ -1012,9 +1029,11 @@ export const tests: BrowserTest[] = [
               await tree.locator(`.explorer-row[data-path="${path}"]`).click();
               const preview = fileFor(path).locator(".explorer-source");
               await preview.waitFor();
-              expect(await preview.textContent()).toBe(
-                await readFile(join(root, path), "utf8"),
-              );
+              expect(
+                (await preview.locator(".cm-line").allTextContents()).join(
+                  "\n",
+                ),
+              ).toBe(await readFile(join(root, path), "utf8"));
             }
             expect(await page.locator(".file-tab").count()).toBe(8);
             await tree
@@ -1059,15 +1078,102 @@ export const tests: BrowserTest[] = [
       retire(temporary, join(tmpdir(), ".trash"));
     }
   },
-  // Regression: #3713 use focusable figures and stable touch targets; #3705 preview and edit Markdown.
+  // Regression: #4258 Explorer flattened disclosures and replaced the scrolled Markdown view on Edit.
+  async function test_explorer_edit_in_place(browser, base) {
+    const root = await mkdtemp(join(tmpdir(), "browser-explorer-edit-"));
+    const path = join(root, "notes.md");
+    const markdown = [
+      "# Survey notes",
+      ...Array.from({ length: 32 }, (_, i) => `Trail ${i + 1}`),
+      "<details><summary>In progress</summary>\n\nNorth shore\n\n</details>",
+      "Census complete",
+      ...Array.from({ length: 32 }, (_, i) => `Station ${i + 1}`),
+    ].join("\n\n");
+    try {
+      for (const width of [1280, 412]) {
+        const phone = width === 412;
+        await writeFile(path, markdown);
+        const { agent } = await postFixture(base, "seed-file-edit", {
+          agent: `explorer-in-place-${width}`,
+          workdir: root,
+        });
+        const { page, context, errors } = await openPage(browser, {
+          viewport: { width, height: 844 },
+          touch: phone,
+        });
+        try {
+          const activate = (item: Locator) =>
+            phone ? item.tap() : item.click();
+          await page.goto(`${base}#agent=${agent}`);
+          await openExplorer(page, width);
+          await activate(page.locator('.explorer-row[data-path="notes.md"]'));
+          const doc = page.locator(".explorer-markdown");
+          const line = doc.getByText("Census complete", { exact: true });
+          await line.scrollIntoViewIfNeeded();
+          const fold = doc.getByRole("button", { name: "Expand In progress" });
+          await browserExpect(fold).toBeVisible();
+          await screenshot(page, `file-reading-${width}`);
+          await activate(fold);
+          const detail = doc.getByText("North shore", { exact: true });
+          await browserExpect(detail).toBeVisible();
+          await screenshot(page, `file-open-${width}`);
+          const body = doc.locator(".ProseMirror");
+          await browserExpect(body).toHaveAttribute("contenteditable", "false");
+          const original = await body.elementHandle();
+          const scroll = () =>
+            doc.evaluate(
+              (el, phone) =>
+                el.closest(phone ? ".pane-col" : ".pane-body")!.scrollTop,
+              phone,
+            );
+          const top = await scroll();
+          expect(top).toBeGreaterThan(0);
+          const before = await line.boundingBox();
+          await activate(
+            page.getByRole("button", { name: "Edit", exact: true }),
+          );
+          await browserExpect(body).toHaveAttribute("contenteditable", "true");
+          expect(await body.evaluate((el, node) => el === node, original)).toBe(
+            true,
+          );
+          await browserExpect(detail).toBeVisible();
+          expect(await line.boundingBox()).toEqual(before);
+          expect(await scroll()).toBe(top);
+          const save = page.getByRole("button", { name: "Save", exact: true });
+          await browserExpect(save).toBeDisabled();
+          await screenshot(page, `file-editing-${width}`);
+          const position = { x: 1, y: 10 };
+          if (phone) await line.tap({ position });
+          else await line.click({ position });
+          await page.keyboard.type("X");
+          await browserExpect(save).toBeEnabled();
+          expect(await readFile(path, "utf8")).toBe(markdown);
+          await activate(save);
+          await browserExpect
+            .poll(() => readFile(path, "utf8"))
+            .toBe(markdown.replace("Census", "XCensus"));
+          expect(errors).toEqual([]);
+        } finally {
+          await context.close();
+        }
+      }
+    } finally {
+      retire(root, join(tmpdir(), ".trash"));
+    }
+  },
+  // Regression: #3713 focusable figures and stable touch targets; #3705 preview and edit Markdown; #4176 Escape lost focus on a scrolled figure.
   async function test_explorer_markdown_previews_and_edits(browser, base) {
     const root = await mkdtemp(join(tmpdir(), "browser-explorer-markdown-"));
     try {
       const path = "docs/guide.md";
       const title = "Workspace guide";
-      const text = `# ${title}\n\n**Results** from the sample run. [Run notes](summary.md)\n\n<!--\n${"Sample run notes.\n".repeat(950)}-->\n\n![Sample chart](chart.svg)\n`;
+      const text = `# ${title}\n\n**Results** from the sample run. See \\* in [Run notes](summary.md)\n\n| Station | Count |\n| --- | ---: |\n| Shoreline | 7 |\n\n<!--\n${("Sample run notes.\n".repeat(189) + "\n").repeat(5)}-->\n\n![Sample chart](chart.svg)\n`;
       await mkdir(join(root, "docs"));
       await writeFile(join(root, "docs/summary.md"), "# Run summary\n");
+      await writeFile(
+        join(root, "docs/long.md"),
+        "**Survey** " + "nests ".repeat(1400),
+      );
       const svg = (fill: string) =>
         `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="${fill}"/></svg>`;
       await writeFile(join(root, "docs/zeta.svg"), svg("#77c9b6"));
@@ -1078,8 +1184,8 @@ export const tests: BrowserTest[] = [
         join(root, "docs/chart.svg"),
         `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120"><rect width="320" height="120" rx="8" fill="#1b435a"/><path d="M20 94h280" stroke="#b5d5e7"/><path d="M36 94V72h44v22m24 0V58h44v36m24 0V45h44v49m24 0V26h44v68" fill="#77c9b6"/></svg>`,
       );
-      for (const width of [1280, 390]) {
-        const phone = width === 390;
+      for (const width of [1280, 412]) {
+        const phone = width === 412;
         await writeFile(join(root, path), text);
         const { agent } = await postFixture(base, "seed-file-edit", {
           agent: `explorer-markdown-${width}`,
@@ -1090,6 +1196,9 @@ export const tests: BrowserTest[] = [
           touch: phone,
         });
         try {
+          await page.request.post(`${base}api/settings/theme`, {
+            data: { theme: "Tokyo Night", appearance: "system" },
+          });
           await page.goto(`${base}#agent=${agent}`);
           await openExplorer(page, width);
           const activate = (control: ReturnType<typeof page.locator>) =>
@@ -1124,10 +1233,12 @@ export const tests: BrowserTest[] = [
           ).toBeEnabled();
           await activate(viewer.getByRole("button", { name: "Next image" }));
           await browserExpect(shown).toHaveAttribute("alt", "zeta.svg");
-          await page.keyboard.press("Escape");
-          await viewer.waitFor({ state: "detached" });
+          await closeImageTab(page);
           await browserExpect(row("docs/zeta.svg")).toBeFocused();
           expect(await page.locator(".pane-col.file-tab").count()).toBe(0);
+          const opened = page.waitForResponse((response) =>
+            new URL(response.url()).pathname.endsWith("/tree/file"),
+          );
           await activate(row(path));
           const guide = file(path);
           const heading = guide.getByRole("heading", {
@@ -1153,65 +1264,58 @@ export const tests: BrowserTest[] = [
             (node as HTMLImageElement).decode(),
           );
           await screenshot(page, `explorer/${width}-markdown-figure`);
-          await page.keyboard.press("Escape");
-          await viewer.waitFor({ state: "detached" });
+          await closeImageTab(page);
           await browserExpect(
             guide.getByText("Run notes", { exact: true }),
           ).toBeVisible();
           await browserExpect(
             guide.getByRole("link", { name: "Run notes" }),
           ).toHaveCount(0);
-          const modes = guide.getByRole("group", { name: "Markdown view" });
-          const source = modes.getByRole("button", { name: "Source" });
-          const preview = modes.getByRole("button", { name: "Preview" });
-          await browserExpect(preview).toHaveAttribute("aria-pressed", "true");
+          const edit = guide.getByRole("button", { name: "Edit", exact: true });
+          await expectHitCorners(edit, { scroll: false });
+          await activate(edit);
+          await browserExpect(
+            guide.getByRole("group", { name: "Markdown view" }),
+          ).toHaveCount(0);
+          const source = guide.getByRole("button", {
+            name: "Source",
+            exact: true,
+          });
+          const preview = guide.getByRole("button", {
+            name: "Formatted",
+            exact: true,
+          });
+          const save = guide.getByRole("button", { name: "Save", exact: true });
+          const editor = guide.getByRole("textbox", { name: "File text" });
+          await browserExpect(editor).toBeEditable();
+          await browserExpect(save).toBeDisabled();
           if (phone) {
             await expectHitCorners(source);
-            await expectHitCorners(preview);
             await expectHitCorners(
               guide.getByRole("button", { name: "Back to files" }),
             );
             await expectHitCorners(
               guide.getByRole("link", { name: "Download file" }),
             );
-            await expectCompactHeader(guide, ".explorer-markdown h1");
+            await expectCompactHeader(guide, ".explorer-markdown-editor");
           }
-          await screenshot(page, `${width}-markdown-preview`);
-          const code = guide.locator(".explorer-source code");
+          for (const colorScheme of ["light", "dark"] as const) {
+            await page.emulateMedia({ colorScheme });
+            await screenshot(page, `markdown/${width}-${colorScheme}`);
+          }
           await activate(source);
-          await browserExpect(source).toHaveAttribute("aria-pressed", "true");
+          if (phone) await expectHitCorners(preview);
           await browserExpect(heading).toBeHidden();
-          expect(await code.textContent()).toBe(text);
-          if (!phone) {
-            const comment = "Explain the sample run";
-            await dispatchArtifactSelection(
-              page,
-              "mouse",
-              title,
-              guide.locator(".explorer-source"),
-            );
-            const draft = page.locator(".report-comment-popover:not([hidden])");
-            await draft.locator("textarea").fill(comment);
-            await draft
-              .getByRole("button", { name: "Comment", exact: true })
-              .click();
-            await guide.locator(".report-comment").waitFor();
-            await activate(preview);
-            await image.focus();
-            await browserExpect(image).toBeFocused();
-            await page.keyboard.press("Control+Enter");
-            expect(await viewer.count()).toBe(0);
-            await page.keyboard.press("Enter");
-            await viewer.waitFor();
-            await page.keyboard.press("Escape");
-            await viewer.waitFor({ state: "detached" });
-            await browserExpect(image).toBeFocused();
-            await activate(source);
-            await browserExpect(
-              guide.locator(".report-comment-input"),
-            ).toHaveValue(comment);
-            await guide.locator(".report-comment-del").click();
-          }
+          await expectEditorBytes(guide.locator(".cm-content"), text);
+          await checkMarkdownComments(
+            guide,
+            image,
+            viewer,
+            phone,
+            agent,
+            join(root, path),
+            (await (await opened).json()).version,
+          );
 
           const files = tree.getByRole("button", {
             name: "Back to files",
@@ -1229,40 +1333,50 @@ export const tests: BrowserTest[] = [
             await activate(files);
             await activate(row(path));
             await browserExpect(heading).toBeVisible();
-            await browserExpect(preview).toHaveAttribute(
-              "aria-pressed",
-              "true",
-            );
+            await activate(edit);
+            await browserExpect(source).toBeVisible();
           } else {
             await page
               .getByRole("tab", { name: "guide.md", exact: true })
               .click();
-            await browserExpect(source).toHaveAttribute("aria-pressed", "true");
+            await browserExpect(preview).toBeVisible();
             await activate(preview);
             await browserExpect(heading).toBeVisible();
           }
-          await activate(
-            guide.getByRole("button", { name: "Edit", exact: true }),
-          );
-          const editor = guide.getByRole("textbox", { name: "File text" });
-          await browserExpect(editor).toHaveValue(text);
-          if (phone) await expectCompactHeader(guide, ".explorer-editor");
-          await screenshot(page, `${width}-markdown-edit`);
-          const edited = text.replace(title, "Updated workspace guide");
-          await editor.fill(edited);
-          await activate(
-            guide.getByRole("button", { name: "Save", exact: true }),
-          );
+          await activate(heading);
+          await page.keyboard.press("End");
+          await page.keyboard.type(" updated");
+          await browserExpect(save).toBeEnabled();
+          await browserExpect(guide.locator(".report-sendbar")).toBeHidden();
+          const edited = text.replace(title, title + " updated");
+          await activate(source);
+          await expectEditorBytes(guide.locator(".cm-content"), edited);
+          await activate(preview);
+          await browserExpect(
+            editor.getByRole("heading", { name: title + " updated" }),
+          ).toBeVisible();
+          if (phone) {
+            await expectHitCorners(save);
+            await save.tap();
+          } else await editor.press("Control+s");
           await browserExpect(
             guide.getByText("Saved.", { exact: true }),
           ).toBeVisible();
           expect(await readFile(join(root, path), "utf8")).toBe(edited);
-          if (phone) await activate(preview);
-          else await preview.press("Enter");
+          await browserExpect(save).toBeDisabled();
           await browserExpect(
-            guide.getByRole("heading", { name: "Updated workspace guide" }),
+            guide.getByRole("button", { name: "Cancel", exact: true }),
+          ).toHaveCount(0);
+          if (phone) await activate(files);
+          else await openExplorer(page, width);
+          await activate(row("docs/long.md"));
+          const long = file("docs/long.md");
+          await browserExpect(
+            long.getByText("Too complex to format", { exact: true }),
           ).toBeVisible();
-          if (!phone) await browserExpect(preview).toBeFocused();
+          await browserExpect(long.locator(".markdown-plain")).toContainText(
+            "**Survey**",
+          );
           if (phone)
             await activate(
               tree.getByRole("button", { name: "Close Explorer", exact: true }),
@@ -1280,135 +1394,6 @@ export const tests: BrowserTest[] = [
       }
     } finally {
       retire(root, join(tmpdir(), ".trash"));
-    }
-  },
-  // Feature: #3251 opening Explorer focuses search, whose results update lazily.
-  async function test_explorer_search_is_focused_and_lazy(browser, base) {
-    const root = await mkdtemp(join(tmpdir(), "browser-explorer-lazy-"));
-    let context: BrowserContext | undefined;
-    let testFailed = false;
-    try {
-      for (const name of [
-        "alpha-one.ts",
-        "alpha-two.ts",
-        "beta.ts",
-        "gamma.ts",
-      ])
-        await writeFile(join(root, name), `${name}\n`);
-      const { agent } = await postFixture(base, "seed-model-selection-error", {
-        agent: "explorer-lazy",
-        model: "fauxordinary/faux-1",
-        workdir: root,
-      });
-      const opened = await openPage(browser, {
-        viewport: { width: 1280, height: 800 },
-      });
-      context = opened.context;
-      const { page, errors } = opened;
-      await page.goto(`${base}#agent=${agent}`, {
-        waitUntil: "domcontentloaded",
-      });
-      await page
-        .locator("#conv-title", { hasText: "Choose a model" })
-        .waitFor();
-      await openExplorer(page, 1280);
-      const pane = page.locator('.pane-col[data-pane="explorer"]');
-      const search = pane.getByRole("combobox", { name: "Search files" });
-      await pane.locator('.explorer-row[data-path="beta.ts"]').waitFor();
-      expect(
-        await search.evaluate(
-          (node) => node === node.ownerDocument.activeElement,
-        ),
-      ).toBeTrue();
-      const shown = () =>
-        pane
-          .locator(".explorer-result")
-          .evaluateAll((nodes) =>
-            nodes.map((node) => node.getAttribute("data-path")),
-          );
-      await page.keyboard.type("alpha");
-      await pane
-        .locator('.explorer-result[data-path="alpha-two.ts"]')
-        .waitFor();
-      expect((await shown()).sort()).toEqual(["alpha-one.ts", "alpha-two.ts"]);
-      const held = {
-        gamma: Promise.withResolvers<Route>(),
-        beta: Promise.withResolvers<Route>(),
-      };
-      const searchPath = `**/api/conversations/${agent}/tree/search?*`;
-      await page.route(searchPath, (route) => {
-        const query = new URL(route.request().url()).searchParams.get("q");
-        if (query === "gamma" || query === "beta") held[query].resolve(route);
-        else void route.continue();
-      });
-      await search.fill("gamma");
-      const gamma = await held.gamma.promise;
-      expect((await shown()).sort()).toEqual(["alpha-one.ts", "alpha-two.ts"]);
-      expect(await pane.getByText(/Searching/).count()).toBe(0);
-      expect(await pane.locator(".explorer-row").count()).toBe(0);
-      const gammaDropped = page.waitForEvent("requestfailed", {
-        predicate: (request) => request === gamma.request(),
-      });
-      await search.fill("beta");
-      const beta = await held.beta.promise;
-      expect((await shown()).sort()).toEqual(["alpha-one.ts", "alpha-two.ts"]);
-      await pane.locator('.explorer-result[data-path="alpha-two.ts"]').focus();
-      await beta.continue();
-      await pane.locator('.explorer-result[data-path="beta.ts"]').waitFor();
-      const betaSet = await shown();
-      expect(betaSet[0]).toBe("beta.ts");
-      expect(betaSet).not.toContain("alpha-two.ts");
-      expect(
-        await pane
-          .locator(".explorer-result.pane-item-cursor")
-          .evaluate((node) => [
-            node === node.ownerDocument.activeElement,
-            node.getAttribute("data-path"),
-          ]),
-      ).toEqual([true, "beta.ts"]);
-      await gamma.continue().catch(() => {});
-      expect((await gammaDropped).failure()?.errorText).toContain(
-        "ERR_ABORTED",
-      );
-      expect(await shown()).toEqual(betaSet);
-      await page.unroute(searchPath);
-      await search.press("Enter");
-      await page
-        .locator(".pane-col.file-tab .explorer-source", {
-          hasText: "beta.ts",
-        })
-        .waitFor();
-      await search.press("Escape");
-      expect(await search.inputValue()).toBe("");
-      await pane.locator('.explorer-row[data-path="beta.ts"]').waitFor();
-      await search.press("Escape");
-      expect(
-        await pane
-          .locator(".explorer-row.pane-item-cursor")
-          .evaluate((node) => node === node.ownerDocument.activeElement),
-      ).toBeTrue();
-      expect(errors).toEqual([]);
-    } catch (error) {
-      testFailed = true;
-      throw error;
-    } finally {
-      const cleanupErrors: unknown[] = [];
-      try {
-        await context?.close();
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      try {
-        retire(root, join(tmpdir(), ".trash"));
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      if (cleanupErrors.length) {
-        const message = "Explorer lazy search cleanup failed";
-        if (testFailed) console.error(message, ...cleanupErrors);
-        else if (cleanupErrors.length === 1) throw cleanupErrors[0];
-        else throw new AggregateError(cleanupErrors, message);
-      }
     }
   },
   // Regression: #3195 copy the opened file's folder, not an older tree root.

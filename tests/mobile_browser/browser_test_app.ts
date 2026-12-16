@@ -11,6 +11,7 @@ import { routes as files } from "./server/routes/files";
 import { routes as thread } from "./server/routes/thread";
 import { routes as providers } from "./server/routes/providers";
 import { routes as runs } from "./server/routes/runs";
+import { routes as environments } from "./server/routes/environments";
 const port = Number.parseInt(process.argv[2] ?? "", 10);
 if (!Number.isInteger(port))
   throw new Error("usage: browser_test_app.ts <port>");
@@ -34,6 +35,7 @@ const routes = {
   ...thread(fx),
   ...providers(fx),
   ...runs(fx),
+  ...environments(fx),
 };
 
 let ready = false;

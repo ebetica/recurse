@@ -13,7 +13,6 @@ import {
 } from "./copy.js";
 import {
   FRESH,
-  conversationSwitched,
   focusedRead,
   phaseFor,
   unavailableReason,
@@ -509,16 +508,14 @@ function clearConversationChrome(id: string): void {
   inputEl.placeholder = "Message this agent…";
 }
 
-// Called on each agent switch with whether showCached painted its thread.
+// Called on each agent switch with whether its cached thread painted.
 export function noteConversationSwitch(
   id: string,
   paintedFromCache: boolean,
 ): void {
-  focusedRead.stopReadAuthoritativeId = null;
   // Invariant: v's toggle-all belongs to the conversation it ran in; a switch
   // starts it over rather than untoggling another agent's eyes.
   resetVEye();
-  focusedRead.freshness = conversationSwitched(id, paintedFromCache);
   if (!paintedFromCache) clearConversationChrome(id);
   applyFreshness();
   if (!paintedFromCache) renderColdOutbox(id);
@@ -755,13 +752,16 @@ export function renderDraft(): void {
           </div>`
       : html`<div class="draft-hello">
           <h2>New agent</h2>
-          <div id="draft-tag-host"></div>
-          <div id="draft-permissions-host"></div>
-          <div id="draft-environment-host"></div>
+          <div class="draft-choices">
+            <div id="draft-tag-host"></div>
+            <div id="draft-permissions-host"></div>
+            <div id="draft-environment-host"></div>
+          </div>
+          <div id="unsent-drafts"></div>
         </div>`,
     msgsEl,
   );
-  // Invariant: The selector is intentionally omitted once creation is pending:
+  // Invariant: The selector is omitted once creation is pending:
   // the send job already owns a synchronous snapshot and later UI changes
   // cannot retarget it.
   if (!pending.length) {

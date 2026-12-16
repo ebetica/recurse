@@ -42,7 +42,10 @@ import { tests as conversationTitle } from "./test_conversation_title";
 import { tests as firstLoad } from "./test_first_load";
 import { tests as mobileLayout } from "./test_mobile_layout";
 import { tests as touchFeedback } from "./test_touch_feedback";
+import { tests as slides } from "./test_slides";
+import { tests as slideEditor } from "./test_slide_editor";
 import { tests as panesArtifacts } from "./test_panes_artifacts";
+import { tests as docsEditor } from "./test_docs_editor";
 import { tests as artifactUpdates } from "./test_artifact_updates";
 import { tests as artifactVisit } from "./test_artifact_visit";
 import { tests as artifactAppState } from "./test_artifact_app_state";
@@ -54,6 +57,8 @@ import { tests as filesViewers } from "./test_files_viewers";
 import { tests as filesDocuments } from "./test_files_documents";
 import { tests as filesComments } from "./test_files_comments";
 import { tests as explorer } from "./test_explorer";
+import { tests as explorerSearch } from "./test_explorer_search";
+import { tests as markdownEditor } from "./test_markdown_editor";
 import { tests as fileEdit } from "./test_file_edit";
 import { tests as remoteExplorer } from "./test_remote_explorer";
 import { tests as visibleAttachments } from "./test_visible_attachments";
@@ -78,6 +83,7 @@ import { tests as providerReplay } from "./test_provider_replay";
 import { tests as imageSwipe } from "./test_image_swipe";
 import { tests as threadEdges } from "./test_thread_edges";
 import { tests as durable } from "./test_durable";
+import { tests as blockedPrompt } from "./test_blocked_prompt";
 import { tests as thinking } from "./test_thinking";
 import { tests as liveTools } from "./test_live_tools";
 import { tests as artifactCheck } from "./test_artifact_check";
@@ -134,11 +140,16 @@ export const groups: Array<[string, BrowserTest[]]> = [
       ...artifactAppState,
     ],
   ],
+  ["docs-editor", docsEditor],
+  ["slides", slides],
+  ["slide-editor", slideEditor],
   ["artifact-comments", [...artifactImageComments, ...artifactComments]],
   ["files", [...files, ...filesNavigation]],
   ["files-viewers", [...filesViewers, ...filesDocuments]],
   ["files-comments", filesComments],
   ["explorer", explorer],
+  ["explorer-search", explorerSearch],
+  ["markdown-editor", markdownEditor],
   ["file-edit", fileEdit],
   ["remote-explorer", remoteExplorer],
   ["visible-attachments", visibleAttachments],
@@ -157,7 +168,7 @@ export const groups: Array<[string, BrowserTest[]]> = [
   ["http", http],
   ["image-swipe", imageSwipe],
   ["thread-edges", threadEdges],
-  ["durable", durable],
+  ["durable", [...durable, ...blockedPrompt]],
   ["thinking", thinking],
   ["model-response", modelResponse],
   ["provider-replay", providerReplay],

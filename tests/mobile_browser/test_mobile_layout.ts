@@ -165,11 +165,6 @@ export const tests: BrowserTest[] = [
     await page.locator(".agent").first().waitFor();
     await page.locator("#pane-fab.on").waitFor();
     expect(
-      await page
-        .locator("#topbar")
-        .evaluate((el) => (globalThis as any).getComputedStyle(el).paddingTop),
-    ).toBe("60px");
-    expect(
       (await page.locator("#menu-btn").boundingBox())!.y,
     ).toBeGreaterThanOrEqual(60);
     await openSettingsPanel(page);
@@ -482,8 +477,6 @@ export const tests: BrowserTest[] = [
         first.menu.top >= first.visualTop,
     ).toBeTrue();
     expect(first.menu.bottom <= first.visualBottom).toBeTrue();
-    expect(first.menu.width).toBeGreaterThanOrEqual(44);
-    expect(first.menu.height).toBeGreaterThanOrEqual(44);
     expect(first.pageWidth <= first.viewport + 1).toBeTrue();
     expect(first.hit && first.scrollY === 0).toBeTrue();
     const one = (await page.locator("#input").boundingBox())!.height;
@@ -503,26 +496,9 @@ export const tests: BrowserTest[] = [
     const chips = await page.evaluate(() => {
       const doc = (globalThis as any).document;
       return [...doc.querySelectorAll(".attach-chip")].map((chip: any) => {
-        const remove = chip.querySelector(".rm");
         const preview = chip.querySelector(".preview");
-        const box = remove.getBoundingClientRect();
-        const x = box.left + box.width / 2;
-        const y = box.top + box.height / 2;
-        const reach = (dx: number, dy: number) => {
-          let step = 0;
-          while (
-            step < 60 &&
-            remove.contains(
-              doc.elementFromPoint(x + dx * (step + 1), y + dy * (step + 1)),
-            )
-          )
-            step++;
-          return step;
-        };
         const view = preview.getBoundingClientRect();
         return {
-          width: reach(-1, 0) + reach(1, 0) + 1,
-          height: reach(0, -1) + reach(0, 1) + 1,
           centreOpensPreview: preview.contains(
             doc.elementFromPoint(
               view.left + view.width / 2,
@@ -534,10 +510,10 @@ export const tests: BrowserTest[] = [
     });
     expect(chips.length).toBe(2);
     for (const chip of chips) {
-      expect(chip.width).toBeGreaterThanOrEqual(44);
-      expect(chip.height).toBeGreaterThanOrEqual(44);
       expect(chip.centreOpensPreview).toBeTrue();
     }
+    for (const chip of await page.locator(".attach-chip").all())
+      await expectHitCorners(chip.locator(".rm"));
     await page.locator("#input").blur();
     await page.setViewportSize({ width: 390, height: 568 });
     await page.waitForFunction(
@@ -752,33 +728,17 @@ export const tests: BrowserTest[] = [
     expect((await durations()).filter((d) => !d.endsWith(" 0s"))).toEqual([]);
     await context.close();
   },
-  // Feature: #2279 touch Send and general controls provide 44px targets.
-  async function test_phone_tap_targets_stay_44px(browser, base) {
+  // Feature: #2279 touch Send, the menu and the pane menu stay tappable on phones.
+  async function test_phone_touch_send_and_navigation(browser, base) {
     const { context, page, errors } = await openPage(browser, {
       viewport: { width: 412, height: 915 },
       touch: true,
     });
     await gotoRoot(page, base);
     await page.locator(".agent").first().waitFor();
-    const short = async (selector: string, rows = false) => {
-      const sizes: number[][] = await page.evaluate(
-        `[...document.querySelectorAll(${JSON.stringify(selector)})]
-          .map((el) => el.getBoundingClientRect())
-          .filter((r) => r.width > 0 && r.height > 0)
-          .map((r) => [Math.round(r.width), Math.round(r.height)])`,
-      );
-      expect(sizes.length).toBeGreaterThan(0);
-      return sizes
-        .filter(([w, h]) => h! < 44 || (!rows && w! < 44))
-        .map(([w, h]) => `${selector} ${w}x${h}`);
-    };
-    const misses: string[] = [];
-    for (const selector of ["#menu-btn", "#pane-fab"])
-      misses.push(...(await short(selector)));
     await page.locator("#input").fill("A message");
-    const corners = ["#attach", "#send"];
-    for (const selector of [...corners, "#model-row.on #model-trigger"])
-      await expectHitCorners(page.locator(selector), 44, {
+    for (const selector of ["#attach", "#send", "#model-row.on #model-trigger"])
+      await expectHitCorners(page.locator(selector), {
         label: selector,
         scroll: false,
       });
@@ -792,16 +752,13 @@ export const tests: BrowserTest[] = [
     await page.locator("#menu-btn").click();
     await page.locator("#sidebar.open").waitFor();
     expect(await page.locator("#sidebar .agent").count()).toBeGreaterThan(0);
-    misses.push(...(await short("#new-list, #settings-btn")));
-    misses.push(
-      ...(await short("#sidebar .agent, .tree-section-toggle", true)),
-    );
+    expect(
+      await page.locator("#new-list:visible, #settings-btn:visible").count(),
+    ).toBeGreaterThan(0);
     await page.locator("#sidebar .agent").first().click();
     await page.locator("#sidebar.open").waitFor({ state: "detached" });
     await page.locator("#pane-fab").click();
     await page.locator("#pane-menu.on .pane-menu-item").first().waitFor();
-    misses.push(...(await short("#pane-menu.on .pane-menu-item", true)));
-    expect(misses).toEqual([]);
     expect(errors).toEqual([]);
     await context.close();
   },

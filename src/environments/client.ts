@@ -117,6 +117,7 @@ export class EnvironmentClient implements ChannelTransport {
   #connections = new Map<string, TunnelConnection>();
   #controls = new Map<number, (json: Record<string, unknown>) => void>();
   state: EnvironmentState = { state: "connecting" };
+  #final: EnvironmentState | null = null;
 
   constructor(options: EnvironmentClientOptions) {
     this.#options = options;
@@ -125,6 +126,7 @@ export class EnvironmentClient implements ChannelTransport {
   }
 
   start(): void {
+    if (this.#stopped) return;
     this.#heartbeat = setInterval(() => this.#beat(), HEARTBEAT_MS);
     void this.#dial();
   }
@@ -211,7 +213,7 @@ export class EnvironmentClient implements ChannelTransport {
     this.close();
   }
 
-  close(): void {
+  close(reason?: string): void {
     this.#stopped = true;
     // Nothing more is written to a closing tunnel.
     this.#ready = false;
@@ -219,6 +221,10 @@ export class EnvironmentClient implements ChannelTransport {
     clearTimeout(this.#redial);
     this.#link?.close();
     this.#reset("environment client closed");
+    if (reason !== undefined) {
+      this.#final = { state: "disconnected", reason };
+      this.#setState(this.#final);
+    }
   }
 
   open(connection: TunnelConnection): number {
@@ -302,7 +308,7 @@ export class EnvironmentClient implements ChannelTransport {
   }
 
   #setState(state: EnvironmentState): void {
-    this.state = state;
+    this.state = this.#final ?? state;
     this.#options.onState?.(state);
   }
 

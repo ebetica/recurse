@@ -921,6 +921,14 @@ test("a guest reads only agents in its link's subtree", async () => {
   expect(file.headers.get("content-security-policy")).toBe(
     artifacts.ARTIFACT_ACTIVE_CSP,
   );
+  expect(
+    (
+      await get(`/api/artifacts/${item.id}/edit`, "PUT", {
+        origin: served.url,
+        "content-type": "application/json",
+      })
+    ).status,
+  ).toBe(403);
   const page = await get(`/api/artifacts/${item.id}/page?agent=${child}`);
   expect(page.headers.get("content-security-policy")).toBe(
     artifacts.ARTIFACT_APP_PAGE_CSP,

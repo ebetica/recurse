@@ -287,36 +287,20 @@ async function loadConv(cid: string): Promise<JsonObject> {
   }
 }
 
+function idText(value: unknown): string | null {
+  if (typeof value === "string" && value !== "") return value;
+  return typeof value === "number" && Number.isFinite(value)
+    ? String(value)
+    : null;
+}
+
 function activeRunId(conv: JsonObject | null): string | null {
   if (!conv) return null;
-  const value = conv.active_run;
-  if (
-    (typeof value === "string" ||
-      (typeof value === "number" && Number.isFinite(value))) &&
-    typeof value !== "boolean" &&
-    value !== ""
-  )
-    return String(value);
-  let active: unknown = conv.active_turn;
-  if (!pyTruthy(active)) active = {};
-  if (!isObject(active)) active = {};
-  const turn = active as JsonObject;
-  const runId = turn.run_id;
-  if (
-    (typeof runId === "string" ||
-      (typeof runId === "number" && Number.isFinite(runId))) &&
-    typeof runId !== "boolean" &&
-    runId !== ""
-  )
-    return String(runId);
-  const startedAt = turn.started_at;
-  if (
-    (typeof startedAt === "string" ||
-      (typeof startedAt === "number" && Number.isFinite(startedAt))) &&
-    typeof startedAt !== "boolean" &&
-    startedAt !== ""
-  )
-    return `legacy:${startedAt}`;
+  const active = isObject(conv.active_turn) ? conv.active_turn : {};
+  const runId = idText(conv.active_run) ?? idText(active.run_id);
+  if (runId !== null) return runId;
+  const startedAt = idText(active.started_at);
+  if (startedAt !== null) return `legacy:${startedAt}`;
   return pyTruthy(active) || conv.status === "running"
     ? "legacy:running"
     : null;
@@ -349,28 +333,18 @@ async function runGit(args: string[], cwd: string): Promise<[number, string]> {
 
 async function lastCommitText(workdir: unknown): Promise<string> {
   if (typeof workdir !== "string" || !workdir) return "(unknown directory)";
-  if (!existsSync(workdir)) return "(directory unavailable)";
   try {
     if (!statSync(workdir).isDirectory()) return "(directory unavailable)";
   } catch {
     return "(directory unavailable)";
   }
-  try {
-    const [code] = await runGit(["rev-parse", "--show-toplevel"], workdir);
-    if (code !== 0) return "(not a git repository)";
-  } catch {
-    return "(git unavailable)";
-  }
-  try {
-    const [code, out] = await runGit(
-      ["log", "-1", "--oneline", "--no-decorate"],
-      workdir,
-    );
-    if (code !== 0 || !out) return "(no commits yet)";
-    return out;
-  } catch {
-    return "(git unavailable)";
-  }
+  const [repoCode] = await runGit(["rev-parse", "--show-toplevel"], workdir);
+  if (repoCode !== 0) return "(not a git repository)";
+  const [code, out] = await runGit(
+    ["log", "-1", "--oneline", "--no-decorate"],
+    workdir,
+  );
+  return code !== 0 || !out ? "(no commits yet)" : out;
 }
 
 async function enterChildWorktree(
@@ -448,13 +422,18 @@ function permissionLines(granted: JsonObject): string {
   return head + warning.map((line) => `${String(line)}\n`).join("");
 }
 
-async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
+async function cmdCreate(parsed: Parsed): Promise<string> {
   const titleRaw = parsed.options.get("--title");
   const title = cleanTitle(titleRaw);
   if (title === null)
     parserFailure(
       "--title is required; use a short kebab-case name like 'sidebar-design'",
     );
+  const cid = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+  const req: JsonObject = { id: cid, title, prompt: parsed.positional[0]! };
+  const effortRaw = parsed.options.get("--effort");
+  const effort = typeof effortRaw === "string" ? Number(effortRaw) : undefined;
+  if (effort !== undefined) req.effort = effort;
   const remote = parsed.options.get("--remote");
   if (typeof remote === "string") {
     if (parsed.options.has("--taken-over"))
@@ -475,19 +454,15 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
       parserFailure(
         "--remote cannot be combined with sibling, worktree or environment options",
       );
-    const id = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
-    const target = `${id}@${remote}`;
+    const target = `${cid}@${remote}`;
     const backend = backendFor(target);
-    const req: JsonObject = { id, title, prompt: parsed.positional[0]! };
-    const effort = parsed.options.get("--effort");
-    if (typeof effort === "string") req.effort = Number(effort);
     await api("POST", backend.path("/api/conversations/spawn"), req);
     const outcome = await waitForSpawn(target, SPAWN_WAIT_SECONDS);
     if (outcome?.status === "rejected")
       throw new CliFailure(
         `Could not create ${target}: ${String(outcome.message)}\n`,
       );
-    return `${stdout}Spawn ${outcome ? "accepted" : "queued"}: remote agent ${target}. No automatic parent report is sent.\n`;
+    return `Spawn ${outcome ? "accepted" : "queued"}: remote agent ${target}. No automatic parent report is sent.\n`;
   }
   const caller = process.env.RECURSE_AGENT_ID || null;
   const sibling = parsed.options.has("--sibling");
@@ -498,7 +473,6 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
     if (parent !== null && typeof parent !== "string")
       parserFailure("the calling agent has an invalid parent");
   }
-  const cid = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
   let workdir: string | null = null;
   const worktreeValue = parsed.options.get("--worktree");
   const environment = parsed.options.get("--environment");
@@ -507,20 +481,14 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
     const away = worktreesUnavailable(process.env);
     if (away !== null)
       throw new CliFailure(`create --worktree: ${worktreeRefusal(away)}\n`);
-  }
-  if (typeof worktreeValue === "string")
     workdir = await enterChildWorktree(
       worktreeValue,
       cid,
       parsed.options.get("--worktree-source") as string | undefined,
       parsed.options.get("--commit") as string | undefined,
     );
-  const req: JsonObject = {
-    id: cid,
-    parent,
-    title,
-    prompt: parsed.positional[0]!,
-  };
+  }
+  req.parent = parent;
   const takenOver = parsed.options.has("--taken-over");
   if (takenOver) req.taken_over = true;
   if (typeof environment === "string") req.environment = environment;
@@ -529,9 +497,6 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
     req.sibling = true;
     req.creator = caller;
   }
-  const effortRaw = parsed.options.get("--effort");
-  const effort = typeof effortRaw === "string" ? Number(effortRaw) : undefined;
-  if (effort !== undefined) req.effort = effort;
   const named = parsed.options.get("--permissions");
   const inline = parsed.options.get("--permissions-json");
   if (typeof named === "string" && typeof inline === "string")
@@ -562,7 +527,7 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
   if (Number.isNaN(timeout)) timeout = SPAWN_WAIT_SECONDS;
   timeout = Math.min(Math.max(timeout, 0), 15);
   const outcome = await waitForSpawn(cid, timeout);
-  stdout += permissionLines(granted);
+  const stdout = permissionLines(granted);
   const picked =
     effort && granted.narrowed === null ? ` at effort level ${effort}` : "";
   const wtnote =
@@ -588,7 +553,7 @@ async function cmdCreate(parsed: Parsed, stdout: string): Promise<string> {
   return `${stdout}Spawn accepted: ${kind} ${cid} (parent ${parent})${picked}${wtnote}. Its final message will be delivered ${destination} when it finishes.\n`;
 }
 
-async function cmdSend(parsed: Parsed, stdout: string): Promise<string> {
+async function cmdSend(parsed: Parsed): Promise<string> {
   const [cid, message] = parsed.positional;
   if (cid!.includes("@")) {
     const [agent, label] = cid!.split("@");
@@ -664,17 +629,17 @@ async function cmdSend(parsed: Parsed, stdout: string): Promise<string> {
       delivered.interrupted === true
         ? "Stopped the running turn; the message will run next."
         : "There was no running turn to stop; the message will start fresh.";
-    return `${stdout}Message delivered to agent ${cid}. ${action} The turn's reply will be delivered to its parent when it finishes; read the agent's transcript.txt for the full history meanwhile.\n`;
+    return `Message delivered to agent ${cid}. ${action} The turn's reply will be delivered to its parent when it finishes; read the agent's transcript.txt for the full history meanwhile.\n`;
   }
-  return `${stdout}Message delivered to agent ${cid}; it will pick it up within a moment. The turn's reply will be delivered to its parent when it finishes; read the agent's transcript.txt for the full history meanwhile.\n`;
+  return `Message delivered to agent ${cid}; it will pick it up within a moment. The turn's reply will be delivered to its parent when it finishes; read the agent's transcript.txt for the full history meanwhile.\n`;
 }
 
-async function cmdInterrupt(parsed: Parsed, stdout: string): Promise<string> {
+async function cmdInterrupt(parsed: Parsed): Promise<string> {
   const cid = parsed.positional[0]!;
   const conv = await loadConv(cid);
   const target = conv.status === "running" ? activeRunId(conv) : null;
   if (conv.status !== "idle" && !target) {
-    return `${stdout}Agent ${cid} has no running turn to interrupt (status: ${conv.status ?? "unknown"}).\n`;
+    return `Agent ${cid} has no running turn to interrupt (status: ${conv.status ?? "unknown"}).\n`;
   }
   const backend = backendFor(cid);
   const result = await api(
@@ -686,8 +651,8 @@ async function cmdInterrupt(parsed: Parsed, stdout: string): Promise<string> {
     },
   );
   if (!target || result.status === "stopped_processes")
-    return `${stdout}Background stop accepted for agent ${cid}; no turn interrupted.\n`;
-  return `${stdout}Interrupt accepted for agent ${cid}, run ${codePointSlice(String(target), 8)}; status: stopping. Background cleanup completion/failure will appear as a platform record in the target thread; no replacement turn starts.\n`;
+    return `Background stop accepted for agent ${cid}; no turn interrupted.\n`;
+  return `Interrupt accepted for agent ${cid}, run ${codePointSlice(String(target), 8)}; status: stopping. Background cleanup completion/failure will appear as a platform record in the target thread; no replacement turn starts.\n`;
 }
 
 async function loadAllConvs(): Promise<Map<string, JsonObject>> {
@@ -730,7 +695,7 @@ function descendantIds(
   return out;
 }
 
-async function cmdMove(parsed: Parsed, stdout: string): Promise<string> {
+async function cmdMove(parsed: Parsed): Promise<string> {
   const cid = parsed.positional[0]!;
   const newParent = parsed.options.has("--top-level")
     ? null
@@ -748,17 +713,17 @@ async function cmdMove(parsed: Parsed, stdout: string): Promise<string> {
   }
   if ((convs.get(cid)!.parent ?? null) === newParent)
     return newParent === null
-      ? `${stdout}Agent ${cid} is already top-level; nothing to do.\n`
-      : `${stdout}Agent ${cid} is already a child of ${newParent}; nothing to do.\n`;
+      ? `Agent ${cid} is already top-level; nothing to do.\n`
+      : `Agent ${cid} is already a child of ${newParent}; nothing to do.\n`;
   await api("POST", `/api/conversations/${cid}/reparent`, {
     parent: newParent,
   });
   return newParent === null
-    ? `${stdout}Move requested: agent ${cid} (and its subtree) will become top-level; its worktree is unchanged.\n`
-    : `${stdout}Move requested: agent ${cid} (and its subtree) will be re-parented under ${newParent}; its worktree is unchanged.\n`;
+    ? `Move requested: agent ${cid} (and its subtree) will become top-level; its worktree is unchanged.\n`
+    : `Move requested: agent ${cid} (and its subtree) will be re-parented under ${newParent}; its worktree is unchanged.\n`;
 }
 
-async function cmdTag(parsed: Parsed, stdout: string): Promise<string> {
+async function cmdTag(parsed: Parsed): Promise<string> {
   const cid = parsed.positional[0]!;
   const list = (flag: string) =>
     String(parsed.options.get(flag) ?? "")
@@ -771,7 +736,7 @@ async function cmdTag(parsed: Parsed, stdout: string): Promise<string> {
     parserFailure("tag", "give --add or --remove with at least one tag");
   await api("POST", `/api/conversations/${cid}/tags`, { add, remove });
   const changes = [...add.map((t) => `+${t}`), ...remove.map((t) => `-${t}`)];
-  return `${stdout}Tags changed on ${cid}: ${changes.join(" ")}\n`;
+  return `Tags changed on ${cid}: ${changes.join(" ")}\n`;
 }
 
 function targetLabel(conv: JsonObject): string {
@@ -838,17 +803,22 @@ function fmtElapsed(value: unknown): string {
   return `${hours}h${minutes}m`;
 }
 
+function meta(tool: string, text: string): JsonObject {
+  return { off: 0, ts: null, role: "meta", tool, text };
+}
+
 /** The background-shell lines of tail, from the instance's index row. */
 function shellMetaLines(shells: unknown): JsonObject[] {
-  const base: JsonObject = { off: 0, ts: null, role: "meta", tool: "shell" };
   if (!Array.isArray(shells))
-    return [{ ...base, text: "(background shells unavailable)" }];
+    return [meta("shell", "(background shells unavailable)")];
   const rows = shells.filter(isObject).slice(0, 20);
-  if (!rows.length) return [{ ...base, text: "(none)" }];
-  return rows.map((item) => ({
-    ...base,
-    text: `${typeof item.id === "string" ? item.id : "?"} (${typeof item.mode === "string" ? item.mode : "?"}, ${fmtElapsed(item.elapsed_seconds)}) ${typeof item.command === "string" ? oneLine(item.command, 200) : ""}`.trim(),
-  }));
+  if (!rows.length) return [meta("shell", "(none)")];
+  return rows.map((item) =>
+    meta(
+      "shell",
+      `${typeof item.id === "string" ? item.id : "?"} (${typeof item.mode === "string" ? item.mode : "?"}, ${fmtElapsed(item.elapsed_seconds)}) ${typeof item.command === "string" ? oneLine(item.command, 200) : ""}`.trim(),
+    ),
+  );
 }
 
 function selectExchange(rows: Row[]): Row[] {
@@ -910,23 +880,12 @@ async function emitTail(
   target = String(conv.id),
 ): Promise<{ stdout: string; stderr: string }> {
   const workdir = String(conv.workdir || "(unknown)");
-  let stdout = jsonLine({
-    off: 0,
-    ts: null,
-    role: "meta",
-    tool: "cwd",
-    text: workdir,
-  });
+  let stdout = jsonLine(meta("cwd", workdir));
   for (const line of shellMetaLines(conv.shells)) stdout += jsonLine(line);
-  stdout += jsonLine({
-    off: 0,
-    ts: null,
-    role: "meta",
-    tool: "commit",
-    text: backendFor(target).remote
-      ? "(remote)"
-      : await lastCommitText(workdir),
-  });
+  const commit = backendFor(target).remote
+    ? "(remote)"
+    : await lastCommitText(workdir);
+  stdout += jsonLine(meta("commit", commit));
   let rows: Row[] = [];
   try {
     let before: number | undefined;
@@ -971,7 +930,7 @@ async function cmdRead(parsed: Parsed): Promise<Output> {
   return { code: 0, stdout: result.text, stderr: "" };
 }
 
-async function cmdTail(parsed: Parsed, stdout: string): Promise<Output> {
+async function cmdTail(parsed: Parsed): Promise<Output> {
   const target = parsed.positional[0]!;
   const conv = backendFor(target).remote
     ? await loadConv(target)
@@ -980,7 +939,7 @@ async function cmdTail(parsed: Parsed, stdout: string): Promise<Output> {
     conv,
     backendFor(target).remote ? target : String(conv.id),
   );
-  return { code: 0, stdout: stdout + result.stdout, stderr: result.stderr };
+  return { code: 0, ...result };
 }
 
 function resolveWaitCids(
@@ -1095,7 +1054,7 @@ async function cmdIdle(parsed: Parsed): Promise<Output> {
   }
 }
 
-async function cmdWait(parsed: Parsed, stdout: string): Promise<Output> {
+async function cmdWait(parsed: Parsed): Promise<Output> {
   const timeoutRaw = parsed.options.get("--timeout");
   const timeout =
     typeof timeoutRaw === "string" ? parseFloatPython(timeoutRaw) : 300;
@@ -1150,22 +1109,15 @@ async function cmdWait(parsed: Parsed, stdout: string): Promise<Output> {
   if (!live)
     return {
       code: 0,
-      stdout:
-        stdout +
-        jsonLine({
-          off: 0,
-          ts: null,
-          role: "meta",
-          tool: "status",
-          text: `agent ${finished} is gone`,
-        }),
+      stdout: jsonLine(meta("status", `agent ${finished} is gone`)),
       stderr: "",
     };
   const tail = await emitTail(live, finished);
-  return { code: 0, stdout: stdout + tail.stdout, stderr: tail.stderr };
+  return { code: 0, ...tail };
 }
 
-async function cmdRm(parsed: Parsed, stdout: string): Promise<string> {
+async function cmdRm(parsed: Parsed): Promise<string> {
+  let stdout = "";
   const convs = parsed.positional.some((cid) => !backendFor(cid).remote)
     ? await loadAllConvs()
     : new Map<string, JsonObject>();
@@ -1253,6 +1205,7 @@ async function cmdSearch(parsed: Parsed): Promise<Output> {
     systemFailure(
       "This backend cannot apply these search options; update it or use a plain literal search.",
     );
+  const suffix = backend?.remote ? target!.slice(target!.lastIndexOf("@")) : "";
   return {
     code: 0,
     stdout: result.hits
@@ -1270,9 +1223,7 @@ async function cmdSearch(parsed: Parsed): Promise<Output> {
           systemFailure(
             "The running instance returned invalid search results.",
           );
-        const agent = backend?.remote
-          ? `${hit.agent}${target!.slice(target!.lastIndexOf("@"))}`
-          : hit.agent;
+        const agent = hit.agent + suffix;
         const time =
           Number.isFinite(hit.time) &&
           hit.time > 0 &&
@@ -1296,9 +1247,7 @@ async function cmdSearch(parsed: Parsed): Promise<Output> {
                 systemFailure(
                   "The running instance returned invalid search coverage.",
                 );
-              const agent = backend?.remote
-                ? `${item.agent}${target!.slice(target!.lastIndexOf("@"))}`
-                : item.agent;
+              const agent = item.agent + suffix;
               return `Incomplete: ${oneLine(agent, agent.length)} — ${item.reason === "missing" ? "transcript missing (not indexed)" : "transcript may be stale (catch-up pending)"}.\n`;
             })
             .join("")
@@ -1308,7 +1257,7 @@ async function cmdSearch(parsed: Parsed): Promise<Output> {
   };
 }
 
-async function cmdRevive(parsed: Parsed, stdout: string): Promise<string> {
+async function cmdRevive(parsed: Parsed): Promise<string> {
   const from = parsed.options.get("--from");
   const target = parsed.positional[0]!;
   const parentOption = parsed.options.get("--parent");
@@ -1344,7 +1293,7 @@ async function cmdRevive(parsed: Parsed, stdout: string): Promise<string> {
   const on =
     typeof result.environment === "string" ? ` on ${result.environment}` : "";
   const notes = Array.isArray(result.notes) ? result.notes.map(String) : [];
-  return `${stdout}Revived: agent ${String(result.id)} (${String(result.title ?? "")}) ${where} in ${String(result.workdir)}${on}, with its history; it starts no turn until messaged.\n${notes.map((note) => `${note}\n`).join("")}`;
+  return `Revived: agent ${String(result.id)} (${String(result.title ?? "")}) ${where} in ${String(result.workdir)}${on}, with its history; it starts no turn until messaged.\n${notes.map((note) => `${note}\n`).join("")}`;
 }
 
 async function execute(args: string[]): Promise<Output> {
@@ -1356,23 +1305,26 @@ async function execute(args: string[]): Promise<Output> {
       return { code: 0, stdout: error.message, stderr: "" };
     throw error;
   }
-  let stdout = "";
   if (["move", "revive", "tag"].includes(parsed.command)) {
-    const targets = parsed.command === "create" ? [] : parsed.positional;
     if (
-      targets.some((value) => value.includes("@")) ||
+      parsed.positional.some((value) => value.includes("@")) ||
       String(parsed.options.get("--to") ?? "").includes("@") ||
       String(parsed.options.get("--parent") ?? "").includes("@")
     )
       systemFailure(`${parsed.command} does not support remote targets`);
   }
+  const commands = new Map([
+    ["create", cmdCreate],
+    ["send", cmdSend],
+    ["interrupt", cmdInterrupt],
+    ["move", cmdMove],
+    ["rm", cmdRm],
+    ["tag", cmdTag],
+    ["revive", cmdRevive],
+  ]);
+  const command = commands.get(parsed.command);
+  if (command) return { code: 0, stdout: await command(parsed), stderr: "" };
   switch (parsed.command) {
-    case "create":
-      stdout = await cmdCreate(parsed, stdout);
-      return { code: 0, stdout, stderr: "" };
-    case "send":
-      stdout = await cmdSend(parsed, stdout);
-      return { code: 0, stdout, stderr: "" };
     case "compact": {
       const backend = backendFor(parsed.positional[0]!);
       const response = await api(
@@ -1383,21 +1335,6 @@ async function execute(args: string[]): Promise<Output> {
       );
       return { code: 0, stdout: jsonLine(response), stderr: "" };
     }
-    case "interrupt":
-      stdout = await cmdInterrupt(parsed, stdout);
-      return { code: 0, stdout, stderr: "" };
-    case "move":
-      stdout = await cmdMove(parsed, stdout);
-      return { code: 0, stdout, stderr: "" };
-    case "rm":
-      stdout = await cmdRm(parsed, stdout);
-      return { code: 0, stdout, stderr: "" };
-    case "tag":
-      stdout = await cmdTag(parsed, stdout);
-      return { code: 0, stdout, stderr: "" };
-    case "revive":
-      stdout = await cmdRevive(parsed, stdout);
-      return { code: 0, stdout, stderr: "" };
     case "search":
       return await cmdSearch(parsed);
     case "read":
@@ -1407,9 +1344,9 @@ async function execute(args: string[]): Promise<Output> {
     case "idle":
       return await cmdIdle(parsed);
     case "tail":
-      return await cmdTail(parsed, stdout);
+      return await cmdTail(parsed);
     case "wait":
-      return await cmdWait(parsed, stdout);
+      return await cmdWait(parsed);
     default:
       throw new Error(`unknown command ${parsed.command}`);
   }

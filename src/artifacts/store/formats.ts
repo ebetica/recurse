@@ -1,6 +1,7 @@
 // Artifact entry conventions and response formats for committed files.
 import { basename, extname } from "node:path";
 import { ArtifactInvalid, type ResolvedContext } from "./layout";
+import { SLIDES_ENTRY } from "../../shared/slides";
 import type { TreeRow } from "./refs";
 
 export const APP_ENTRY = "index.html";
@@ -17,13 +18,14 @@ export function codePointCompare(left: string, right: string): number {
   return a.length - b.length;
 }
 
-/** A document (index.md) or an app (index.html, which wins), or neither. */
+/** Keep existing apps and documents ahead of deck sources. */
 export function artifactKind(
   rows: readonly TreeRow[],
-): "document" | "app" | null {
-  const roots = new Set(rows.map(([name]) => name));
-  if (roots.has(APP_ENTRY)) return "app";
-  if (roots.has(DOCUMENT_ENTRY)) return "document";
+): "document" | "app" | "slides" | null {
+  const entry = detectEntry(rows);
+  if (entry === APP_ENTRY) return "app";
+  if (entry === DOCUMENT_ENTRY) return "document";
+  if (entry === SLIDES_ENTRY) return "slides";
   return null;
 }
 
@@ -34,7 +36,7 @@ export function detectEntry(rows: readonly TreeRow[]): string | null {
     .filter(([name]) => name !== ".artifact.json")
     .map(([name]) => name);
   const roots = blobs.filter((name) => !name.includes("/"));
-  for (const candidate of ["index.html", "index.md"]) {
+  for (const candidate of [APP_ENTRY, DOCUMENT_ENTRY, SLIDES_ENTRY]) {
     if (roots.includes(candidate)) return candidate;
   }
   if (blobs.length === 1) return blobs[0]!;
@@ -113,6 +115,7 @@ export function mediaForName(name: string, inline = false): string {
 }
 
 export function formatFor(name: string): string {
+  if (name === SLIDES_ENTRY) return "slides";
   const suffix = extname(name).toLowerCase();
   const mapped = FORMAT_SUFFIXES[suffix];
   if (mapped) return mapped;
@@ -131,6 +134,6 @@ export function sourceEntry(ctx: ResolvedContext, source: string): string {
   if (format === "markdown") return DOCUMENT_ENTRY;
   if (format === "html") return APP_ENTRY;
   throw new ArtifactInvalid(
-    `a new Artifact starts from a Markdown (.md) or HTML (.html) file, not ${JSON.stringify(name)}`,
+    `create a Doc from Markdown (.md) or an App from HTML (.html), not ${JSON.stringify(name)}`,
   );
 }

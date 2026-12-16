@@ -3,7 +3,7 @@
 import { call } from "../api.js";
 import type { ApiBody, ThemeSettings } from "../../src/shared/api/index.js";
 import { CHECK_ICON } from "../icons.js";
-import { applyTheme, setThemePreview } from "./themes.js";
+import { applyTheme, setThemePreview } from "../live-theme/index.js";
 import { settingsDetail } from "./layout.js";
 
 let saves = Promise.resolve();

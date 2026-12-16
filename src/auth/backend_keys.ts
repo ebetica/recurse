@@ -1,7 +1,6 @@
 // Inbound per-home keys grant operator authority, not provider/service auth.
 // Agent provenance narrows that authority on both proxy and receiving sides.
 // Recheck disk digests per request; serialize atomic 0600 credential writes.
-// See ../backends/README.md for route scope and credential lifecycle.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { open, rename, unlink, stat } from "node:fs/promises";
