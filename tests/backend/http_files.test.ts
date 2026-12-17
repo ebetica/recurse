@@ -16,6 +16,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import * as artifacts from "../../src/artifacts";
+import type { ArtifactComment } from "../../src/shared/artifacts";
 import {
   ARTIFACT_ACTIVE_CSP,
   ARTIFACT_APP_PAGE_CSP,
@@ -1002,6 +1003,187 @@ describe("owner scoping", () => {
         })
       ).status,
     ).toBe(304);
+  });
+
+  // Feature: #4302 Artifact comments are stored beside the Artifact on its owning server
+  test("Artifact comments stay beside the Artifact, publish no version and go with it", async () => {
+    const base = `http://127.0.0.1:${app.running.port}`;
+    const artifact = refs.values.get("art_a")!;
+    const version = refs.values.get("v1")!;
+    const authorization = `Bearer ${(await app.backendKeys.mint("comments-test")).key}`;
+    const remoteAgent = { "x-recurse-agent-caller": "owner-a", authorization };
+    const call = (
+      method: string,
+      tail = "",
+      body?: unknown,
+      headers: Record<string, string> = {},
+      query = "",
+    ) =>
+      fetch(
+        `${base}/api/artifacts/${artifact}/comments${tail}?agent=owner-a${query}`,
+        {
+          method,
+          headers: {
+            "content-type": "application/json",
+            origin: base,
+            ...headers,
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        },
+      );
+    const listed = async (headers: Record<string, string> = {}) =>
+      (
+        (await (await call("GET", "", undefined, headers)).json()) as {
+          comments: ArtifactComment[];
+        }
+      ).comments;
+    const read = async (path: string) =>
+      (await fetch(`${base}/api/artifacts/${path}agent=owner-a`)).json();
+    const versions = async () =>
+      ((await read(`${artifact}/versions?`)) as { versions: unknown[] })
+        .versions.length;
+    const revision = async () =>
+      ((await read("revision?")) as { revision: string }).revision;
+    const before = { versions: await versions(), revision: await revision() };
+
+    const created = await call("POST", "", {
+      version,
+      page: "notes.md",
+      quote: "Hello",
+      text_range: { start: 2, end: 7 },
+      text: "Clarify",
+    });
+    expect(created.status).toBe(200);
+    const draft = (await created.json()) as ArtifactComment;
+    expect(draft).toMatchObject({
+      version,
+      page: "notes.md",
+      quote: "Hello",
+      text_range: { start: 2, end: 7 },
+      text: "Clarify",
+      status: "draft",
+      mine: true,
+      rev: 1,
+      author: { kind: "operator" },
+    });
+    expect(await revision()).not.toBe(before.revision);
+    expect(await versions()).toBe(before.versions);
+    for (const body of [
+      { version: "0".repeat(40), quote: "", text: "x" },
+      { version, quote: "", text: "" },
+    ])
+      expect((await call("POST", "", body)).status).toBe(400);
+    expect(
+      (await call("POST", "", { version, quote: "", text: "x" }, remoteAgent))
+        .status,
+    ).toBe(403);
+    expect(await listed(remoteAgent)).toEqual([]);
+    expect(await listed({ authorization })).toEqual([draft]);
+    const chosen = {
+      version,
+      quote: "Hi",
+      text: "Once",
+      id: "0123456789abcdef",
+    };
+    const first = (await (
+      await call("POST", "", chosen)
+    ).json()) as ArtifactComment;
+    expect(first).toMatchObject({ id: chosen.id, text: "Once", rev: 1 });
+    expect(
+      await (await call("POST", "", { ...chosen, text: "Twice" })).json(),
+    ).toEqual(first);
+    expect((await call("POST", "", { ...chosen, id: "Z" })).status).toBe(400);
+    expect(
+      (await call("DELETE", `/${chosen.id}`, undefined, {}, "&rev=1")).status,
+    ).toBe(204);
+
+    const edits = await Promise.all(
+      ["First", "Second"].map((text) =>
+        call("PUT", `/${draft.id}`, { rev: 1, text }),
+      ),
+    );
+    expect(edits.map((response) => response.status).sort()).toEqual([200, 409]);
+    const sent = (await (
+      await call("PUT", `/${draft.id}`, { rev: 2, status: "sent" })
+    ).json()) as ArtifactComment;
+    expect(sent).toMatchObject({ status: "sent", rev: 3 });
+    expect(
+      (await call("PUT", `/${draft.id}`, { rev: 3, text: "Later" })).status,
+    ).toBe(403);
+    expect(await listed(remoteAgent)).toEqual([{ ...sent, mine: false }]);
+    expect(
+      (
+        await call(
+          "PUT",
+          `/${draft.id}`,
+          { rev: 3, status: "resolved" },
+          remoteAgent,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (await call("PUT", `/${draft.id}`, { rev: 3, status: "resolved" }))
+        .status,
+    ).toBe(200);
+    for (const agent of ["owner-b", "missing-owner"])
+      expect(
+        (
+          await fetch(
+            `${base}/api/artifacts/${artifact}/comments?agent=${agent}`,
+          )
+        ).status,
+      ).toBe(404);
+    expect(
+      (await call("DELETE", `/${draft.id}`, undefined, {}, "&rev=3")).status,
+    ).toBe(409);
+    expect(
+      (await call("DELETE", `/${draft.id}`, undefined, {}, "&rev=4")).status,
+    ).toBe(204);
+    expect(await listed()).toEqual([]);
+
+    const context = { ...app.artifacts, anyKind: true };
+    const doomed = await artifacts.create(context, {
+      owner: "owner-b",
+      title: "Doomed",
+    });
+    const repo = join(app.artifacts.artifactsDir, "owner-b", String(doomed.id));
+    await writeFile(join(repo, "notes.md"), "# Doomed\n");
+    const published = await artifacts.publish(
+      context,
+      "owner-b",
+      String(doomed.id),
+    );
+    const doomedComments = `${base}/api/artifacts/${doomed.id}/comments?agent=owner-b`;
+    const json = { "content-type": "application/json", origin: base };
+    expect(
+      (
+        await fetch(doomedComments, {
+          method: "POST",
+          headers: json,
+          body: JSON.stringify({
+            version: published.version,
+            quote: "Doomed",
+            text: "Gone soon",
+          }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      await Bun.file(join(repo, ".git", "recurse-comments.json")).exists(),
+    ).toBe(true);
+    expect(
+      (
+        await fetch(`${base}/api/artifacts/${doomed.id}`, {
+          method: "DELETE",
+          headers: json,
+          body: JSON.stringify({
+            agent: "owner-b",
+            expected_version: published.version,
+          }),
+        })
+      ).status,
+    ).toBe(200);
+    expect((await fetch(doomedComments)).status).toBe(404);
   });
 });
 

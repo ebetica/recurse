@@ -97,6 +97,10 @@ relay-idle                   RemoteRelay     PauseOnlyIdle            Bug="idle-
 relay-wake                   RemoteRelay     NoPollingWake            Bug="poll-wake"
 relay-revoked                RemoteRelay     NoAutomaticWhileRevoked  Bug="revoked-poll"
 relay-stale                  RemoteRelay     RevocationOwnership      Bug="stale-success"
+modal-handoff                WebHandoff      exhaust
+modal-handoff-commit-gated   WebHandoff      ProvenStopReceipted      Bug="commit-gated"
+modal-handoff-early-receipt  WebHandoff      NoTwoWriters             Bug="early-receipt"
+modal-handoff-no-grace       WebHandoff      NoLateCommitOverlap      Bug="no-grace"
 permissions                  Permissions     exhaust
 permissions-tree-parent      Permissions     NarrowOnly               Bug="tree-parent" INVARIANTS=TypeOK,NarrowOnly
 permissions-live-definition  Permissions     OnlyOperatorWidens       Bug="live-definition" INVARIANTS=TypeOK,OnlyOperatorWidens

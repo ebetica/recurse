@@ -43,6 +43,16 @@ function release(docs: Documents) {
     for (const note of notes.values()) note.crop?.release();
 }
 let cidSeq = 0;
+export const newCommentId = (): string => `ac${++cidSeq}`;
+/** Set by the module that keeps Artifact comments on their server. */
+export const commentHooks = {
+  saved(_owner: string): void {},
+  dropped(_notes: Comment[]): void {},
+  editClosed(): void {},
+};
+/** The staged comment open in the editor, if any. */
+export const editedComment = (): Comment | undefined =>
+  selectionDraft?.edit?.comment;
 const documents = stagedComments(
   "document-comments",
   (values, owner) => {
@@ -71,11 +81,22 @@ const documents = stagedComments(
           ![c.textRange.start, c.textRange.end].every(Number.isInteger))
       )
         continue;
+      const server =
+        c.server &&
+        typeof c.server.id === "string" &&
+        Number.isInteger(c.server.rev) &&
+        typeof c.server.text === "string"
+          ? c.server
+          : undefined;
       const key = commentKey(owner, c.artifactId, c.page);
       if (!key) continue;
       const notes = docs.get(key) ?? new Map<string, Comment>();
-      const cid = `ac${++cidSeq}`;
-      notes.set(cid, { ...c, cid, crop: undefined });
+      const cid = newCommentId();
+      const serverId =
+        typeof c.serverId === "string" && /^[0-9a-f]{16}$/.test(c.serverId)
+          ? c.serverId
+          : server?.id;
+      notes.set(cid, { ...c, cid, crop: undefined, server, serverId });
       docs.set(key, notes);
     }
     return docs;
@@ -89,18 +110,27 @@ const documents = stagedComments(
 function byKey(id: string) {
   return documents.get(id.split("\n", 1)[0]);
 }
+export function saveComments(owner: string): void {
+  documents.save(owner);
+  commentHooks.saved(owner);
+}
+/** Keep the tab's copy current without asking for another server save. */
+export const persistComments = (owner: string) => documents.save(owner);
 export const comments = { get: (id: string) => byKey(id).get(id) };
 export function dropComments(id: string): void {
   const owner = id.split("\n", 1)[0];
   const docs = documents.get(owner);
-  for (const comment of docs.get(id)?.values() ?? []) comment.crop?.release();
-  if (docs.delete(id)) documents.save(owner);
+  const notes = [...(docs.get(id)?.values() ?? [])];
+  for (const comment of notes) comment.crop?.release();
+  commentHooks.dropped(notes);
+  if (docs.delete(id)) saveComments(owner);
 }
 export function dropAllComments(owner: string): void {
   const docs = documents.get(owner);
   release(docs);
+  commentHooks.dropped(stagedNotes(owner));
   docs.clear();
-  documents.save(owner);
+  saveComments(owner);
   for (const pane of document.querySelectorAll<CommentPane>(".pane-body")) {
     if (pane._rs?.agentId === owner) clearStaleCards(pane);
   }
@@ -147,7 +177,7 @@ export function pendingCommentVersion(pane: CommentPane): string | undefined {
   return key ? comments.get(key)?.values().next().value?.version : undefined;
 }
 export function notifyCommentChange(pane: CommentPane): void {
-  if (pane._rs.agentId) documents.save(pane._rs.agentId);
+  if (pane._rs.agentId) saveComments(pane._rs.agentId);
   pane.dispatchEvent(
     new CustomEvent("recurse:comments-changed", {
       bubbles: true,
@@ -250,10 +280,14 @@ function makeHighlightFocusable(marks: HTMLElement[], quote: string): void {
 export function orderedComments(
   id: string | null,
   doc: Element | null,
+  readingOrder = false,
 ): Comment[] {
   const list = id ? [...(comments.get(id)?.values() || [])] : [];
   if (!doc) return list;
-  if (codeSelections.has(doc))
+  if (
+    codeSelections.has(doc) &&
+    !(readingOrder && list.some((note) => note.box))
+  )
     return list.sort(
       (a, b) => (a.textRange?.start ?? 0) - (b.textRange?.start ?? 0),
     );
@@ -307,9 +341,11 @@ export function cancelSelectionComment(
   // in.
   const pane = selectionDraft?.pane;
   const owned = !!pane || !popover.hidden;
+  const edited = !!selectionDraft?.edit;
   selectionDraft?.mark?.remove();
   selectionDraft?.crop?.release();
   setSelectionDraft(null);
+  if (edited) commentHooks.editClosed();
   popover.hidden = true;
   if (popover.parentNode !== document.body) document.body.append(popover);
   popoverInput.value = "";
@@ -869,7 +905,7 @@ function clearStaleCards(pane: CommentPane): void {
     rendering &&
     key &&
     !comments.get(key)?.size &&
-    pane.querySelector(".report-comment")
+    pane.querySelector(".report-comment:not(.report-comment-sent)")
   ) {
     unmarkAll(commentRoot(pane));
     rendering.renderComments(pane);
@@ -1114,7 +1150,7 @@ function stageSelectionComment(allowEmpty = false, focusCard = true): void {
     }
     return;
   }
-  const cid = `ac${++cidSeq}`;
+  const cid = newCommentId();
   const comparison = comparisonSources.get(draft.root);
   const sourceRange =
     comparison && !draft.box && !draft.textRange

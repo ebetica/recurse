@@ -157,7 +157,7 @@ export async function renderContent(
   const editSlides = editableSlides(pane, info);
   const edit = editing || editSlides;
   if (edit && rs.editor) {
-    rs.editor.applyRemote(info.version!, content ?? "");
+    rs.editor.applyRemote(info.version!, content ?? "", info.slideColors);
     return true;
   }
   cancelSelectionComment(pane);
@@ -425,6 +425,8 @@ export async function renderContent(
               artifactFileUrl(agent, info.id, path, info.version),
             ),
           controller.signal,
+          agent,
+          info.slideColors,
         )
       )
         return true;

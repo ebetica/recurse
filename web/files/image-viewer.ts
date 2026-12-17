@@ -421,13 +421,12 @@ function paint(body: ImageTabElement): void {
   syncComments(body, cid, file, {
     // A reply can open an older version of a grouped publication.
     files: groups.flat().filter((item) => item.preview === "image"),
-    open: (item) => {
+    open: (item) =>
       replaceFileTab(body, tabKey(cid, item), {
         ...shown,
         file: item,
         stepped: true,
-      });
-    },
+      }),
   });
   syncDrawButton(body, body);
   preloadNeighbours(shown);

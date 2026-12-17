@@ -12,6 +12,7 @@ import {
 } from "./harness";
 import { gotoRoot, openSettingsPanel, showAgentList } from "./app_page";
 import { visibleAndUncovered, expectHitCorners } from "./page_checks";
+import { openPhonePane } from "./pane_layout";
 import { routeArtifacts } from "./artifact_support";
 import {
   closeDetails,
@@ -45,12 +46,8 @@ export const tests: BrowserTest[] = [
           if (loaded) await (await loaded).finished();
           const activate = (item: Locator) =>
             phone ? item.tap() : item.click();
-          if (phone) await page.locator("#pane-fab").tap();
-          await activate(
-            page.locator(
-              `${phone ? ".pane-menu-item" : ".rail-btn"}[data-pane="tips"]`,
-            ),
-          );
+          if (phone) await openPhonePane(page, "Tips", "tap");
+          else await page.locator('.rail-btn[data-pane="tips"]').click();
           const tip = page.getByRole("button", {
             name: "Open Settings",
             exact: true,

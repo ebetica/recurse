@@ -9,7 +9,7 @@ import { Marked, type Links, type Token, type MarkedExtension } from "marked";
 import { escapedHtml, mathExtension } from "./markdown_math.js";
 import { strikethrough } from "./markdown_strikethrough.js";
 
-const notebooks = new Marked({ gfm: true }, nestingLimit);
+const notebooks = new Marked({ gfm: true }, mathExtension, nestingLimit);
 export const documentParser = (...extra: MarkedExtension[]) =>
   new Marked(
     { gfm: true },

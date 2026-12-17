@@ -162,14 +162,22 @@ const documentTags = (
   "pre code blockquote hr img div span small section a"
 ).split(" ");
 const documentAttrs = ["src", "alt", "class", "scope", "colspan", "rowspan"];
+const notebookMath = {
+  ADD_TAGS:
+    "math semantics mrow mi mn mo mtext mspace msup msub msubsup mfrac msqrt mroot mover munder munderover mtable mtr mtd mpadded mstyle menclose mphantom".split(
+      " ",
+    ),
+  ADD_ATTR: ["display", "mathvariant", "stretchy", "linethickness"],
+};
 
-function sanitizedMarkup(markup: string): string {
+function sanitizedMarkup(markup: string, notebook: boolean): string {
   const template = document.createElement("template");
   const fragment = DOMPurify.sanitize(markup, {
     RETURN_DOM_FRAGMENT: true,
     ALLOWED_TAGS: documentTags,
     ALLOWED_ATTR: documentAttrs,
     ALLOW_DATA_ATTR: false,
+    ...(notebook && notebookMath),
   });
   for (const image of fragment.querySelectorAll("img")) {
     if (
@@ -185,9 +193,9 @@ function sanitizedMarkup(markup: string): string {
   return template.innerHTML;
 }
 
-function source(markup: string): string {
+function source(markup: string, notebook: boolean): string {
   return htmlPreviewSrcdoc(
-    `${markdownCodeStyles()}<style>img{max-width:100%;height:auto}table{border-collapse:collapse}td,th{border:1px solid GrayText;padding:var(--space-2,6px);white-space:pre-wrap;min-width:64px}th{position:sticky;top:0;background:Canvas}pre{white-space:pre-wrap}</style><div class="content">${sanitizedMarkup(markup)}</div>`,
+    `${markdownCodeStyles()}<style>img{max-width:100%;height:auto}table{border-collapse:collapse}td,th{border:1px solid GrayText;padding:var(--space-2,6px);white-space:pre-wrap;min-width:64px}th{position:sticky;top:0;background:Canvas}pre{white-space:pre-wrap}</style><div class="content">${sanitizedMarkup(markup, notebook)}</div>`,
     { scripts: false, embeddedImages: true },
   );
 }
@@ -220,7 +228,7 @@ function display(
       .filter(Boolean)
       .join(" ");
     limitNote.hidden = !limitNote.textContent;
-    frame.srcdoc = source(sections[index]!.html);
+    frame.srcdoc = source(sections[index]!.html, /\.ipynb$/i.test(title));
     for (const [at, button] of [...tabs.querySelectorAll("button")].entries())
       button.setAttribute("aria-pressed", String(at === index));
   };

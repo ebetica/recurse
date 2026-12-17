@@ -161,7 +161,7 @@ export async function openExplorer(page: Page, width: number): Promise<void> {
   if (!(await page.locator(selector).isVisible())) {
     if (width <= 700) {
       await checkedTap(page.locator("#pane-fab"));
-      await page.locator('#pane-menu [data-pane="explorer"]').tap();
+      await page.getByRole("menuitem", { name: "Explorer" }).tap();
     } else await page.locator('.rail-btn[data-pane="explorer"]').click();
   }
   await waitForPaneTransition(page, selector);

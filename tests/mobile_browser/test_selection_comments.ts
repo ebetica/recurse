@@ -797,6 +797,16 @@ async function checkArtifactCommentSend(
             .locator(scrollerSelector)
             .evaluate((element: any) => element.scrollTop);
           expect(scroll).toBeGreaterThan(0);
+          const holdMark = !mobile && moves && submit === "Control+Enter";
+          const mark = Promise.withResolvers<void>();
+          if (holdMark)
+            await page.route(
+              "**/api/artifacts/*/comments/*",
+              async (route: any) => {
+                if (route.request().method() === "PUT") await mark.promise;
+                await route.continue();
+              },
+            );
           const delivered = page.waitForResponse((response: any) =>
             response
               .url()
@@ -809,7 +819,11 @@ async function checkArtifactCommentSend(
           else await page.keyboard.press(submit);
           expect((await delivered).ok()).toBe(true);
           expect(await page.locator(paneSelector).isVisible()).toBe(true);
-          await page.locator(".msg.user", { hasText: note }).waitFor();
+          if (holdMark)
+            await page
+              .locator(".msg.user[data-message-offset]", { hasText: note })
+              .waitFor();
+          else await page.locator(".msg.user", { hasText: note }).waitFor();
           expect(deliveries).toHaveLength(1);
           expect(deliveries[0]).toContain(note);
           if (edit) {
@@ -825,6 +839,7 @@ async function checkArtifactCommentSend(
               await page.locator(".msg.user", { hasText: secondNote }).count(),
             ).toBe(1);
           }
+          mark.resolve();
           expect(
             await page.evaluate(() => (globalThis as any).__commentPageMarker),
           ).toBe(true);

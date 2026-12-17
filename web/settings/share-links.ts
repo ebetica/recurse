@@ -56,7 +56,7 @@ export function buildShareLinks(body: HTMLElement): void {
   const description = document.createElement("p");
   description.className = "remotes-description";
   description.textContent =
-    "Anyone with this link can read every message in this agent's subtree.";
+    "Links created here share all messages from the selected agent and its subagents. Artifact links share only the version shown.";
   const add = document.createElement("div");
   body.append(heading, list, message, add, description);
 
@@ -83,7 +83,9 @@ export function buildShareLinks(body: HTMLElement): void {
     name.textContent = link.label;
     const status = document.createElement("div");
     status.textContent = [
-      link.agent.title ?? "Untitled agent",
+      link.artifact
+        ? `Artifact only · version ${link.version?.slice(0, 8)}`
+        : (link.agent.title ?? "Untitled agent"),
       link.can_message ? "can message" : "read only",
       expiryText(link),
       link.last_used === null

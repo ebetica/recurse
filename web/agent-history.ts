@@ -1,7 +1,9 @@
 // Which agent history and links open: navigation's history step, Back/Forward
 // and hash replay, boot links and Up. web/browser-history.ts does the writing.
+import { guest, sharedArtifact } from "./access.js";
 import { openArtifactLink } from "./artifacts/index.js";
 import {
+  readArtifactLink,
   readHistoryView,
   readAgentLink,
   type AgentLinkRead,
@@ -156,15 +158,45 @@ function openHistoryEntry(listed = false): void {
   }
 }
 
-addEventListener("popstate", () => {
-  resumePendingPhoneView();
-  syncPhoneScreen();
-  openHistoryEntry();
-});
-addEventListener("hashchange", () => openHistoryEntry());
-phoneQuery.addEventListener("change", () => {
+export function openSharedArtifact(): void {
+  const link = guest!.link;
+  const panes = document.getElementById("panes")!;
+  const notice = document.createElement("p");
+  notice.className = "guest-link-ended";
+  notice.textContent = `This link only shares ${link.label}`;
+  document.body.classList.add("shared-artifact");
+  document.body.replaceChildren(
+    panes,
+    notice,
+    document.getElementById("pane-announcer")!,
+  );
+  const show = () => {
+    const agent = readAgentLink(location.hash);
+    const allowed =
+      (!agent.present || agent.id === link.root) &&
+      readArtifactLink(location.hash) === link.artifact &&
+      new URLSearchParams(location.hash.slice(1))
+        .getAll("version")
+        .every((value) => value === link.version);
+    panes.style.display = allowed ? "" : "none";
+    notice.hidden = allowed;
+    if (allowed) openArtifactLink();
+  };
+  addEventListener("hashchange", show);
+  show();
+}
+
+if (!sharedArtifact) {
+  addEventListener("popstate", () => {
+    resumePendingPhoneView();
+    syncPhoneScreen();
+    openHistoryEntry();
+  });
+  addEventListener("hashchange", () => openHistoryEntry());
+  phoneQuery.addEventListener("change", () => {
+    seedPhoneList();
+    syncPhoneScreen();
+  });
   seedPhoneList();
   syncPhoneScreen();
-});
-seedPhoneList();
-syncPhoneScreen();
+}

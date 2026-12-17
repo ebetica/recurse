@@ -418,7 +418,7 @@ export function routes(fx: Fixture): Routes {
         new TextDecoder().decode(files["preview.ipynb"]),
       );
       notebook.cells[0].source.push(
-        "\n\n~~Old~~ &amp; $x^2$ [^a]\n\n[^a]: still literal\n\n",
+        "\n\n~~Old~~ &amp; $x^2$ [^a]\n\n$$x+y$$\n\n[^a]: still literal\n\n",
         "- First step\n- Second step\n\n",
         "<details><summary>Results</summary>\n\n**Measured**\n\n</details>\n\n",
         "```python\nprint(42)\n```\n\n",

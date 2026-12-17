@@ -45,8 +45,9 @@ export async function openSlides(
   imageUrl: (path: string) => string,
   signal: AbortSignal,
 ) {
+  let theme: string;
   try {
-    parseDeck(source);
+    theme = parseDeck(source).theme;
   } catch {
     return false;
   }
@@ -60,7 +61,8 @@ export async function openSlides(
   notice.setAttribute("role", "status");
   const conflict = document.createElement("div");
   conflict.className = "slide-conflict";
-  let replace: (source: string) => void;
+  let colors = info.slideColors;
+  let replace: ReturnType<typeof editSlides>;
   let requested: HTMLElement | null = null;
   function comment() {
     if (!requested || session.dirty || session.files[SLIDES_ENTRY] !== source)
@@ -88,7 +90,10 @@ export async function openSlides(
     },
     {
       replace(files) {
-        replace(files[SLIDES_ENTRY]);
+        replace(
+          files[SLIDES_ENTRY],
+          files[SLIDES_ENTRY] === source ? colors : undefined,
+        );
       },
       conflict(result, resolve) {
         const { base, ours, theirs } = result.files[SLIDES_ENTRY];
@@ -165,6 +170,11 @@ export async function openSlides(
             ?.click();
       },
     },
+    agent,
+    session.files[SLIDES_ENTRY] === source ||
+      parseDeck(session.files[SLIDES_ENTRY]).theme === theme
+      ? colors
+      : undefined,
   );
   pane._rs.editor = {
     guard: session.guard,
@@ -172,8 +182,11 @@ export async function openSlides(
     get dirty() {
       return session.dirty;
     },
-    applyRemote(version: string, text: string) {
+    applyRemote(version, text, palette) {
       source = text;
+      colors = palette;
+      if (palette && !session.dirty && session.files[SLIDES_ENTRY] === text)
+        replace(text, palette);
       session.applyRemote(version, { [SLIDES_ENTRY]: text });
       comment();
     },

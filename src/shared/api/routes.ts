@@ -16,7 +16,13 @@ import type {
   ArtifactRecord,
   ArtifactVersion,
 } from "../artifact_records";
+import type {
+  ArtifactComment,
+  ArtifactCommentAnchor,
+  ArtifactCommentStatus,
+} from "../artifacts/comments";
 import type { FilePage, TextSnippet } from "../session_files";
+import type { SlideColors } from "../slides";
 import type { ConversationRead } from "../conversation_read";
 import type { ViewPage } from "../conversation_view";
 import type { ExplorerListing, ExplorerPreview } from "../explorer_types";
@@ -214,6 +220,8 @@ export interface ShareLinkRow {
   id: string;
   label: string;
   kind: "tree";
+  artifact?: string;
+  version?: string;
   agent: { id: string; title: string | null; exists: boolean };
   can_message: boolean;
   /** Epoch seconds, or null for a link that never expires. */
@@ -391,6 +399,9 @@ export interface ApiRoutes {
   "POST /api/settings/deleted-agent-history": {
     body: { days: number };
     reply: { days: number };
+  };
+  "GET /api/settings/slide-themes": {
+    reply: { name: string; slideColors: SlideColors }[];
   };
   "GET /api/settings/theme": { reply: ThemeSettings };
   "POST /api/settings/theme": {
@@ -595,6 +606,8 @@ export interface ApiRoutes {
     body: {
       label: string;
       agent: string;
+      artifact?: string;
+      version?: string;
       can_message?: boolean;
       expires_days?: number | null;
     };
@@ -610,6 +623,8 @@ export interface ApiRoutes {
           link: {
             label: string;
             kind: "tree";
+            artifact?: string;
+            version?: string;
             root: string;
             can_message: boolean;
             expires: number | null;
@@ -848,6 +863,25 @@ export interface ApiRoutes {
   };
   "PUT /api/artifacts/{artifact_id}/app-state": {
     query: { agent: string };
+    reply: null;
+  };
+  "GET /api/artifacts/{artifact_id}/comments": {
+    query: { agent: string };
+    reply: { comments: ArtifactComment[] };
+  };
+  "POST /api/artifacts/{artifact_id}/comments": {
+    query: { agent: string };
+    /** `id` (16 hex digits) makes a repeated request return the existing comment. */
+    body: ArtifactCommentAnchor & { text: string; id?: string };
+    reply: ArtifactComment;
+  };
+  "PUT /api/artifacts/{artifact_id}/comments/{comment_id}": {
+    query: { agent: string };
+    body: { rev: number; text?: string; status?: ArtifactCommentStatus };
+    reply: ArtifactComment;
+  };
+  "DELETE /api/artifacts/{artifact_id}/comments/{comment_id}": {
+    query: { agent: string; rev: string };
     reply: null;
   };
   "PUT /api/artifacts/{artifact_id}/edit": {

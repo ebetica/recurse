@@ -10,6 +10,7 @@ export const codeSelections = new WeakMap<
   {
     select(range: Range): TextOffsets & { text: string };
     line?(start: number): number;
+    reveal?(cid: string): boolean;
     paint(
       notes: {
         cid: string;

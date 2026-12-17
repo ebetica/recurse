@@ -5,15 +5,18 @@ Modal SDK and a shell script for the modal CLI; nothing reaches Modal."""
 import ast
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 from datetime import datetime, timezone
 import hashlib
 import http.server
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -22,6 +25,8 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import urllib.error
+import urllib.request
 
 HERE = Path(__file__).resolve().parent
 ORIGIN_URL = "https://example.invalid/recurse.git"
@@ -241,21 +246,27 @@ process.exit(0);
             child.stdin.close()
             child.stdout.close()
 
-    def test_forced_web_cleanup_never_commits_the_volume(self):
+    # Regression: #4305 a provably stopped server whose final commit was skipped left no stop receipt
+    def test_forced_web_cleanup_skips_the_final_commit_but_confirms_the_stop(self):
         tree = ast.parse((HERE / "modal_app.py").read_text())
-        stop_web = next(node for node in tree.body if getattr(node, "name", "") == "_stop_web")
-        web = next(node for node in tree.body if getattr(node, "name", "") == "Web")
+        nodes = [node for node in tree.body if getattr(node, "name", "") in ("_commit", "_stop_web", "Web")]
+        web = nodes[-1]
         web.decorator_list = []
         web.body = [node for node in web.body if getattr(node, "name", "") == "stop"]
         web.body[0].decorator_list = []
-        commits = []
+        commits, published = [], {}
 
         async def commit():
             commits.append(True)
-        namespace = dict(asyncio=asyncio, os=os, signal=signal, time=time,
+
+        async def update(updates):
+            published.update(updates)
+        namespace = dict(asyncio=asyncio, json=json, os=os, signal=signal, time=time, DATA_DIR="",
+                         sleep_state_for=lambda data_dir: None,
+                         sleep_dict=SimpleNamespace(update=SimpleNamespace(aio=update)),
                          volume=SimpleNamespace(commit=SimpleNamespace(aio=commit)))
-        exec(compile(ast.Module(body=[stop_web, web], type_ignores=[]), "modal_app.py", "exec"), namespace)
-        for code, error in ((RESIST, "did not exit cleanly"), (DESCENDANT, "Forced group cleanup")):
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "modal_app.py", "exec"), namespace)
+        for code, exit_code, killed in ((RESIST, -signal.SIGKILL, False), (DESCENDANT, 0, True)):
             child = subprocess.Popen([sys.executable, "-c", code], start_new_session=True,
                                      stdout=subprocess.PIPE, text=True)
             self.assertEqual(child.stdout.readline().strip(), "ready")
@@ -263,14 +274,18 @@ process.exit(0);
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
             instance = namespace["Web"]()
-            instance.child = child
-            with self.assertRaisesRegex(RuntimeError, error):
-                asyncio.run(instance.stop())
+            instance.child, instance.sleep_token = child, f"token-{exit_code}"
+            commits.clear()
+            asyncio.run(instance.stop())
             child.stdout.close()
-            self.assertEqual(commits, [])
+            self.assertEqual(commits, [True])
+            self.assertEqual(published[f"stopped:token-{exit_code}"], f"token-{exit_code}")
+            last = published["last_stop"]
+            self.assertEqual((last["exit_code"], last["killed"], last["commit"]), (exit_code, killed, "skipped"))
             with self.assertRaises(ProcessLookupError):
                 os.killpg(child.pid, 0)
 
+    # Regression: #4305 a final commit timeout after a clean exit blocked every replacement until a manual unblock
     def test_sleep_check_answers_each_home_from_the_exit_hook_state(self):
         root = Path(tempfile.mkdtemp(prefix="modal-sleep-"))
         self.addCleanup(shutil.rmtree, root)
@@ -303,16 +318,17 @@ process.exit(0);
                           "content": "private words", "interrupt": False}]}))
 
         commits = []
-        commit_seconds = 9
+        commit_seconds = []
 
         async def commit():
             token = wrapper.sleep_dict.get("writer")
             commits.append(token)
             loop = asyncio.get_running_loop()
             done = loop.create_future()
-            loop.call_soon(done.set_result, None)
+            loop.call_soon(lambda: done.done() or done.set_result(None))
             clock = loop.time
-            loop.time = lambda: clock() + commit_seconds
+            seconds = commit_seconds.pop(0) if commit_seconds else 9
+            loop.time = lambda: clock() + seconds
             await done
             self.assertIsNone(wrapper.sleep_dict.get(f"stopped:{token}"))
 
@@ -320,6 +336,13 @@ process.exit(0);
         bun.write_text(f"#!{sys.executable}\n"
                        "import json, os, signal, sys, time\n"
                        "signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n"
+                       "if os.environ.get('FAKE_BUN_ESCAPE') and os.fork() == 0:\n"
+                       "    if os.fork() == 0: os._exit(0)\n"
+                       "    os.setpgid(0, 0)\n"
+                       "    open(sys.argv[0] + '.escaped', 'w').write(str(os.getpid()))\n"
+                       "    while True: time.sleep(1)\n"
+                       "while os.environ.get('FAKE_BUN_ESCAPE') and not os.path.exists(sys.argv[0] + '.escaped'):\n"
+                       "    time.sleep(0.01)\n"
                        "open(sys.argv[0] + '.tmp', 'w').write(json.dumps(dict(os.environ)))\n"
                        "os.replace(sys.argv[0] + '.tmp', sys.argv[0] + '.env')\n"
                        "while True: time.sleep(1)\n")
@@ -327,28 +350,41 @@ process.exit(0);
         wrapper.BUN, wrapper.SNAPSHOT, wrapper.DATA_DIR = str(bun), str(root), str(data)
         reloads = []
         wrapper.volume = SimpleNamespace(reload=lambda: reloads.append(True), commit=SimpleNamespace(aio=commit))
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            wrapper.PORT = probe.getsockname()[1]
 
-        def start():
+        def launch():
             web = wrapper.Web()
             web.web()
-            self.addCleanup(lambda: web.child.poll() is None and asyncio.run(web.stop()))
+
+            def cleanup():
+                if not web.stopping and (not hasattr(web, "child") or web.child.poll() is None):
+                    asyncio.run(web.stop())
+            self.addCleanup(cleanup)
+            return web
+
+        def running(web):
             deadline = time.monotonic() + 30
             while not Path(f"{bun}.env").exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
             return web
 
+        def start():
+            return running(launch())
+
         def blocked():
             count = len(reloads)
-            web = wrapper.Web()
-            try:
-                with self.assertRaisesRegex(RuntimeError, "deploy.py unblock demo"):
-                    web.web()
-                self.assertFalse(hasattr(web, "child"))
-                self.assertEqual(len(reloads), count)
-            finally:
-                if hasattr(web, "child"):
-                    web.child.kill()
-                    web.child.wait()
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                web = launch()
+            with self.assertRaises(urllib.error.HTTPError) as answer:
+                urllib.request.urlopen(f"http://127.0.0.1:{wrapper.PORT}/", timeout=10)
+            answer.exception.close()
+            asyncio.run(web.stop())
+            self.assertEqual(answer.exception.code, 503)
+            self.assertIn("deploy.py unblock demo", log.getvalue())
+            self.assertFalse(hasattr(web, "child"))
+            self.assertEqual(len(reloads), count)
 
         web = start()
         blocked()
@@ -356,7 +392,8 @@ process.exit(0);
         self.assertEqual((started["RECURSE_SLEEP_CHECK_URL"], started["RECURSE_SLEEP_WHEN_IDLE"]), (check_url, "1"))
         self.assertEqual(wrapper.sleep_dict.get("awake"), web.sleep_token)
         asyncio.run(web.stop())
-        self.assertEqual(commits, [web.sleep_token])
+        self.assertEqual(commits, [web.sleep_token] * 2)
+        self.assertEqual(wrapper.sleep_dict.get("last_stop")["commit"], "ok")
         self.assertEqual(wrapper.sleep_dict.get(f"stopped:{web.sleep_token}"), web.sleep_token)
         self.assertEqual(wrapper.sleep_dict.get("asleep")["token"], web.sleep_token)
         self.assertNotIn("private words", json.dumps(wrapper.sleep_dict.data))
@@ -390,11 +427,11 @@ process.exit(0);
             return put(key, value, **kwargs)
 
         with mock.patch.object(wrapper.sleep_dict, "put", race), ThreadPoolExecutor(2) as pool:
-            attempts = [pool.submit(start) for _ in range(2)]
-            failures = [attempt.exception() for attempt in attempts if attempt.exception()]
-            self.assertEqual(len(failures), 1)
-            self.assertIn("deploy.py unblock demo", str(failures[0]))
-            winner, = [attempt.result() for attempt in attempts if not attempt.exception()]
+            attempts = list(pool.map(lambda _: launch(), range(2)))
+        winner, = [running(web) for web in attempts if hasattr(web, "child")]
+        waiting, = [web for web in attempts if not hasattr(web, "child")]
+        asyncio.run(waiting.stop())
+        self.assertFalse(hasattr(waiting, "child"))
         self.assertEqual(len(reloads), 2)
         self.assertEqual(call(key(home))[0], 503)
         self.assertEqual(call(key("3" * 16, home))[0], 503)
@@ -404,46 +441,99 @@ process.exit(0);
         asyncio.run(winner.stop())
         self.assertEqual(call(key(home))[0], 503)
         Path(f"{bun}.env").unlink()
-        failed = start()
+        timed_out = start()
+        Path(f"{bun}.env").unlink()
+        commit_seconds[:] = [1, 30]
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            replacement = launch()
+            asyncio.run(timed_out.stop())
+            self.assertEqual(wrapper.sleep_dict.get(f"stopped:{timed_out.sleep_token}"), timed_out.sleep_token)
+            self.assertFalse(wrapper._claim_writer("too-early"))
+            wrapper.sleep_dict.get("last_stop")["stopped_at"] -= wrapper._LATE_COMMIT_SECONDS
+            running(replacement)
+        self.assertIn("final Volume commit was timeout", log.getvalue())
+        self.assertIsNone(replacement.child.poll())
+        with contextlib.redirect_stdout(io.StringIO()) as status:
+            deploy.main(["status", "demo"])
+        self.assertIn(f"Web writer {replacement.sleep_token}: running", status.getvalue())
+        self.assertIn("WARNING: that stop's final Volume commit was timeout", status.getvalue())
 
         async def failed_commit():
             raise OSError("commit failed")
         wrapper.volume.commit.aio = failed_commit
-        with self.assertRaisesRegex(OSError, "commit failed"):
-            asyncio.run(failed.stop())
+        asyncio.run(replacement.stop())
         wrapper.volume.commit.aio = commit
-        blocked()
-        os.environ["FAKE_CONTAINERS"] = '[{"app_name":"demo","container_id":"ta-live"}]'
+        self.assertIn("OSError('commit failed')", wrapper.sleep_dict.get("last_stop")["commit"])
+        wrapper.sleep_dict.get("last_stop")["stopped_at"] -= wrapper._LATE_COMMIT_SECONDS
+        Path(f"{bun}.env").unlink()
+        with mock.patch.dict(os.environ, {"FAKE_BUN_ESCAPE": "1"}):
+            survivor = start()
+        escaped = int(Path(f"{bun}.escaped").read_text())
+        try:
+            with self.assertRaisesRegex(RuntimeError, "survived shutdown"):
+                asyncio.run(survivor.stop())
+            blocked()
+        finally:
+            os.kill(escaped, signal.SIGKILL)
+        Path(f"{bun}.env").unlink()
+        with mock.patch.dict(os.environ, {"MODAL_TASK_ID": "ta-waiting"}):
+            waiting = launch()
+        reloading, resume, published = threading.Event(), threading.Event(), threading.Event()
+
+        def publish(key, value, **kwargs):
+            applied = put(key, value, **kwargs)
+            if key == f"stopped:{waiting.sleep_token}":
+                published.set()
+            return applied
+
+        def slow_reload():
+            reloading.set()
+            resume.wait(30)
+            reloads.append(True)
+        wrapper.volume.reload = slow_reload
+        os.environ["FAKE_CONTAINERS"] = json.dumps([{"app_name": "demo", "container_id": container}
+                                                    for container in ("ta-waiting", "ta-live")])
         with self.assertRaisesRegex(SystemExit, "Containers still listed"):
             deploy.main(["unblock", "demo"])
-        blocked()
-        os.environ["FAKE_CONTAINERS"] = '[{"app_name":"demo-deployer"}]'
-        self.assertEqual(deploy.main(["unblock", "demo"]), 0)
+        os.environ["FAKE_CONTAINERS"] = '[{"app_name":"demo","container_id":"ta-waiting"}]'
+        with mock.patch.object(wrapper.sleep_dict, "put", publish):
+            self.assertEqual(deploy.main(["unblock", "demo"]), 0)
+            self.assertTrue(reloading.wait(30))
+            with self.assertRaisesRegex(RuntimeError, "claim still in progress"):
+                asyncio.run(waiting.stop())
+            resume.set()
+            self.assertTrue(published.wait(30))
+        wrapper.volume.reload = lambda: reloads.append(True)
+        self.assertFalse(Path(f"{bun}.env").exists())
+        after_slow_claim = start()
+        self.assertIsNone(after_slow_claim.child.poll())
+        asyncio.run(after_slow_claim.stop())
         broken = wrapper.Web()
         with mock.patch.object(wrapper, "BUN", str(root / "missing-bun")):
             with self.assertRaises(FileNotFoundError):
                 broken.web()
         self.assertFalse(hasattr(broken, "child"))
+
+        lost_replies = []
+
+        def lost_reply(key, value, **kwargs):
+            applied = put(key, value, **kwargs)
+            if key.startswith("claimed:") and not lost_replies:
+                try:
+                    lost_replies.append(deploy.main(["unblock", "demo"]))
+                except SystemExit as refused:
+                    lost_replies.append(str(refused))
+                raise ConnectionError("lost reply")
+            return applied
+
         Path(f"{bun}.env").unlink()
-        timed_out = start()
-        commit_seconds = 30
-        with self.assertRaises(asyncio.TimeoutError):
-            asyncio.run(timed_out.stop())
-        blocked()
-        self.assertEqual(deploy.main(["unblock", "demo"]), 0)
-        commit_seconds = 9
-
-        def interrupted(key, value, **kwargs):
-            if key == "writer":
-                with self.assertRaisesRegex(SystemExit, "replacement claimed"):
-                    deploy.main(["unblock", "demo"])
-                blocked()
-                raise ConnectionError("lost replacement")
-            return put(key, value, **kwargs)
-
-        with mock.patch.object(wrapper.sleep_dict, "put", interrupted):
-            with self.assertRaisesRegex(ConnectionError, "lost replacement"):
-                start()
+        with mock.patch.object(wrapper.sleep_dict, "put", lost_reply):
+            resumed = running(launch())
+        self.assertEqual(len(lost_replies), 1)
+        self.assertIn("replacement claimed", lost_replies[0])
+        self.assertIsNone(resumed.child.poll())
+        resumed.child.kill()
+        resumed.child.wait()
         blocked()
         os.environ["FAKE_CONTAINERS"] = '[{"app_name":"demo","container_id":"ta-keepalive"}]'
         self.assertEqual(deploy.main(["unblock", "demo", "--force"]), 0)

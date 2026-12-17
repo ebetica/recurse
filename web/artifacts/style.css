@@ -31,9 +31,8 @@
   pointer-events: auto;
   padding-inline: 0;
 }
-.doc-review-actions:has(.doc-edit-button) .report-sendbar-long { display: none; }
 @media (min-width: 701px) {
-  .pane-body > .doc-review-actions:has(.doc-edit-button):has(.report-sendbar.on) {
+  .pane-body:not(:has(.doc-source)) > .doc-review-actions:has(.doc-edit-button):has(.report-sendbar.on) {
     bottom: calc(-1 * var(--space-5));
     margin-bottom: calc(-1 * var(--space-5));
   }
@@ -304,5 +303,7 @@ body.artifact-only .pane-col[data-pane="report"].fullscreen
 @media (max-width: 700px) {
   body.artifact-only:has(.pane-col[data-pane="report"].fullscreen) { --mobile-shell-height: 0px; }
   body.artifact-only .pane-col[data-pane="report"].fullscreen
-    :is(.artifact-refresh-btn, .artifact-delete-btn, .artifact-version-btn, .artifact-download) { display: none; }
+    :is(.artifact-refresh-btn, .artifact-delete-btn),
+  body.artifact-only:not(.shared-artifact) .pane-col[data-pane="report"].fullscreen
+    :is(.artifact-version-btn, .artifact-download) { display: none; }
 }

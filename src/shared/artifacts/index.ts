@@ -19,3 +19,8 @@ export {
   ARTIFACT_WIRE_MAX_BYTES,
 } from "./edit_limits.js";
 export { artifactWorkingPath } from "./working_path.js";
+export type {
+  ArtifactComment,
+  ArtifactCommentAnchor,
+  ArtifactCommentStatus,
+} from "./comments.js";

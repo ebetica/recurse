@@ -24,6 +24,7 @@ import {
 import { panePowerbar, renderPowerbarControls } from "../panes/powerbar.js";
 import { paneItem } from "../panes/navigation.js";
 import { exitPresentation } from "../slides/index.js";
+import { sharedArtifact } from "../access.js";
 import { copyText } from "../tool_details.js";
 import { copyArtifactShareLink } from "./share-link.js";
 import {
@@ -354,7 +355,7 @@ document.addEventListener("click", (event) => {
   )
     return;
   const id = readArtifactLink(href);
-  if (!id) return;
+  if (!id || (sharedArtifact && id !== sharedArtifact)) return;
   const { page, section, version } = artifactAddress(href);
   const pane = artifactMount.current;
   const fromDocument =
@@ -684,18 +685,32 @@ function navigateArtifact(pane: ArtifactEl, command: PaneNavigation): boolean {
   return browsing && command !== "top" && command !== "bottom";
 }
 
+function displayedVersion({ _rs: rs }: ArtifactEl): string | null {
+  return rs.shownKey &&
+    !rs.loadingKey &&
+    !rs.failedKey &&
+    !rs.editor?.dirty &&
+    rs.contentInfo?.id === rs.selId &&
+    rs.contentInfo?.version === rs.selectedVersion &&
+    isFullVersion(rs.selectedVersion)
+    ? rs.selectedVersion
+    : null;
+}
+
 async function copyArtifactLink(
   pane: ArtifactEl,
   button: HTMLButtonElement,
 ): Promise<void> {
   const { agentId, selId, selectedPage } = pane._rs;
-  if (!agentId || !selId) return;
+  const version = displayedVersion(pane);
+  if (!agentId || !selId || !version) return;
   const notice = panePowerbar(pane).querySelector<HTMLElement>(
     ".artifact-copy-status",
   )!;
   await copyArtifactShareLink(notice, {
     agent: agentId,
     artifact: selId,
+    version,
     title: listFor(agentId).find((item) => item.id === selId)?.title ?? "",
     page: selectedPage,
     section: artifactSection(selId, selectedPage),
@@ -775,15 +790,16 @@ function renderShell(pane: ArtifactEl): void {
     renderShell(pane);
     showSelected(pane, true);
   };
-  const history = currentInfo?.version
-    ? versionMenu(pane, currentInfo, versions, {
-        title: info!.title,
-        powerbar: () => panePowerbar(pane),
-        select: (version) => selectVersion(pane, version),
-        compare,
-        close: closeArtifactVersionMenuKeyboardLayer,
-      })
-    : null;
+  const history =
+    !sharedArtifact && currentInfo?.version
+      ? versionMenu(pane, currentInfo, versions, {
+          title: info!.title,
+          powerbar: () => panePowerbar(pane),
+          select: (version) => selectVersion(pane, version),
+          compare,
+          close: closeArtifactVersionMenuKeyboardLayer,
+        })
+      : null;
   const download =
     currentInfo && rs.agentId && currentInfo.entry && rs.selectedVersion !== ""
       ? artifactFileUrl(
@@ -874,7 +890,7 @@ function renderShell(pane: ArtifactEl): void {
             >
               ${unsafeHTML(REFRESH_ICON)}
             </button>
-            ${isFullVersion(currentInfo.version)
+            ${!sharedArtifact && isFullVersion(currentInfo.version)
               ? html`<button
                   type="button"
                   class="artifact-icon-btn artifact-delete-btn"
@@ -891,6 +907,7 @@ function renderShell(pane: ArtifactEl): void {
               type="button"
               class="artifact-icon-btn artifact-copy-btn"
               aria-label="Copy link"
+              ?disabled=${!displayedVersion(pane)}
               title="Copy link"
               @click=${(event: MouseEvent) =>
                 void copyArtifactLink(
@@ -910,7 +927,7 @@ function renderShell(pane: ArtifactEl): void {
                   >${DOWNLOAD_ICON}</a
                 >`
               : nothing}
-            ${artifactOnlyView()
+            ${artifactOnlyView() && !sharedArtifact
               ? html`<button
                   type="button"
                   class="btn sm artifact-open-app"
@@ -961,6 +978,13 @@ function renderShell(pane: ArtifactEl): void {
       >
         ${noticeText}
       </div>
+      ${sharedArtifact && currentInfo?.version
+        ? html`<div class="artifact-notice on">
+            Shared version from
+            ${new Date(currentInfo.updated_at).toLocaleString()} ·
+            ${currentInfo.version.slice(0, 8)}
+          </div>`
+        : nothing}
       ${!browsing
         ? rs.compareFrom
           ? html`<div class="doc-mode">
@@ -1159,8 +1183,13 @@ registerPane({
     exitPresentation(element);
     const pane = element as ArtifactEl;
     pane._rs.editor?.flush();
+    pane._rs.linkedLayout?.disconnect();
     const saved = readArtifactHistory(pane._rs.agentId);
-    if (saved?.id === pane._rs.selId && saved?.visit === pane._rs.linkedVisit)
+    if (
+      saved?.id === pane._rs.selId &&
+      saved?.visit === pane._rs.linkedVisit &&
+      artifactScroller(pane).clientHeight
+    )
       rememberArtifact(pane, saved.depth, !!readArtifactLink(location.hash));
     pane._rs.revalidationSeq++;
     pane._rs.revalidating = false;

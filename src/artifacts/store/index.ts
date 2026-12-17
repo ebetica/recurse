@@ -8,14 +8,11 @@ export {
   ArtifactLimit,
   ArtifactNotFound,
   ArtifactUnavailable,
-  DIRECTORY_FLAGS,
   FULL_SHA_RE,
   changed,
   context,
-  deletionReceiptName,
   errorCode,
   homeUnavailable,
-  isMissing,
   normalizedId,
   normalizedOwner,
   normalizedTitle,
@@ -25,7 +22,6 @@ export {
   ownedBytes,
   pythonInt,
   readFileBounded,
-  replaceOnHome,
   retireOnHome,
   revision,
   safeRel,
@@ -59,6 +55,13 @@ export {
 } from "./formats";
 export { GIT_OUTPUT_MAX, decode, decodeStrict, git } from "./git";
 export { cachedInfo, listArtifacts, resolveOwner } from "./metadata";
+export {
+  READ_FLAGS,
+  readSideBytes,
+  readSideFile,
+  writeSideFile,
+  type SideFile,
+} from "./side_files";
 export { DRAFT_LIMIT, KEY, receipts, type Receipt } from "./edit_receipts";
 export {
   deliverDocEdits,

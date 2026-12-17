@@ -4,6 +4,7 @@ export {
   installImageWheelNavigation,
   installImageZoom,
   panZoomedImage,
+  revealImageBox,
 } from "./zoom.js";
 export { canDraw, drawOn } from "./drawing.js";
 export { closeDrawingFromKeyboard } from "./editor.js";

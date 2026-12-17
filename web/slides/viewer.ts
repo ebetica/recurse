@@ -1,14 +1,18 @@
 // A presentation moves the same focused stage into a modal viewport, even without Fullscreen API support.
-import { HEIGHT, WIDTH, parseDeck } from "../../src/shared/slides.js";
+import { parseDeck, type SlideColors } from "../../src/shared/slides.js";
+import { deckThemes } from "./themes.js";
 import { drawSlide } from "./canvas.js";
 import { editors, stages, type Editing } from "./keys.js";
 import { navigation } from "./navigation.js";
+import { slideZoom } from "./zoom.js";
 
 export function mountSlides(
   body: HTMLElement,
   source: string,
   imageUrl: (path: string) => string,
   signal: AbortSignal,
+  agent: string,
+  colors?: SlideColors,
 ) {
   // A legacy Artifact could publish arbitrary JSON under this filename.
   let deck: ReturnType<typeof parseDeck>;
@@ -17,7 +21,7 @@ export function mountSlides(
   } catch {
     return false;
   }
-  attachSlides(body, deck, imageUrl, signal);
+  attachSlides(body, deck, imageUrl, signal, agent, colors);
   return true;
 }
 export function attachSlides(
@@ -25,6 +29,8 @@ export function attachSlides(
   deck: ReturnType<typeof parseDeck>,
   imageUrl: (path: string) => string,
   signal: AbortSignal,
+  agent: string,
+  colors?: SlideColors,
   editing?: Editing,
 ) {
   const root = document.createElement("div");
@@ -48,6 +54,9 @@ export function attachSlides(
   }
   root.append(nav.bar);
   if (editing) editors.set(root, editing);
+  const themes = deckThemes(root, signal, agent);
+  themes.apply(deck.theme, colors);
+  const zoom = slideZoom(stage, canvas);
   let current = -1;
   function show(index: number) {
     if (index === current || index < 0 || index >= deck.slides.length) return;
@@ -55,16 +64,16 @@ export function attachSlides(
     update(deck, index);
   }
   function update(next: typeof deck, index: number) {
+    if (dialog.open && index !== current) zoom.reset();
     deck = next;
     current = index;
-    canvas.dataset.palette = deck.theme;
+    themes.apply(deck.theme);
     drawSlide(canvas, deck.slides[index], imageUrl);
     counter.textContent = nav.update(index, deck.slides.length);
   }
-  const observer = new ResizeObserver(([entry]) => {
-    const { width, height } = entry.contentRect;
-    canvas.style.transform = `translate(-50%, -50%) scale(${Math.min(width / WIDTH, height / HEIGHT)})`;
-  });
+  const observer = new ResizeObserver(([entry]) =>
+    zoom.reset(entry.contentRect),
+  );
   observer.observe(stage, { box: "content-box" });
   let timer: number | undefined;
   function moving() {
@@ -77,6 +86,7 @@ export function attachSlides(
     if (!dialog.open) return;
     if (document.fullscreenElement === stage)
       void document.exitFullscreen().catch(() => {});
+    zoom.reset();
     dialog.close();
     if (editing) work.append(stage);
     else root.insertBefore(stage, nav.bar);
@@ -114,18 +124,33 @@ export function attachSlides(
         }[command],
       );
   });
-  stage.onpointermove = moving;
+  stage.onpointermove = (event) => {
+    moving();
+    zoom.move(event);
+  };
   stage.addEventListener("focusin", moving, { signal });
   let start: PointerEvent | null = null;
+  let pinching = false;
+  window.addEventListener(
+    "pointerdown",
+    (event) => {
+      pinching = event.pointerType === "touch" && !event.isPrimary;
+      if (pinching) start = null;
+    },
+    { capture: true, signal },
+  );
   stage.onpointerdown = (event) => {
-    if (event.target !== stage || event.button !== 0 || !event.isPrimary)
-      return;
+    if (event.target !== stage || event.button !== 0) return;
+    if (dialog.open && event.pointerType === "touch")
+      zoom.touches.set(event.pointerId, event);
+    if (!event.isPrimary) return;
     moving();
     stage.focus();
-    start = event;
+    if (!zoom.zoomed()) start = event;
     stage.setPointerCapture(event.pointerId);
   };
   stage.onpointerup = (event) => {
+    zoom.touches.delete(event.pointerId);
     if (!start || start.pointerId !== event.pointerId) return;
     const dx = event.clientX - start.clientX,
       dy = event.clientY - start.clientY;
@@ -138,7 +163,8 @@ export function attachSlides(
       show(current + (dx < 0 ? 1 : -1));
     else if (dialog.open && Math.hypot(dx, dy) < 12) show(current + 1);
   };
-  stage.onpointercancel = () => {
+  stage.onpointercancel = (event) => {
+    zoom.touches.delete(event.pointerId);
     start = null;
   };
   signal.addEventListener(
@@ -152,5 +178,14 @@ export function attachSlides(
   );
   update(deck, 0);
   body.append(root);
-  return { root, stage, canvas, update, present, show };
+  return {
+    root,
+    stage,
+    canvas,
+    update,
+    present,
+    show,
+    themes,
+    pinching: () => pinching,
+  };
 }

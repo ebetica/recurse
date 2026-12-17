@@ -161,9 +161,10 @@ def verify(sha: str, log) -> str:
         if code != 401 or (path == "/" and "Sign in" not in body):
             message = f"verify: GET {base} {path} returned {code}, not 401 sign-in"
             if path == "/" and (code == 0 or code >= 500):
-                message += (". Check web logs for a blocked startup after a failed final Volume commit. "
-                            "If blocked, only after modal container list shows no app containers and "
-                            "you independently confirm all web servers are gone, run "
+                message += (f". Run deploy.py status {TARGET} and check web logs for a server waiting for "
+                            "the previous server to confirm its stop. If it still waits after five minutes, only after "
+                            "modal container list shows no app containers other than waiting replacements and "
+                            "you independently confirm all other web servers are gone, run "
                             f"python3 playground/modal/deploy.py unblock {TARGET}.")
             raise RuntimeError(message)
     return url
@@ -270,8 +271,27 @@ def _summary(status: dict, volume_name: str) -> None:
     print(f"  log       {status['log']} on Volume {volume_name}")
 
 
+def _web_stops(name: str) -> None:
+    """Print whether the web writer confirmed its stop and how the last stop went."""
+    try:
+        state = modal.Dict.from_name(f"{name}-sleep-check")
+        writer = state.get("writer")
+        confirmed = bool(writer and state.get(f"stopped:{writer}"))
+        last = state.get("last_stop")
+    except Exception as error:
+        print(f"Web writer state unavailable: {type(error).__name__}: {error}")
+        return
+    print(f"Web writer {writer or 'none recorded'}: "
+          f"{'stop confirmed' if confirmed else 'running, or stopped without confirmation'}")
+    if isinstance(last, dict):
+        print(f"Last confirmed web stop: {json.dumps(last)}")
+        if last.get("commit") != "ok":
+            print(f"  WARNING: that stop's final Volume commit was {last.get('commit')}; "
+                  "writes after its last successful commit may be lost.")
+
+
 def show(name: str, volume_name: str) -> None:
-    """Print app state, the status file and the log tail; reads only."""
+    """Print app state, web writer state, the status file and the log tail; reads only."""
     try:
         apps = json.loads(subprocess.check_output(["modal", "app", "list", "--json"], timeout=60))
         for app_name in (name, f"{name}-deployer"):
@@ -279,6 +299,7 @@ def show(name: str, volume_name: str) -> None:
             print(f"App {app_name}: {json.dumps(rows) if rows else 'not found'}")
     except Exception as error:
         print(f"App list unavailable: {type(error).__name__}: {error}")
+    _web_stops(name)
     text = _saved(volume_name, STATUS)
     if text is None:
         print(f"No deploy recorded in {STATUS} on Volume {volume_name}")
@@ -388,7 +409,11 @@ def unblock(name: str, force: bool) -> None:
     # A replacement may have died between claiming the receipt and recording itself.
     claim = state.get(f"claimed:{receipt}")
     rows = [row for row in _inventory("container") if row["app_name"] == name]
-    print(f"Containers for {name}: {json.dumps(rows)}", flush=True)
+    # A replacement that registered as waiting and holds no claim cannot be writing.
+    waiting = [row for row in rows if state.get(f"waiting:{row['container_id']}") not in (None, writer, claim)]
+    rows = [row for row in rows if row not in waiting]
+    print(f"Waiting replacements for {name}: {json.dumps(waiting)}", flush=True)
+    print(f"Other containers for {name}: {json.dumps(rows)}", flush=True)
     if claim and not force:
         raise SystemExit("A replacement claimed the handoff. Use --force only after independently verifying "
                          "all web containers, including starting or lost replacements, are gone.")
@@ -397,7 +422,8 @@ def unblock(name: str, force: bool) -> None:
     if state.get("writer") != writer:
         raise SystemExit("Writer changed during inspection; refusing to unblock.")
     state.put(f"stopped:{writer}", f"retry:{claim}" if claim else receipt)
-    print(f"Confirmed the previous server stopped. Retry the web URL for {name}.")
+    print(f"Confirmed the previous server stopped. A waiting replacement starts within seconds; "
+          f"otherwise open the web URL for {name}.")
 
 
 def source(root: Path, ref: str | None) -> tuple[str, str]:

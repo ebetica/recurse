@@ -1,5 +1,10 @@
 /* The surrounding controls follow Recurse; the authored canvas owns its palette and scale. */
 .slide-viewer {
+  --slide-background: var(--bg);
+  --slide-surface: var(--panel);
+  --slide-text: var(--text);
+  --slide-muted: var(--muted);
+  --slide-accent: var(--accent);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -140,7 +145,7 @@ dialog.slide-presentation {
 .slide-work .slide-element {
   pointer-events: auto;
   cursor: move;
-  touch-action: none;
+  touch-action: pinch-zoom;
 }
 .slide-element:not(.doc-editing) > * {
   pointer-events: none;
@@ -165,7 +170,7 @@ dialog.slide-presentation {
   display: grid;
   place-items: center;
   pointer-events: auto;
-  touch-action: none;
+  touch-action: pinch-zoom;
 }
 .slide-handle::before {
   content: "";
@@ -270,10 +275,17 @@ dialog.slide-presentation {
 .slide-choice-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3);max-height:55dvh;overflow:auto;padding:var(--space-2);margin-bottom:var(--space-4);}
 .slide-choice-grid .btn.quiet {display:flex;border-radius:10px;flex-direction:column;justify-content:start;gap:var(--space-3);padding:var(--space-3);border:1px solid var(--border);height:auto;white-space:normal;overflow-wrap:anywhere;}
 .slide-choice-grid .btn[aria-pressed=true] {outline:2px solid var(--accent);outline-offset:-2px;}
-.slide-choice-grid .slide-canvas + span {text-transform:capitalize;}
+.slide-choices:has(input) {width:min(760px,calc(100% - 2 * var(--space-5)));}
+.slide-choices label {display:flex;align-items:center;gap:var(--space-3);margin-bottom:var(--space-3);}
+.slide-choices input {flex:1;min-width:0;}
+@media (max-width:700px) {
+  dialog.slide-choices:has(input) {margin:auto 0 0;width:100%;max-width:none;border-radius:14px 14px 0 0;padding-bottom:max(env(safe-area-inset-bottom),var(--space-5));}
+}
+.slide-choices:has(input) .slide-choice-grid {grid-template-columns:repeat(auto-fill,minmax(min(144px,100%),1fr));}
+.slide-choices p {overflow-wrap:anywhere;}
 .slide-choice-grid [aria-pressed=true] span:last-child::before {content:"✓ ";}
 .slide-choice-grid img,.slide-choice-grid .slide-canvas {position:static;width:100%;height:auto;aspect-ratio:16/9;object-fit:contain;display:grid;place-items:center;border-radius:6px;}
-.slide-choice-grid .slide-canvas {font-size:1.25rem;border-bottom:var(--space-3) solid var(--slide-accent);}
+.slide-choice-grid .slide-canvas {aspect-ratio:3;font-size:1.25rem;border-bottom:var(--space-3) solid var(--slide-accent);}
 .slide-controls,.pane-powerbar .artifact-header:has(.slide-controls) .artifact-actions {display:contents;}
 #dock .pane-powerbar:has(.slide-controls) {container:slide-head / inline-size;height:auto;}
 @container slide-head (width < 610px) {

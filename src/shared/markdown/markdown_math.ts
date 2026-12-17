@@ -102,6 +102,28 @@ function blockMath(src: string): MathToken | undefined {
   };
 }
 
+function dollarDisplay(src: string, block: boolean): MathToken | undefined {
+  const start = block ? /^ {0,3}\$\$/.exec(src)?.[0].length : 2;
+  if (!start) return;
+  const end = closingDelimiter(src, start, "$$");
+  if (end <= start || end - start > MAX_TEX_LENGTH) return;
+  const text = src.slice(start, end);
+  if (text.includes("`") || !text.trim()) return;
+  let rawEnd = end + 2;
+  if (/\d/.test(src.charAt(rawEnd))) return;
+  if (block) {
+    const tail = /^[ \t]*(?=\n|$)/.exec(src.slice(rawEnd));
+    if (!tail) return;
+    rawEnd += tail[0].length;
+  }
+  return {
+    type: block ? "math-block" : "math-inline",
+    raw: src.slice(0, rawEnd),
+    text,
+    displayMode: true,
+  };
+}
+
 function findBlockStart(src: string): number | undefined {
   const boundary = /\n[ \t]*\n|^ {0,3}\\\[/m.exec(
     src.slice(0, CLOSE_SCAN_LIMIT),
@@ -116,6 +138,39 @@ const render = (token: Tokens.Generic): string => {
 
 export const mathExtension: MarkedExtension = {
   extensions: [
+    {
+      name: "dollar-block",
+      level: "block",
+      start(src) {
+        const line = /\n {0,3}\$\$/.exec(src.slice(0, MAX_TEX_LENGTH));
+        return line ? line.index + 1 : undefined;
+      },
+      tokenizer(src) {
+        return dollarDisplay(src, true);
+      },
+    },
+    {
+      name: "dollar-inline",
+      level: "inline",
+      start(src) {
+        return src.indexOf("$");
+      },
+      tokenizer(src) {
+        if (!src.startsWith("$")) return;
+        if (src.startsWith("$$"))
+          return dollarDisplay(src, false) ?? literal("$$");
+        const hit = /^\$(?!\s)((?:\\.|[^\\$`\n])+?)(?<!\s)\$(?![\w{(])/.exec(
+          src.slice(0, MAX_TEX_LENGTH + 3),
+        );
+        if (!hit || hit[1]!.length > MAX_TEX_LENGTH) return;
+        return {
+          type: "math-inline",
+          raw: hit[0],
+          text: hit[1],
+          displayMode: false,
+        };
+      },
+    },
     {
       name: "math-block",
       level: "block",

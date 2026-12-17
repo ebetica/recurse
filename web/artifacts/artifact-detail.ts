@@ -2,7 +2,9 @@
 // version history and revision content into the pane: version listing,
 // request sequencing, and loading notices.
 // App startup supplies content rendering through the shared contract.
+import { isSlidePalette, type SlideColors } from "../../src/shared/slides.js";
 import { ARTIFACT_EDIT_MAX_BYTES } from "../../src/shared/artifacts/index.js";
+import { sharedArtifact } from "../access.js";
 import { canEditDoc, editableSlides, editingDoc } from "./doc-mode.js";
 import { backendFor } from "../backends/backend.js";
 import {
@@ -26,6 +28,7 @@ import { scrollDocumentFragment } from "../document-scroll.js";
 import { artifactScroller, documentInset } from "./pane-state.js";
 import { renderComments } from "./comment-bar.js";
 import {
+  artifactMount,
   contentCache,
   renderArtifactContent,
   setNotice,
@@ -33,6 +36,15 @@ import {
 } from "./artifact-state.js";
 export { setNotice };
 import { reviewedVersion, type DocumentChanges } from "../document-review.js";
+
+function deckColors(header: string): SlideColors | undefined {
+  try {
+    const colors = JSON.parse(header);
+    return isSlidePalette(colors) ? colors : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 async function loadVersions(
   pane: ArtifactEl,
@@ -135,7 +147,8 @@ async function changesFor(
   const rs = pane._rs,
     agentId = rs.agentId!,
     entry = info.entry;
-  if (info.format !== "markdown" || !entry || !info.version) return null;
+  if (sharedArtifact || info.format !== "markdown" || !entry || !info.version)
+    return null;
   const doc = commentKey(agentId, info.id)!;
   const since = rs.compareFrom ?? reviewedVersion(doc, info.version);
   if (version !== info.version || since === info.version) return null;
@@ -208,8 +221,23 @@ export async function refreshArtifact(pane: ArtifactEl): Promise<void> {
 
 function scrollLinkedSection(pane: ArtifactEl): void {
   const rs = pane._rs;
+  rs.linkedLayout?.disconnect();
+  rs.linkedLayout = undefined;
+  if (artifactMount.current !== pane) return;
+  if (rs.linkedScrollTop === undefined && !rs.linkedSection) return;
+  const scroller = artifactScroller(pane);
+  if (!scroller.clientHeight) {
+    const visit = rs.linkedVisit;
+    rs.linkedLayout = new ResizeObserver((_, observer) => {
+      if (!scroller.clientHeight) return;
+      observer.disconnect();
+      if (rs.linkedVisit === visit) scrollLinkedSection(pane);
+    });
+    rs.linkedLayout.observe(scroller, { box: "content-box" });
+    return;
+  }
   if (rs.linkedScrollTop !== undefined)
-    artifactScroller(pane).scrollTop = rs.linkedScrollTop
+    scroller.scrollTop = rs.linkedScrollTop
       ? rs.linkedScrollTop + documentInset(pane)
       : 0;
   else if (rs.linkedSection?.artifact === rs.selId) {
@@ -244,7 +272,7 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
   }
   if (rs.contentInfo && pendingFor(currentCommentKey(pane))) return;
   rs.selectedVersion ??= info.version;
-  void loadVersions(pane, info);
+  if (!sharedArtifact) void loadVersions(pane, info);
   const revisionKey = rs.selectedVersion ?? `current:${info.updated_at}`;
   const page = rs.selectedPage === info.entry ? null : rs.selectedPage;
   const key = `${rs.agentId}\n${info.id}\n${revisionKey}\n${page || ""}`;
@@ -307,7 +335,11 @@ export async function showArtifact(pane: ArtifactEl): Promise<void> {
               requestedVersion,
               { [entry]: preview.content },
             );
-          return { info, ...preview };
+          const colors = response.headers.get("x-recurse-slide-theme");
+          return {
+            info: colors ? { ...info, slideColors: deckColors(colors) } : info,
+            ...preview,
+          };
         }
         await response.body?.cancel();
         return { info, content: null };

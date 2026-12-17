@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Browser } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import * as artifacts from "../../src/artifacts";
+import { addComment, listComments } from "../../src/artifacts/index";
 import {
   LOGIN,
   captureErrors,
@@ -417,6 +418,45 @@ export const tests: BrowserTest[] = [
           ),
         ).toBeTrue();
         if (label) {
+          const { version } = await artifacts.get(
+            context,
+            owner,
+            String(item.id),
+          );
+          await addComment(
+            context,
+            owner,
+            String(item.id),
+            {
+              id: `agent.${owner}`,
+              kind: "agent",
+              name: "Remote helper",
+              moderator: true,
+            },
+            {
+              version: String(version),
+              quote: text,
+              text: "Checked on the remote",
+            },
+            "sent",
+          );
+          const card = page.locator(".report-comment-sent");
+          await browserExpect(card.locator(".report-comment-meta")).toHaveText(
+            "Remote helper · Agent",
+          );
+          await card
+            .getByRole("button", { name: `Resolve comment on “${text}”` })
+            .click();
+          await browserExpect(card).toHaveCount(0);
+          await browserExpect
+            .poll(async () =>
+              (
+                await listComments(context, owner, String(item.id), {
+                  id: null,
+                })
+              ).map((comment) => comment.status),
+            )
+            .toEqual(["resolved"]);
           await paragraph.scrollIntoViewIfNeeded();
           const box = (await paragraph.boundingBox())!;
           const y = box.y + box.height / 2;

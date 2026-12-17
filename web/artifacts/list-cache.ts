@@ -2,6 +2,7 @@
 // per-agent artifact list, including the stale-selection retry and the
 // out-of-band rediscovery bound. Closed-list completion updates availability
 // for the visible selected conversation without waiting for its next poll.
+import { sharedArtifact } from "../access.js";
 import { backendFor, type Backend } from "../backends/backend.js";
 import { apiPath } from "../../src/shared/api/index.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
@@ -253,10 +254,13 @@ function onMutation(event: Event): void {
 
 const unsupportedRevisionBackends = new WeakSet<Backend>();
 let revisionProbePending = false;
+/** Called with the agent whose Artifacts or their comments changed. */
+export const artifactRevisionListeners = new Set<(agentId: string) => void>();
 let observedRevision: { agentId: string; revision: string | null } | null =
   null;
 
 async function checkOpenArtifactRevision(): Promise<void> {
+  if (sharedArtifact) return;
   const pane = artifactMount.current;
   const agentId = pane?._rs.agentId;
   if (revisionProbePending || document.hidden || !pane?.isConnected || !agentId)
@@ -288,7 +292,9 @@ async function checkOpenArtifactRevision(): Promise<void> {
       observedRevision?.agentId !== agentId ||
       observedRevision.revision !== revision;
     observedRevision = { agentId, revision };
-    if (changed) await refreshList(agentId, true);
+    if (!changed) return;
+    for (const listener of artifactRevisionListeners) listener(agentId);
+    await refreshList(agentId, true);
   } catch {
     // Invariant: Failed probes defer to normal list error/retry handling.
   } finally {

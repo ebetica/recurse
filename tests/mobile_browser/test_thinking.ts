@@ -47,11 +47,9 @@ const test_last_thinking_survives_wait_and_reload: BrowserTest = async (
             data: { theme: "Tokyo Night", appearance: colorScheme },
           });
           expect(theme.ok()).toBeTrue();
-          const seed = await page.request.post(
-            `${base}__browser-test/seed-live-tools`,
-            { data: { thinking } },
-          );
-          agent = (await seed.json()).agent;
+          ({ agent } = await postFixture(base, "seed-live-tools", {
+            thinking,
+          }));
           const release = (gate: string, cid = agent) =>
             postFixture(base, "release", { agent: cid, gate });
           const send = async (text: string) => {

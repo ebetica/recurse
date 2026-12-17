@@ -11,7 +11,52 @@ const layouts = [
   "section",
   "blank",
 ] as const;
-const themes = ["paper", "ink", "slate", "bold"] as const;
+const legacyThemes = new Map([
+  ["paper", "GitHub Light"],
+  ["ink", "Tokyo Night"],
+  ["slate", "Nord Light"],
+  ["bold", "Ocean"],
+]);
+export const slideFallback = "GitHub Light";
+export interface SlideColors {
+  background: string;
+  surface: string;
+  text: string;
+  muted: string;
+  accent: string;
+}
+export function isSlidePalette(colors: SlideColors) {
+  return [
+    colors.background,
+    colors.surface,
+    colors.text,
+    colors.muted,
+    colors.accent,
+  ].every(
+    (value) => typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value),
+  );
+}
+export function slideTheme<T extends { name: string }>(
+  themes: T[],
+  name: string,
+) {
+  return (
+    themes.find((t) => t.name === name) ??
+    themes.find((t) => t.name === legacyThemes.get(name))
+  );
+}
+function themeName(value: unknown) {
+  if (
+    typeof value !== "string" ||
+    !value.trim() ||
+    value.length > 80 ||
+    value.trim() !== value
+  )
+    throw Error(
+      "theme must be a Recurse theme name (1–80 characters). List names with recurse_settings themes.",
+    );
+  return value;
+}
 const encoder = new TextEncoder();
 const TABLE_CELLS = 1000;
 
@@ -210,7 +255,7 @@ export function parseDeck(source: string, files?: ReadonlySet<string>) {
   const deck = fields(value, SLIDES_ENTRY, ["format", "theme", "slides"]);
   const parsed = {
     format: choice(deck.format, "format", ["recurse-slides/1"]),
-    theme: choice(deck.theme, "theme", themes),
+    theme: themeName(deck.theme),
     slides: items(deck.slides, "slides", 1, 200, (item, path) => {
       const s = fields(item, path, ["id", "layout", "notes", "elements"]);
       const layout =

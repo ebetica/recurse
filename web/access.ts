@@ -25,6 +25,8 @@ const access = read();
 /** The share-link guest using this page, or null for the operator. */
 export const guest: Guest | null = access?.role === "guest" ? access : null;
 
+export const sharedArtifact = guest?.link.artifact;
+
 /**
  * `operate`: operator-only work (Settings, agents, models, remotes, timing).
  * `message`: sending, uploads and edits, also on a guest's messaging link.

@@ -7,6 +7,11 @@ import { html, type TemplateResult } from "lit";
 import { backendFor, resolveUrl } from "../backends/backend.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
 import { state } from "../state.js";
+import {
+  committedUserEntries,
+  matchSentMessages,
+} from "../pending-queue/index.js";
+import type { Message, Turn } from "../types.js";
 import { addOptimisticPending, paint } from "../conversation/thread.js";
 import {
   deliverQueuedOperatorMessage,
@@ -16,6 +21,61 @@ import { refreshConv } from "../conversation/fetch.js";
 import { uploadBlob, type PreparedCrop } from "./comment-crops.js";
 import { readCrop, removeCrop, saveCrop } from "./crop-store.js";
 import { withBrowserSendLock } from "./send-lock/index.js";
+import type { ArtifactCommentAnchor } from "../../src/shared/artifacts/index.js";
+
+export interface SubmittedComment {
+  agent: string;
+  artifact: string;
+  /** The draft's server id. */
+  id: string;
+  /** A fresh id for a copy, used if another device changed that draft. */
+  replacement: string;
+  /** The draft was changed elsewhere, so the text goes to the copy. */
+  copied?: boolean;
+  /** The draft's revision at Submit. */
+  rev: number;
+  text: string;
+  anchor: ArtifactCommentAnchor;
+}
+export interface SubmittedComments {
+  /** Marking stops being retried after this time. */
+  until: number;
+  items: SubmittedComment[];
+}
+/** Set by server-comments.ts; mark and discard throw to be retried, mark's `keep` stores a changed batch, and its last try gives up instead. */
+export const artifactCommentSends = {
+  mark: async (
+    _batch: SubmittedComments,
+    _keep: () => void,
+    _last: boolean,
+  ): Promise<void> => {},
+  discard: async (_batch: SubmittedComments): Promise<void> => {},
+  changed: (): void => {},
+};
+const serverId = (value: unknown) =>
+  typeof value === "string" && /^[0-9a-f]{16}$/.test(value);
+export function validSubmitted(value: unknown): value is SubmittedComments {
+  const batch = value as SubmittedComments | null;
+  return (
+    !!batch &&
+    Number.isSafeInteger(batch.until) &&
+    Array.isArray(batch.items) &&
+    batch.items.length <= 1000 &&
+    batch.items.every(
+      (item) =>
+        !!item &&
+        typeof item.agent === "string" &&
+        typeof item.artifact === "string" &&
+        typeof item.text === "string" &&
+        serverId(item.id) &&
+        serverId(item.replacement) &&
+        (item.copied === undefined || typeof item.copied === "boolean") &&
+        Number.isSafeInteger(item.rev) &&
+        !!item.anchor &&
+        typeof item.anchor === "object",
+    )
+  );
+}
 
 interface Crop {
   token: string;
@@ -38,6 +98,7 @@ interface CommentSend {
   messageId?: string;
   activity?: string;
   crops: Crop[];
+  artifactComments?: SubmittedComments;
 }
 interface Send {
   data: CommentSend;
@@ -91,6 +152,8 @@ function validSend(value: unknown): value is CommentSend {
     (send.activity !== undefined &&
       (typeof send.activity !== "string" ||
         !/^[a-f0-9]{32}$/.test(send.activity))) ||
+    (send.artifactComments !== undefined &&
+      !validSubmitted(send.artifactComments)) ||
     !Array.isArray(send.crops) ||
     send.crops.length > 1000
   )
@@ -184,6 +247,8 @@ function restoreBatch(): void {
   }
 }
 scheduleRestore(true);
+/** Sends this tab resumed once; later failures wait for Retry. */
+const resumed = new Set<string>();
 function observeLock(send: Send, key: string): void {
   if (send.busy) return;
   send.busy = true;
@@ -221,6 +286,16 @@ function observeLock(send: Send, key: string): void {
           current.activity !== activity
         )
           observeLock(send, key);
+        // The agent has it; only marking the Artifact comments sent is left.
+        else if (
+          acquired &&
+          send.data.admitted &&
+          send.data.artifactComments &&
+          !resumed.has(send.data.clientId)
+        ) {
+          resumed.add(send.data.clientId);
+          void attempt(send);
+        }
       } catch {}
       repaint(send.data.recipient);
     });
@@ -280,18 +355,25 @@ addEventListener("storage", (event: StorageEvent) => {
   else if (event.key === null)
     for (const send of sends.slice()) reconcile(PREFIX + send.data.clientId);
 });
+/** Marking Artifact comments sent resumes after a reload, so it never holds the page. */
+const holdsPage = (send: Send) =>
+  !send.data.admitted || !send.data.artifactComments;
 /** Whether browser-only comments are still sending or need retry. */
 export function hasCommentSends(): boolean {
-  return sends.length > 0;
+  return sends.some(holdsPage);
 }
 addEventListener("beforeunload", (event: BeforeUnloadEvent) => {
-  if (!sends.length) return;
+  if (!hasCommentSends()) return;
   event.preventDefault();
   event.returnValue = "";
 });
 function repaint(recipient: string): void {
   if (state.currentConv?.id === recipient) paint(state.currentConv);
+  artifactCommentSends.changed();
 }
+/** Artifact comments that unfinished sends will mark sent. */
+export const submittedArtifactComments = (): SubmittedComment[] =>
+  sends.flatMap((send) => send.data.artifactComments?.items ?? []);
 async function deleteUploads(send: Send): Promise<void> {
   const { recipient, crops } = send.data;
   await Promise.all(
@@ -397,13 +479,32 @@ async function discard(send: Send, ask = true): Promise<void> {
       ),
     );
     send.checkLock?.();
+    if (send.data.artifactComments)
+      await artifactCommentSends.discard(send.data.artifactComments);
+    send.checkLock?.();
     removeSend(PREFIX + send.data.clientId);
     const index = sends.indexOf(send);
     if (index >= 0) sends.splice(index, 1);
     for (const crop of send.crops) crop?.release();
   });
 }
-async function attempt(send: Send, withoutImages = false): Promise<void> {
+function deliveryContent(data: CommentSend): string | undefined {
+  if (data.withoutImages) return data.text;
+  let content = data.snapshot;
+  for (const crop of data.crops) {
+    if (!crop.url) return;
+    content = content.replace(
+      `![${crop.filename}](${crop.token})`,
+      `![${crop.filename}](${crop.url})`,
+    );
+  }
+  return content;
+}
+async function attempt(
+  send: Send,
+  withoutImages = false,
+  lastMark = false,
+): Promise<void> {
   await withSendLock(send, async () => {
     const { data } = send;
     send.missingCrop = false;
@@ -413,7 +514,6 @@ async function attempt(send: Send, withoutImages = false): Promise<void> {
       data.withoutImages = true;
       persist(send);
     }
-    let content = data.text;
     if (!data.withoutImages && !data.admitted) {
       let serverNow = 0;
       if (data.crops.some((crop) => !crop.url)) {
@@ -493,26 +593,9 @@ async function attempt(send: Send, withoutImages = false): Promise<void> {
       );
       if (uploads.some((result) => result.status === "rejected"))
         throw new Error("Crop upload failed");
-      content = data.snapshot;
-      for (const [index, crop] of data.crops.entries()) {
-        const upload = uploads[index]!;
-        if (upload.status === "fulfilled")
-          content = content.replace(
-            `![${crop.filename}](${crop.token})`,
-            `![${crop.filename}](${upload.value})`,
-          );
-      }
     }
-    if (data.admitted && !data.withoutImages) {
-      content = data.snapshot;
-      for (const crop of data.crops) {
-        if (!crop.url) throw new Error("Missing crop URL");
-        content = content.replace(
-          `![${crop.filename}](${crop.token})`,
-          `![${crop.filename}](${crop.url})`,
-        );
-      }
-    }
+    const content = deliveryContent(data);
+    if (content === undefined) throw new Error("Missing crop URL");
     if (!data.deliveryMode) {
       data.deliveryMode = data.withoutImages ? "text" : "images";
       persist(send);
@@ -529,6 +612,15 @@ async function attempt(send: Send, withoutImages = false): Promise<void> {
       data.messageId =
         typeof result.message_id === "string" ? result.message_id : undefined;
       persist(send);
+      if (data.artifactComments) repaint(data.recipient);
+    }
+    if (data.artifactComments) {
+      await artifactCommentSends.mark(
+        data.artifactComments,
+        () => persist(send),
+        lastMark,
+      );
+      send.checkLock?.();
     }
     if (data.withoutImages) await deleteUploads(send);
     send.checkLock?.();
@@ -570,7 +662,22 @@ export function queueComments(
   });
 }
 /** Comment sends awaiting delivery for this conversation. */
-export function commentOutbox(recipient: string): TemplateResult[] {
+export function commentOutbox(
+  recipient: string,
+  pending: Message[],
+  turns: Turn[],
+): TemplateResult[] {
+  if (!sends.length) return [];
+  const match = matchSentMessages(pending, committedUserEntries(turns));
+  function bubble(data: CommentSend) {
+    const content = data.admitted && deliveryContent(data);
+    if (
+      content &&
+      match({ id: data.messageId, content, sinceOffset: data.sinceOffset })
+    )
+      return null;
+    return html`<div class="bubble">${data.text}</div>`;
+  }
   return sends
     .filter((send) => send.data.recipient === recipient)
     .map(
@@ -579,14 +686,14 @@ export function commentOutbox(recipient: string): TemplateResult[] {
           class="msg user pending ${send.failed ? "failed" : ""}"
           data-comment-send=${send.data.clientId}
         >
-          <div class="bubble">${send.data.text}</div>
+          ${bubble(send.data)}
           ${send.failed
             ? html`<div class="pending-failure" role="alert">
                 <span class="pending-failure-text"
                   >${send.data.discarding
                     ? "Couldn’t discard comments."
                     : send.data.admitted
-                      ? "Comments sent. Retry cleanup."
+                      ? "Comments sent. Retry to finish."
                       : send.missingCrop
                         ? "Image could not be saved. Send without images or discard."
                         : "Couldn’t send comments."}</span
@@ -595,7 +702,7 @@ export function commentOutbox(recipient: string): TemplateResult[] {
                   @click=${() =>
                     void (send.data.discarding
                       ? discard(send, false)
-                      : attempt(send))}
+                      : attempt(send, false, send.data.admitted))}
                 >
                   Retry</button
                 >${send.data.crops.length &&

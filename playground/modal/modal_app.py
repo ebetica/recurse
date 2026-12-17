@@ -11,6 +11,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
+import http.server
 import json
 from itertools import islice
 import os
@@ -20,6 +21,7 @@ import shlex
 import signal
 import sqlite3
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -247,6 +249,7 @@ volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=False)
 # saw, {"token", "keys": {key id: {"sha256", "waiting"}}}. No message content.
 sleep_dict = modal.Dict.from_name(f"{APP_NAME}-sleep-check", create_if_missing=True)
 SLEEP_CHECK_SECONDS = 3600
+_LATE_COMMIT_SECONDS = 120
 _MAX_SLEEP_KEYS = 1000
 
 _PI_CLI = f"{SNAPSHOT}/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
@@ -339,17 +342,63 @@ def _start_sleep_check(token: str) -> str:
 
 
 def _claim_writer(token: str) -> bool:
-    """Only one replacement can claim a stop receipt, even on concurrent starts."""
+    """Only one replacement can claim a stop receipt, even on concurrent starts; a retry
+    resumes a claim whose Dict reply was lost."""
     previous = sleep_dict.get("writer")
+    if previous == token:
+        return True
     if previous is None:
         return sleep_dict.put("writer", token, skip_if_exists=True)
     receipt = sleep_dict.get(f"stopped:{previous}")
-    if not receipt or not sleep_dict.put(f"claimed:{receipt}", token, skip_if_exists=True):
+    last = sleep_dict.get("last_stop")
+    failed = isinstance(last, dict) and last.get("token") == previous and last.get("commit") != "ok"
+    # After a failed final commit, the old container's shutdown commit may still land.
+    if not receipt or failed and time.time() - last.get("stopped_at", 0) < _LATE_COMMIT_SECONDS:
+        return False
+    claim = f"claimed:{receipt}"
+    if not sleep_dict.put(claim, token, skip_if_exists=True) and sleep_dict.get(claim) != token:
         return False
     if sleep_dict.get("writer") != previous:
         return False
     sleep_dict.put("writer", token)
+    if failed:
+        print(f"[web] WARNING: previous server {last.get('container')} stopped, but its final Volume commit "
+              f"was {last.get('commit')}; writes after its last successful commit may be lost. "
+              f"Stop record: {json.dumps(last)}", flush=True)
     return True
+
+
+async def _commit(until: float) -> tuple[str, float]:
+    """Commit the Volume by event-loop time `until`; return the outcome and seconds taken."""
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    try:
+        async with asyncio.timeout_at(until):
+            await volume.commit.aio()
+        outcome = "ok"
+    except TimeoutError:
+        outcome = "timeout"
+    except Exception as exc:
+        outcome = f"error: {exc!r}"[:300]
+    return outcome, round(loop.time() - began, 1)
+
+
+class _Waiting(http.server.BaseHTTPRequestHandler):
+    def do_HEAD(self) -> None:
+        self.send_response(503)
+        self.send_header("Retry-After", "5")
+        self.send_header("Content-Length", str(len(self.body)))
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        self.do_HEAD()
+        self.wfile.write(self.body)
+
+    body = b"Waiting for the previous server to stop.\n"
+    do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_GET
+
+    def log_message(self, *args) -> None:
+        pass
 
 
 def _stop_web(child) -> bool:
@@ -387,16 +436,68 @@ def _stop_web(child) -> bool:
 class Web:
     @modal.web_server(PORT, startup_timeout=300, label=f"{APP_NAME}-web")
     def web(self) -> None:
-        """Start Bun in its own process group on the latest committed Volume."""
+        """Start Bun in its own process group on the latest committed Volume, or answer 503
+        and wait, without restarting, until the previous server confirms its processes stopped."""
         self.sleep_token = secrets.token_hex(16)
-        if not _claim_writer(self.sleep_token):
-            message = ("Web startup blocked: no available confirmation that the previous server "
-                       "stopped and committed its Volume. Check shutdown logs for a failed final commit. "
-                       "Only after checking modal container list and independently verifying all web "
-                       "containers, including starting or lost replacements, are gone, run "
-                       f"python3 playground/modal/deploy.py unblock {APP_NAME}.")
-            print(f"[web] {message}", flush=True)
-            raise RuntimeError(message)
+        self.handoff, self.stopping, self.placeholder = threading.Lock(), False, None
+        with self.handoff:
+            try:
+                claimed = _claim_writer(self.sleep_token)
+            except Exception as exc:
+                print(f"[web] writer claim failed: {exc!r}", flush=True)
+                claimed = False
+            if claimed:
+                self._start()
+                return
+        self.registered = self._register_waiting()
+        print("[web] Web startup waiting: the previous server has not confirmed that its processes "
+              "stopped, or its failed final Volume commit may still land. This server starts within "
+              "seconds of the confirmation, or two minutes after a failed commit. If it still waits after "
+              "five minutes, the previous server may be lost: only after checking modal container list and "
+              "independently verifying all other web containers, including starting or lost replacements, "
+              f"are gone, run python3 playground/modal/deploy.py unblock {APP_NAME}.", flush=True)
+        self.placeholder = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), _Waiting)
+        threading.Thread(target=self.placeholder.serve_forever, daemon=True).start()
+        threading.Thread(target=self._await_receipt, daemon=True).start()
+
+    def _register_waiting(self) -> bool:
+        """Let deploy.py unblock skip this container while it holds no claim."""
+        task = os.environ.get("MODAL_TASK_ID")
+        try:
+            if task:
+                sleep_dict.put(f"waiting:{task}", self.sleep_token)
+            return True
+        except Exception as exc:
+            print(f"[web] waiting registration failed: {exc!r}", flush=True)
+            return False
+
+    def _await_receipt(self) -> None:
+        while True:
+            time.sleep(2)
+            with self.handoff:
+                if self.stopping:
+                    return
+                if not self.registered:
+                    self.registered = self._register_waiting()
+                try:
+                    if not _claim_writer(self.sleep_token):
+                        continue
+                except Exception as exc:
+                    print(f"[web] writer claim failed: {exc!r}", flush=True)
+                    continue
+                print("[web] previous server confirmed stopped; starting", flush=True)
+                self.placeholder.shutdown()
+                self.placeholder.server_close()
+                self.placeholder = None
+                try:
+                    self._start()
+                except Exception as exc:
+                    print(f"[web] startup failed: {exc!r}", flush=True)
+                    if not self.stopping:
+                        os._exit(1)
+                return
+
+    def _start(self) -> None:
         try:
             self._start_bun()
         except Exception:
@@ -418,27 +519,49 @@ class Web:
             print(f"[web] sleep check-in unavailable: {exc!r}", flush=True)
         finally:
             pool.shutdown(wait=False)
+        if self.stopping:
+            raise RuntimeError("Container stopping; Bun not started")
         self.child = subprocess.Popen(
             [BUN, f"{SNAPSHOT}/src/local.ts", "--prebuilt"],
             cwd=SNAPSHOT, env=_env(extra), start_new_session=True)
 
     @modal.exit()
     async def stop(self) -> None:
-        """Confirm clean exit and final commit; background commits also run while awake."""
+        """Once Bun's process group provably exited, publish the stop receipt with the final
+        commit's outcome; background commits also run while awake."""
+        loop = asyncio.get_running_loop()
+        # Modal gives @exit 30 seconds; the receipt write starts by 26 and gets three.
+        deadline = loop.time() + 26
+        handoff = getattr(self, "handoff", None)
+        if handoff:
+            self.stopping = True
+            # A late claim may still be spawning Bun; without the lock, its writer stays unconfirmed.
+            if not await asyncio.to_thread(handoff.acquire, timeout=5):
+                raise RuntimeError("Writer claim still in progress; no stop receipt")
+            try:
+                if self.placeholder:
+                    await asyncio.to_thread(self.placeholder.shutdown)
+                    self.placeholder.server_close()
+            finally:
+                handoff.release()
         child = getattr(self, "child", None)
         if not child:
             return
-        # Modal gives @exit 30 seconds; reserve three for the receipt and one for overhead.
-        deadline = asyncio.get_running_loop().time() + 26
-        if not await asyncio.to_thread(_stop_web, child):
-            raise RuntimeError("Forced group cleanup; skipping final Volume commit")
-        if child.returncode != 0:
-            raise RuntimeError("Bun did not exit cleanly; skipping final Volume commit")
-        async with asyncio.timeout_at(deadline):
-            await volume.commit.aio()
-        print("[web] process group stopped; Volume commit complete", flush=True)
+        # Bun gets up to 18 seconds to exit, so the early commit ends 18 before the deadline.
+        early, early_seconds = await _commit(min(loop.time() + 5, deadline - 18))
+        signalled = loop.time()
+        clean = await asyncio.to_thread(_stop_web, child)
+        exit_seconds = round(loop.time() - signalled, 1)
+        commit, commit_seconds = "skipped", 0.0
+        if clean and child.returncode == 0:
+            commit, commit_seconds = await _commit(deadline)
         token = self.sleep_token
-        updates = {f"stopped:{token}": token}
+        record = {"token": token, "container": os.environ.get("MODAL_TASK_ID"), "exit_code": child.returncode,
+                  "killed": not clean, "exit_seconds": exit_seconds, "early_commit": early,
+                  "early_commit_seconds": early_seconds, "commit": commit, "commit_seconds": commit_seconds,
+                  "stopped_at": time.time()}
+        print(f"[web] process group stopped: {json.dumps(record)}", flush=True)
+        updates = {f"stopped:{token}": token, "last_stop": record}
         try:
             async with asyncio.timeout_at(deadline):
                 keys = await asyncio.to_thread(sleep_state_for, DATA_DIR)

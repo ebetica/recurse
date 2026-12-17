@@ -1,4 +1,4 @@
-// Share links let a visitor without the password into one agent's subtree.
+// Share links let a visitor without the password into one agent's subtree or one published Artifact version.
 // Only the secret's digest is stored; the guest cookie is signed with this
 // file's own `cookie_key`, never the operator's key (rotating it signs out
 // every guest). Re-read per request, so revocation applies at once.
@@ -28,7 +28,8 @@ export const validShareLinkLabel = (label: unknown): label is string =>
   label.length <= 64 &&
   !/[\p{Cc}\p{Cf}]/u.test(label);
 
-interface TreeScope {
+interface ShareScope {
+  artifact?: { id: string; version: string; title: string };
   agents: string;
   root_created: number;
 }
@@ -37,8 +38,8 @@ interface LinkRecord {
   id: string;
   sha256: string;
   label: string;
-  kind: "tree";
-  scope: TreeScope;
+  kind: "tree" | "artifact";
+  scope: ShareScope;
   can_message: boolean;
   expires: number | null;
   created: number;
@@ -59,6 +60,18 @@ export interface GuestSession {
 
 type Load = (id: string) => Record<string, unknown> | null;
 
+function validArtifact(value: unknown): boolean {
+  const item = value as ShareScope["artifact"];
+  return (
+    !!item &&
+    typeof item.title === "string" &&
+    typeof item.id === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(item.id) &&
+    typeof item.version === "string" &&
+    /^[a-f0-9]{40}$/.test(item.version)
+  );
+}
+
 const validLink = (r: Record<string, unknown> | null): boolean =>
   !!r &&
   typeof r.id === "string" &&
@@ -66,11 +79,16 @@ const validLink = (r: Record<string, unknown> | null): boolean =>
   typeof r.sha256 === "string" &&
   HEX64.test(r.sha256) &&
   validShareLinkLabel(r.label) &&
-  r.kind === "tree" &&
   !!r.scope &&
   typeof r.scope === "object" &&
   typeof (r.scope as Record<string, unknown>).agents === "string" &&
   Number.isFinite((r.scope as Record<string, unknown>).root_created) &&
+  (r.kind === "tree"
+    ? !("artifact" in r.scope)
+    : r.kind === "artifact" &&
+      r.can_message === false &&
+      "artifact" in r.scope &&
+      validArtifact(r.scope.artifact)) &&
   typeof r.can_message === "boolean" &&
   (r.expires === null || Number.isFinite(r.expires)) &&
   Number.isFinite(r.created) &&
@@ -210,7 +228,7 @@ export class ShareLinks {
   /** The secret appears only in this return value. Throws a RangeError. */
   async mint(
     label: string,
-    scope: TreeScope,
+    scope: ShareScope,
     canMessage: boolean,
     expires: number | null,
   ): Promise<{ link: ShareLink; secret: string }> {
@@ -219,7 +237,7 @@ export class ShareLinks {
       id: randomBytes(8).toString("hex"),
       sha256: digest(secret).toString("hex"),
       label,
-      kind: "tree",
+      kind: scope.artifact === undefined ? "tree" : "artifact",
       scope,
       can_message: canMessage,
       expires,

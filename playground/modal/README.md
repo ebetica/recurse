@@ -29,9 +29,13 @@ Modal commits the Volume in the background without locking out other writers.
 Even with one container configured, a lost server may still be writing when its
 replacement starts. Before reloading the Volume or starting Bun, a replacement
 must atomically claim the previous writer's stop receipt in the sleep-check Dict.
-Failed startup releases its claim if Bun never spawned. Once spawned, only a
-clean group exit and successful final commit earn a receipt. Otherwise startup
-requires [manual confirmation](deploy.md#when-a-deployment-fails).
+Failed startup leaves a receipt if Bun never spawned. Otherwise,
+[`Web.stop`](modal_app.py) writes the receipt once `_stop_web` proves
+Bun's process group is gone, even after forced cleanup. The same Dict update
+records exit and commit timings in `last_stop` and the final commit outcome:
+`ok`, `timeout`, `error: …` or `skipped` (forced kill or nonzero exit).
+If cleanup fails, the exit hook never runs or the container is lost before it
+writes the receipt, startup may need [manual confirmation](deploy.md#when-a-deployment-fails).
 A live writer can look absent after seven days without keepalive reads (disabled
 or prolonged outage), or 30 days after writing in Dicts created before 2025-05-20.
 
@@ -40,8 +44,10 @@ with `RECURSE_SLEEP_WHEN_IDLE=1`: when nobody uses the instance it tells
 connected homes to stop polling for an hour, so the container gets no requests
 and stops after its 10-minute `scaledown_window`
 ([src/backends/README.md](../../src/backends/)).
-Its exit hook allows 15 seconds for TERM, 3 for forced cleanup, 8 for the
-final Volume commit and 3 for the receipt and sleep check-in: 29 of Modal's
+The exit hook first attempts a Volume commit (up to 5 seconds), then allows
+15 seconds for TERM and 3 for forced cleanup. The final commit and sleep
+check-in share a deadline 26 seconds from hook entry, leaving 3 seconds for
+the receipt write and 1 second for overhead within Modal's
 [30-second exit grace](https://modal.com/docs/guide/lifecycle-functions#exit).
 
 ## Sleep check-in
@@ -56,7 +62,7 @@ Volume or secrets, 0.125 CPU/256 MiB and a 2-second scale-down window, reading
 the `NAME-sleep-check` Dict:
 
 - `awake`: a random token the web container writes before starting Bun.
-- `asleep`: written by the exit hook after a successful Volume commit, from
+- `asleep`: written with the receipt if the exit hook can read the state in time, from
   files Recurse already keeps: `{token, keys}` with, per backend key id, the
   stored SHA-256 digest (`backend-keys.json`) and whether `relay-queue.json`
   holds messages for a label that key's home polled with. At most 1,000 keys;
@@ -138,8 +144,8 @@ start, every 30 seconds and at the end:
 The full log of each run is kept under `data/deploy-state/logs/` (newest 20).
 A `running` status with a heartbeat younger than 3 minutes is the lock. A run
 that died stops heartbeating, so the next request after 3 minutes redeploys;
-there is no state to repair. `deploy.py status` reads this file, the log and
-`modal app list` without touching the apps.
+there is no state to repair. `deploy.py status` reads this file, the log,
+`modal app list` and the web writer and stop records in the sleep-check Dict.
 
 Older releases' controller records (`data/deploy-state/slots/…`) and web-run
 receipts are ignored; nothing reads or repairs them.

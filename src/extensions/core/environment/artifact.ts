@@ -17,7 +17,16 @@ import {
   readAppStateSource,
   writeAppState,
 } from "../../../artifact_app_state";
-import { artifactWorkingPath } from "../../../shared/artifacts";
+import {
+  addComment,
+  listComments,
+  updateComment,
+  type Commenter,
+} from "../../../artifacts/index";
+import {
+  artifactWorkingPath,
+  type ArtifactComment,
+} from "../../../shared/artifacts";
 
 const SOURCE_LIMIT = 8 * 1024 * 1024;
 
@@ -43,6 +52,76 @@ async function readFrom(
   return bytes.value;
 }
 
+const commentRow = (comment: ArtifactComment) =>
+  JSON.stringify({
+    comment: comment.id,
+    status: comment.status,
+    author: comment.mine ? "you" : comment.author,
+    version: comment.version,
+    page: comment.page,
+    quote: comment.quote,
+    text_range: comment.text_range,
+    box: comment.box,
+    text: comment.text,
+  });
+
+/** List readers' open comments on an Artifact (with `all`, every comment), or reply to and resolve one. */
+async function comments(
+  context: ArtifactContext,
+  agent: Commenter,
+  id: string,
+  args: { comment?: string; reply?: string; resolve?: boolean; all?: boolean },
+): Promise<string> {
+  const owner = await resolveOwner(context, id);
+  const listed = await listComments(context, owner, id, { id: agent.id });
+  if (args.comment === undefined) {
+    if (args.reply !== undefined || args.resolve)
+      throw new Error("comment is required for reply and resolve");
+    const shown = listed.filter(
+      (item) => args.all || (item.status === "sent" && !item.mine),
+    );
+    return shown.length
+      ? shown.map(commentRow).join("\n")
+      : args.all
+        ? "No comments."
+        : "No open comments.";
+  }
+  const target = listed.find((item) => item.id === args.comment);
+  if (!target) throw new Error(`comment not found: ${args.comment}`);
+  if (args.reply === undefined && !args.resolve)
+    throw new Error("Give reply text, resolve: true, or both");
+  const rows: string[] = [];
+  if (args.reply !== undefined) {
+    const { version, page, quote, text_range, box } = target;
+    const reply = await addComment(
+      context,
+      owner,
+      id,
+      agent,
+      { version, page, quote, text_range, box, text: args.reply },
+      "sent",
+    );
+    rows.push(commentRow(reply));
+  }
+  if (args.resolve) {
+    const resolved = updateComment(context, owner, id, target.id, agent, {
+      rev: target.rev,
+      status: "resolved",
+    });
+    // The reply is saved; say so rather than invite a duplicate on retry.
+    rows.push(
+      rows.length
+        ? await resolved.then(
+            commentRow,
+            (error: Error) =>
+              `Your reply was saved, but the comment wasn't resolved: ${error.message}`,
+          )
+        : commentRow(await resolved),
+    );
+  }
+  return rows.join("\n");
+}
+
 /** For Doc subpages, use relative links from index.md to other .md files. */
 export function createArtifact(
   context: ArtifactContext,
@@ -56,6 +135,7 @@ export function createArtifact(
     conversationId: unknown,
     context: Context,
   ) => Promise<ExecutionEnv | null>,
+  agentName: () => string = () => owner,
 ) {
   return defineExtension({
     name: "recurse-artifact",
@@ -69,7 +149,8 @@ export function createArtifact(
           "For Doc subpages, use relative links from index.md to other .md files. " +
           "Slides use slides.json; see the slides skill. Apps use index.html with local imports, bundled by Bun. " +
           'Apps may use the network; browser storage is unavailable. <meta name="recurse-fill-pane"> sizes an App to the visible pane. Saved App state uses window.recurse.getState(), window.recurse.setState(value) and the recurse:statechange event. ' +
-          "Use state with id to read the saved JSON; provide set_file to replace it. Use theme CSS vars (var(--bg), var(--text), var(--accent), var(--chart-1)). " +
+          "Use state with id to read the saved JSON; provide set_file to replace it. " +
+          "Use comments with id for open comments; use all: true for submitted comments (auto-resolved) and your replies; add comment with reply to answer on its passage and/or resolve: true once handled. Use theme CSS vars (var(--bg), var(--text), var(--accent), var(--chart-1)). " +
           "Commit output reports publication and App checks; fix problems and recommit. Read wide/narrow screenshots. Link [Title](#artifact=ID); add &section=heading-slug to open a section.",
         parameters: Type.Object({
           action: Type.Union([
@@ -78,6 +159,7 @@ export function createArtifact(
             Type.Literal("rename"),
             Type.Literal("delete"),
             Type.Literal("state"),
+            Type.Literal("comments"),
           ]),
           title: Type.Optional(
             Type.String({ description: "For create/rename." }),
@@ -89,7 +171,19 @@ export function createArtifact(
             }),
           ),
           id: Type.Optional(
-            Type.String({ description: "For rename/delete/state." }),
+            Type.String({ description: "For rename/delete/state/comments." }),
+          ),
+          comment: Type.Optional(
+            Type.String({ description: "Comment id to reply to or resolve." }),
+          ),
+          reply: Type.Optional(
+            Type.String({
+              description:
+                "Your reply, shown as a sent comment on the same passage.",
+            }),
+          ),
+          resolve: Type.Optional(
+            Type.Boolean({ description: "Resolve the comment." }),
           ),
           set_file: Type.Optional(
             Type.String({
@@ -99,7 +193,8 @@ export function createArtifact(
           ),
           all: Type.Optional(
             Type.Boolean({
-              description: "List all Artifacts (default: this agent only).",
+              description:
+                "List all Artifacts (default: this agent only), or resolved comments too.",
             }),
           ),
         }),
@@ -139,6 +234,17 @@ export function createArtifact(
                         : readFrom(env, path, execution);
                     })(),
                   );
+            return { output: [{ type: "text", text }] };
+          }
+          if (args.action === "comments") {
+            if (!args.id) throw new Error("id is required for comments");
+            const agent: Commenter = {
+              id: `agent.${owner}`,
+              kind: "agent",
+              name: agentName(),
+              moderator: true,
+            };
+            const text = await comments(context, agent, args.id, args);
             return { output: [{ type: "text", text }] };
           }
           if (args.action === "list") {

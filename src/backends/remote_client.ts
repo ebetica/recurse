@@ -75,6 +75,7 @@ const PROXY_RESPONSE_HEADERS = [
   "content-disposition",
   "retry-after",
   "x-recurse-run-state-clock",
+  "x-recurse-slide-theme",
   "x-recurse-api",
 ];
 

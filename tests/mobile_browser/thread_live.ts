@@ -1297,11 +1297,16 @@ export const liveTests: BrowserTest[] = [
         await page.locator("#input").fill("Continue.");
         await page.locator("#send").click();
         await page.locator("#send.stop").waitFor();
-        const firstBubble = page
-          .locator("#messages .msg.user .bubble", { hasText: "Continue." })
-          .first();
         const bubbleTop = () =>
-          firstBubble.evaluate((bubble) => bubble.getBoundingClientRect().top);
+          page.evaluate(() => {
+            const bubbles = document.querySelectorAll(
+              "#messages .msg.user .bubble",
+            );
+            const first = Array.from(bubbles).find((bubble) =>
+              bubble.textContent?.includes("Continue."),
+            );
+            return first!.getBoundingClientRect().top;
+          });
         await page.locator("#input").fill("Continue.");
         await waitForLayout(page);
         const pinnedBubbleTop = await bubbleTop();

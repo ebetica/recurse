@@ -11,8 +11,11 @@ export type Storage = {
   save: (conv: Conv) => Promise<void>;
   rootAgentId: () => string;
 };
-export const hex = (n = 32): string =>
-  randomUUID().replaceAll("-", "").slice(0, n);
+let seedId = 0;
+export const hex = (width?: number): string =>
+  width === undefined
+    ? randomUUID().replaceAll("-", "")
+    : (++seedId).toString(16).padStart(width, "0");
 export const nowSeconds = (): number => Date.now() / 1000;
 
 export function createFixture(instance: Instance) {

@@ -78,7 +78,6 @@ export function tools(
   ) => button(label, icon(path), () => run(key), shortcut, disabled);
   function update(editing: boolean) {
     const full = draft.slide.elements.length >= 100;
-    const theme = draft.deck.theme;
     render(
       html`${host.status}${act(
         "Undo",
@@ -179,7 +178,6 @@ export function tools(
               "Text color",
               html`<span
                 class="slide-swatch slide-canvas"
-                data-palette=${theme}
                 style=${`background:${paint(color)}`}
               ></span>`,
               run,

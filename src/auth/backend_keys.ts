@@ -217,8 +217,9 @@ export function backendAgentAllowed(method: string, path: string): boolean {
 /**
  * Remote operator Settings routes; MCP OAuth starts at its callback origin.
  */
-export function remoteSettingsRoute(path: string): boolean {
+export function remoteSettingsRoute(path: string, method: string): boolean {
   return (
+    (method === "GET" && path === "/api/settings/slide-themes") ||
     /^\/api\/pi\/(auth|codex-auth|muse-auth|openrouter-auth|gemini-auth|custom-provider-auth)(\/|$)/.test(
       path,
     ) ||
@@ -233,7 +234,7 @@ export function backendKeyAllowed(method: string, path: string): boolean {
   if (
     backendV1Allowed(method, path) ||
     (method === "POST" && path === "/api/v1/agents/tags") ||
-    remoteSettingsRoute(path)
+    remoteSettingsRoute(path, method)
   )
     return true;
   if (["GET", "POST"].includes(method) && SYNC_PATHS.some((p) => p === path))

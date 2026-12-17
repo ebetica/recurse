@@ -359,12 +359,15 @@ const GUEST_READS = [
   "/view",
 ].map((tail) => `GET /api/conversations/{cid}${tail}`);
 const GUEST_WRITES = [
+  "DELETE /api/artifacts/{artifact_id}/comments/{comment_id}",
   "DELETE /api/attachments/{name}",
   "DELETE /api/conversations/{cid}/attachment-crops/{key}",
   "GET /api/conversations/{cid}/attachment-crops",
   "PATCH /api/conversations/{cid}/diff/base",
+  "POST /api/artifacts/{artifact_id}/comments",
   "POST /api/attachments",
   "POST /api/conversations/{cid}/deliver",
+  "PUT /api/artifacts/{artifact_id}/comments/{comment_id}",
   "PUT /api/conversations/{cid}/tree/file",
 ];
 const GUEST_ALLOWED = [
@@ -372,6 +375,7 @@ const GUEST_ALLOWED = [
   "GET /api/access",
   "GET /api/artifacts",
   "GET /api/artifacts/revision",
+  "GET /api/artifacts/{artifact_id}/comments",
   "GET /api/artifacts/{artifact_id}/file",
   "GET /api/artifacts/{artifact_id}/page",
   "GET /api/artifacts/{artifact_id}/versions",
@@ -521,6 +525,114 @@ test("a guest cookie passes the auth layer only on subtree reads, and writes on 
     await sweep(guestCookieOf(await exchange(served.url, talk.path))),
   ).toEqual([...GUEST_ALLOWED, ...GUEST_WRITES].sort());
   expect(reached).toBe(0);
+
+  writeFileSync(join(guestRoot, "talk.md"), "# Notes\n\nhi\n");
+  const doc = await artifacts.create(guestApp.instance.artifacts, {
+    owner: talker,
+    title: "Notes",
+    source: join(guestRoot, "talk.md"),
+  });
+  const talkGuest = guestCookieOf(await exchange(served.url, talk.path));
+  const comments = (who: string, method = "GET", body?: unknown, tail = "") =>
+    fetch(
+      `${served.url}/api/artifacts/${doc.id}/comments${tail}agent=${talker}`,
+      {
+        method,
+        headers: {
+          cookie: who,
+          origin: served.url,
+          "content-type": "application/json",
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+    );
+  const listed = async (who: string) =>
+    (
+      (await (await comments(who, "GET", undefined, "?")).json()) as {
+        comments: unknown[];
+      }
+    ).comments;
+  const made = (await (
+    await comments(
+      talkGuest,
+      "POST",
+      { version: doc.version, quote: "hi", text: "Why?" },
+      "?",
+    )
+  ).json()) as { id: string; rev: number; mine: boolean };
+  expect(made).toMatchObject({ rev: 1, mine: true });
+  expect(await listed(cookie)).toEqual([]);
+  const change = (who: string, body: unknown) =>
+    comments(who, "PUT", body, `/${made.id}?`);
+  expect((await change(talkGuest, { rev: 1, status: "sent" })).status).toBe(
+    200,
+  );
+  expect(await listed(cookie)).toMatchObject([
+    {
+      text: "Why?",
+      status: "sent",
+      mine: false,
+      author: { kind: "guest", name: expect.stringMatching(/^anonymous /) },
+    },
+  ]);
+  expect((await change(talkGuest, { rev: 2, status: "resolved" })).status).toBe(
+    403,
+  );
+  expect((await change(cookie, { rev: 2, status: "resolved" })).status).toBe(
+    200,
+  );
+  expect(
+    (await comments(talkGuest, "DELETE", undefined, `/${made.id}?rev=3&`))
+      .status,
+  ).toBe(403);
+  const operatorComment = (await (
+    await comments(
+      cookie,
+      "POST",
+      { version: doc.version, quote: "hi", text: "Mine" },
+      "?",
+    )
+  ).json()) as { id: string };
+  const claimed = await comments(
+    talkGuest,
+    "POST",
+    { version: doc.version, quote: "", text: "x", id: operatorComment.id },
+    "?",
+  );
+  expect(claimed.status).toBe(409);
+  expect(await claimed.text()).not.toContain("Mine");
+  expect(
+    (
+      await comments(
+        cookie,
+        "POST",
+        { version: doc.version, quote: "", text: "x", id: made.id },
+        "?",
+      )
+    ).status,
+  ).toBe(409);
+  await comments(
+    cookie,
+    "PUT",
+    { rev: 1, status: "sent" },
+    `/${operatorComment.id}?`,
+  );
+  expect(
+    (await comments(talkGuest, "PUT", { rev: 2 }, `/${operatorComment.id}?`))
+      .status,
+  ).toBe(403);
+  expect(await listed(cookie)).toMatchObject([{ rev: 3 }, { rev: 2 }]);
+
+  const large = { version: doc.version, quote: "", text: "あ".repeat(10_000) };
+  for (let n = 0; n < 40; n++)
+    expect((await comments(talkGuest, "POST", large, "?")).status).toBe(200);
+  expect((await listed(talkGuest)).length).toBeLessThan(40);
+  expect((await comments(cookie, "POST", large, "?")).status).toBe(200);
+  expect(await listed(cookie)).toMatchObject([
+    { text: "Why?" },
+    { text: "Mine" },
+    { text: large.text, mine: true },
+  ]);
 
   const access = await fetch(`${served.url}/api/access`, {
     headers: { cookie: guest },
@@ -754,28 +866,6 @@ test("only guest-safe agents with safety review on get messaging links", async (
   ).toMatchObject({ can_message: true, live: true });
 });
 
-test("unknown link ids and wrong secrets look alike and are throttled", async () => {
-  const cookie = await operatorCookie(served.url);
-  const agent = await guestAgent("Guessed");
-  const { id } = (await (
-    await shareLink(served.url, cookie, { label: "g", agent })
-  ).json()) as { id: string };
-  const wrong = await exchange(served.url, `/shared/${id}#${"0".repeat(64)}`);
-  const unknown = await exchange(
-    served.url,
-    `/shared/0123456789abcdef#${"0".repeat(64)}`,
-  );
-  expect([wrong.status, await wrong.text()]).toEqual([
-    unknown.status,
-    await unknown.text(),
-  ]);
-  for (let n = 0; n < 4; n++)
-    await exchange(served.url, `/shared/${id}#${"1".repeat(64)}`);
-  expect(
-    (await exchange(served.url, `/shared/${id}#${"2".repeat(64)}`)).status,
-  ).toBe(429);
-});
-
 test("in open mode a share link is a deep link for the operator", async () => {
   const world = appWorld();
   const open = await buildApp({
@@ -933,6 +1023,132 @@ test("a guest reads only agents in its link's subtree", async () => {
   expect(page.headers.get("content-security-policy")).toBe(
     artifacts.ARTIFACT_APP_PAGE_CSP,
   );
+
+  const other = await artifacts.create(guestApp.instance.artifacts, {
+    owner: child,
+    title: "Private",
+    source: join(guestRoot, "index.html"),
+  });
+  const scope = {
+    label: "Page",
+    agent: child,
+    artifact: item.id,
+    version: item.version,
+  };
+  expect(
+    (await shareLink(served.url, cookie, { ...scope, can_message: true }))
+      .status,
+  ).toBe(422);
+  expect(
+    (await shareLink(served.url, cookie, { ...scope, agent: root })).status,
+  ).toBe(404);
+  const link = (await (await shareLink(served.url, cookie, scope)).json()) as {
+    path: string;
+  };
+  const reader = guestCookieOf(await exchange(served.url, link.path));
+  const read = (path: string) =>
+    fetch(`${served.url}/api/${path}`, { headers: { cookie: reader } });
+  await artifacts.rename(
+    guestApp.instance.artifacts,
+    child,
+    item.id,
+    "Updated title",
+  );
+  await Bun.write(
+    join(item.repo_path, "index.html"),
+    "<html><body>Later</body></html>",
+  );
+  const updated = await artifacts.publish(
+    guestApp.instance.artifacts,
+    child,
+    item.id,
+  );
+  const list = await read(`artifacts?agent=${child}&selected=${other.id}`);
+  expect(await list.json()).toMatchObject({
+    artifacts: [
+      {
+        id: item.id,
+        title: "Page",
+        version: item.version,
+        current_version: item.version,
+      },
+    ],
+  });
+  for (const resource of ["page", "file"]) {
+    const url = (id: string) =>
+      `artifacts/${id}/${resource}?agent=${child}&path=index.html`;
+    const pinned = await read(url(item.id));
+    expect(pinned.status).toBe(200);
+    expect(await pinned.text()).not.toContain("Later");
+    expect(
+      (await read(`${url(item.id)}&version=${updated.version}`)).status,
+    ).toBe(403);
+    expect((await read(url(other.id))).status).toBe(403);
+  }
+  const comment = async (version: string, text: string, sent: boolean) => {
+    const url = `${served.url}/api/artifacts/${item.id}/comments`;
+    const headers = {
+      cookie,
+      origin: served.url,
+      "content-type": "application/json",
+    };
+    const made = (await (
+      await fetch(`${url}?agent=${child}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ version, quote: "hi", text }),
+      })
+    ).json()) as { id: string; rev: number };
+    if (sent)
+      await fetch(`${url}/${made.id}?agent=${child}`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ rev: made.rev, status: "sent" }),
+      });
+  };
+  await comment(item.version!, "On the shared version", true);
+  await comment(updated.version!, "On a later version", true);
+  await comment(item.version!, "Unsent", false);
+  const texts = async (response: Response) =>
+    ((await response.json()) as { comments: { text: string }[] }).comments.map(
+      (row) => row.text,
+    );
+  const commentsPath = `artifacts/${item.id}/comments?agent=${child}`;
+  expect(await texts(await read(commentsPath))).toEqual([
+    "On the shared version",
+  ]);
+  expect(await texts(await get(`/api/${commentsPath}`))).toEqual([
+    "On the shared version",
+    "On a later version",
+  ]);
+  for (const who of [guest, reader])
+    expect(
+      (
+        await fetch(`${served.url}/api/${commentsPath}`, {
+          method: "POST",
+          headers: {
+            cookie: who,
+            origin: served.url,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ version: item.version, quote: "", text: "x" }),
+        })
+      ).status,
+    ).toBe(403);
+  for (const path of [
+    "tree",
+    "tree/events",
+    `conversations/${child}/view`,
+    `artifacts/${other.id}/comments?agent=${child}`,
+    `conversations/${child}/events`,
+    `conversations/${child}/attachments/example`,
+    `conversations/${child}/tool-details/example`,
+    `artifacts/${item.id}/app-state?agent=${child}`,
+    `artifacts/${item.id}/versions?agent=${child}`,
+    `artifacts/revision?agent=${child}`,
+    `artifacts?agent=${child}&agent=${root}`,
+  ])
+    expect([403, 404], path).toContain((await read(path)).status);
 });
 
 test("guest streams mark nothing viewed, have their own cap and end with the link", async () => {
@@ -1010,6 +1226,28 @@ test("guest streams mark nothing viewed, have their own cap and end with the lin
   const idler = idle.body!.getReader();
   expect(await nextFrame(idler)).not.toBeNull();
   expect(await nextFrame(idler)).toBeNull();
+});
+
+test("unknown link ids and wrong secrets look alike and are throttled", async () => {
+  const cookie = await operatorCookie(served.url);
+  const agent = await guestAgent("Guessed");
+  const { id } = (await (
+    await shareLink(served.url, cookie, { label: "g", agent })
+  ).json()) as { id: string };
+  const wrong = await exchange(served.url, `/shared/${id}#${"0".repeat(64)}`);
+  const unknown = await exchange(
+    served.url,
+    `/shared/0123456789abcdef#${"0".repeat(64)}`,
+  );
+  expect([wrong.status, await wrong.text()]).toEqual([
+    unknown.status,
+    await unknown.text(),
+  ]);
+  for (let n = 0; n < 4; n++)
+    await exchange(served.url, `/shared/${id}#${"1".repeat(64)}`);
+  expect(
+    (await exchange(served.url, `/shared/${id}#${"2".repeat(64)}`)).status,
+  ).toBe(429);
 });
 
 // Regression: #4049 a direct client rotating X-Forwarded-For escaped the login lockout

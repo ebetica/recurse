@@ -18,13 +18,7 @@
     waitUntil(work: Promise<unknown>): void;
   }
   interface Worker {
-    registration: {
-      scope: string;
-      showNotification(
-        title: string,
-        options: NotificationOptions,
-      ): Promise<void>;
-    };
+    registration: ServiceWorkerRegistration;
     clients: {
       matchAll(options: {
         type: "window";
@@ -63,16 +57,22 @@
   const showing = (tab: Tab, cid: string) =>
     new URLSearchParams(new URL(tab.url).hash.slice(1)).get("agent") === cid;
 
+  const updateNotice = (tag: string, change: () => Promise<void>) =>
+    navigator.locks ? navigator.locks.request(tag, change) : change();
+
   worker.addEventListener("push", (event) => {
     const notice = event.data?.json() as Notice | undefined;
     if (!notice || typeof notice.cid !== "string") return;
+    const tag = `agent-${notice.cid}`;
     event.waitUntil(
-      worker.registration.showNotification(notice.title, {
-        body: notice.body,
-        icon: "/static/brand/app-icon-192.png",
-        tag: `agent-${notice.cid}`,
-        data: { cid: notice.cid },
-      }),
+      updateNotice(tag, () =>
+        worker.registration.showNotification(notice.title, {
+          body: notice.body,
+          icon: "/static/brand/app-icon-192.png",
+          tag,
+          data: { cid: notice.cid, id: crypto.randomUUID() },
+        }),
+      ),
     );
   });
 
@@ -93,8 +93,16 @@
   };
 
   worker.addEventListener("notificationclick", (event) => {
-    event.notification.close();
-    const cid = String((event.notification.data as Notice | null)?.cid ?? "");
+    const clicked = event.notification;
+    const cid = String((clicked.data as Notice | null)?.cid ?? "");
     event.waitUntil(openAgent(cid));
+    event.waitUntil(
+      updateNotice(clicked.tag, async () => {
+        const [current] = await worker.registration.getNotifications({
+          tag: clicked.tag,
+        });
+        if (current && current.data.id === clicked.data.id) clicked.close();
+      }),
+    );
   });
 })();

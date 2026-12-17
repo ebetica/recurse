@@ -11,10 +11,17 @@ import { timingDetail, timingFailure } from "../observability/request_timing";
 
 import * as artifacts from "../artifacts";
 import { readAppState, writeAppState } from "../artifact_app_state";
+import { registerArtifactCommentRoutes } from "./artifact_comment_routes";
 import { registerArtifactEditRoute } from "./artifact_edit_routes";
 import { artifactPreview } from "../artifacts/preview";
 import { themedHtml } from "../artifacts/theme";
 import { readTheme } from "../themes";
+import {
+  DECK_BYTES,
+  SLIDES_ENTRY,
+  slideFallback,
+  slideTheme,
+} from "../shared/slides";
 import { ARTIFACT_IMAGE_UPLOAD_BYTES as ATTACH_MAX_BYTES } from "../shared/artifacts";
 import type { ArtifactContext } from "../artifacts";
 import {
@@ -955,6 +962,13 @@ export function registerFileRoutes(
     async (ex) => {
       try {
         const owner = artifactOwner(ex.query.agent);
+        const shared = guestOf(ex)?.link.scope.artifact;
+        if (shared)
+          return {
+            artifacts: [
+              await artifacts.get(deps.artifacts, owner, shared.id, shared),
+            ],
+          };
         const selected = str(ex, "selected");
         const listed = await artifacts.listArtifacts(deps.artifacts, owner, {
           status: str(ex, "status"),
@@ -1009,7 +1023,11 @@ export function registerFileRoutes(
           artifactOwner(ex.query.agent),
           ex.params.artifact_id!,
           String(ex.query.path),
-          { version: str(ex, "version"), download },
+          {
+            version:
+              guestOf(ex)?.link.scope.artifact?.version ?? str(ex, "version"),
+            download,
+          },
         );
         if (typeof meta.filename !== "string")
           throw new artifacts.ArtifactCorrupt(
@@ -1030,6 +1048,7 @@ export function registerFileRoutes(
                     deps.artifacts,
                     String(meta.owner),
                     String(meta.id),
+                    guestOf(ex)?.link.scope.artifact,
                   ),
                   String(meta.path),
                 ),
@@ -1038,6 +1057,28 @@ export function registerFileRoutes(
         };
         if (media.startsWith("text/html") || media === artifacts.SVG_MEDIA_TYPE)
           headers["content-security-policy"] = artifacts.ARTIFACT_ACTIVE_CSP;
+        // The palette can change independently of the pinned deck bytes.
+        if (
+          !download &&
+          meta.path === SLIDES_ENTRY &&
+          raw.length <= DECK_BYTES
+        ) {
+          let name: unknown;
+          try {
+            name = JSON.parse(raw.toString("utf8"))?.theme;
+          } catch {
+            // Legacy files may not be decks.
+            name = null;
+          }
+          if (typeof name === "string") {
+            const { themes } = await readTheme(deps.themesFile);
+            const selected =
+              slideTheme(themes, name) ?? slideTheme(themes, slideFallback)!;
+            headers["x-recurse-slide-theme"] = JSON.stringify(
+              selected.slideColors,
+            );
+          }
+        }
         const served =
           !download && media.startsWith("text/html")
             ? Buffer.from(
@@ -1082,7 +1123,10 @@ export function registerFileRoutes(
           deps.artifacts,
           artifactOwner(ex.query.agent),
           ex.params.artifact_id!,
-          { version: str(ex, "version") },
+          {
+            version:
+              guestOf(ex)?.link.scope.artifact?.version ?? str(ex, "version"),
+          },
         );
         const body = new TextEncoder().encode(
           artifactPreview(
@@ -1125,6 +1169,7 @@ export function registerFileRoutes(
     readWhole,
     ATTACH_TYPES,
   );
+  registerArtifactCommentRoutes(router, deps, artifactOwner, artifactFailure);
   const appState = (ex: Exchange) => {
     if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
       throw new HttpError(403, "only the operator can access saved App state");

@@ -155,7 +155,7 @@ export function routes(fx: Fixture): Routes {
         join(String(item.repo_path), "index.md"),
         body.markdown.replaceAll("$ARTIFACT", String(item.id)),
       );
-      await artifacts.publish(dirs, agent, String(item.id));
+      const { version } = await artifacts.publish(dirs, agent, String(item.id));
       script(agent).setResponses([
         fauxAssistantMessage(
           [
@@ -167,7 +167,7 @@ export function routes(fx: Fixture): Routes {
         ),
       ]);
       await submitDurable(agent, "Show the second browser control section.");
-      return { agent, id: item.id };
+      return { agent, id: item.id, version };
     },
     "seed-native-artifact-settings": async () => {
       const agent = `native-tools-${hex(4)}`;
@@ -206,6 +206,26 @@ export function routes(fx: Fixture): Routes {
         "Create a report Artifact and show the current themes.",
       );
       return { agent, id };
+    },
+    "add-slide-theme": async ({ agent, name, palette }) => {
+      const path = join(instance.config.paths.CONFIG_DIR, "slide-palette");
+      await Bun.write(path, palette);
+      await fx.agents.sayDurable(
+        agent,
+        "Import this deck theme.",
+        "Imported.",
+        [
+          fauxAssistantMessage(
+            fauxToolCall("recurse_settings", {
+              action: "add_theme",
+              name,
+              path,
+            }),
+            { stopReason: "toolUse" },
+          ),
+        ],
+      );
+      return {};
     },
     "seed-slide-deck": async () => {
       const agent = `slides-${hex(4)}`;

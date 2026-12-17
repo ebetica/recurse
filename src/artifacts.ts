@@ -580,13 +580,14 @@ export async function get(
   value: ArtifactContext,
   ownerValue: string,
   idValue: string,
+  pinned?: { version: string; title?: string },
 ): Promise<ArtifactRecord> {
   const ctx = context(value);
   const owner = normalizedOwner(ownerValue);
   const artifactId = normalizedId(idValue);
   const repo = await openRepositoryWithHook(ctx, owner, artifactId);
   return timed("artifact_metadata", () =>
-    cachedInfo(ctx, owner, artifactId, repo),
+    cachedInfo(ctx, owner, artifactId, repo, pinned),
   );
 }
 

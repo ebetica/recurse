@@ -373,7 +373,7 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
       `/artifact_repos/${owner}/${artifact.id}/sub/architecture.md`,
     );
     expect(comment).toContain(version);
-    await pane.locator(".report-comment").waitFor({ state: "detached" });
+    await pane.locator(".report-comment-edit").waitFor({ state: "detached" });
     const end = pane.getByRole("link", {
       name: "Return to project overview",
       exact: true,

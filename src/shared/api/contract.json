@@ -14,6 +14,10 @@
       }
     }
   },
+  "DELETE /api/artifacts/{artifact_id}/comments/{comment_id}": {
+    "query": { "object": { "agent": "string", "rev": "string" } },
+    "reply": "null"
+  },
   "DELETE /api/attachment-drafts/{token}": {
     "reply": { "object": { "ok": { "const": true } } }
   },
@@ -63,11 +67,13 @@
           "object": {
             "link": {
               "object": {
+                "artifact?": "string",
                 "can_message": "boolean",
                 "expires": { "anyOf": ["null", "number"] },
                 "kind": { "const": "tree" },
                 "label": "string",
-                "root": "string"
+                "root": "string",
+                "version?": "string"
               }
             },
             "name": "string",
@@ -119,6 +125,60 @@
   "GET /api/artifacts/{artifact_id}/app-state": {
     "query": { "object": { "agent": "string" } },
     "reply": { "object": { "download": { "const": true } } }
+  },
+  "GET /api/artifacts/{artifact_id}/comments": {
+    "query": { "object": { "agent": "string" } },
+    "reply": {
+      "object": {
+        "comments": {
+          "items": {
+            "object": {
+              "author": {
+                "object": {
+                  "kind": {
+                    "anyOf": [
+                      { "const": "agent" },
+                      { "const": "guest" },
+                      { "const": "operator" }
+                    ]
+                  },
+                  "name": "string"
+                }
+              },
+              "box?": {
+                "object": {
+                  "h": "number",
+                  "image?": "number",
+                  "page?": "number",
+                  "w": "number",
+                  "x": "number",
+                  "y": "number"
+                }
+              },
+              "created": "number",
+              "id": "string",
+              "mine": "boolean",
+              "page?": "string",
+              "quote": "string",
+              "rev": "number",
+              "status": {
+                "anyOf": [
+                  { "const": "draft" },
+                  { "const": "resolved" },
+                  { "const": "sent" }
+                ]
+              },
+              "text": "string",
+              "text_range?": {
+                "object": { "end": "number", "start": "number" }
+              },
+              "updated": "number",
+              "version": "string"
+            }
+          }
+        }
+      }
+    }
   },
   "GET /api/artifacts/{artifact_id}/file": {
     "query": {
@@ -1324,6 +1384,7 @@
               "title": { "anyOf": ["null", "string"] }
             }
           },
+          "artifact?": "string",
           "can_message": "boolean",
           "created": "number",
           "expires": { "anyOf": ["null", "number"] },
@@ -1331,13 +1392,32 @@
           "kind": { "const": "tree" },
           "label": "string",
           "last_used": { "anyOf": ["null", "number"] },
-          "live": "boolean"
+          "live": "boolean",
+          "version?": "string"
         }
       }
     }
   },
   "GET /api/settings/sign-in": {
     "reply": { "object": { "proxy_login": { "anyOf": ["null", "string"] } } }
+  },
+  "GET /api/settings/slide-themes": {
+    "reply": {
+      "items": {
+        "object": {
+          "name": "string",
+          "slideColors": {
+            "object": {
+              "accent": "string",
+              "background": "string",
+              "muted": "string",
+              "surface": "string",
+              "text": "string"
+            }
+          }
+        }
+      }
+    }
   },
   "GET /api/settings/theme": {
     "reply": {
@@ -1749,6 +1829,72 @@
       "object": {
         "diff_base_ref": { "anyOf": ["null", "string"] },
         "id": "string"
+      }
+    }
+  },
+  "POST /api/artifacts/{artifact_id}/comments": {
+    "query": { "object": { "agent": "string" } },
+    "body": {
+      "object": {
+        "box?": {
+          "object": {
+            "h": "number",
+            "image?": "number",
+            "page?": "number",
+            "w": "number",
+            "x": "number",
+            "y": "number"
+          }
+        },
+        "id?": "string",
+        "page?": "string",
+        "quote": "string",
+        "text": "string",
+        "text_range?": { "object": { "end": "number", "start": "number" } },
+        "version": "string"
+      }
+    },
+    "reply": {
+      "object": {
+        "author": {
+          "object": {
+            "kind": {
+              "anyOf": [
+                { "const": "agent" },
+                { "const": "guest" },
+                { "const": "operator" }
+              ]
+            },
+            "name": "string"
+          }
+        },
+        "box?": {
+          "object": {
+            "h": "number",
+            "image?": "number",
+            "page?": "number",
+            "w": "number",
+            "x": "number",
+            "y": "number"
+          }
+        },
+        "created": "number",
+        "id": "string",
+        "mine": "boolean",
+        "page?": "string",
+        "quote": "string",
+        "rev": "number",
+        "status": {
+          "anyOf": [
+            { "const": "draft" },
+            { "const": "resolved" },
+            { "const": "sent" }
+          ]
+        },
+        "text": "string",
+        "text_range?": { "object": { "end": "number", "start": "number" } },
+        "updated": "number",
+        "version": "string"
       }
     }
   },
@@ -2596,9 +2742,11 @@
     "body": {
       "object": {
         "agent": "string",
+        "artifact?": "string",
         "can_message?": "boolean",
         "expires_days?": { "anyOf": ["null", "number"] },
-        "label": "string"
+        "label": "string",
+        "version?": "string"
       }
     },
     "reply": {
@@ -2610,6 +2758,7 @@
             "title": { "anyOf": ["null", "string"] }
           }
         },
+        "artifact?": "string",
         "can_message": "boolean",
         "created": "number",
         "expires": { "anyOf": ["null", "number"] },
@@ -2618,7 +2767,8 @@
         "label": "string",
         "last_used": { "anyOf": ["null", "number"] },
         "live": "boolean",
-        "path": "string"
+        "path": "string",
+        "version?": "string"
       }
     }
   },
@@ -2829,6 +2979,65 @@
   "PUT /api/artifacts/{artifact_id}/app-state": {
     "query": { "object": { "agent": "string" } },
     "reply": "null"
+  },
+  "PUT /api/artifacts/{artifact_id}/comments/{comment_id}": {
+    "query": { "object": { "agent": "string" } },
+    "body": {
+      "object": {
+        "rev": "number",
+        "status?": {
+          "anyOf": [
+            { "const": "draft" },
+            { "const": "resolved" },
+            { "const": "sent" }
+          ]
+        },
+        "text?": "string"
+      }
+    },
+    "reply": {
+      "object": {
+        "author": {
+          "object": {
+            "kind": {
+              "anyOf": [
+                { "const": "agent" },
+                { "const": "guest" },
+                { "const": "operator" }
+              ]
+            },
+            "name": "string"
+          }
+        },
+        "box?": {
+          "object": {
+            "h": "number",
+            "image?": "number",
+            "page?": "number",
+            "w": "number",
+            "x": "number",
+            "y": "number"
+          }
+        },
+        "created": "number",
+        "id": "string",
+        "mine": "boolean",
+        "page?": "string",
+        "quote": "string",
+        "rev": "number",
+        "status": {
+          "anyOf": [
+            { "const": "draft" },
+            { "const": "resolved" },
+            { "const": "sent" }
+          ]
+        },
+        "text": "string",
+        "text_range?": { "object": { "end": "number", "start": "number" } },
+        "updated": "number",
+        "version": "string"
+      }
+    }
   },
   "PUT /api/artifacts/{artifact_id}/edit": {
     "body": {

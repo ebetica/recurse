@@ -31,7 +31,8 @@ function marks() {
   };
 }
 const syntax = marks(),
-  comments = marks();
+  comments = marks(),
+  currentComment = marks();
 const wrappedLines = EditorView.decorations.of((view) => {
   const { state } = view;
   const spans: Range<Decoration>[] = [];
@@ -50,7 +51,12 @@ const wrappedLines = EditorView.decorations.of((view) => {
   }
   return Decoration.set(spans);
 });
-export const decorations = [syntax.field, comments.field, wrappedLines];
+export const decorations = [
+  syntax.field,
+  comments.field,
+  currentComment.field,
+  wrappedLines,
+];
 
 export function highlightCode(view: EditorView, path: string) {
   const doc = view.state.doc;
@@ -94,6 +100,23 @@ export function attachComments(view: EditorView) {
       };
     },
     line: (start) => view.state.doc.lineAt(editorOffset(start)).number,
+    reveal(cid) {
+      const marks = view.state.field(comments.field);
+      for (let i = marks.iter(); i.value; i.next()) {
+        if (i.value.spec.attributes["data-cid"] !== cid) continue;
+        currentComment.paint(view, [
+          Decoration.mark({ class: "report-current" }).range(i.from, i.to),
+        ]);
+        view.dispatch({
+          effects: EditorView.scrollIntoView(i.from, {
+            y: "center",
+            x: "center",
+          }),
+        });
+        return true;
+      }
+      return false;
+    },
     paint(notes) {
       const spans: Range<Decoration>[] = [];
       for (const { cid, textRange } of notes) {
@@ -109,7 +132,10 @@ export function attachComments(view: EditorView) {
             }).range(from, to),
           );
       }
+      const previous = view.state.field(comments.field);
       comments.paint(view, spans);
+      if (previous !== view.state.field(comments.field))
+        currentComment.paint(view, []);
     },
   });
 }

@@ -440,6 +440,7 @@ export async function installTools(
               ctx,
             );
       },
+      () => String(host.deps.load(cid, ["title"])?.title || cid),
     ),
   );
   const remotes = host.remoteSettings;

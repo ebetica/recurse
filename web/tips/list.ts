@@ -237,7 +237,18 @@ const TIPS: readonly Tip[] = [
     id: "doc-selection",
     area: "Comments",
     title: "Comment on a Doc",
-    text: "While reading, select a passage, write a note and choose Comment. Select its highlight to revise the note. Choose Submit comments to send your notes together.",
+    text: "While reading, select a passage, write a note and choose Comment. Use Previous comment and Next comment to jump between highlights. Select a highlight to revise its note. Choose Submit comments to send your notes together.",
+  },
+  {
+    id: "artifact-comment-replies",
+    area: "Comments",
+    title: "Submit and resolve comments",
+    text: "Unsent Artifact comments follow you across devices. Submit sends them to the agent and resolves them, removing the underlines. Choose Undo to reopen a comment.",
+    ask: {
+      where: "this",
+      request: "Reply to my latest submitted comments on this Artifact.",
+    },
+    control: "artifacts",
   },
   {
     id: "changes",
@@ -338,6 +349,16 @@ const TIPS: readonly Tip[] = [
     text: "Choose Copy code above a code block in a reply to copy just the code. Choose Expand code to read it full screen.",
   },
   {
+    id: "math-delimiters",
+    area: "Conversations",
+    title: "Write math with dollar signs",
+    text: "Ask an agent to show an equation in a reply. In Chat replies, Docs, Slides and notebook Markdown, $x^2$ puts the math in the sentence and $$x^2$$ puts it on its own line.",
+    ask: {
+      where: "this",
+      request: "Show me the quadratic formula and explain each term.",
+    },
+  },
+  {
     id: "copy-reply",
     area: "Conversations",
     title: "Copy formatted text from chat",
@@ -382,10 +403,10 @@ const TIPS: readonly Tip[] = [
     control: "artifacts",
   },
   {
-    id: "artifact-share",
+    id: "share-artifact-version",
     area: "Conversations",
     title: "Share an Artifact",
-    text: "In Artifacts, Copy link shares the current page for 7 days. Anyone with the link can also read conversations, Explorer files and Changes for the agent and its subagents. Revoke the view-only link in Settings → Remotes → Share links.",
+    text: "In Artifacts, Copy link shares the version you’re viewing for 7 days, including its files and images. Readers see comments submitted on that version, even after you copy the link. Drafts, other versions and the conversation stay private. Revoke the view-only link in Settings → Remotes → Share links.",
     control: "artifacts",
   },
   {
@@ -404,7 +425,7 @@ const TIPS: readonly Tip[] = [
     id: "present-slides",
     area: "Conversations",
     title: "Present Slides",
-    text: "Open a deck in Artifacts and choose Present. Click to advance, swipe sideways or use the Left and Right arrow keys. Choose Exit or press Escape to return.",
+    text: "Open a deck in Artifacts and choose Present. Tap to advance, swipe sideways or use the arrow keys. Spread two fingers to zoom in, drag to pan and pinch back to fit before swiping again. Choose Exit or press Escape to return.",
     ask: {
       where: "this",
       request: "Turn this into Slides in the Artifacts pane.",
@@ -412,17 +433,17 @@ const TIPS: readonly Tip[] = [
     control: "artifacts",
   },
   {
-    id: "edit-slides",
+    id: "slide-edit-and-zoom",
     area: "Conversations",
     title: "Edit a slide",
-    text: "Double-click or double-tap text to edit it. Drag items to line them up or space them evenly. Hold Alt or Option to move them freely. Drag the handles to resize. Changes save automatically.",
+    text: "Double-click or double-tap text to edit it. On a phone, spread two fingers to zoom in without moving items. Drag items to line them up or space them evenly. Hold Alt or Option to move them freely. Drag the handles to resize. Changes save automatically.",
     control: "artifacts",
   },
   {
     id: "build-slides",
     area: "Conversations",
     title: "Add a slide",
-    text: "Choose New slide and pick a layout. Use Text box or Shape to add items, Insert image to reuse a picture from the deck, or Theme to preview colors.",
+    text: "Choose New slide and pick a layout. Use Text box or Shape to add items, Insert image to reuse a picture from the deck, or Theme to choose a built-in or custom Recurse palette.",
     control: "artifacts",
   },
   {

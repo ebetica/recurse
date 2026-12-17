@@ -1070,7 +1070,9 @@ export const tests: BrowserTest[] = [
       await popover.getByRole("button", { name: "Comment" }).click();
       expect(
         await page
-          .locator(".report-comment .report-comment-quote")
+          .locator(
+            ".report-comment:not(.report-comment-sent) .report-comment-quote",
+          )
           .textContent(),
       ).toBe("are two decisions");
       expect(
@@ -1083,11 +1085,18 @@ export const tests: BrowserTest[] = [
       expect((await delivered).postDataJSON().content).toEndWith(
         "- line 2, chars 11-28:\n> are two decisions\nCheck this decision count",
       );
-      await page.locator(".report-comment").waitFor({ state: "detached" });
+      await page.locator(".report-comment-edit").waitFor({ state: "detached" });
     }
     await page.locator(".doc-changes").waitFor({ state: "detached" });
     expect(await doc.locator(".doc-diff-added").count()).toBe(0);
     expect(await doc.innerText()).toContain("A note for the wide screen.");
+    await browserExpect(
+      pane.getByRole("button", { name: /^Undo resolving/ }),
+    ).toHaveCount(2);
+    for (const undo of await pane
+      .getByRole("button", { name: /^Undo resolving/ })
+      .all())
+      await browserExpect(undo).toBeEnabled();
     expect(errors).toEqual([]);
     await context.close();
 
@@ -1136,6 +1145,11 @@ export const tests: BrowserTest[] = [
       );
       const editor = await commentNearReviewed(pane, reviewed);
       await editor.locator("textarea").fill("Check this heading");
+      const saved = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname.endsWith("/comments"),
+      );
       await editor.getByRole("button", { name: "Comment" }).click();
       await expectOneBar(
         pane,
@@ -1162,6 +1176,15 @@ export const tests: BrowserTest[] = [
       await pane.locator(".doc-changes").waitFor({ state: "detached" });
       await browserExpect(doc.locator(".doc-diff-added")).toHaveCount(0);
       await browserExpect(doc.getByText(note, { exact: true })).toBeVisible();
+      expect((await saved).ok()).toBeTrue();
+      const discarded = page.waitForResponse(
+        (response) =>
+          response.request().method() === "DELETE" &&
+          new URL(response.url()).pathname.includes("/comments/"),
+      );
+      const clear = pane.getByRole("button", { name: "Clear comments" });
+      await (mobile ? clear.tap() : clear.click());
+      expect((await discarded).ok()).toBeTrue();
       expect(errors).toEqual([]);
       await context.close();
     }

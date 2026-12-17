@@ -27,10 +27,9 @@ export function compare() {
     "```ts\nconst limit = 2 < 3\n```",
     "[source][survey] and https://example.test. [blocked](javascript:blocked)\n\n[survey]: https://example.test/report",
     "Measure \\(x\\) and **\\(y\\)**.",
+    "Measure $x$ and **$y$**.\n\n$$x+y$$",
   ].join("\n\n");
-  const source =
-    common +
-    "\n\nMeasure $x$ and **$y$**.[^site]\n\n[^site]: Offshore\n\n$$x+y$$";
+  const source = common + "\n\nNote.[^site]\n\n[^site]: Offshore";
   function editorHtml(text: string) {
     const content = lexDoc(text)!
       .filter((t) => t.type !== "space")

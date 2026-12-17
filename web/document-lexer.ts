@@ -1,7 +1,6 @@
 // Marked queues inline parsing until all blocks (including later definitions) are known.
 import type { Lexer } from "marked";
 import {
-  MAX_TEX_LENGTH,
   documentParser,
   lexDocumentMarkdown,
 } from "../src/shared/markdown/index.js";
@@ -9,47 +8,6 @@ import {
 const notes = new WeakMap<Lexer, Map<string, number>>();
 const parser = documentParser({
   extensions: [
-    {
-      name: "dollar-block",
-      level: "block",
-      start(src) {
-        return src.slice(0, MAX_TEX_LENGTH).match(/^ {0,3}\$\$/m)?.index;
-      },
-      tokenizer(src) {
-        if (!/^ {0,3}\$\$/.test(src)) return;
-        const hit =
-          /^ {0,3}\$\$((?:\\[\s\S]|[^\\$]|\$(?!\$))+)\$\$[ \t]*(?=\n|$)/.exec(
-            src.slice(0, MAX_TEX_LENGTH + 8),
-          );
-        if (!hit || hit[1]!.length > MAX_TEX_LENGTH) return;
-        return {
-          type: "math-block",
-          raw: hit[0],
-          text: hit[1],
-          displayMode: true,
-        };
-      },
-    },
-    {
-      name: "dollar-inline",
-      level: "inline",
-      start(src) {
-        return src.indexOf("$");
-      },
-      tokenizer(src) {
-        if (!src.startsWith("$")) return;
-        const hit = /^\$(?![\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?!\d)/.exec(
-          src.slice(0, MAX_TEX_LENGTH + 3),
-        );
-        if (!hit || hit[1]!.length > MAX_TEX_LENGTH) return;
-        return {
-          type: "math-inline",
-          raw: hit[0],
-          text: hit[1],
-          displayMode: false,
-        };
-      },
-    },
     {
       name: "note-definition",
       level: "block",

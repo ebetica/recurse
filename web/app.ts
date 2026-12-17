@@ -11,11 +11,10 @@ import {
 } from "./navigation/index.js";
 import { phoneListEntry } from "./phone-nav.js";
 import { installPhonePaneHistory } from "./browser-history.js";
-import "./agent-history.js";
 import * as threadState from "./row-thread-state.js";
 import { rowThreads } from "./row-thread-state/index.js";
 import { startBackendDiscovery } from "./backends/discovery/index.js";
-import { can } from "./access.js";
+import { sharedArtifact, can } from "./access.js";
 import { backends } from "./backends/backend.js";
 import { treeOf } from "./backends/tree.js";
 import { keepSubagentsOpen } from "./sidebar/agent-folds.js";
@@ -43,6 +42,7 @@ import {
   visibleRows,
 } from "./sidebar/index.js";
 import { configureArtifactRendering } from "./artifacts/artifact-state.js";
+import { openSharedArtifact } from "./agent-history.js";
 import { commentOutbox } from "./artifacts/index.js";
 import { renderContent } from "./artifacts/content-view.js";
 import { configureDisclosure } from "./conversation/disclosure.js";
@@ -81,7 +81,7 @@ startMainThreadTiming(
   }),
   embeddedFrameHidden,
 );
-startBackendDiscovery();
+if (!sharedArtifact) startBackendDiscovery();
 import {
   dismissEffortMenu,
   effortMenuInvoker,
@@ -172,10 +172,11 @@ import {
 } from "./composer.js";
 import { focusComposerAtEnd } from "./composer/index.js";
 import { startConnectionMonitoring } from "./connection.js";
-installPhonePaneHistory(
-  () => closeFocusedPaneFromKeyboard(undefined, true),
-  restorePhonePane,
-);
+if (!sharedArtifact)
+  installPhonePaneHistory(
+    () => closeFocusedPaneFromKeyboard(undefined, true),
+    restorePhonePane,
+  );
 import { hasUnsavedComments } from "./comments.js";
 import {
   closeSettings,
@@ -797,13 +798,17 @@ window.addEventListener("message", (event: MessageEvent) => {
     event.source !== frame.contentWindow
   )
     return;
-  dispatchKey(new KeyboardEvent("keydown", { key, cancelable: true }), "pane");
+  if (!sharedArtifact)
+    dispatchKey(
+      new KeyboardEvent("keydown", { key, cancelable: true }),
+      "pane",
+    );
 });
 
 document.addEventListener(
   "keydown",
   (event: KeyboardEvent) => {
-    if (slidesOwnKey(event)) return;
+    if (slidesOwnKey(event) || sharedArtifact) return;
     if (
       event.target instanceof Element &&
       (event.target.closest("dialog.mermaid-viewer[open], .draft-menu") ||
@@ -1233,20 +1238,23 @@ window.addEventListener("recurse:login-requested", (event: Event) => {
   if (hasUnsavedComments() || !preserveUnsentForLogin()) event.preventDefault();
 });
 
-// Recovery starts at boot; navigation waits for current tree/thread reads.
-const initialAuthoritativeRead = waitForInitialAuthoritativeRead();
-startConnectionMonitoring(poll, initialAuthoritativeRead);
-void initialAuthoritativeRead.then(() => {
-  if (!can("operate")) return;
-  requestAnimationFrame(() => {
-    const warm = () => {
-      prefetchSettings();
-      void prefetchTips();
-    };
-    if ("requestIdleCallback" in window) requestIdleCallback(warm);
-    else setTimeout(warm);
+if (sharedArtifact) queueMicrotask(openSharedArtifact);
+else {
+  // Recovery starts at boot; navigation waits for current tree/thread reads.
+  const initialAuthoritativeRead = waitForInitialAuthoritativeRead();
+  startConnectionMonitoring(poll, initialAuthoritativeRead);
+  void initialAuthoritativeRead.then(() => {
+    if (!can("operate")) return;
+    requestAnimationFrame(() => {
+      const warm = () => {
+        prefetchSettings();
+        void prefetchTips();
+      };
+      if ("requestIdleCallback" in window) requestIdleCallback(warm);
+      else setTimeout(warm);
+    });
   });
-});
-void poll();
-startPolling(() => !embedded || frameElement?.checkVisibility?.() !== false);
-refreshUpBtn();
+  void poll();
+  startPolling(() => !embedded || frameElement?.checkVisibility?.() !== false);
+  refreshUpBtn();
+}

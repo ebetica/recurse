@@ -233,6 +233,13 @@ export const tests: BrowserTest[] = [
         pane.locator(".report-doc h1 ins.doc-diff-added"),
       ).toHaveText("updated");
       await screenshot(page, `docs-compare-${phone ? 412 : 1280}`);
+      const commentRequest = (method: string) =>
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === method &&
+            new URL(response.url()).pathname.includes("/comments"),
+        );
+      const saved = phone ? null : commentRequest("POST");
       if (!phone) {
         await dispatchArtifactSelection(page, "mouse", "Second updated");
         await page
@@ -313,7 +320,11 @@ export const tests: BrowserTest[] = [
         expect(await pane.locator(".report-comment-quote").textContent()).toBe(
           "Second updated",
         );
+        expect((await saved)?.ok()).toBe(true);
+        const deleted = commentRequest("DELETE");
         await pane.getByRole("button", { name: "Clear comments" }).click();
+        await pane.locator(".report-comment").waitFor({ state: "detached" });
+        expect((await deleted).status()).toBe(204);
         await body.focus();
         await page.keyboard.press("y");
         await pane.getByText("Link copied.", { exact: true }).waitFor();
@@ -404,7 +415,13 @@ export const tests: BrowserTest[] = [
         expect((await delivered).postDataJSON().content).toEndWith(
           "- line 1, chars 2-16:\n> Second updated\nHeading anchor",
         );
-        await pane.locator(".report-comment").waitFor({ state: "detached" });
+        await pane
+          .getByRole("button", { name: "Undo resolving “Second updated”" })
+          .waitFor();
+        await page
+          .locator("[data-comment-send]")
+          .waitFor({ state: "detached" });
+        expect(await pane.locator(".report-comment-sent").count()).toBe(0);
         await body.focus();
         await page.keyboard.press("h");
         await pane.locator(".artifact-list").waitFor();

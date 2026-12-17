@@ -81,11 +81,14 @@ export const tests: BrowserTest[] = [
         await button("Edit").click();
         const editor = page.getByRole("textbox", { name: "Markdown source" });
         const touch = phone ? await context.newCDPSession(page) : null;
+        let savedVersion: string | undefined;
         for (const name of ["Source", "Done"]) {
           const target = button(name);
           await browserExpect(target).toBeEnabled();
           const release = Promise.withResolvers<void>();
-          const file = `**/api/artifacts/${id}/file?**`;
+          const file = (url: URL) =>
+            url.pathname === `/api/artifacts/${id}/file` &&
+            url.searchParams.get("version") !== savedVersion;
           await page.route(
             file,
             async (route) => {
@@ -107,7 +110,9 @@ export const tests: BrowserTest[] = [
             await page.mouse.down();
           }
           try {
-            const request = page.waitForRequest(file);
+            const request = page.waitForRequest((req) =>
+              file(new URL(req.url())),
+            );
             await postFixture(base, "revise-doc", { agent });
             await request;
             if (touch)
@@ -132,7 +137,11 @@ export const tests: BrowserTest[] = [
             );
             await screenshot(page, `source-refresh-${width}`);
             await editor.press("Control+End");
-            await page.keyboard.type("Notes.");
+            const saved = page.waitForResponse(
+              `${base}api/artifacts/${id}/edit`,
+            );
+            await page.keyboard.insertText("Notes.");
+            savedVersion = (await (await saved).json()).version;
             await browserExpect(
               page.locator(".doc-mode [role=status]"),
             ).toHaveText("Saved");

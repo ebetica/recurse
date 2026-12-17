@@ -811,8 +811,15 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
         );
       if (!csrfSafe(ex.request.method) && !headers.get("origin"))
         return forbidden("cross-site request blocked");
-      const route = guestRoute(ex.request.method, ex.path);
-      if (route === null)
+      const artifact = session.link.scope.artifact;
+      const route = guestRoute(ex.request.method, ex.path, artifact?.id);
+      if (
+        route === null ||
+        (artifact &&
+          ex.url.searchParams
+            .getAll("version")
+            .some((version) => version !== artifact.version))
+      )
         return forbidden("share links cannot use this", "guest_refused");
       if (route.write !== null && !session.link.can_message)
         return forbidden("this link can't send messages", "guest_refused");
@@ -841,6 +848,8 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
       if (
         route.scope !== "none" &&
         (named === null ||
+          (session.link.kind === "artifact" &&
+            named !== session.link.scope.agents) ||
           !inScope(session.link.scope, named, deps.guests!.load))
       )
         return jsonResponse({ detail: "conversation not found" }, 404);

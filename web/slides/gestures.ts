@@ -6,10 +6,11 @@ import type { Draft, Box } from "./deck.js";
 import type { attachSlides } from "./viewer.js";
 
 export function gestures(
-  { root, stage, canvas }: ReturnType<typeof attachSlides>,
+  { root, stage, canvas, pinching }: ReturnType<typeof attachSlides>,
   draft: Draft,
   positionTools: (center: number, top: number) => void,
   commit: () => void,
+  select: (event: PointerEvent) => void,
   signal: AbortSignal,
 ) {
   const frame = document.createElement("div");
@@ -107,9 +108,13 @@ export function gestures(
   let change: ReturnType<ReturnType<typeof selection>["transform"]> | undefined;
   let start: ReturnType<typeof selection> | undefined;
   let original = draft.slide;
+  let press: PointerEvent;
+  let previous = draft.ids;
   root.addEventListener(
     "pointerdown",
     (event) => {
+      if (!event.isPrimary) return;
+      press = event;
       edge = (event.target as HTMLElement).dataset.edge ?? "";
       radius = event.pointerType === "touch" ? 9 : 5;
       if (edge) stage.focus({ preventScroll: true });
@@ -122,13 +127,16 @@ export function gestures(
       ignoreFrom: ".doc-editing, .presenting, .slide-strip",
       listeners: {
         start() {
+          if (pinching()) return;
+          previous = draft.ids;
+          if (!edge && press.pointerType === "touch") select(press);
           if (!draft.ids.length) return;
           original = draft.slide;
           start = selection(original, draft.ids);
           root.classList.add("dragging");
         },
         move(event) {
-          if (!start || original !== draft.slide) return;
+          if (pinching() || !start || original !== draft.slide) return;
           const s = scale();
           change = start.transform(
             (event.clientX - event.clientX0) / s,
@@ -165,7 +173,10 @@ export function gestures(
         },
         end() {
           root.classList.remove("dragging");
-          if (change && original === draft.slide) {
+          if (start && original === draft.slide && pinching()) {
+            draft.ids = previous;
+            commit();
+          } else if (change && original === draft.slide) {
             draft.elements(change.elements);
             commit();
           }

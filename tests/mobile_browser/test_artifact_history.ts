@@ -138,6 +138,7 @@ export const tests: BrowserTest[] = [
         sources[0]!.replace("# Trail start", "# Updated trail start"),
       );
       await artifacts.publish(store, owner, String(a!.id));
+      if (previous) await page.clock.install();
       await page.reload();
       await middle.waitFor();
       await browserExpect(middle).toBeInViewport();
@@ -150,7 +151,13 @@ export const tests: BrowserTest[] = [
         );
         await page.locator(`.agent[data-id="${previous}"]`).click();
         await page.locator(`.agent.selected[data-id="${previous}"]`).waitFor();
+        await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
         await page.goBack();
+        await pane
+          .locator('.pane-body[aria-busy="false"] .report-doc h2')
+          .filter({ hasText: "Middle section" })
+          .waitFor({ state: "attached" });
+        await page.clock.resume();
         await middle.waitFor();
         await browserExpect
           .poll(() =>

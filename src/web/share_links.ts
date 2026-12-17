@@ -13,6 +13,7 @@ import {
   type ShareLink,
   type ShareLinks,
 } from "../auth";
+import * as artifacts from "../artifacts";
 import { requireOperator } from "./backend_keys";
 import { guestOf, jsonDictBody } from "./request";
 import {
@@ -30,6 +31,7 @@ type Load = (id: string) => Record<string, unknown> | null;
 
 interface ShareLinkDeps {
   links: ShareLinks;
+  artifacts: artifacts.ArtifactContext;
   load: Load;
   /** Whether safety review is off for this agent. */
   safetyOff: (id: string) => boolean;
@@ -70,9 +72,11 @@ export function accessOf(ex: Exchange): ApiReply<"GET /api/access"> | null {
     role: "guest",
     name: guest.name,
     link: {
-      label: link.label,
-      kind: link.kind,
+      label: link.scope.artifact?.title ?? link.label,
+      kind: "tree",
       root: link.scope.agents,
+      artifact: link.scope.artifact?.id,
+      version: link.scope.artifact?.version,
       can_message: link.can_message,
       expires: link.expires,
     },
@@ -88,7 +92,9 @@ export function registerShareLinkRoutes(
     return {
       id: link.id,
       label: link.label,
-      kind: link.kind,
+      kind: "tree",
+      artifact: link.scope.artifact?.id,
+      version: link.scope.artifact?.version,
       agent: {
         id: link.scope.agents,
         title: typeof root?.title === "string" ? root.title : null,
@@ -108,7 +114,7 @@ export function registerShareLinkRoutes(
     const asked = new URLSearchParams(
       typeof target === "string" && target.length <= 2048 ? target : "",
     );
-    const artifact = asked.get("artifact");
+    const artifact = asked.get("artifact") ?? link.scope.artifact?.id;
     if (artifact && /^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(artifact)) {
       params.set("artifact", artifact);
       for (const key of ["page", "section"]) {
@@ -116,6 +122,8 @@ export function registerShareLinkRoutes(
         if (value !== null && value.length <= 512) params.set(key, value);
       }
       params.set("view", "artifact");
+      if (link.scope.artifact)
+        params.set("version", link.scope.artifact.version);
     }
     return `/#${params}`;
   };
@@ -142,7 +150,34 @@ export function registerShareLinkRoutes(
     const conv = id ? deps.load(id) : null;
     if (conv === null || typeof conv.created !== "number")
       throw new HttpError(404, "agent not found");
-    const scope = { agents: id, root_created: conv.created };
+    const { artifact, version } = body;
+    const scope: ShareLink["scope"] = {
+      agents: id,
+      root_created: conv.created,
+    };
+    if (artifact !== undefined || version !== undefined) {
+      if (
+        canMessage ||
+        typeof version !== "string" ||
+        !/^[a-f0-9]{40}$/.test(version) ||
+        typeof artifact !== "string" ||
+        !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(artifact)
+      )
+        throw new HttpError(422, "Expected one read-only Artifact");
+      try {
+        const { title } = await artifacts.get(deps.artifacts, id, artifact, {
+          version,
+        });
+        scope.artifact = { id: artifact, version, title };
+      } catch (error) {
+        if (
+          error instanceof artifacts.ArtifactNotFound ||
+          error instanceof artifacts.ArtifactInvalid
+        )
+          throw new HttpError(404, "Artifact not found");
+        throw error;
+      }
+    }
     if (conv.status === "deleting" || conv.reap_deferred)
       throw new HttpError(422, "this agent is being deleted");
     if (canMessage) {

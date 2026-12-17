@@ -434,6 +434,11 @@ export function registerSettingsRoutes(
       throw new HttpError(400, (error as Error).message);
     }
   });
+  router.api("GET /api/settings/slide-themes", async () =>
+    (await readTheme(config.paths.THEMES_FILE)).themes.map(
+      ({ name, slideColors }) => ({ name, slideColors }),
+    ),
+  );
   router.api("GET /api/settings/theme", async () =>
     themeResponse(await readTheme(config.paths.THEMES_FILE)),
   );

@@ -1,6 +1,7 @@
 // Immutable-version and URL helpers for Artifact panes.
 // Untrusted error relays are displayed as text.
 
+import type { SlideColors } from "../../src/shared/slides.js";
 import { backendFor } from "../backends/backend.js";
 import { apiPath } from "../../src/shared/api/index.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
@@ -40,6 +41,7 @@ type ArtifactFormat =
   | "file";
 
 export interface ArtifactInfo {
+  slideColors?: SlideColors;
   id: string;
   owner_agent_id?: string;
   title: string;

@@ -2,6 +2,8 @@
 // Archives are expanded with allocation caps and repacked before any parser;
 // the inert worker DOM cannot fetch images or execute notebook/document code.
 import type { DocumentPreview, DocumentSection } from "./document-preview.js";
+import { MATH_PLACEHOLDER_ATTR } from "../src/shared/markdown/index.js";
+import { fillPlaceholders } from "./math.js";
 import type { SourceToken } from "./source-preview.js";
 
 const MAX_INPUT = 8 * 1024 * 1024;
@@ -199,6 +201,12 @@ async function notebook(data: Uint8Array): Promise<DocumentPreview> {
   nb.sanitizer = (html: string) => html;
   const notebook = nb.parse(book);
   const rendered = notebook.render();
+  if (rendered.querySelector(`[${MATH_PLACEHOLDER_ATTR}]`)) {
+    const { default: katex } = await import("katex");
+    fillPlaceholders(rendered, katex, "mathml", MAX_OUTPUT);
+    for (const annotation of rendered.querySelectorAll(".katex annotation"))
+      annotation.remove();
+  }
   notebook.worksheets[0].cells.forEach((cell: any, index: number) => {
     if (outputCounts[index] <= 50) return;
     const note = document.createElement("p");

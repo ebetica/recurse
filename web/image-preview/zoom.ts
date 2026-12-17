@@ -57,6 +57,20 @@ export function installImageWheelNavigation(
 
 const panners = new WeakMap<HTMLElement, (dx: number, dy: number) => void>();
 
+export function revealImageBox(mark: Element): boolean {
+  const viewport = mark.closest<HTMLElement>(".image-zoom-viewport");
+  if (!viewport) return false;
+  if (viewport.dataset.zoomed === "true") {
+    const box = mark.getBoundingClientRect();
+    const area = viewport.getBoundingClientRect();
+    panners.get(viewport)?.(
+      area.left + area.width / 2 - box.left - box.width / 2,
+      area.top + area.height / 2 - box.top - box.height / 2,
+    );
+  }
+  return true;
+}
+
 /** Pan a zoomed image by an arrow key; false at fit, where arrows step. */
 export function panZoomedImage(viewport: HTMLElement, key: string): boolean {
   const pan = panners.get(viewport);

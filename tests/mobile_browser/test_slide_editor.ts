@@ -1,7 +1,8 @@
 import { expect, type Locator } from "playwright/test";
 import { parseDeck, serializeDeck } from "../../src/shared/slides";
 import { openPage, postFixture, screenshot, type BrowserTest } from "./harness";
-import { checkedHitPoint, expectHitCorners } from "./page_checks";
+import { checkedHitPoint, expectHitCorners, themeColors } from "./page_checks";
+import { generateTheme, themePalettes } from "../../src/themes";
 
 export const tests: BrowserTest[] = [
   // Feature: #4161 Edit and save slides with mouse and touch in the Artifact pane.
@@ -205,8 +206,30 @@ export const tests: BrowserTest[] = [
           shape: "rect",
           x: 490,
         });
-        await page.reload();
+        const themeUrl = `${base}api/settings/slide-themes`;
+        const canvas = editor.locator(".slide-stage .slide-canvas");
+        const builtin = themePalettes.find((p) => p.name === "Dracula")!;
+        const light = themePalettes.find((p) => p.name === "GitHub Light")!;
+        async function colors(palette: typeof builtin) {
+          const { bg, text } = generateTheme(palette);
+          const [background, foreground] = await themeColors(page, bg!, text!);
+          await expect(canvas).toHaveCSS("background-color", background);
+          await expect(title).toHaveCSS("color", foreground);
+        }
+        const { bg, text } = generateTheme(light);
+        const expected = await themeColors(page, bg!, text!);
+        await page.route(themeUrl, () => {});
+        await page.reload({ waitUntil: "commit" });
+        const firstPaint = await editor
+          .locator(".slide-stage .slide-element:visible")
+          .first()
+          .evaluate((el) => [
+            getComputedStyle(el.closest(".slide-canvas")!).backgroundColor,
+            getComputedStyle(el).color,
+          ]);
+        expect(firstPaint).toEqual(expected);
         await expect(title).toHaveText("Stream survey");
+        await page.unroute(themeUrl);
         await button("Slide 2").click();
         await expect(title.locator("strong")).toHaveText("2027");
         await expect(title).toHaveCSS("width", "640px");
@@ -229,8 +252,21 @@ export const tests: BrowserTest[] = [
           await page.keyboard.press("Enter");
           await expect(field).toBeFocused();
           await page.keyboard.press("Escape");
+          const copied = page.waitForResponse((response) => {
+            const request = response.request();
+            if (
+              request.method() !== "PUT" ||
+              response.url() !== `${base}api/artifacts/${id}/edit`
+            )
+              return false;
+            return (
+              parseDeck(request.postDataJSON().files["slides.json"]).slides
+                .length === 5
+            );
+          });
           await menu("Slide actions").selectOption("copy");
           await expect(nav).toContainText("Slide 4 of 5");
+          expect((await copied).ok()).toBe(true);
           await expect(page.locator(".slide-status")).toHaveText("Saved");
           await menu("Slide actions").selectOption("remove");
           await expect(nav).toContainText("Slide 4 of 4");
@@ -247,23 +283,68 @@ export const tests: BrowserTest[] = [
         await page.keyboard.press("Escape");
         await expect(button("Theme")).toBeVisible();
         await activate(button("Theme"));
+        const picker = page.getByRole("dialog", { name: "Deck theme" });
+        await expect(button(light.name)).toHaveAttribute(
+          "aria-pressed",
+          "true",
+        );
         await screenshot(page, `themes-${width}`);
         if (touch)
-          for (const choice of await page
-            .getByRole("dialog", { name: "Deck theme" })
-            .getByRole("button")
-            .all())
-            await expectHitCorners(choice, { scroll: false });
-        await activate(button("Ink"));
+          for (const choice of await picker.getByRole("button").all())
+            await expectHitCorners(choice);
+        await activate(button(builtin.name));
+        await colors(builtin);
         await expect(title).toHaveCSS("font-size", "48px");
         await expect(title).toHaveCSS("text-align", "center");
-        await expect(
-          editor.locator(".slide-stage .slide-canvas"),
-        ).toHaveAttribute("data-palette", "ink");
+        await screenshot(page, `dracula-${width}`);
+        const custom = {
+          ...light,
+          name: "Field: mist",
+          background: "#def4ed",
+          foreground: "#113322",
+        };
+        await postFixture(base, "add-slide-theme", {
+          agent,
+          name: custom.name,
+          palette: [
+            "background=" + custom.background,
+            "foreground=" + custom.foreground,
+            ...custom.palette.map((color, i) => `palette=${i}=${color}`),
+          ].join("\n"),
+        });
+        await activate(button("Theme"));
+        await picker.getByRole("searchbox").fill("mist");
+        await expect(button(custom.name)).toBeVisible();
+        await page.keyboard.press("ArrowDown");
+        await expect(button(custom.name)).toBeFocused();
+        await page.keyboard.press("Enter");
+        await colors(custom);
+        await expect(page.locator(".slide-status")).toHaveText("Saved");
+        await screenshot(page, `mist-${width}`);
+        await page.request.post(`${base}api/settings/theme`, {
+          data: { custom: [] },
+        });
+        let resume!: () => void;
+        const held = new Promise<void>((resolve) => (resume = resolve));
+        await page.route(themeUrl, async (route) => {
+          await held;
+          await route.continue();
+        });
+        await activate(button("Theme"));
+        await expect(button(custom.name)).toHaveAttribute(
+          "aria-pressed",
+          "true",
+        );
+        await expect(picker.getByRole("status")).toHaveCount(0);
+        resume();
+        await expect(picker).toContainText("Missing theme: Field: mist");
+        await page.unroute(themeUrl);
+        await colors(light);
+        await page.keyboard.press("Escape");
         await button("Undo").click();
-        await expect(
-          editor.locator(".slide-stage .slide-canvas"),
-        ).toHaveAttribute("data-palette", "paper");
+        await colors(builtin);
+        await button("Undo").click();
+        await colors(light);
         await activate(button("Insert image"));
         const photo = button("images/marsh.svg");
         await expect(photo.locator("img")).toHaveJSProperty(

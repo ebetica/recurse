@@ -10,7 +10,7 @@ Use `artifact` to create only on request, or list to find the existing working p
 ```json
 {
   "format": "recurse-slides/1",
-  "theme": "paper",
+  "theme": "GitHub Light",
   "slides": [
     {
       "id": "intro",
@@ -34,7 +34,8 @@ Use `artifact` to create only on request, or list to find the existing working p
 }
 ```
 
-- Theme: `paper`, `ink` (dark), `slate` or `bold`. Colors: `text`, `muted`, `accent`, `background`, `surface` or #hex.
+- Theme: copy a name from `recurse_settings themes` (light and dark variants are separate). Missing themes display as GitHub Light. On request, import a palette with `add_theme` ([recurse-settings](../recurse-settings/SKILL.md)); Slides uses its colors, not custom CSS.
+- Colors: `text`, `muted`, `accent`, `background`, `surface` or #hex.
 - Canvas: 1280 × 720 pixels. Elements paint in order. Set `x`, `y` (top left), `w`, `h` (positive), optional `r` (−360 to 360 degrees about center). Keep content inside boxes; overflow clips.
 - With `layout`, omit any coordinates to use slots by array position. `title` and `section`: heading then subtitle; `title-body`: heading then body; `two-column` and `image-right`: heading, left, right; `blank`: full canvas. Position extra elements explicitly.
 - `text`: Markdown in `text` (inert; use separate images). Keep tables under 1,000 cells per element, including padded rows; split large tables. Use optional `style` with `size` (base px, default 32), `align` (left/center/right), `color`.

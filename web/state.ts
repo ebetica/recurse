@@ -1,5 +1,6 @@
 // Shared state contains only cross-module mutable view state/constants. Private
 // caches, retry counts and ranks stay with their owning module.
+import { guest, sharedArtifact } from "./access.js";
 import type { TreeNode, Conversation, Draft } from "./types.js";
 import { ConversationCache } from "./conversation/cache/index.js";
 import type { PendingManualTitle } from "./title-actions.js";
@@ -45,7 +46,7 @@ export const state: AppState = {
   nodes: {},
   sides: [],
   draft: null,
-  selectedId: "",
+  selectedId: sharedArtifact ? guest!.link.root : "",
   cursorId: "",
   openConvHash: "",
   selectedRunning: false,

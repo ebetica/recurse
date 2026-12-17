@@ -112,7 +112,11 @@ type ThreadTemplates = Pick<
 let activityBoundaryT: ThreadTemplates["activityBoundaryT"];
 let activityMessageT: ThreadTemplates["activityMessageT"];
 let pendingActionT: ThreadTemplates["pendingActionT"];
-let commentOutbox: (recipient: string) => TemplateResult[];
+let commentOutbox: (
+  recipient: string,
+  pending: Message[],
+  turns: typeof loaded,
+) => TemplateResult[];
 
 export function configureThreadTemplates(
   templates: ThreadTemplates,
@@ -810,7 +814,7 @@ function threadTemplate(
   )}
   ${acceptedBefore < 0 ? acceptedT : nothing}
   ${running ? nothing : shellUnavailableT(conv)} ${pendingActionT(conv)}
-  ${commentOutbox(conv.id)} ${outboxBubbles(conv.id)}
+  ${commentOutbox(conv.id, pending, loaded)} ${outboxBubbles(conv.id)}
   ${repeat(
     pending,
     (m, i) => m.id ?? i,

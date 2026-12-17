@@ -169,6 +169,29 @@ export const tests: BrowserTest[] = [
         const stage = page.locator(".slide-stage");
         const button = (name: string) =>
           page.getByRole("button", { name, exact: true });
+        const elements = stage.locator(".slide-element");
+        async function pinch(inward = false) {
+          const session = await context.newCDPSession(page);
+          const box = (await (
+            inward ? stage : elements.first()
+          ).boundingBox())!;
+          const radii = inward
+            ? [150, 110, 70, 30]
+            : [35, 55, 75, 95, 115, 135];
+          for (const radius of radii)
+            await session.send("Input.dispatchTouchEvent", {
+              type: radius === radii[0] ? "touchStart" : "touchMove",
+              touchPoints: [-radius, radius].map((dx) => ({
+                x: box.x + box.width / 2 + dx,
+                y: box.y + box.height / 2,
+              })),
+            });
+          await session.send("Input.dispatchTouchEvent", {
+            type: "touchEnd",
+            touchPoints: [],
+          });
+          await session.detach();
+        }
         await expect(stage.locator("h1")).toHaveText("Spring fieldwork");
         await expect(stage.locator("img")).toHaveJSProperty("complete", true);
         await expect(stage.locator("img")).toHaveAttribute(
@@ -205,9 +228,19 @@ export const tests: BrowserTest[] = [
         await screenshot(page, `present-${width}`);
         if (touch) {
           await expectHitCorners(button("Exit"));
+          const slide = () =>
+            stage
+              .locator(".slide-canvas")
+              .evaluate((el) => el.getBoundingClientRect());
+          const fit = await slide();
+          await pinch();
+          await screenshot(page, "present-pinch-412");
+          const zoomed = await slide();
+          expect(zoomed.width).toBeGreaterThan(fit.width);
+          await expect(stage.locator("h1")).toHaveText("Spring fieldwork");
           const session = await context.newCDPSession(page);
-          for (const dx of [-100, 100]) {
-            await session.send("Input.synthesizeScrollGesture", {
+          const swipe = (dx: number) =>
+            session.send("Input.synthesizeScrollGesture", {
               x: 200,
               y: 400,
               xDistance: dx,
@@ -215,6 +248,14 @@ export const tests: BrowserTest[] = [
               gestureSourceType: "touch",
               preventFling: true,
             });
+          await swipe(-100);
+          expect((await slide()).x).toBeLessThan(zoomed.x);
+          await stage.tap();
+          await expect(stage.locator("h1")).toHaveText("Spring fieldwork");
+          await pinch(true);
+          expect((await slide()).width).toBeCloseTo(fit.width);
+          for (const dx of [-100, 100]) {
+            await swipe(dx);
             await expect(stage.locator("h1")).toHaveText(
               dx < 0 ? "Stream survey" : "Spring fieldwork",
             );
@@ -241,6 +282,22 @@ export const tests: BrowserTest[] = [
           .getByRole("button", { name: "Show conversation", exact: true })
           .click();
         await expect(page.locator(".slide-editor")).toBeVisible();
+        if (touch) {
+          await button("Slide 1").tap();
+          await expect(stage.locator("h1")).toHaveText("Spring fieldwork");
+          const positions = () =>
+            elements.evaluateAll((items) =>
+              items.map((item) => item.getAttribute("style")),
+            );
+          const before = await positions();
+          await pinch();
+          await expect
+            .poll(() => page.evaluate(() => window.visualViewport!.scale))
+            .toBeGreaterThan(1);
+          await expect(stage.locator("h1")).toHaveText("Spring fieldwork");
+          await expect(stage.locator(".selected")).toHaveCount(0);
+          expect(await positions()).toEqual(before);
+        }
         expect(errors).toEqual([]);
       } finally {
         await context.close();

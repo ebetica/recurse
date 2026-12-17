@@ -1,5 +1,8 @@
 // Only the operator's current deck loads the interaction and rich-text editors.
-import { serializeDeck as serialize } from "../../src/shared/slides.js";
+import {
+  serializeDeck as serialize,
+  type SlideColors,
+} from "../../src/shared/slides.js";
 import { mountEditor } from "../markdown-editor/index.js";
 import { staticText } from "./canvas.js";
 import { Draft } from "./deck.js";
@@ -17,6 +20,8 @@ export function editSlides(
   change: (source: string) => void,
   save: () => void,
   host: SlideHost,
+  agent: string,
+  colors?: SlideColors,
 ) {
   const problem = document.createElement("div");
   problem.setAttribute("role", "alert");
@@ -30,16 +35,24 @@ export function editSlides(
     host.fits,
   );
   let text: AbortController | undefined;
-  const viewer = attachSlides(body, draft.deck, imageUrl, signal, {
-    key,
-    leave(index) {
-      stopText();
-      draft.ids = [];
-      refresh();
-      draft.index = index;
-      ui.update(false);
+  const viewer = attachSlides(
+    body,
+    draft.deck,
+    imageUrl,
+    signal,
+    agent,
+    colors,
+    {
+      key,
+      leave(index) {
+        stopText();
+        draft.ids = [];
+        refresh();
+        draft.index = index;
+        ui.update(false);
+      },
     },
-  });
+  );
   const { root, stage, canvas } = viewer;
   root.classList.add("slide-editor");
   stage.setAttribute(
@@ -47,7 +60,7 @@ export function editSlides(
     "Tab through elements. Arrows snap nearby; Shift and arrows move by 10. Alt and arrows resize. Hold Alt while dragging to bypass snapping. Enter edits text.",
   );
   const ui = tools(viewer, draft, command, host, imageUrl, signal);
-  const refresh = gestures(viewer, draft, ui.position, commit, signal);
+  const refresh = gestures(viewer, draft, ui.position, commit, select, signal);
   function display() {
     ui.update(!!text);
     refresh();
@@ -104,10 +117,11 @@ export function editSlides(
     stopText();
     if (action === "theme" || action === "image" || action === "replace") {
       display();
-      return choose(root, draft, action, imageUrl, command);
+      return choose(root, draft, action, imageUrl, command, viewer.themes);
     }
     const before = draft.deck;
-    const [field, value] = action.split(":");
+    const [field, ...parts] = action.split(":");
+    const value = parts.join(":");
     if (field === "image") draft.insertImage(value);
     else if (field === "replace" || field === "fit") {
       draft.elements(
@@ -120,13 +134,7 @@ export function editSlides(
         ),
       );
     } else if (field === "theme")
-      draft.update(
-        draft.deck.slides,
-        draft.index,
-        draft.ids,
-        false,
-        value as typeof draft.deck.theme,
-      );
+      draft.update(draft.deck.slides, draft.index, draft.ids, false, value);
     else if (value) {
       draft.elements(
         draft.slide.elements.map((item) =>
@@ -257,36 +265,39 @@ export function editSlides(
     },
     { signal },
   );
+  function select(event: MouseEvent) {
+    if (event.button !== 0 || stage.classList.contains("presenting")) return;
+    const target = event.target as Element;
+    if (target.closest(".doc-editing")) return;
+    const box = target.closest<HTMLElement>(".slide-element");
+    stopText();
+    if (!box) draft.ids = [];
+    else {
+      const id = draft.slide.elements[Number(box.dataset.index)].id;
+      if (!draft.ids.includes(id))
+        draft.ids = event.shiftKey ? [...draft.ids, id] : [id];
+    }
+    stage.focus({ preventScroll: true });
+    display();
+  }
+  let touch = false;
   stage.addEventListener(
     "pointerdown",
     (event) => {
-      if (
-        !event.isPrimary ||
-        event.button !== 0 ||
-        stage.classList.contains("presenting")
-      )
-        return;
-      const target = event.target as Element;
-      if (target.closest(".doc-editing")) return;
-      const box = target.closest<HTMLElement>(".slide-element");
-      stopText();
-      if (!box) draft.ids = [];
-      else {
-        const id = draft.slide.elements[Number(box.dataset.index)].id;
-        if (!draft.ids.includes(id))
-          draft.ids = event.shiftKey ? [...draft.ids, id] : [id];
-      }
-      stage.focus({ preventScroll: true });
-      display();
+      if (!event.isPrimary) return;
+      touch = event.pointerType === "touch";
+      if (!touch) select(event);
     },
     { signal },
   );
   stage.addEventListener(
     "click",
     (event) => {
+      if (viewer.pinching()) return;
+      if (touch) select(event);
       if (
         event.detail === 1 &&
-        (event as PointerEvent).pointerType === "touch" &&
+        touch &&
         (event.target as Element).closest(".slide-element.selected") &&
         stage.dataset.tapped === draft.ids[0]
       )
@@ -312,9 +323,10 @@ export function editSlides(
   window.addEventListener("blur", save, { signal });
   signal.addEventListener("abort", () => text?.abort(), { once: true });
   display();
-  return (next: string) => {
+  return (next: string, palette?: SlideColors) => {
     const incoming = new Draft(next, draft.problem, change, host.fits);
     const deck = incoming.deck;
+    if (palette) viewer.themes.apply(deck.theme, palette);
     if (serialize(deck) === serialize(draft.deck)) {
       for (const image of root.querySelectorAll("img"))
         image.src = imageUrl(image.alt);

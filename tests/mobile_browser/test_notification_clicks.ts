@@ -108,7 +108,7 @@ async function nativeNotifications() {
 }
 
 export const tests: BrowserTest[] = [
-  // Regression: #3152 ignore non-app windows when opening notifications.
+  // Regression: #4293 a click could dismiss the next finish for the same agent; #3152 non-app windows consumed clicks.
   async function test_notification_clicks_open_conversations(_browser, _base) {
     const server = await startServer({ auth: true });
     let desktop: Awaited<ReturnType<typeof nativeNotifications>> | undefined;
@@ -126,7 +126,7 @@ export const tests: BrowserTest[] = [
       );
       expect(created.ok()).toBeTrue();
       const cid = (await created.json()).id as string;
-      await page.goto(`${server.base}#agent=${cid}`);
+      await page.locator(`.agent[data-id="${cid}"]`).click();
       await page
         .locator("#input")
         .fill("Reply only Notification conversation ready");
@@ -134,30 +134,62 @@ export const tests: BrowserTest[] = [
       await page
         .getByText("Notification conversation ready", { exact: true })
         .waitFor();
+      await context.route("**/push-worker.js", async (route) => {
+        const response = await route.fetch();
+        const holdFirstClick = `
+          const listen = self.addEventListener.bind(self);
+          const gate = new Promise(resolve => self.resumeClick = resolve);
+          self.addEventListener = (type, handler, options) => {
+            if (type !== 'notificationclick') return listen(type, handler, options);
+            listen(type, event => {
+              if (event.notification.body !== 'First reply') return handler(event);
+              self.clicked = true;
+              event.waitUntil(gate.then(() => handler(event)));
+            });
+          };
+        `;
+        await route.fulfill({
+          response,
+          body: holdFirstClick + (await response.text()),
+        });
+      });
       await page.evaluate(async () => {
         const nav = (globalThis as any).navigator;
         await nav.serviceWorker.register("/push-worker.js", { scope: "/" });
         await nav.serviceWorker.ready;
       });
-      const worker = context
-        .serviceWorkers()
-        .find((entry) => entry.url().endsWith("/push-worker.js"))!;
-      const show = () =>
-        worker.evaluate(async (cid) => {
-          await (globalThis as any).registration.showNotification(
-            "Agent finished",
-            {
-              tag: `agent-${cid}`,
-              data: { cid },
-            },
-          );
-        }, cid);
       expect(
         await page.evaluate(
           () => (globalThis as any).navigator.serviceWorker.controller,
         ),
       ).toBeNull();
       const keepAlive = await context.newPage();
+      const session = await context.newCDPSession(keepAlive);
+      let registrationId = "";
+      session.on(
+        "ServiceWorker.workerRegistrationUpdated",
+        ({ registrations }) => {
+          const worker = registrations.find((r) => r.scopeURL === server.base);
+          if (worker) registrationId = worker.registrationId;
+        },
+      );
+      await session.send("ServiceWorker.enable");
+      await browserExpect.poll(() => registrationId).not.toBe("");
+      const show = (body = "Done") =>
+        session.send("ServiceWorker.deliverPushMessage", {
+          origin: new URL(server.base).origin,
+          registrationId,
+          data: JSON.stringify({ cid, title: "Agent finished", body }),
+        });
+      const otherCreated = await context.request.post(
+        `${server.base}api/conversations`,
+        { data: {} },
+      );
+      const otherCid = (await otherCreated.json()).id as string;
+      await page.locator(`.agent[data-id="${otherCid}"]`).click();
+      await page
+        .getByText("Notification conversation ready", { exact: true })
+        .waitFor({ state: "hidden" });
       const unrelatedEvent = page.waitForEvent("popup");
       await page.evaluate(() =>
         (globalThis as any).open(
@@ -169,8 +201,27 @@ export const tests: BrowserTest[] = [
       const otherWindow = await unrelatedEvent;
       await otherWindow.waitForURL(`${server.base}api/status`);
       await otherWindow.bringToFront();
-      await show();
+      const worker = context
+        .serviceWorkers()
+        .find((entry) => entry.url().endsWith("/push-worker.js"))!;
+      const notices = () =>
+        worker.evaluate(async () =>
+          (await (globalThis as any).registration.getNotifications()).map(
+            (n: { body: string }) => n.body,
+          ),
+        );
+      await show("First reply");
       await click();
+      await browserExpect
+        .poll(() => worker.evaluate(() => (globalThis as any).clicked))
+        .toBe(true);
+      expect(await notices()).toEqual(["First reply"]);
+      await show("Second reply");
+      await browserExpect.poll(notices).toEqual(["Second reply"]);
+      await browserExpect(page).toHaveURL(`${server.base}#agent=${otherCid}`);
+      await worker.evaluate(() => (globalThis as any).resumeClick());
+      await browserExpect(page).toHaveURL(`${server.base}#agent=${cid}`);
+      await browserExpect.poll(notices).toEqual(["Second reply"]);
       await browserExpect
         .poll(() =>
           page.evaluate(() => (globalThis as any).document.hasFocus()),
@@ -178,7 +229,6 @@ export const tests: BrowserTest[] = [
         .toBe(true);
       expect(context.pages()).toHaveLength(3);
       await page.close();
-      await show();
       const openedEvent = context.waitForEvent("page");
       await click();
       const opened = await openedEvent;
@@ -202,13 +252,10 @@ export const tests: BrowserTest[] = [
         (globalThis as any).open("/", "_blank", "width=960,height=720"),
       );
       const secondWindow = await popupEvent;
-      const otherCreated = await context.request.post(
-        `${server.base}api/conversations`,
-        { data: {} },
+      await secondWindow.locator(`.agent[data-id="${otherCid}"]`).click();
+      await browserExpect(secondWindow).toHaveURL(
+        `${server.base}#agent=${otherCid}`,
       );
-      const otherCid = (await otherCreated.json()).id as string;
-      await secondWindow.goto(`${server.base}#agent=${otherCid}`);
-      await secondWindow.locator("#input").waitFor();
       await secondWindow.bringToFront();
       await show();
       await click();
@@ -222,8 +269,8 @@ export const tests: BrowserTest[] = [
         .toBe(true);
       expect(context.pages()).toHaveLength(3);
       await secondWindow.close();
-      await opened.goto(`${server.base}#agent=${otherCid}`);
-      await opened.locator("#input").waitFor();
+      await opened.locator(`.agent[data-id="${otherCid}"]`).click();
+      await browserExpect(opened.locator("#input")).toHaveValue("");
       await show();
       await click();
       await browserExpect(opened).toHaveURL(`${server.base}#agent=${cid}`);

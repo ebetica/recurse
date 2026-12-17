@@ -305,6 +305,13 @@ const choice = (palette: ThemePalette) => {
     appearance: tokens["color-scheme"],
     family: familyFor(palette.name)?.[0] ?? palette.name,
     label: familyFor(palette.name)?.[2] ?? palette.name,
+    slideColors: {
+      background: tokens.bg!,
+      surface: tokens.panel!,
+      text: tokens.text!,
+      muted: tokens.muted!,
+      accent: tokens.accent!,
+    },
     swatches: [
       "bg",
       "text",
@@ -544,5 +551,8 @@ export function themeResponse({
   raw: _raw,
   ...response
 }: Awaited<ReturnType<typeof readTheme>>) {
-  return response;
+  return {
+    ...response,
+    themes: response.themes.map(({ slideColors: _colors, ...theme }) => theme),
+  };
 }

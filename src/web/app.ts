@@ -811,6 +811,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
   const loadSaved = (id: string) =>
     conversations.load(id, { withPending: false });
   registerShareLinkRoutes(router, {
+    artifacts: artifactCtx,
     links: shareLinks,
     load: loadSaved,
     safetyOff: (id) => {

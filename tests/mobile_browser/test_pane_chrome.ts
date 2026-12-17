@@ -14,7 +14,7 @@ import {
   openPage,
 } from "./harness";
 import { gotoRoot, waitForLayout } from "./app_page";
-import { themeColors } from "./page_checks";
+import { checkedHitPoint, themeColors } from "./page_checks";
 import { type Fixture } from "./files_support";
 import { tests as dockZoom } from "./test_dock_zoom";
 import { ARTIFACT_APP_PAGE_CSP } from "../../src/artifacts";
@@ -915,10 +915,10 @@ export const tests: BrowserTest[] = [
     expect(errors).toEqual([]);
     await context.close();
   },
-  // Regression: #4131 a pane discovered while the phone More menu is open must not replace the item the reader is on.
+  // Regression: #4300 #4131 late panes were missing from More or displaced the reader’s target.
   async function test_phone_menu_item_survives_pane_discovery(browser, base) {
     const { context, page, errors } = await openPage(browser, {
-      viewport: { width: 390, height: 844 },
+      viewport: { width: 412, height: 844 },
       touch: true,
     });
     const fixture = (await postFixture(base, "seed-files-pane")) as Fixture;
@@ -948,12 +948,11 @@ export const tests: BrowserTest[] = [
         .getByRole("menuitem", { name: "Explorer" })
         .elementHandle();
       const diff = page.getByRole("menuitem", { name: /^Changes\b/ });
+      const trash = page.getByRole("menuitem", { name: "Delete agent" });
+      const before = await checkedHitPoint(trash);
       discover();
-      await page
-        .locator('#pane-rail-panels [data-pane="diff"]')
-        .waitFor({ state: "attached" });
-      await browserExpect(page.getByRole("menu")).toBeVisible();
-      await browserExpect(diff).toBeHidden();
+      await browserExpect(diff).toBeVisible();
+      expect(await checkedHitPoint(trash)).toEqual(before);
       expect(await explorer!.evaluate((item) => item.isConnected)).toBe(true);
       await explorer!.tap();
       await page.locator('.pane-col[data-pane="explorer"]').waitFor();

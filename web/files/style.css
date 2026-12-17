@@ -8,7 +8,7 @@
 .image-popout { position: fixed; inset: 0; width: 100%; height: 100dvh; max-width: none; max-height: none;
   margin: 0; padding: 0; border: 0; background: var(--media-backdrop); color: var(--text); overflow: hidden; }
 .image-popout::backdrop { background: var(--media-backdrop); }
-.image-popout-body { --image-canvas-height: 100%; --image-comment-bar-height: 60px;
+.image-popout-body { --image-canvas-height: 100%; --image-comment-bar-height: 44px;
   --image-overlay-lift: 0px; --image-visible-height: 100dvh;
   position: relative; height: var(--image-canvas-height); display: flex; flex-direction: column; }
 .image-popout-bar { height: calc(56px + env(safe-area-inset-top));
@@ -36,7 +36,7 @@
 :is(.image-popout, .image-view) .report-comments:empty, :is(.image-popout, .image-view) .report-bar:empty { display: none; }
 .image-comment-heading { display: none; }
 :is(.image-popout, .image-view) .image-zoom-viewport { box-sizing: border-box;
-  padding-bottom: calc(var(--image-comment-bar-height, 60px) + var(--space-1) + max(var(--space-3), env(safe-area-inset-bottom))); }
+  padding-bottom: calc(var(--image-comment-bar-height, 44px) + var(--space-1) + max(var(--space-3), env(safe-area-inset-bottom))); }
 .image-popout-body button { min-width: 44px; min-height: 44px; }
 .mermaid-viewer { background: var(--bg); }
 .mermaid-viewer .image-popout-bar { gap: var(--space-3); }
@@ -64,7 +64,9 @@
 .image-comment-sidebar .report-bar { display: block; flex: none; }
 .image-comment-sidebar .report-sendbar { display: flex; position: static; margin: 0; padding: var(--space-2); border: 0; }
 .image-comment-sidebar .report-sendbar-count { display: block; flex: none; }
-.image-comment-sidebar .report-sendbar-label, .image-comment-sidebar .report-sendbar-spacer,
+.image-comment-sidebar .report-sendbar.on .report-sendbar-note[data-image-comment-hint] { display: none; }
+.image-comment-sidebar .report-sendbar-send { margin-inline-start: auto; }
+.image-comment-sidebar .report-sendbar-label,
 .image-comment-sidebar .report-sendbar-clear { display: none; }
 .image-comment-sidebar.comments-open .report-sendbar-clear { display: block; position: absolute; top: var(--space-3); right: var(--space-3); }
 .image-comment-sidebar .report-sendbar-note { flex: 1; min-width: 0; text-align: center; color: var(--muted); }

@@ -2,6 +2,7 @@
 // Desktop restores the saved window grid independently of pane data. Built-in
 // panes can close once unavailable; file tabs keep their own loading and errors.
 // Embedded apps never schedule discovery, including reads settling after parking.
+import { sharedArtifact } from "./access.js";
 import { currentUiOwnerId, DRAFT, embedded, state } from "./state.js";
 import { phoneListEntry } from "./phone-nav.js";
 import {
@@ -399,6 +400,14 @@ function usableFocusOrigin(
 }
 
 export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
+  if (sharedArtifact) {
+    if (id !== ARTIFACTS_PANE_ID) return false;
+    open.add(id);
+    fullId = id;
+    ensureColumn(id, buildCtx());
+    layout();
+    return true;
+  }
   if (!state.selectedId && paneVisitAgentId) return false;
   if (id === "chat") {
     if (isMobile())
@@ -819,6 +828,13 @@ function ensureColumn(
 }
 
 function layout(explicitPane?: string): void {
+  if (sharedArtifact) {
+    panesEl.classList.add("on");
+    panesEl.classList.toggle("overlay", isMobile());
+    panesEl.querySelector(".pane-col")?.classList.add("mobile-active");
+    syncFull();
+    return;
+  }
   const ctx = buildCtx();
   if (isMobile() || embedded) {
     if (fullId === "chat") {
@@ -933,6 +949,7 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
 }
 
 mq.addEventListener("change", () => {
+  if (sharedArtifact) return layout();
   paneMenu.close();
   rail.invalidate();
   if (isMobile()) {
@@ -973,7 +990,11 @@ let syncFailureAnnounced = false;
 
 // Login recovery can restore the link before the poll dispatches its read.
 export function deferPaneOpenUntilRead(open: () => void): boolean {
-  const defer = !isMobile() && !embedded && paneConversationRead === "pending";
+  const defer =
+    !sharedArtifact &&
+    !isMobile() &&
+    !embedded &&
+    paneConversationRead === "pending";
   paneOpenAfterDispatch = defer ? open : null;
   return defer;
 }

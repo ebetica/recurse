@@ -6,6 +6,11 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import { publishedFiles } from "../../../../src/agents/runtime/attachments/published";
 import * as artifacts from "../../../../src/artifacts";
+import {
+  addComment,
+  listComments,
+  updateComment,
+} from "../../../../src/artifacts/index";
 import { held, until } from "../../../backend/fixtures/durable_host/host";
 import { conversationEvents } from "../../../../src/web/conversation_events";
 import {
@@ -32,6 +37,50 @@ test("native Artifact actions expose editable paths through codemode", async () 
     owner: "another-agent",
     title: "Another report",
   });
+  const otherRepo = join(
+    artifactContext.artifactsDir,
+    "another-agent",
+    String(other.id),
+  );
+  writeFileSync(join(otherRepo, "index.md"), "# Another report\n");
+  const { version } = await artifacts.publish(
+    { ...artifactContext, anyKind: true },
+    "another-agent",
+    String(other.id),
+  );
+  const operator = {
+    id: "operator",
+    kind: "operator",
+    name: "Operator",
+    moderator: true,
+  } as const;
+  const asked = await addComment(
+    artifactContext,
+    "another-agent",
+    String(other.id),
+    operator,
+    {
+      version,
+      quote: "Another report",
+      text_range: { start: 2, end: 16 },
+      text: "Name the owner",
+    },
+  );
+  await updateComment(
+    artifactContext,
+    "another-agent",
+    String(other.id),
+    asked.id,
+    operator,
+    { rev: 1, status: "sent" },
+  );
+  await addComment(
+    artifactContext,
+    "another-agent",
+    String(other.id),
+    operator,
+    { version, quote: "report", text: "Unsent thought" },
+  );
   const conv = await instance.create.create({ title: "Native Artifact" });
   const cid = String(conv.id);
   const source = join(root, "target", "artifact-source.md");
@@ -58,6 +107,14 @@ text(await tools.env_vars({action:"set",name:"ARTIFACT_SCRIPT",value:"present"})
 text(await tools.bash({command:'printf "%s" "$ARTIFACT_SCRIPT"'}));
 text(await tools.recurse_settings({action:"themes"}));
 text(await tools.publish({paths:[${JSON.stringify(source)}]}));
+const open = await tools.artifact({action:"comments",id:${JSON.stringify(other.id)}});
+text("open: " + open);
+const comment = JSON.parse(open).comment;
+text("bad: " + await tools.artifact({action:"comments",id:${JSON.stringify(other.id)},comment:"0000000000000000",resolve:true}).catch(error => error.message));
+await tools.artifact({action:"comments",id:${JSON.stringify(other.id)},comment,resolve:true});
+const resolved = JSON.parse(await tools.artifact({action:"comments",id:${JSON.stringify(other.id)},all:true}));
+text("answered: " + await tools.artifact({action:"comments",id:${JSON.stringify(other.id)},comment:resolved.comment,reply:"Another agent owns it.",resolve:true}));
+text("after: " + await tools.artifact({action:"comments",id:${JSON.stringify(other.id)}}));
 `;
   faux.setResponses([
     fauxAssistantMessage(
@@ -109,6 +166,48 @@ text(await tools.publish({paths:[${JSON.stringify(source)}]}));
     "index.md",
   );
   expect(bytes.toString()).toBe("# Revised report\n");
+  expect(result).toContain(
+    "open: " +
+      JSON.stringify(
+        JSON.stringify({
+          comment: asked.id,
+          status: "sent",
+          author: { kind: "operator", name: "Operator" },
+          version,
+          quote: "Another report",
+          text_range: { start: 2, end: 16 },
+          text: "Name the owner",
+        }),
+      ).slice(1, -1),
+  );
+  expect(result).not.toContain("Unsent thought");
+  expect(result).toContain("bad: comment not found: 0000000000000000");
+  expect(result).toContain("after: No open comments.");
+  expect(
+    (
+      await listComments(artifactContext, "another-agent", String(other.id), {
+        id: null,
+      })
+    ).map(({ status, author, text_range, text }) => [
+      status,
+      author,
+      text_range,
+      text,
+    ]),
+  ).toEqual([
+    [
+      "resolved",
+      { kind: "operator", name: "Operator" },
+      { start: 2, end: 16 },
+      "Name the owner",
+    ],
+    [
+      "sent",
+      { kind: "agent", name: "Native Artifact" },
+      { start: 2, end: 16 },
+      "Another agent owns it.",
+    ],
+  ]);
   const capture = await instance.durable.prompt(cid);
   expect(JSON.stringify(capture.system_messages)).not.toContain(
     "<name>artifact</name>",

@@ -31,6 +31,7 @@ export function routes(fx: Fixture): Routes {
   } = fx.agents;
   const { seedUpload } = fx.history;
   const { NAVIGATION_IMAGES } = fx.media;
+  let seedId = 0;
   const toolGates = new Map<
     string,
     Map<string, { reader: FileHandle; writer?: FileHandle }>
@@ -633,7 +634,7 @@ export function routes(fx: Fixture): Routes {
           | "chatgpt"
           | "chatgpt-encrypted";
       };
-      const agent = `live-tools-${mode}-${hex(4)}`;
+      const agent = `live-tools-${mode}-${++seedId}`;
       await create(agent, "Live tools", parent);
       const outputGate =
         thinking || mode.includes("output")
@@ -882,7 +883,7 @@ export function routes(fx: Fixture): Routes {
       return { agent, commandGate, backgroundGate };
     },
     "seed-status-bar-thinking-idle": async (body) => {
-      const agent = `status-bar-thinking-idle-${hex(4)}`;
+      const agent = `status-bar-thinking-idle-${++seedId}`;
       await create(agent, "Thinking before idle");
       const finished = hold(agent, "idle-finish");
       const long = body?.long === true;

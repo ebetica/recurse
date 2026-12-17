@@ -1276,6 +1276,7 @@ export const tests: BrowserTest[] = [
     await browserExpect.poll(scale).toBe(2);
     const zoomedGeometry = await geometry();
     await dragBox(sendFrom, true);
+    const firstPhoto = await shown();
     await input.fill("Zoomed mobile image note");
     expect(await geometry()).toEqual(zoomedGeometry);
     await popover.getByRole("button", { name: "Comment", exact: true }).tap();
@@ -1288,9 +1289,23 @@ export const tests: BrowserTest[] = [
     ).toBeVisible();
     await count.tap();
     await dragBox(sendFrom, true);
+    const secondPhoto = await shown();
+    expect(secondPhoto).not.toBe(firstPhoto);
     await input.fill("Second photo note");
     await popover.getByRole("button", { name: "Comment", exact: true }).tap();
     await browserExpect(count).toHaveText("2 comments total");
+    for (const [direction, position, photo] of [
+      ["Next", 1, firstPhoto],
+      ["Previous", 2, secondPhoto],
+    ] as const) {
+      await viewer.getByRole("button", { name: `${direction} comment` }).tap();
+      await browserExpect(count).toHaveText(`${position} of 2`);
+      await browserExpect(detail).toHaveAccessibleName(photo!);
+      await expectHitCorners(detail.locator("mark.report-cbox[aria-current]"), {
+        scroll: false,
+        hitSibling: "img.files-image",
+      });
+    }
     await viewer
       .getByRole("button", { name: "Submit comments", exact: true })
       .tap();

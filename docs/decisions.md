@@ -527,6 +527,9 @@ Sections: [UI and UX](#ui-and-ux) · [Agents and the tree](#agents-and-the-tree)
 
 ## Editor, Docs, Slides and Artifacts
 
+- **2026-12-17** <a name="d-resolve-on-submit"></a> Resolve Artifact comments after sending them so removing the underline doesn’t require a separate Resolve. — source: e0940200f9ba 2026-12-17 15:27
+
+- **2026-12-16** <a name="d-dollar-math"></a> Chat replies, Slides and notebook cells render `$...$` and `$$...$$` math using the same rules as Docs. Inline math has no space after the opening `$` or before the closing `$`, and the closing `$` cannot be followed by a word character, `{` or `(`. Use `\$` for a literal dollar sign; code is never math, and currency and shell variables stay literal. The system prompt still prefers `\(...\)` and `\[...\]`. This reverses #4285's choice to leave dollar math out of chat: models often use it, which showed as raw LaTeX in [ebetica/recurse#3](https://github.com/ebetica/recurse/issues/3). — source: e0940200f9ba 2026-12-16 17:48; PR #4294
 - **2026-12-14** <a name="d-doc-selection-bar"></a> “wtf is this top bar on desktop? here's what linear looks like, can we do that instead? Like when you click edit, you can highlight and the bar comes up, one of which is comment?” — source: e0940200f9ba 2026-12-14 20:34
 
 - **2026-12-14** <a name="d-doc-edit-button"></a> “The source button works but the pane isn't full screen, the editor sucks, and it didn't scroll on mobile. I actually changed my mind about the editing. Let's have a floating button on the bottom right that users need to click to edit it, otherwise it'll be in select to comment mode.” — source: e0940200f9ba 2026-12-14 14:25

@@ -48,6 +48,10 @@ export interface Comment {
   text: string;
   box?: CommentBox;
   crop?: PreparedCrop;
+  /** The draft saved on the Artifact's server, with the text it holds. */
+  server?: { id: string; rev: number; text: string };
+  /** The draft's id on the server, chosen before its first save. */
+  serverId?: string;
 }
 export interface ArtifactState {
   docStatus?: string;
@@ -60,7 +64,11 @@ export interface ArtifactState {
     readonly dirty: boolean;
     guard(retry: () => void): boolean;
     flush(): void;
-    applyRemote(version: string, text: string): void;
+    applyRemote(
+      version: string,
+      text: string,
+      colors?: ArtifactInfo["slideColors"],
+    ): void;
     readonly source?: boolean;
     toggle?(): void;
   };
@@ -73,6 +81,7 @@ export interface ArtifactState {
   linkedArtifactId?: string;
   linkedSection?: { artifact: string; fragment: string };
   linkedScrollTop?: number;
+  linkedLayout?: ResizeObserver;
   linkedDepth?: number;
   linkedVisit?: number;
   returningVersion?: { version: string | null; followCurrent: boolean };
@@ -133,8 +142,8 @@ export interface CommentPane extends HTMLElement {
   > & {
     contentInfo: CommentDoc | null;
     selectedPage?: string | null;
-    /** An image gallery's other images, whose staged comments send with these. */
-    galleryDocs?: (CommentDoc & { open(): void })[];
+    /** Images in gallery order, including the displayed image. */
+    galleryDocs?: (CommentDoc & { open(): HTMLElement | null })[];
   };
 }
 export interface CommentRendering {

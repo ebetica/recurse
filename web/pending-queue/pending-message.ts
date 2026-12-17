@@ -124,36 +124,16 @@ interface PendingCandidate {
   delivery_state?: string;
 }
 
-// Reconciles optimistic sends oldest-first against content past their floor.
-// Each repeated send needs its own committed row; echoed identities survive
-// rebuilds/receipt lapses, while never-echoed entries retain a TTL backstop.
-export function pruneOptimisticEntries(
-  entries: readonly OptimisticEntry[],
+// Consume each echoed or committed row at most once per render, even for repeated sends.
+export function matchSentMessages(
   pending: readonly PendingCandidate[],
   committed: readonly CommittedCandidate[],
-  now: number,
-  ttlMs: number,
-): OptimisticEntry[] {
+) {
   const open = [...pending];
   const consumedCommitted = new Set<number>();
-  const kept: OptimisticEntry[] = [];
-  for (const entry of entries) {
-    if (!entry.confirmed && now - entry.lastTrace > ttlMs) continue;
+  return (entry: Pick<OptimisticEntry, "content" | "id" | "sinceOffset">) => {
     const echo = open.findIndex((message) => isPendingEcho(entry, message));
-    if (echo >= 0) {
-      const echoed = open.splice(echo, 1)[0]!;
-      // Invariant: Receipts acknowledge input, not user prose. Keep optimistic
-      // text until its committed row arrives so the hand-off never loses the
-      // message.
-      kept.push({
-        ...entry,
-        echoed: !isDeliveryReceipt(echoed),
-        lastTrace: now,
-        confirmed: true,
-      });
-      continue;
-    }
-    let committedRow = false;
+    if (echo >= 0) return open.splice(echo, 1)[0]!;
     const want = stripDeliveryTrailer(entry.content);
     for (const row of committed) {
       if (
@@ -166,10 +146,41 @@ export function pruneOptimisticEntries(
         continue;
       if (committedMessageIdentity(row.content) !== want) continue;
       consumedCommitted.add(row.offset);
-      committedRow = true;
-      break;
+      return "committed";
     }
-    if (!committedRow) kept.push({ ...entry, echoed: false });
+    return null;
+  };
+}
+
+// Reconciles optimistic sends oldest-first against content past their floor.
+// Each repeated send needs its own committed row; echoed identities survive
+// rebuilds/receipt lapses, while never-echoed entries retain a TTL backstop.
+export function pruneOptimisticEntries(
+  entries: readonly OptimisticEntry[],
+  pending: readonly PendingCandidate[],
+  committed: readonly CommittedCandidate[],
+  now: number,
+  ttlMs: number,
+): OptimisticEntry[] {
+  const match = matchSentMessages(pending, committed);
+  const kept: OptimisticEntry[] = [];
+  for (const entry of entries) {
+    if (!entry.confirmed && now - entry.lastTrace > ttlMs) continue;
+    const echoed = match(entry);
+    if (echoed === "committed") continue;
+    if (echoed) {
+      // Invariant: Receipts acknowledge input, not user prose. Keep optimistic
+      // text until its committed row arrives so the hand-off never loses the
+      // message.
+      kept.push({
+        ...entry,
+        echoed: !isDeliveryReceipt(echoed),
+        lastTrace: now,
+        confirmed: true,
+      });
+      continue;
+    }
+    kept.push({ ...entry, echoed: false });
   }
   return kept;
 }

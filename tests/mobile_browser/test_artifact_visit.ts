@@ -20,17 +20,21 @@ export const tests: BrowserTest[] = [
       { length: 35 },
       (_, i) => `Paragraph ${i}.\n\n`,
     ).join("");
-    const { agent, id } = await postFixture(base, "seed-artifact-sections", {
-      markdown:
-        "# Section links\n\nFind the browser control examples below.\n\n" +
-        "[First](#browser-control-first) · [Second](#browser-control-first-1) · [Named](#named-anchor) · [Explicit](#explicit-anchor)\n\n" +
-        paragraphs +
-        "## Browser Control: First!\n\n[Top](#section-links) · [Open second](#artifact=$ARTIFACT&section=browser-control-first-1)\n\n" +
-        paragraphs +
-        "## Browser Control: First!\n\n[Top](#section-links) · [Unknown](#artifact=$ARTIFACT&section=unknown) · [Empty](#artifact=$ARTIFACT&section=)\n\n" +
-        '<a name="named-anchor"></a>\n\n### Named destination\n\n<p id="explicit-anchor">Explicit destination</p>\n\n' +
-        paragraphs,
-    });
+    const { agent, id, version } = await postFixture(
+      base,
+      "seed-artifact-sections",
+      {
+        markdown:
+          "# Section links\n\nFind the browser control examples below.\n\n" +
+          "[First](#browser-control-first) · [Second](#browser-control-first-1) · [Named](#named-anchor) · [Explicit](#explicit-anchor)\n\n" +
+          paragraphs +
+          "## Browser Control: First!\n\n[Top](#section-links) · [Open second](#artifact=$ARTIFACT&section=browser-control-first-1)\n\n" +
+          paragraphs +
+          "## Browser Control: First!\n\n[Top](#section-links) · [Unknown](#artifact=$ARTIFACT&section=unknown) · [Empty](#artifact=$ARTIFACT&section=)\n\n" +
+          '<a name="named-anchor"></a>\n\n### Named destination\n\n<p id="explicit-anchor">Explicit destination</p>\n\n' +
+          paragraphs,
+      },
+    );
     for (const width of [1280, 390]) {
       const phone = width === 390;
       const options = {
@@ -124,7 +128,7 @@ export const tests: BrowserTest[] = [
       });
       try {
         await linked.goto(copied);
-        await linked.waitForURL(landing);
+        await linked.waitForURL(`${landing}&version=${version}`);
         await linked
           .locator(`.agent.selected[data-id="${agent}"]`)
           .waitFor({ state: "attached" });

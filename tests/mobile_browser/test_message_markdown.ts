@@ -116,20 +116,23 @@ export const tests: BrowserTest[] = [
       }
     }
   },
-  // Feature: #4285 Render an agent reply with Doc markup and copy its formatting.
+  // Regression: #4294 (public issue ebetica/recurse#3) Dollar math appeared as text. Feature: #4285 Render an agent reply with Doc markup and copy its formatting.
   async function test_doc_reply(browser, base) {
     const shell =
-      "$HOME/$USER/bin, cd $REPO/$NAME, $PATH:$HOME, ${HOME}/${USER}, echo $A$B";
-    const energy = "Energy $E=mc^2$. [^1]";
+      "$HOME/$USER/bin, cd $REPO/$NAME, $PATH:$HOME, ${HOME}/${USER}, echo $A$B, $HOME/$(pwd)";
+    const literal = "$5 and $10, costs $5. $HOME, echo $PATH and $USER";
     const markdown = [
       "# Survey",
-      energy,
+      "Triangle $a^2+b^2=c^2$. [^1] Also $$ v=t $$, where t is time.",
+      "$$\\int_0^1 x\\,dx$$",
+      literal,
+      "`$$example$$` and `$code$`. Escaped \\$z\\$.",
       "---",
       shell,
       '<details open><summary>Results</summary>\n\nSee [data](https://example.org/ "Details").\n\n</details>\nAfter **results**',
       "~~Old~~ \\(x+y\\)",
       "- [x] Reviewed",
-      "```ts test\nlet x = 1\n```",
+      "```ts test\nlet x = 1\n$$code$$\n```",
       "|Key|Value|\n|---|---|\n|a|b|\n|Site|The northern cove is accessible only at low tide. Walk past the dunes to find the entrance to the beach.|\n|c|",
       "[Report](/report) · [Call](tel:+15551234567) · ![Shore](https://example.org/shore.png)",
       "[^1]: Source",
@@ -154,10 +157,21 @@ export const tests: BrowserTest[] = [
       const link = content.locator(".doc-toggle-body a");
       const streamed = content.locator(".reveal-chunk");
       await browserExpect(streamed.locator("hr")).toBeVisible();
-      await browserExpect(content.locator(".katex")).toBeVisible();
-      await browserExpect(
-        content.getByText(energy, { exact: true }),
-      ).toBeVisible();
+      await browserExpect(content).not.toContainText("$a^2+b^2=c^2$");
+      await browserExpect(content.locator(".katex")).toHaveCount(4);
+      await browserExpect(content.locator(".katex-display .katex")).toHaveCount(
+        2,
+      );
+      await browserExpect(content).toContainText(literal);
+      await browserExpect(content).toContainText(
+        "$$example$$ and $code$. Escaped $z$.",
+      );
+      expect(await content.locator("p code").first().textContent()).toBe(
+        "$$example$$",
+      );
+      await browserExpect(content.locator("pre code")).toContainText(
+        "$$code$$",
+      );
       await browserExpect(
         content.getByText(shell, { exact: true }),
       ).toBeVisible();
@@ -190,15 +204,11 @@ export const tests: BrowserTest[] = [
       await toggle();
       await browserExpect(link).toBeVisible();
       await browserExpect(content.locator(".doc-task")).toBeChecked();
-      await browserExpect(content.locator(".katex")).toBeVisible();
+      await browserExpect(content.locator(".katex")).toHaveCount(4);
       await browserExpect(content.locator(".code-head .code-lang")).toHaveText(
         "TypeScript",
       );
-      const end = content.locator("p").filter({ hasText: "Finish" });
-      await content.locator("h1").dragTo(end, {
-        sourcePosition: { x: 1, y: 12 },
-        targetPosition: { x: 85, y: 10 },
-      });
+      await content.evaluate((el) => getSelection()!.selectAllChildren(el));
       await page.keyboard.press("Control+c");
       const html = await page.evaluate(async () => {
         const [item] = await navigator.clipboard.read();
@@ -206,6 +216,7 @@ export const tests: BrowserTest[] = [
       });
       for (const part of [
         "<h1>Survey</h1>",
+        "∫",
         '<a href="https://example.org/">data</a>',
         "<del>Old</del>",
         "[x]",
@@ -217,7 +228,8 @@ export const tests: BrowserTest[] = [
       expect(html).not.toMatch(
         /<button|\s(?:style|class|background|data-[\w-]+)=/i,
       );
-      await page.keyboard.press("ArrowRight");
+      await page.evaluate(() => getSelection()!.removeAllRanges());
+      await content.locator("h1").scrollIntoViewIfNeeded();
       await screenshot(page, `chat-doc-${width}`);
       if (width === 412) {
         await page.goto(`${base}#agent=${agent}&artifact=${id}&view=artifact`);

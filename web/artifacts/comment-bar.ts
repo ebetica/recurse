@@ -7,7 +7,9 @@ import { parseConversationId } from "../backends/conversation-id/index.js";
 import { artifactWorkingPath } from "../../src/shared/artifacts/index.js";
 import { html, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { imageCommentHint } from "../image-preview/index.js";
+import { unsafeHTML } from "lit/directives/unsafe-html.js";
+import { PREVIOUS_ICON, NEXT_ICON } from "../icons.js";
+import { imageCommentHint, revealImageBox } from "../image-preview/index.js";
 import { findBoxFrame } from "../comments/box/index.js";
 import { repeat } from "lit/directives/repeat.js";
 import { until } from "lit/directives/until.js";
@@ -17,6 +19,7 @@ import {
   artifactRestoreUrl,
   isFullVersion,
 } from "./model.js";
+import { openDocumentFolds } from "../document-scroll.js";
 import { reviewDocument } from "../document-review.js";
 import { DRAFT, state } from "../state.js";
 import {
@@ -30,6 +33,7 @@ import {
   canEditPendingComment,
   cancelSelectionComment,
   cmap,
+  commentHooks,
   commentKey,
   commentRoot,
   commentRoots,
@@ -53,6 +57,11 @@ import {
 import { contentCache, displayedInfo, setNotice } from "./artifact-state.js";
 import { commentBoxCoordinates, prepareCommentCrop } from "./comment-crops.js";
 import { queueComments } from "./comment-outbox.js";
+import {
+  markSent,
+  sharedComments,
+  submittedComments,
+} from "./server-comments.js";
 import { newestCommittedOffset } from "../row-thread-state/index.js";
 import { newClientMessageId } from "../composer/send.js";
 import { codeSelections } from "../comments/selection-text/index.js";
@@ -78,6 +87,7 @@ function cardT(pane: CommentPane, comment: Comment): TemplateResult {
     const key = currentCommentKey(pane);
     if (key) cmap(key).delete(comment.cid);
     comment.crop?.release();
+    commentHooks.dropped([comment]);
     for (const root of commentRoots(pane)) unmark(root, comment.cid);
     renderComments(pane);
     if (pane.dataset.pane === "report" && pane._rs.selId)
@@ -175,6 +185,7 @@ export function renderComments(pane: CommentPane): void {
   const root = commentRoot(pane);
   const ordered = orderedComments(currentCommentKey(pane), root);
   const editor = root && codeSelections.get(root);
+  const shared = sharedComments(pane, rerenderShared);
   if (editor) {
     const version = displayedInfo(pane)?.version;
     editor.paint(
@@ -203,6 +214,7 @@ export function renderComments(pane: CommentPane): void {
             View ${doc.title} (${notes.length})
           </button>`,
       ),
+      ...shared,
     ],
     list,
   );
@@ -218,6 +230,10 @@ export function renderComments(pane: CommentPane): void {
     artifact.renderShell();
     void artifact.showArtifact();
   }
+}
+function rerenderShared(pane: CommentPane): void {
+  if (pane._rs.selId) reanchor(pane, pane._rs.selId, { pruneStale: true });
+  renderComments(pane);
 }
 interface CommentLocation {
   start: number;
@@ -275,6 +291,7 @@ function otherImages(pane: CommentPane) {
   const rs = pane._rs;
   if (!rs.galleryDocs || !displayedInfo(pane)) return [];
   return rs.galleryDocs.flatMap((doc) => {
+    if (doc.id === rs.selId) return [];
     const key = commentKey(rs.agentId, doc.id);
     if (!key || !pendingFor(key)) return [];
     const notes = orderedComments(key, null).filter(
@@ -283,10 +300,14 @@ function otherImages(pane: CommentPane) {
     return notes.length ? [{ key, doc, notes }] : [];
   });
 }
-function staged(pane: CommentPane, others = otherImages(pane)) {
+function staged(
+  pane: CommentPane,
+  others = otherImages(pane),
+  ordered = orderedComments(currentCommentKey(pane), commentRoot(pane)),
+) {
   const doc = displayedInfo(pane),
     key = currentCommentKey(pane);
-  const notes = orderedComments(key, commentRoot(pane)).filter(
+  const notes = ordered.filter(
     (note) => note.text.trim() && note.version === doc?.version,
   );
   return [
@@ -377,6 +398,33 @@ function commentTarget(): string | null {
   const id = state.selectedId;
   return id && id !== DRAFT && state.nodes[id] ? id : null;
 }
+function revealComment(pane: CommentPane, note: Comment) {
+  pane
+    .querySelector(".image-comment-sidebar")
+    ?.classList.remove("comments-open");
+  pane
+    .querySelector(".report-comment[aria-current]")
+    ?.removeAttribute("aria-current");
+  const card = pane.querySelector(`.report-comment[data-cid="${note.cid}"]`);
+  card?.setAttribute("aria-current", "true");
+  const root = commentRoot(pane);
+  const editor = root && codeSelections.get(root);
+  if (editor?.reveal?.(note.cid)) return renderBar(pane);
+  for (const mark of root?.querySelectorAll(
+    "mark.report-cmark[aria-current]",
+  ) ?? [])
+    mark.removeAttribute("aria-current");
+  const selector = `mark[data-cid="${note.cid}"]`;
+  const first = root?.querySelector(selector);
+  if (first) openDocumentFolds(first);
+  const marks = root?.querySelectorAll(selector);
+  for (const mark of marks ?? []) mark.setAttribute("aria-current", "true");
+  const target = marks?.[0] ?? card;
+  if (target && !revealImageBox(target))
+    target.scrollIntoView({ block: "center", inline: "nearest" });
+  renderBar(pane);
+}
+
 export function renderBar(pane: CommentPane): void {
   const bar = pane.querySelector<HTMLElement>(".report-bar");
   if (!bar) return;
@@ -386,15 +434,59 @@ export function renderBar(pane: CommentPane): void {
   const total = others.reduce((sum, { notes }) => sum + notes.length, local);
   const target = commentTarget();
   const editing = editingPendingComment(pane);
+  const notes = orderedComments(
+    currentCommentKey(pane),
+    commentRoot(pane),
+    true,
+  );
   const ready =
     !editing &&
-    staged(pane, others).length > 0 &&
+    staged(pane, others, notes).length > 0 &&
     (!rs.galleryDocs || target === rs.agentId);
   const sidebar = pane.querySelector(".image-comment-sidebar");
   if (!total) sidebar?.classList.remove("comments-open");
+  const gallery = new Map(others.map(({ doc, notes }) => [doc, notes]));
+  const jumps = rs.galleryDocs?.some((doc) => doc.id === rs.selId)
+    ? rs.galleryDocs.flatMap((doc) =>
+        doc.id === rs.selId ? notes : (gallery.get(doc) ?? []),
+      )
+    : notes;
+  const current = pane.querySelector<HTMLElement>(
+    ".report-comment[aria-current]",
+  )?.dataset.cid;
+  const index = jumps.findIndex((note) => note.cid === current);
   const countLabel =
-    (total === 1 ? "1 comment" : total + " comments") +
-    (others.length ? " total" : "");
+    index >= 0 && jumps.length === total
+      ? `${index + 1} of ${total}`
+      : (total === 1 ? "1 comment" : total + " comments") +
+        (others.length ? " total" : "");
+  const arrow = (step: -1 | 1) => {
+    const label = step < 0 ? "Previous comment" : "Next comment";
+    const jump = () => {
+      const from = index < 0 && step < 0 ? 0 : index;
+      const note = jumps[(from + step + jumps.length) % jumps.length]!;
+      const destination =
+        note.artifactId === rs.selId
+          ? pane
+          : (rs.galleryDocs
+              ?.find((doc) => doc.id === note.artifactId)
+              ?.open() as CommentPane | null);
+      if (!destination) return;
+      revealComment(destination, note);
+      destination
+        .querySelector<HTMLElement>(`.report-sendbar [aria-label="${label}"]`)
+        ?.focus({ preventScroll: true });
+    };
+    return html`<button
+      type="button"
+      class="icon-btn"
+      aria-label=${label}
+      title=${label}
+      @click=${jump}
+    >
+      ${unsafeHTML(step < 0 ? PREVIOUS_ICON : NEXT_ICON)}
+    </button>`;
+  };
   const commentHint = imageCommentHint(pane.dataset.imagePointer);
   const toggleList = () => {
     sidebar?.classList.toggle("comments-open");
@@ -470,6 +562,11 @@ export function renderBar(pane: CommentPane): void {
         clientId: newClientMessageId(),
         sinceOffset: newestCommittedOffset(recipient),
         crops: prepared.map(({ token, filename }) => ({ token, filename })),
+        artifactComments: submittedComments(
+          submitted.flatMap(({ key, notes }) =>
+            notes.flatMap((note) => comments.get(key)?.get(note.cid) ?? []),
+          ),
+        ),
       },
       prepared.map(({ crop }) => crop),
     );
@@ -480,8 +577,10 @@ export function renderBar(pane: CommentPane): void {
       if (local) reviewDocument(commentRoot(pane));
       const map = comments.get(key);
       for (const sent of notes) {
-        if (map?.get(sent.cid)?.text !== sent.text) continue;
-        map.delete(sent.cid);
+        const note = map?.get(sent.cid);
+        if (note?.text !== sent.text) continue;
+        markSent([note]);
+        map!.delete(sent.cid);
         if (local)
           for (const root of commentRoots(pane)) unmark(root, sent.cid);
       }
@@ -499,10 +598,11 @@ export function renderBar(pane: CommentPane): void {
         : "Submit comments";
   render(
     html`<div class=${`report-sendbar ${total ? "on" : ""}`} aria-live="polite">
+      ${jumps.length ? html`${arrow(-1)}${arrow(1)}` : null}
       <span class="report-sendbar-label">${countLabel}</span>
       ${sidebar
         ? html`<button
-            class="btn report-sendbar-count"
+            class="btn sm report-sendbar-count"
             aria-expanded=${String(sidebar.classList.contains("comments-open"))}
             @click=${toggleList}
             ?disabled=${!total}
@@ -519,19 +619,16 @@ export function renderBar(pane: CommentPane): void {
             : ""
           : "Open an agent to send"}
       ></span>
-      <span class="report-sendbar-spacer"></span>
       <button
-        class="btn quiet report-sendbar-clear"
+        class="btn sm quiet report-sendbar-clear"
         @click=${clear}
         aria-label=${others.length ? "Clear this image" : "Clear comments"}
         ?disabled=${!local || rs.sending || rs.deleting}
       >
-        ${others.length
-          ? "Clear this image"
-          : html`Clear<span class="report-sendbar-long"> comments</span>`}
+        ${others.length ? "Clear this image" : "Clear"}
       </button>
       <button
-        class="btn primary report-sendbar-send"
+        class="btn sm primary report-sendbar-send"
         aria-label=${sendLabel}
         title=${editing
           ? "Save or cancel the edit before submitting"
@@ -546,7 +643,7 @@ export function renderBar(pane: CommentPane): void {
               ? "Retry"
               : "Submit"
           : sendLabel === "Submit comments"
-            ? html`Submit<span class="report-sendbar-long"> comments</span>`
+            ? "Submit"
             : sendLabel}
       </button>
     </div>`,

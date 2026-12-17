@@ -29,22 +29,20 @@ export function createPaneMenu({
   ): void {
     const panelItems = $("#pane-menu-panels")!;
     const ids = new Set(avail.map((p) => p.id));
-    const buttons =
-      panelItems.querySelectorAll<HTMLButtonElement>(".pane-menu-item");
-    // Discovery must not move a target under a finger.
-    if (isOpen()) {
-      for (const b of buttons) {
-        b.disabled = !ids.has(b.dataset.pane!);
-        if (b.disabled && b === hotItem) clearHot();
-      }
-      pendingItems = () => renderItems(avail, badges, attentive, open, pick);
-      return;
-    }
+    const showing = isOpen();
     const kept = new Map<string, HTMLButtonElement>();
-    for (const b of buttons)
-      if (ids.has(b.dataset.pane!)) kept.set(b.dataset.pane!, b);
-      else b.remove();
+    for (const b of menuEl.querySelectorAll<HTMLButtonElement>("[data-pane]")) {
+      const id = b.dataset.pane!;
+      b.disabled = !ids.has(id);
+      if (b.disabled && b === hotItem) clearHot();
+      if (b.disabled && !showing) b.remove();
+      else kept.set(id, b);
+    }
+    // Append below all targets until close, so discovery never moves a row.
+    if (showing)
+      pendingItems = () => renderItems(avail, badges, attentive, open, pick);
     for (const [index, p] of avail.entries()) {
+      if (showing && kept.has(p.id)) continue;
       const b = kept.get(p.id) ?? document.createElement("button");
       const attention = attentive.includes(p);
       b.className =
@@ -64,7 +62,8 @@ export function createPaneMenu({
       text.textContent = label;
       b.appendChild(text);
       b.onclick = () => pick(p.id);
-      if (panelItems.children[index] !== b)
+      if (showing) menuEl.append(b);
+      else if (panelItems.children[index] !== b)
         panelItems.insertBefore(b, panelItems.children[index] ?? null);
     }
   }

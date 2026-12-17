@@ -40,6 +40,7 @@ import {
   oldestVersionDate,
   published,
   repoTitle,
+  resolveVersion,
   tree,
 } from "./refs";
 
@@ -107,8 +108,11 @@ async function info(
   artifactId: string,
   repo: string,
   knownCreatedAt = "",
+  pinned?: { version: string; title?: string },
 ): Promise<ArtifactRecord> {
-  const current = await published(ctx, repo, false);
+  const current = pinned
+    ? await resolveVersion(ctx, repo, pinned.version)
+    : await published(ctx, repo, false);
   const sha = current ?? (await head(ctx, repo));
   const status = current ? "ready" : "draft";
   let createdAt = "";
@@ -117,18 +121,17 @@ async function info(
   if (sha !== null) {
     const rows = await tree(ctx, repo, sha);
     entry = detectEntry(rows);
-    createdAt =
-      knownCreatedAt ||
-      (await oldestVersionDate(ctx, repo)) ||
-      (await commitDate(ctx, repo, sha));
     updatedAt = await commitDate(ctx, repo, sha);
+    createdAt = pinned
+      ? updatedAt
+      : knownCreatedAt || (await oldestVersionDate(ctx, repo)) || updatedAt;
   }
   return {
     schema: 1,
     id: artifactId,
     owner,
     owner_agent_id: owner,
-    title: await repoTitle(ctx, repo, artifactId),
+    title: pinned?.title ?? (await repoTitle(ctx, repo, artifactId)),
     format: entry ? formatFor(entry) : "file",
     ...(entry === SLIDES_ENTRY ? { kind: "slides" as const } : {}),
     status,
@@ -138,7 +141,7 @@ async function info(
     updated_at: updatedAt,
     version: current,
     current_version: current,
-    repo_path: repo,
+    repo_path: pinned ? "" : repo,
   };
 }
 
@@ -183,7 +186,9 @@ export async function cachedInfo(
   owner: string,
   artifactId: string,
   repo: string,
+  pinned?: { version: string; title?: string },
 ): Promise<ArtifactRecord> {
+  if (pinned) return info(ctx, owner, artifactId, repo, "", pinned);
   if (ctx.onHome) return info(ctx, owner, artifactId, repo);
   const gitDir = join(repo, ".git");
   const directory = await stat(gitDir);

@@ -66,7 +66,7 @@ export function registerBackendProxy(
             /^subagent-tool\/conversations\/[A-Za-z0-9_-]+\/transcript$/.test(
               path,
             )) ||
-          (!agent && remoteSettingsRoute("/api/" + path))
+          (!agent && remoteSettingsRoute("/api/" + path, ex.request.method))
         )
       )
         throw new HttpError(403, "not available through the proxy");

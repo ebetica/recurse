@@ -45,7 +45,7 @@ export function recordOptimisticPending(
 }
 
 // Committed inputs in oldest-first order for optimistic reconciliation.
-function committedUserEntries(turns: readonly Turn[]): MessageEntry[] {
+export function committedUserEntries(turns: readonly Turn[]): MessageEntry[] {
   const out: MessageEntry[] = [];
   for (const turn of turns) {
     for (const segment of turn.segments) out.push(...segment.user);

@@ -20,6 +20,29 @@ function documentHeadingTargets(root: HTMLElement): Map<string, HTMLElement> {
   return targets;
 }
 
+export function openDocumentFolds(target: Element): void {
+  for (let depth = 0; depth < 6; depth++) {
+    const folded = target.closest(".doc-folded");
+    if (!folded) break;
+    let parent = folded.previousElementSibling;
+    while (parent?.classList.contains("doc-folded"))
+      parent = parent.previousElementSibling;
+    const button =
+      foldedBy.get(folded) ??
+      parent?.querySelector<HTMLButtonElement>(
+        ':scope > .doc-fold[aria-expanded="false"]',
+      );
+    if (!button) break;
+    button.click();
+  }
+  target
+    .closest(".doc-toggle-body")
+    ?.previousElementSibling?.querySelector<HTMLButtonElement>(
+      '.doc-fold[aria-expanded="false"]',
+    )
+    ?.click();
+}
+
 /** Scroll only the opened document's scroller, never the app or chat. */
 export function scrollDocumentFragment(
   root: HTMLElement,
@@ -42,26 +65,7 @@ export function scrollDocumentFragment(
     (name ? documentHeadingTargets(root).get(name) : null) ||
     (fallbackToTop || fragment === "#" ? root : null);
   if (!target) return false;
-  for (let depth = 0; depth < 6; depth++) {
-    const folded = target.closest(".doc-folded");
-    if (!folded) break;
-    let parent = folded.previousElementSibling;
-    while (parent?.classList.contains("doc-folded"))
-      parent = parent.previousElementSibling;
-    const button =
-      foldedBy.get(folded) ??
-      parent?.querySelector<HTMLButtonElement>(
-        ':scope > .doc-fold[aria-expanded="false"]',
-      );
-    if (!button) break;
-    button.click();
-  }
-  target
-    .closest(".doc-toggle-body")
-    ?.previousElementSibling?.querySelector<HTMLButtonElement>(
-      '.doc-fold[aria-expanded="false"]',
-    )
-    ?.click();
+  openDocumentFolds(target);
   requestAnimationFrame(() => {
     if (!target.isConnected) return;
     let scroller: HTMLElement | null = root;

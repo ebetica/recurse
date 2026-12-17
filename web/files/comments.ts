@@ -64,7 +64,10 @@ export function syncComments(
   element: FileCommentElement,
   cid: string,
   file: SessionFile | null,
-  gallery?: { files: SessionFile[]; open(file: SessionFile): void },
+  gallery?: {
+    files: SessionFile[];
+    open(file: SessionFile): HTMLElement | null;
+  },
 ) {
   const pending = file && diffPending(cachedEntry(cid)?.previews.get(file.key));
   if (pending) void pending.then(() => diffReady(element, cid));
@@ -78,9 +81,7 @@ export function syncComments(
     contentInfo,
     gallery?.files.flatMap((item) => {
       const info = fileDoc(item);
-      return info && info.id !== contentInfo?.id
-        ? [{ ...info, open: () => gallery.open(item) }]
-        : [];
+      return info ? [{ ...info, open: () => gallery.open(item) }] : [];
     }),
   );
 }

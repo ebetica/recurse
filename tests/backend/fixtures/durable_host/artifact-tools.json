@@ -1,7 +1,7 @@
 [
   {
     "name": "artifact",
-    "description": "Create/delete only on explicit operator request; update requested Artifacts instead of duplicating them. Create/list/rename return ids, titles and working paths. Edit the returned working path; git commit publishes automatically. Restore with git restore --source=<sha>, then commit. File tools/bash expand $CHAT_DATA_DIR. Writing Markdown in index.md makes a Doc the operator can read, comment on and edit in the rich editor. For Doc subpages, use relative links from index.md to other .md files. Slides use slides.json; see the slides skill. Apps use index.html with local imports, bundled by Bun. Apps may use the network; browser storage is unavailable. <meta name=\"recurse-fill-pane\"> sizes an App to the visible pane. Saved App state uses window.recurse.getState(), window.recurse.setState(value) and the recurse:statechange event. Use state with id to read the saved JSON; provide set_file to replace it. Use theme CSS vars (var(--bg), var(--text), var(--accent), var(--chart-1)). Commit output reports publication and App checks; fix problems and recommit. Read wide/narrow screenshots. Link [Title](#artifact=ID); add &section=heading-slug to open a section.",
+    "description": "Create/delete only on explicit operator request; update requested Artifacts instead of duplicating them. Create/list/rename return ids, titles and working paths. Edit the returned working path; git commit publishes automatically. Restore with git restore --source=<sha>, then commit. File tools/bash expand $CHAT_DATA_DIR. Writing Markdown in index.md makes a Doc the operator can read, comment on and edit in the rich editor. For Doc subpages, use relative links from index.md to other .md files. Slides use slides.json; see the slides skill. Apps use index.html with local imports, bundled by Bun. Apps may use the network; browser storage is unavailable. <meta name=\"recurse-fill-pane\"> sizes an App to the visible pane. Saved App state uses window.recurse.getState(), window.recurse.setState(value) and the recurse:statechange event. Use state with id to read the saved JSON; provide set_file to replace it. Use comments with id for open comments; use all: true for submitted comments (auto-resolved) and your replies; add comment with reply to answer on its passage and/or resolve: true once handled. Use theme CSS vars (var(--bg), var(--text), var(--accent), var(--chart-1)). Commit output reports publication and App checks; fix problems and recommit. Read wide/narrow screenshots. Link [Title](#artifact=ID); add &section=heading-slug to open a section.",
     "parameters": {
       "type": "object",
       "required": ["action"],
@@ -27,6 +27,10 @@
             {
               "type": "string",
               "const": "state"
+            },
+            {
+              "type": "string",
+              "const": "comments"
             }
           ]
         },
@@ -40,7 +44,19 @@
         },
         "id": {
           "type": "string",
-          "description": "For rename/delete/state."
+          "description": "For rename/delete/state/comments."
+        },
+        "comment": {
+          "type": "string",
+          "description": "Comment id to reply to or resolve."
+        },
+        "reply": {
+          "type": "string",
+          "description": "Your reply, shown as a sent comment on the same passage."
+        },
+        "resolve": {
+          "type": "boolean",
+          "description": "Resolve the comment."
         },
         "set_file": {
           "type": "string",
@@ -48,7 +64,7 @@
         },
         "all": {
           "type": "boolean",
-          "description": "List all Artifacts (default: this agent only)."
+          "description": "List all Artifacts (default: this agent only), or resolved comments too."
         }
       }
     }

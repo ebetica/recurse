@@ -636,7 +636,15 @@ window.addEventListener('hashchange', () => { result.dataset.section = location.
           .getByRole("heading", { name: "Notebook preview" })
           .waitFor();
         const cell = frame.locator(".nb-markdown-cell").first();
-        await browserExpect(cell).toContainText("Old & $x^2$ [^a]");
+        await browserExpect(cell.locator(".katex math:has(msup)")).toHaveText(
+          "x2",
+        );
+        await browserExpect(
+          cell.locator('math[display="block"]'),
+        ).toBeVisible();
+        await browserExpect(cell.locator("p:has(msup)")).toHaveText(
+          "Old & x2 [^a]",
+        );
         await browserExpect(cell).toContainText("[^a]: still literal");
         const summary = cell.locator(".doc-toggle > .doc-toggle-summary");
         const result = cell.locator(".doc-toggle-body strong");

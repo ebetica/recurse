@@ -71,7 +71,12 @@ export function renderMathIn(root: ParentNode): void {
     });
 }
 
-function fillPlaceholders(root: ParentNode, katex: Katex): void {
+export function fillPlaceholders(
+  root: ParentNode,
+  katex: Katex,
+  output: "html" | "mathml" = "html",
+  remaining = Infinity,
+): void {
   for (const element of root.querySelectorAll<HTMLElement>(
     `[${MATH_PLACEHOLDER_ATTR}]`,
   )) {
@@ -87,7 +92,11 @@ function fillPlaceholders(root: ParentNode, katex: Katex): void {
       payload.tex,
       payload.displayMode,
       payload.raw,
+      output,
     );
+    remaining -= rendered.length;
+    if (remaining < 0)
+      throw Error("This document expands beyond the preview limit.");
     const template = document.createElement("template");
     template.innerHTML = rendered;
     element.replaceWith(template.content.cloneNode(true));
@@ -99,12 +108,13 @@ export function renderMath(
   tex: string,
   displayMode: boolean,
   raw: string,
+  output: "html" | "mathml" = "html",
 ): string {
   if (tex.length > MAX_TEX_LENGTH) return escapedHtml(raw);
   try {
     const html = katex.renderToString(tex, {
       displayMode,
-      output: "html",
+      output,
       throwOnError: true,
       trust: false,
       globalGroup: false,

@@ -41,7 +41,7 @@ export function filmstrip(
   signal.addEventListener("abort", () => observer.disconnect(), { once: true });
   let current = "";
   return () => {
-    const { slides, theme } = draft.deck;
+    const { slides } = draft.deck;
     const full = slides.length >= 200;
     render(
       html`${repeat(
@@ -62,7 +62,6 @@ export function filmstrip(
                   aria-hidden="true"
                   inert
                   class="slide-canvas"
-                  data-palette=${theme}
                   data-slide=${i}
                 ></span>
               </button>

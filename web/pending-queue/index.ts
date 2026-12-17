@@ -5,6 +5,7 @@ export {
   hasSendablePending,
   isDeliveryReceipt,
   isFailedPending,
+  matchSentMessages,
   pendingMessageDismissButton,
   pendingMessageRemoveButton,
   sendFailureCopy,
@@ -16,6 +17,7 @@ export {
   pendingMessageActions,
 } from "./pending-actions.js";
 export {
+  committedUserEntries,
   optPending,
   pruneOptimistic,
   recordOptimisticPending,
