@@ -1,5 +1,9 @@
 // Own login sessions, provider OAuth and credentials, service principals, backend keys and per-agent tokens.
 // Providers load lazily; keep the coding runtime off this import path.
+export {
+  federationVariables,
+  hasAnthropicFederation,
+} from "./anthropic_federation";
 export { CODEX_PROVIDER, withCodexCliAccess } from "./codex_cli";
 export {
   GEMINI_CREDENTIAL,

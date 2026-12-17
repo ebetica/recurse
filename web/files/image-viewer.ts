@@ -20,6 +20,7 @@ import { installBoxComments } from "../comments/box/index.js";
 import { handleCommentShortcut } from "../artifacts/index.js";
 import {
   closeFocusedPaneFromKeyboard,
+  hasCoveredFullscreenPane,
   setPaneFullscreen,
   openFileTab,
   openPane,
@@ -328,7 +329,6 @@ function mount(body: ImageTabElement): void {
 document.addEventListener(
   "keydown",
   (event) => {
-    // Handle the heading too: Escape exits fullscreen before closing the tab.
     const target = event.target as Element | null;
     const body = target
       ?.closest?.(".pane-col")
@@ -346,7 +346,7 @@ document.addEventListener(
       return;
     const viewport = body.querySelector<HTMLElement>(".image-zoom-viewport");
     if (event.key === "Escape") {
-      if (body.closest(".pane-col.fullscreen"))
+      if (body.closest(".pane-col.fullscreen") && !hasCoveredFullscreenPane())
         setPaneFullscreen(body.dataset.pane!, false);
       else closeTab(body);
     } else if (!viewport || !panZoomedImage(viewport, event.key)) {

@@ -1127,6 +1127,8 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
 .settings-section .auth-actions .settings-row + .settings-row { border-top: 1px solid var(--border); }
 .settings-section .auth-actions .signout { color: var(--danger); }
 .auth-detail :is(.openai-subscription, .openai-api-key) h3 { margin: 0; font-size: 0.9375rem; }
+.auth-detail .federation { margin-bottom: var(--space-4); overflow-wrap: anywhere; }
+.auth-detail .federation .hint { margin-top: var(--space-2); white-space: pre-line; }
 .auth-detail .credential-status { margin: var(--space-2) 0 var(--space-3); }
 .settings-section .credential-actions { justify-content: flex-start; }
 .auth-detail .credential-actions .ghost { color: var(--danger); }

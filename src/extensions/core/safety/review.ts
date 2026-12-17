@@ -2,6 +2,7 @@
 // No tool schemas/main-agent prompt. First input supplies all evidence; later
 // reviews add only evidence deltas, cwd/process state and action, then retain
 // actual assistant replies. Bounded conversation chains exclude failed retries.
+import { hasAnthropicFederation } from "../../../auth";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -634,7 +635,11 @@ export async function reviewAction(
       authFailure,
       statusFromMessage(auth.error),
     );
-  if (model.type !== "classifier" && !auth.apiKey)
+  if (
+    model.type !== "classifier" &&
+    !auth.apiKey &&
+    !(model.provider === "anthropic" && hasAnthropicFederation(auth.env))
+  )
     return failedVerdict(
       "Safety review has no API key for the configured reviewer model.",
     );

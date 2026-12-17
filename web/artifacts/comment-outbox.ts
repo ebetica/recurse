@@ -730,7 +730,9 @@ export function commentOutbox(
                   : send.data.discarding
                     ? "Discarding comments…"
                     : send.data.admitted
-                      ? "Finishing…"
+                      ? send.data.artifactComments
+                        ? "Sent · Resolving comments…"
+                        : "Sent · Cleaning up…"
                       : `Sending ${send.data.count} ${send.data.count === 1 ? "comment" : "comments"}…`}
               </div>`}
         </div>`,

@@ -19,6 +19,50 @@ const {
   turns,
 } = modelsJsonWorld();
 
+test("Claude turns and safety reviews exchange a projected identity instead of using ambient keys", async () => {
+  for (const reviewer of [false, true]) {
+    const root = await modelRoot("claude-federation-");
+    try {
+      const { server, requests } = await responding(root, { reviewer });
+      const native = builtin(root);
+      const path = join(root, "identity");
+      await writeFile(path, "projected-test-identity");
+      await writeFile(join(root, "auth.json"), "{}");
+      const env = {
+        ANTHROPIC_FEDERATION_RULE_ID: "rule",
+        ANTHROPIC_ORGANIZATION_ID: "organization",
+        ANTHROPIC_IDENTITY_TOKEN_FILE: path,
+        ANTHROPIC_WORKSPACE_ID: "workspace",
+        ANTHROPIC_SERVICE_ACCOUNT_ID: "service-account",
+      };
+      const result = await turns(
+        root,
+        String(server.url),
+        native,
+        [`anthropic/${native.id}`],
+        reviewer ? { reviewer: true, hostile: {}, env } : { env },
+      );
+      expect(requests[0]!.body).toMatchObject({
+        assertion: "projected-test-identity",
+        federation_rule_id: "rule",
+        organization_id: "organization",
+        workspace_id: "workspace",
+        service_account_id: "service-account",
+      });
+      expect(requests[1]!.body.model).toBe(native.id);
+      expect(requests[1]!.headers.get("authorization")).toBe(
+        "Bearer exchanged-test-credential",
+      );
+      expect(requests[1]!.headers.get("x-api-key")).toBeNull();
+      expect(result.output).not.toContain("projected-test-identity");
+      expect(result.output).not.toContain("exchanged-test-credential");
+      expect(await Bun.file(join(root, "auth.json")).json()).toEqual({});
+    } finally {
+      await cleanupModelRoot(root);
+    }
+  }
+});
+
 // Regression: #3381 built-in providers also defined in Settings and the downloaded store retain add-only file models.
 test("meta file additions use the Settings endpoint and credential without replacing catalog models", async () => {
   const root = await modelRoot("models-json-meta-");

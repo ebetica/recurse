@@ -469,6 +469,12 @@ function hasTextSelection(target: EventTarget | null): boolean {
   return !!selection && !selection.isCollapsed;
 }
 
+function canExitFullscreen(): boolean {
+  return (
+    hasFullscreenPane() && !document.body.classList.contains("artifact-only")
+  );
+}
+
 function keyContext(
   event: KeyboardEvent,
   target = keyTarget(event.target),
@@ -481,9 +487,7 @@ function keyContext(
     interruptible: state.selectedRunning && !localLayerOpen(),
     deletable: !!state.nodes[state.cursorId],
     paneAvailable: paneActionable(),
-    chatFullscreen: document
-      .getElementById("main")
-      ?.classList.contains("fullscreen"),
+    fullscreen: canExitFullscreen(),
     textSelected: hasTextSelection(event.target),
     insideDialog: isDialogTarget(event.target),
     commentAvailable:
@@ -920,11 +924,9 @@ document.addEventListener(
         : /* Invariant: Inner menu owns Escape. */
           artifactVersionMenuOpen()
           ? closeArtifactVersionMenuKeyboardLayer()
-          : paneColumn
-            ? closeFocusedPaneFromKeyboard(undefined, true)
-            : paneMenu
-              ? closePaneKeyboardLayer()
-              : false;
+          : paneMenu || (!higherLayerOpen && canExitFullscreen())
+            ? closePaneKeyboardLayer()
+            : !!paneColumn && closeFocusedPaneFromKeyboard(undefined, true);
       if (closed) {
         event.preventDefault();
         event.stopPropagation();
@@ -964,8 +966,7 @@ document.addEventListener(
       return;
     const paneElement = paneForTarget(event.target);
     // Invariant: Focused pane content keeps Pane shortcuts even when
-    // fullscreen. A nested menu retains its dialog keys; Escape from ordinary
-    // pane editors returns focus to agents without changing pane layout.
+    // fullscreen. A nested menu retains its dialog keys.
     if (paneElement && target !== "dialog" && event.key === "Escape")
       target = "pane";
     else if (

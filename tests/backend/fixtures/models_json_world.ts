@@ -177,6 +177,12 @@ export function modelsJsonWorld() {
           headers: request.headers,
         });
         const path = new URL(request.url).pathname;
+        if (path === "/v1/oauth/token")
+          return Response.json({
+            access_token: "exchanged-test-credential",
+            expires_in: 3600,
+            token_type: "Bearer",
+          });
         const wire = !openai
           ? content
           : path.endsWith("/responses")
@@ -228,6 +234,7 @@ export function modelsJsonWorld() {
   type ReviewOptions = Pick<Parameters<typeof runReview>[0], "mode" | "cache">;
   type TurnOptions = {
     reviewer?: true;
+    env?: Record<string, string>;
     codex?: boolean;
     hostile?: unknown;
     mode?: ReviewOptions["mode"] | "selection";
@@ -276,6 +283,7 @@ export function modelsJsonWorld() {
           PATH: process.env.PATH ?? "",
           HOME: join(root, "home"),
           ...modelsJsonEnv,
+          ...options?.env,
         },
       },
     );

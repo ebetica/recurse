@@ -176,6 +176,12 @@ export async function startServer(
     ...modelTraceEnv(),
     PORT: String(requestedPort),
   };
+  if (currentGroup() === "settings-sign-in") {
+    env.ANTHROPIC_FEDERATION_RULE_ID = "test-rule";
+    env.ANTHROPIC_ORGANIZATION_ID = "org-browser-test";
+    env.ANTHROPIC_IDENTITY_TOKEN_FILE = join(data, "identity");
+    await Bun.write(env.ANTHROPIC_IDENTITY_TOKEN_FILE, "browser-test-identity");
+  }
   if (options.auth) {
     const salt = "00112233445566778899aabbccddeeff";
     env.CHAT_AUTH_SALT = salt;

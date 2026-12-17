@@ -46,6 +46,7 @@ const registry: PaneDef[] = [];
 const open = new Set<string>();
 let mobileActive: string | null = null;
 let fullId: string | null = null;
+let coveredFullscreen: { viewer: string; opener: string } | null = null;
 const focusOrigins = new Map<string, HTMLElement>();
 const mq = matchMedia("(max-width: 700px)");
 const isMobile = (): boolean => mq.matches;
@@ -469,7 +470,11 @@ export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
   }
   layout(userInitiated ? id : undefined);
   syncPanes();
-  if (options.fullscreen && !isMobile()) setPaneFullscreen(id, true);
+  if (options.fullscreen && !isMobile()) {
+    if (fullId && fullId !== id)
+      coveredFullscreen = { viewer: id, opener: fullId };
+    setPaneFullscreen(id, true);
+  }
   if (focusHeading) {
     desktopDock.show(id);
     focusPaneContent(id, options.focusTarget !== "body", entry);
@@ -501,11 +506,18 @@ function closePane(
   desktopDock.remove(id);
   focusOrigins.delete(id);
   if (mobileActive === id) mobileActive = null;
-  if (fullId === id) fullId = null;
+  const opener =
+    coveredFullscreen?.viewer === id ? coveredFullscreen.opener : null;
+  if (fullId === id) fullId = opener;
   layout();
   if (paneVisitAgentId === state.selectedId)
     renderRail(availableFor(buildCtx()));
-  if (restoreFocus) {
+  if (opener && fullId === opener) {
+    if (opener === "chat") {
+      scrollEl.tabIndex = -1;
+      desktopDock.focusControl(opener, scrollEl);
+    } else focusPaneContent(opener);
+  } else if (restoreFocus) {
     // The opener's own tab comes back to the front, as Back would show it.
     const owner = origin?.closest<HTMLElement>(".pane-col")?.dataset.pane;
     if (!isMobile() && owner && open.has(owner)) desktopDock.show(owner);
@@ -567,8 +579,17 @@ function toggleFull(id: string): void {
   fullId = fullId === id ? null : id;
   syncFull();
 }
+export const hasCoveredFullscreenPane = () => !!coveredFullscreen;
+
 function syncFull(): void {
   const mobile = isMobile();
+  if (
+    coveredFullscreen &&
+    (mobile ||
+      fullId !== coveredFullscreen.viewer ||
+      !paneOpen(coveredFullscreen.opener))
+  )
+    coveredFullscreen = null;
   const chat = document.getElementById("main");
   chat?.classList.toggle("fullscreen", fullId === "chat");
   rail.placeNew(mobile, fullId === "chat");
@@ -628,9 +649,6 @@ addEventListener("keydown", (event: KeyboardEvent) => {
   }
 });
 
-// The centralized keymap calls this for Escape outside focused pane content
-// (for example, from the panel menu). Focused panes dispatch their own close
-// command; this fallback still peels fullscreen before another local layer.
 export function closePaneKeyboardLayer(): boolean {
   if (fullId) {
     const id = fullId;

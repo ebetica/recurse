@@ -402,11 +402,34 @@ export const tests: BrowserTest[] = [
         .waitFor();
       expect(external).toEqual([]);
       await report.getByRole("link", { name: "Notes", exact: true }).click();
-      await report
-        .locator('.report-doc img[alt="File picture"]:not([hidden])')
-        .click();
+      const filePicture = report.locator(
+        '.report-doc img[alt="File picture"]:not([hidden])',
+      );
+      if (width === 1280) {
+        await report.getByText("Picture notes", { exact: true }).click();
+        await page.keyboard.press("z");
+        await browserExpect(report).toHaveClass(/fullscreen/);
+      }
+      await filePicture.click();
       await viewer.waitFor();
-      await closeImageTab(page);
+      if (width === 1280) {
+        await browserExpect(
+          page.locator(".fullscreen .image-view"),
+        ).toBeVisible();
+        await screenshot(page, "nested-image-1280");
+        await page.keyboard.press("Escape");
+        await browserExpect(viewer).toHaveCount(0);
+        await browserExpect(report).toHaveClass(/fullscreen/);
+        await browserExpect(filePicture).toBeVisible();
+        await screenshot(page, "restored-pane-1280");
+        await page.keyboard.press("Escape");
+        await browserExpect(report).not.toHaveClass(/fullscreen/);
+        await screenshot(page, "restored-dock-1280");
+        await page.keyboard.press("z");
+        await browserExpect(report).toHaveClass(/fullscreen/);
+        await page.keyboard.press("z");
+        await browserExpect(report).not.toHaveClass(/fullscreen/);
+      } else await closeImageTab(page);
       await viewer.waitFor({ state: "detached" });
       expect(errors).toEqual([]);
       await context.close();

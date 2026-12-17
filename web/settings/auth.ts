@@ -44,9 +44,11 @@ function markAuth(
   if (!state) return;
   state.text = !on
     ? "Not signed in"
-    : type === "ambient"
-      ? "Signed in"
-      : `${type === "api_key" ? "API key" : "Subscription"} · signed in`;
+    : type === "federation"
+      ? "Workload identity · signed in"
+      : type === "ambient"
+        ? "Signed in"
+        : `${type === "api_key" ? "API key" : "Subscription"} · signed in`;
   body.title = label ?? "";
   state.refresh();
 }
@@ -59,7 +61,12 @@ function markAuthError(body: HTMLElement): void {
 
 export function buildClaudeSection(body: HTMLElement): void {
   const { call } = settingsClient();
-  body.innerHTML = `<div class="row auth-actions"></div>
+  body.innerHTML = `<div class="federation" hidden>
+      <strong>Signed in with workload identity federation</strong>
+      <p class="hint">The server environment manages this sign-in. You can’t log out from Settings.</p>
+      <p class="hint identity"></p>
+    </div>
+    <div class="row auth-actions"></div>
     <div class="keypanel" hidden>
       <label class="field">Anthropic API key
         <input type="password" class="key" placeholder="sk-ant-…" autocomplete="off"></label>
@@ -92,7 +99,10 @@ export function buildClaudeSection(body: HTMLElement): void {
     const on = !!state?.configured;
     markAuth(body, on, state?.label, state?.type);
     showUsageLimits(body, state);
-    signout.hidden = !on || state.type === "ambient";
+    const federated = state.type === "federation";
+    q(".federation").hidden = !federated;
+    q(".identity").textContent = federated ? (state.label ?? "") : "";
+    signout.hidden = !on || state.type === "ambient" || federated;
     window.dispatchEvent(new Event("recurse-auth-changed"));
   };
   const login = subscriptionLogin(body, {
@@ -153,9 +163,10 @@ export function buildClaudeSection(body: HTMLElement): void {
     try {
       const r = await call("POST /api/pi/auth/logout");
       if (r.ok) {
-        applyStatus(await r.json());
+        const status = await r.json();
+        applyStatus(status);
         hidePanels();
-        show("", "Logged out.");
+        show("", status.type === "federation" ? "" : "Logged out.");
       } else show("err", await errDetail(r, "Couldn't log out."));
     } catch {
       show("err", "Network error. Try again.");

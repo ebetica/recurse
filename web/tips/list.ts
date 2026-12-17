@@ -486,7 +486,7 @@ const TIPS: readonly Tip[] = [
     id: "image-fullscreen",
     area: "Conversations",
     title: "View an image full screen",
-    text: "Select an image in Chat. For a figure in Markdown in Explorer or Files, double-click it or tap it on a phone. Scroll or pinch to zoom, then drag to move around. Choose Fit image to browse again. Escape leaves full screen before it closes the tab.",
+    text: "Select an image in Chat. For a figure in Markdown in Explorer or Files, double-click it or tap it on a phone. Scroll or pinch to zoom, then drag to move around. Choose Fit image to browse again. If you opened the image from a full-screen pane, Escape returns to that pane. Press Escape again to leave full screen. Use Z to toggle full screen.",
   },
   {
     id: "conversation-error",

@@ -1,4 +1,4 @@
-// Listing/turns share restricted Pi metadata; built-ins use Settings auth.
+// Listing/turns share restricted Pi metadata; built-ins use Settings or Claude federation.
 // Claude uses Pi's summarized thinking and catalog fallbacks; Fable needs a newer CLI identity.
 // RECURSE_READ_ONLY_SIGN_INS reads external auth.json without writes/refresh;
 // catalogs/usage remain private. Custom providers retain their key/env_key.
@@ -25,6 +25,7 @@ import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.l
 
 import {
   CODEX_PROVIDER,
+  federationVariables,
   GEMINI_CREDENTIAL,
   GEMINI_MIN_KEY_LENGTH,
   withCodexCliAccess,
@@ -511,7 +512,11 @@ export function durableModels(
     credentials: readOnly
       ? stored
       : withCodexCliAccess(stored, authPath, ambient),
-    authContext: STORED_CREDENTIALS_ONLY,
+    authContext: {
+      ...STORED_CREDENTIALS_ONLY,
+      env: async (name: string) =>
+        federationVariables.includes(name) ? ambient[name] : undefined,
+    },
     modelsStore: new FileCatalogStore(join(piAgentDir, "models-store.json")),
   };
   const storedCodex = createModels({

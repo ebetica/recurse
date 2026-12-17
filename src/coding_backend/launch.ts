@@ -1,5 +1,6 @@
 // Durable tool environment: paths, safety roots and Settings, not Pi processes.
 // Preparation is async. PATH is the launcher's; RECURSE_BUN names internal Bun.
+import { federationVariables } from "../auth";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Config } from "../config";
@@ -110,6 +111,7 @@ export async function buildEnv(
   delete env.ANTHROPIC_OAUTH_TOKEN;
   delete env.ANTHROPIC_AUTH_TOKEN;
   delete env.ANTHROPIC_API_KEY;
+  for (const name of federationVariables) delete env[name];
   delete env.RECURSE_CHANGES_TOKEN;
   delete env.RECURSE_TURN_CONTEXT_KEY;
   if (o.turnContextKey) env.RECURSE_TURN_CONTEXT_KEY = o.turnContextKey;

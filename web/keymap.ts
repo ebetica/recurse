@@ -128,7 +128,7 @@ export interface KeyContext {
   interruptible: boolean;
   deletable: boolean;
   paneAvailable: boolean;
-  chatFullscreen?: boolean;
+  fullscreen?: boolean;
   textSelected: boolean;
   insideDialog?: boolean;
   commentAvailable?: boolean;
@@ -434,7 +434,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       {
         keys: ["Escape"],
         command: "focus-agents",
-        description: "focus agents list (leave pane open)",
+        description: "exit fullscreen or focus agents list",
       },
       {
         keys: ["q"],
@@ -642,7 +642,8 @@ export function reduceKeymap(
     if (event.ctrlKey || event.metaKey || event.altKey)
       return result(paneState, null, false);
     // Invariant: Pane keys never arm destructive agent chords.
-    if (event.key === "Escape") return action("focus-agents");
+    if (event.key === "Escape")
+      return action(context.fullscreen ? "cancel-local" : "focus-agents");
     if (event.key === "P")
       return event.repeat
         ? result(paneState, null, true)
@@ -766,7 +767,7 @@ export function reduceKeymap(
   // Invariant: Escape cancels or navigates. To interrupt, press qq
   // while already in Normal on the open running agent.
   if (event.key === "Escape")
-    return context.chatFullscreen
+    return context.fullscreen
       ? action("cancel-local")
       : result(initialKeymapState(), null, true);
   if (event.key === "q") {

@@ -1,7 +1,7 @@
 // Settings owns Claude subscription OAuth (code/PKCE, Pi refresh) or API key.
-// Stored selection wins; only with none may an existing Claude Code login
-// import.
+// Stored selection wins over server federation, then Claude Code import.
 // Environment/store/clock/endpoints are explicit inputs.
+import { hasAnthropicFederation } from "./anthropic_federation";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -107,17 +107,9 @@ export class AnthropicAuth {
     return (await this.claudeCodeCredential()) !== null;
   }
 
-  private ambientOauthLogin(): boolean {
-    const env = this.options.ambient;
-    return Boolean(
-      env.ANTHROPIC_AUTH_TOKEN ||
-      env.ANTHROPIC_OAUTH_TOKEN ||
-      env.CLAUDE_CODE_OAUTH_TOKEN,
-    );
-  }
-
   /** Import Claude Code OAuth only when Pi has no Anthropic selection. */
   async importClaudeCodeLogin(): Promise<boolean> {
+    if (hasAnthropicFederation(this.options.ambient)) return false;
     if (PROVIDER in (await this.store.readAuth())) return false;
     const credential = await this.claudeCodeCredential();
     if (credential === null) return false;
@@ -142,17 +134,12 @@ export class AnthropicAuth {
           : "API key";
       return { configured: true, type: cred.type, label };
     }
-    if (this.ambientOauthLogin())
+    const env = this.options.ambient;
+    if (hasAnthropicFederation(env))
       return {
         configured: true,
-        type: "oauth",
-        label: "Claude subscription (environment)",
-      };
-    if (this.options.ambient.ANTHROPIC_API_KEY)
-      return {
-        configured: true,
-        type: "api_key",
-        label: "API key (environment)",
+        type: "federation",
+        label: `Organization: ${env.ANTHROPIC_ORGANIZATION_ID}\nToken file: ${env.ANTHROPIC_IDENTITY_TOKEN_FILE}`,
       };
     if (await this.ambientClaudeLogin())
       return {
@@ -169,8 +156,7 @@ export class AnthropicAuth {
     if (isRecord(cred) && (cred.type === "oauth" || cred.type === "api_key"))
       return true;
     return (
-      this.ambientOauthLogin() ||
-      Boolean(this.options.ambient.ANTHROPIC_API_KEY) ||
+      hasAnthropicFederation(this.options.ambient) ||
       (await this.ambientClaudeLogin())
     );
   }

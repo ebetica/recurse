@@ -143,6 +143,19 @@ export const tests: BrowserTest[] = [
           .tap();
         const section = page.getByRole("region", { name: title, exact: true });
         const isClaude = title === "Claude";
+        if (isClaude) {
+          await browserExpect(
+            section.getByText(/workload identity federation/),
+          ).toBeVisible();
+          await browserExpect(section).toContainText("org-browser-test");
+          await browserExpect(section).toContainText(join(data, "identity"));
+          await browserExpect(section).not.toContainText(
+            "browser-test-identity",
+          );
+          await browserExpect(
+            section.getByRole("button", { name: "Log out" }),
+          ).toBeHidden();
+        }
         const card = (heading: string) =>
           section.locator("section").filter({
             has: page.getByRole("heading", { name: heading, exact: true }),

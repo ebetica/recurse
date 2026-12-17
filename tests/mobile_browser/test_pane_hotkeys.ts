@@ -741,8 +741,9 @@ export const tests: BrowserTest[] = [
     await page.keyboard.press("z");
     await pane.locator('.fs[aria-pressed="true"]').waitFor();
     await page.keyboard.press("Escape");
+    expect(await pane.getAttribute("class")).not.toContain("fullscreen");
+    await page.keyboard.press("Escape");
     await focused(".agent");
-    expect(await pane.getAttribute("class")).toContain("fullscreen");
     const sidebar = page.locator("#sidebar");
     await page.keyboard.press("Shift+H");
     expect(await sidebar.isVisible()).toBeFalse();

@@ -14,6 +14,7 @@ import {
   THINKING_LEVELS,
   type PiModelUpdater,
 } from "../models";
+import { hasAnthropicFederation } from "../auth";
 import type { StoredModelSignIns } from "../safety_review";
 import {
   brandingFile,
@@ -539,6 +540,14 @@ export function registerSettingsRoutes(
     };
   });
 
+  async function reviewSignIns() {
+    const signIns = await deps.credentials.storedModelProviders();
+    if (signIns.has("anthropic") || !hasAnthropicFederation(config.env))
+      return signIns;
+    // Pi resolves federation through the Anthropic API-key provider.
+    return new Map(signIns).set("anthropic", "api_key");
+  }
+
   router.api("GET /api/settings/safety-review-model", async () => {
     const model = config.safetyReview.model();
     const route = PI_MODEL_ROUTES.find(
@@ -550,18 +559,14 @@ export function registerSettingsRoutes(
       invalid: model === undefined,
       ...(route && { route }),
       ...(unusable && { level_one_unusable: unusable }),
-      models: await config.safetyReview.modelsForSignIns(
-        await deps.credentials.storedModelProviders(),
-      ),
+      models: await config.safetyReview.modelsForSignIns(await reviewSignIns()),
     };
   });
   router.api("POST /api/settings/safety-review-model", async (ex) => {
     const body = await apiBody(ex);
     return {
       model: await mutate(() =>
-        config.safetyReview.setModel(field(body, "model"), () =>
-          deps.credentials.storedModelProviders(),
-        ),
+        config.safetyReview.setModel(field(body, "model"), reviewSignIns),
       ),
     };
   });
