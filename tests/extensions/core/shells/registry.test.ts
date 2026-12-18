@@ -582,10 +582,10 @@ test("run() stores the per-shell line limit and completions honor it", async () 
   const done = n.messages.find(
     (m) => /exited 0/.test(m.text) && /line-1/.test(m.text),
   )!;
-  assert.match(done.text, /16 lines \+ \d+ bytes truncated/);
-  assert.match(done.text, /Read offset=4 limit=16 to continue/);
+  assert.match(done.text, /15 lines \+ \d+ bytes truncated/);
+  assert.match(done.text, /Read offset=2 limit=15 to continue/);
   assert.match(await reg.trimmedOutput(shell), /16 lines \+/);
-  assert.match(await reg.trimmedOutput(shell, 20), /line-10/);
+  assert.match(await reg.trimmedOutput(shell, { limit: 20 }), /line-10/);
 });
 
 test("completion message middle-elides a huge command, keeps log and output", async () => {

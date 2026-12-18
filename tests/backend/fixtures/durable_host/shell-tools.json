@@ -1,7 +1,7 @@
 [
   {
     "name": "bash",
-    "description": "Run a shell command; long calls auto-background. Output: 2000 lines/50 KiB; read full logs with read. Monitor batches cost turns: print state changes, not heartbeats; identical lines are suppressed. For reminders, use a monitored sleep loop with dated output; for goals, print only while unmet. Stop unneeded process groups with kill -- -<pgid>. At the live-shell limit, wait, read logs or stop a group; don't launch polling shells.",
+    "description": "Run a shell command; long calls auto-background. Output: 2000 lines, 50 KiB foreground or 16 KiB on background/monitor exit; read full logs with read. Monitor batches cost turns: print state changes, not heartbeats; identical lines are suppressed. For reminders, use a monitored sleep loop with dated output; for goals, print only while unmet. Stop unneeded process groups with kill -- -<pgid>. At the live-shell limit, wait, read logs or stop a group; don't launch polling shells.",
     "parameters": {
       "type": "object",
       "required": ["command"],

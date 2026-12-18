@@ -277,12 +277,14 @@ def _web_stops(name: str) -> None:
         state = modal.Dict.from_name(f"{name}-sleep-check")
         writer = state.get("writer")
         confirmed = bool(writer and state.get(f"stopped:{writer}"))
+        alive = state.get(f"alive:{writer}") if writer and not confirmed else None
         last = state.get("last_stop")
     except Exception as error:
         print(f"Web writer state unavailable: {type(error).__name__}: {error}")
         return
     print(f"Web writer {writer or 'none recorded'}: "
-          f"{'stop confirmed' if confirmed else 'running, or stopped without confirmation'}")
+          f"{'stop confirmed' if confirmed else 'running, or stopped without confirmation'}"
+          + (f"; lease renewed {round(time.time() - alive)}s ago" if isinstance(alive, (int, float)) else ""))
     if isinstance(last, dict):
         print(f"Last confirmed web stop: {json.dumps(last)}")
         if last.get("commit") != "ok":

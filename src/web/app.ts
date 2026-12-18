@@ -340,7 +340,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
 
   const router = new Router();
   registerUiTiming(router, web);
-  const backendKeys = new BackendKeys(paths.DATA_DIR);
+  const backendKeys = new BackendKeys(paths.DATA_DIR, web, paths.TRASH_DIR);
   const apiKeys = new ApiKeys(paths.DATA_DIR);
   const shareLinks = new ShareLinks(paths.DATA_DIR);
   const loginDeps = {

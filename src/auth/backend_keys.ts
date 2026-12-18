@@ -5,7 +5,9 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { open, rename, unlink, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { readRegular } from "./service";
+import { logEvent, WARNING, type RuntimeLogger } from "../observability";
+import { retire } from "../utils";
+import { readRegularSnapshot } from "./service";
 import { SYNC_PATHS } from "../backends/settings_sync";
 
 const MAX_BYTES = 256 * 1024;
@@ -28,13 +30,25 @@ export class BackendKeys {
   private readonly pending = new Set<string>();
   /** Client address of each key's latest request since this start. */
   private readonly clients = new Map<string, string>();
-  constructor(dataDir: string) {
+  constructor(
+    dataDir: string,
+    private readonly logger?: RuntimeLogger,
+    private readonly trashDir = join(dataDir, "trash"),
+  ) {
     this.path = join(dataDir, "backend-keys.json");
   }
 
-  private async read(): Promise<KeyRecord[]> {
-    const bytes = await readRegular(this.path, MAX_BYTES);
-    if (bytes === null) {
+  private serialized<T>(work: () => Promise<T>): Promise<T> {
+    const task = this.queue.then(work);
+    this.queue = task.catch(() => {});
+    return task;
+  }
+
+  private async read(
+    mode: "read" | "locked" | "retry" = "read",
+  ): Promise<KeyRecord[]> {
+    const snapshot = await readRegularSnapshot(this.path, MAX_BYTES);
+    if (snapshot === null) {
       try {
         await stat(this.path);
       } catch (error) {
@@ -42,14 +56,44 @@ export class BackendKeys {
       }
       throw new Error("backend key store unavailable");
     }
-    const rows: unknown = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-    );
+    const { bytes, info } = snapshot;
+    let rows: unknown;
+    try {
+      rows = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      );
+    } catch (error) {
+      if (!(error instanceof SyntaxError || error instanceof TypeError))
+        throw error;
+      if (mode === "read") return this.serialized(() => this.read("locked"));
+      const current = await stat(this.path);
+      if (
+        current.dev !== info.dev ||
+        current.ino !== info.ino ||
+        current.mtimeMs !== info.mtimeMs ||
+        current.ctimeMs !== info.ctimeMs ||
+        current.size !== info.size ||
+        bytes.length !== info.size
+      ) {
+        if (mode === "locked") return this.read("retry");
+        throw new Error("backend key store unavailable");
+      }
+      if (retire(this.path, this.trashDir) && this.logger)
+        logEvent(this.logger, WARNING, "damaged_backend_keys_retired", {
+          fields: {
+            path: this.path,
+            reason:
+              error instanceof SyntaxError ? "invalid_json" : "invalid_utf8",
+          },
+        });
+      return [];
+    }
     if (
       !Array.isArray(rows) ||
       rows.some(
         (r) =>
           !r ||
+          typeof r.id !== "string" ||
           !/^[a-f0-9]{16}$/.test(r.id) ||
           !validBackendKeyName(r.name) ||
           !Number.isFinite(r.created) ||
@@ -64,8 +108,8 @@ export class BackendKeys {
   }
 
   private mutate<T>(work: (rows: KeyRecord[]) => T): Promise<T> {
-    const task = this.queue.then(async () => {
-      const rows = await this.read();
+    return this.serialized(async () => {
+      const rows = await this.read("locked");
       const result = work(rows);
       const text = JSON.stringify(rows);
       if (Buffer.byteLength(text) > MAX_BYTES)
@@ -84,8 +128,6 @@ export class BackendKeys {
       }
       return result;
     });
-    this.queue = task.catch(() => {});
-    return task;
   }
 
   /** Ids start with six hex digits no other key shares (keyedLabel). */
@@ -107,7 +149,8 @@ export class BackendKeys {
   }
 
   async list() {
-    return (await this.read()).map(({ id, name, created, last_used }) => ({
+    const rows = await this.read();
+    return rows.map(({ id, name, created, last_used }) => ({
       id,
       name,
       created,

@@ -54,6 +54,37 @@ while True:
     time.sleep(1)
 """
 
+# Starts a Web writer, prints its Bun pid, then: "writer" moves the writer elsewhere, "hang"
+# blocks every Dict read, "stopping" blocks reads after the exit hook began. Exits 0 unless fenced.
+FENCE_SCRIPT = """
+import importlib.util, os, signal, sys, threading, time
+from pathlib import Path
+from types import SimpleNamespace
+mode, bun, here = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+sys.path.insert(0, str(here / "tests"))
+spec = importlib.util.spec_from_file_location("wrapper", here / "modal_app.py")
+wrapper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wrapper)
+wrapper.BUN, wrapper.SNAPSHOT, wrapper.DATA_DIR = bun, str(Path(bun).parent), str(Path(bun).parent)
+wrapper.volume = SimpleNamespace(reload=lambda: None, commit=SimpleNamespace(aio=None))
+wrapper._LEASE_RENEW_SECONDS = wrapper._WATCHDOG_SECONDS = 0.02
+wrapper._FENCE_SECONDS = 0.2
+web = wrapper.Web()
+web.web()
+while not Path(bun + ".env").exists():
+    time.sleep(0.02)
+print(f"bun-pid={web.child.pid}", flush=True)
+if mode == "writer":
+    wrapper.sleep_dict.put("writer", "elsewhere")
+else:
+    web.stopping = mode == "stopping"
+    wrapper.sleep_dict.get = lambda *args, **kwargs: threading.Event().wait()
+time.sleep(3)
+print("not fenced", flush=True)
+os.killpg(web.child.pid, signal.SIGKILL)
+web.child.wait()
+"""
+
 
 class SignIn(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -286,6 +317,7 @@ process.exit(0);
                 os.killpg(child.pid, 0)
 
     # Regression: #4305 a final commit timeout after a clean exit blocked every replacement until a manual unblock
+    # Regression: #4321 a preempted writer ran no exit hook and blocked every replacement for ten hours
     def test_sleep_check_answers_each_home_from_the_exit_hook_state(self):
         root = Path(tempfile.mkdtemp(prefix="modal-sleep-"))
         self.addCleanup(shutil.rmtree, root)
@@ -348,6 +380,7 @@ process.exit(0);
                        "while True: time.sleep(1)\n")
         bun.chmod(0o755)
         wrapper.BUN, wrapper.SNAPSHOT, wrapper.DATA_DIR = str(bun), str(root), str(data)
+        wrapper._LEASE_RENEW_SECONDS = 0.05
         reloads = []
         wrapper.volume = SimpleNamespace(reload=lambda: reloads.append(True), commit=SimpleNamespace(aio=commit))
         with socket.socket() as probe:
@@ -534,6 +567,40 @@ process.exit(0);
         self.assertIsNone(resumed.child.poll())
         resumed.child.kill()
         resumed.child.wait()
+        # Preemption: the container dies with its lease thread and runs no exit hook (2026-12-18 outage).
+        resumed.stopping = True
+        blocked()
+        wrapper.sleep_dict.put(f"alive:{resumed.sleep_token}", time.time() - 3600)
+        Path(f"{bun}.env").unlink()
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            after_preemption = launch()
+        self.assertTrue(hasattr(after_preemption, "child"), "replacement stayed blocked behind a lost writer")
+        running(after_preemption)
+        self.assertIn("stopped renewing its lease", log.getvalue())
+        self.assertEqual(wrapper.sleep_dict.get(f"stopped:{resumed.sleep_token}"), f"lost:{resumed.sleep_token}")
+        asyncio.run(after_preemption.stop())
+        # A writer lost after its claim but before Bun started holds a lease that expires.
+        self.assertTrue(wrapper._claim_writer("lost-before-bun"))
+        Path(f"{bun}.env").unlink()
+        with mock.patch.object(wrapper, "_LOST_SECONDS", 0.05), contextlib.redirect_stdout(io.StringIO()):
+            time.sleep(0.1)
+            before_bun = launch()
+        self.assertTrue(hasattr(before_bun, "child"), "replacement stayed blocked behind a writer lost before Bun")
+        asyncio.run(running(before_bun).stop())
+        # A fenced writer exits its whole process, so each case runs in its own interpreter.
+        fenced_bun = root / "fenced-bun"
+        shutil.copy(bun, fenced_bun)
+        script = root / "fence.py"
+        script.write_text(FENCE_SCRIPT)
+        for mode, code in (("writer", 1), ("hang", 1), ("stopping", 0)):
+            run = subprocess.run([sys.executable, str(script), mode, str(fenced_bun), str(HERE)],
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+            self.assertEqual("stopping this server without a handoff" in run.stdout, code == 1, run.stdout)
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(int(run.stdout.split("bun-pid=")[1].split()[0]), 0)
+            Path(f"{fenced_bun}.env").unlink()
+        wrapper.sleep_dict.put("writer", "unblocked-elsewhere")
         blocked()
         os.environ["FAKE_CONTAINERS"] = '[{"app_name":"demo","container_id":"ta-keepalive"}]'
         self.assertEqual(deploy.main(["unblock", "demo", "--force"]), 0)

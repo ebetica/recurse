@@ -101,14 +101,21 @@ export async function readRegular(
   path: string,
   maximum: number,
 ): Promise<Uint8Array | null> {
+  return (await readRegularSnapshot(path, maximum))?.bytes ?? null;
+}
+
+export async function readRegularSnapshot(path: string, maximum: number) {
   for (let attempt = 0; attempt < 3; attempt++) {
     let handle;
     try {
       handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
-      if (!(await handle.stat()).isFile()) return null;
+      const info = await handle.stat();
+      if (!info.isFile()) return null;
       const buffer = new Uint8Array(maximum + 1);
       const { bytesRead } = await handle.read(buffer, 0, maximum + 1, null);
-      return bytesRead <= maximum ? buffer.slice(0, bytesRead) : null;
+      return bytesRead <= maximum
+        ? { bytes: buffer.slice(0, bytesRead), info }
+        : null;
     } catch (error) {
       if (
         !(error instanceof Error && "code" in error && error.code === "ENOENT")

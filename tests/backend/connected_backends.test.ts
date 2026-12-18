@@ -289,9 +289,11 @@ test("home connects to password and open backends without exposing credentials",
     const listener = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
-      fetch() {
+      fetch(request) {
         hits++;
-        return new Response("not a backend");
+        return new URL(request.url).pathname === "/api/backend-keys"
+          ? Response.json({ detail: "key store offline" }, { status: 503 })
+          : new Response(null, { status: 401 });
       },
     });
     let elsewhereHits = 0;
@@ -460,6 +462,11 @@ test("home connects to password and open backends without exposing credentials",
       for (let n = 0; n < 20; n++)
         await call(`/api/backends/pending${n}`, "DELETE");
       expect(hits).toBe(0);
+      const refused = await connect("down", url);
+      expect(refused.status).toBe(502);
+      expect(await refused.json()).toEqual({
+        detail: "Remote sign-in failed (503): key store offline",
+      });
     } finally {
       listener.stop(true);
       elsewhere.stop(true);

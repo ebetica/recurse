@@ -3,6 +3,7 @@
 // degrades without throwing.
 
 export interface TrimOptions {
+  completion?: boolean;
   /** Max lines kept (split between head and tail). Capped at 2000. */
   maxLines?: number;
   /** Approximate total byte budget for the returned text. */
@@ -38,6 +39,23 @@ export function clampLineLimit(
 ): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   return Math.min(DEFAULT_MAX_LINES, Math.max(1, Math.floor(value)));
+}
+
+export function outputBudgets(options: TrimOptions) {
+  const maxLines = clampLineLimit(options.maxLines);
+  const bytes = Math.max(64, options.byteBudget ?? DEFAULT_BYTE_BUDGET);
+  const byteBudget = options.completion ? Math.min(bytes, 16 * 1024) : bytes;
+  const divisor = options.completion ? 8 : 2;
+  const headBytes = Math.floor(byteBudget / divisor);
+  const headTarget =
+    options.completion && maxLines === 1 ? 0 : Math.ceil(maxLines / divisor);
+  return {
+    maxLines,
+    byteBudget,
+    headBytes,
+    headTarget,
+    tailTarget: maxLines - headTarget,
+  };
 }
 
 // Numbers-only omission marker plus registry-owned log path and Read hint;
@@ -127,8 +145,8 @@ export function trimOutput(
   text: string,
   options: TrimOptions = {},
 ): TrimResult {
-  const byteBudget = Math.max(64, options.byteBudget ?? DEFAULT_BYTE_BUDGET);
-  const maxLines = clampLineLimit(options.maxLines);
+  const { maxLines, byteBudget, headBytes, headTarget, tailTarget } =
+    outputBudgets(options);
   const maxLineLen = Math.max(16, options.maxLineLen ?? DEFAULT_MAX_LINE_LEN);
   const logPath = options.logPath;
 
@@ -152,11 +170,9 @@ export function trimOutput(
     return { text: joined, trimmed: anyLineTruncated, omittedLines: 0 };
   }
 
-  const headTarget = Math.ceil(maxLines / 2);
-  const tailTarget = maxLines - headTarget;
-  const half = Math.floor(byteBudget / 2);
-  const head = takeHead(lines, half, headTarget);
-  const tail = takeTail(lines, byteBudget - half, tailTarget);
+  if (options.completion && lines.at(-1) === "") lines.pop();
+  const head = takeHead(lines, headBytes, headTarget);
+  const tail = takeTail(lines, byteBudget - headBytes, tailTarget);
 
   if (head.count + tail.count >= lines.length) {
     return { text: joined, trimmed: anyLineTruncated, omittedLines: 0 };

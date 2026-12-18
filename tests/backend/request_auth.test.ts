@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import zlib from "node:zlib";
@@ -60,6 +67,7 @@ test("backend key lifecycle preserves operator and service boundaries", async ()
   const keyApp = await buildAuthApp(keyDir, {
     extraRoutes: (router) => {
       registerSettingsSyncRoutes(router, connections);
+      router.get("/api/status", (ex) => stubResponse(ex, "/api/status"));
       for (const path of syncPaths)
         router.add(["GET", "POST"], path, (ex) => stubResponse(ex, path));
     },
@@ -127,8 +135,38 @@ test("backend key lifecycle preserves operator and service boundaries", async ()
     });
     expect(plain.status).toBe(422);
     expect(await plain.text()).not.toContain(PASSWORD);
+    const old = await mint("old");
+    const store = join(keyDir, "backend-keys.json");
+    const unknownFormat = JSON.stringify([{ id: old.id, version: 2 }]);
+    await writeFile(store, unknownFormat);
+    expect(
+      (await call("GET", "/api/status", { authorization: `Bearer ${old.key}` }))
+        .status,
+    ).toBe(401);
+    expect(
+      (
+        await call(
+          "POST",
+          "/api/backend-keys",
+          {},
+          { name: "new", password: PASSWORD },
+        )
+      ).status,
+    ).toBe(500);
+    expect(await readFile(store, "utf8")).toBe(unknownFormat);
+    const damage = "\0".repeat(342);
+    await writeFile(store, damage);
     const home = await mint("home");
+    const trash = join(keyDir, "trash");
+    const retired = await readdir(trash);
+    expect(retired).toHaveLength(1);
+    expect(await readFile(join(trash, retired[0]!), "utf8")).toBe(damage);
+    expect(
+      (await call("GET", "/api/status", { authorization: `Bearer ${old.key}` }))
+        .status,
+    ).toBe(401);
     const bearer = { authorization: `Bearer ${home.key}` };
+    expect((await call("GET", "/api/status", bearer)).status).toBe(200);
     expect(
       (
         await call("GET", "/api/tree", {

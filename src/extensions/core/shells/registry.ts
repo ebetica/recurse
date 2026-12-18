@@ -33,7 +33,12 @@ import {
   type BackgroundReminderShell,
 } from "./status.ts";
 import { bashLaunch, trustedEnvironmentFile } from "./launch.ts";
-import { clampLineLimit, trimOutput } from "./trim.ts";
+import {
+  clampLineLimit,
+  DEFAULT_BYTE_BUDGET,
+  DEFAULT_MAX_LINES,
+  trimOutput,
+} from "./trim.ts";
 
 type ShellMode = "foreground" | "background" | "monitor";
 type ShellStatus = "running" | "exited" | "killed" | "error";
@@ -85,8 +90,8 @@ export interface ShellConfig {
 
 const DEFAULT_CONFIG: ShellConfig = {
   foregroundWaitMs: 10_000,
-  byteBudget: 50 * 1024,
-  lineLimit: 2000,
+  byteBudget: DEFAULT_BYTE_BUDGET,
+  lineLimit: DEFAULT_MAX_LINES,
   maxLineLen: 500,
   scheduleSeconds: [...DEFAULT_WAIT_SCHEDULE_SECONDS],
   monitorFlushMs: 1000,
@@ -515,14 +520,16 @@ export class ShellRegistry {
   }
 
   // Trim the log to the shell's line limit or override, at most 2000.
-  async trimmedOutput(shell: Shell, limit?: number): Promise<string> {
+  async trimmedOutput(
+    shell: Shell,
+    { limit, completion }: { limit?: number; completion?: boolean } = {},
+  ): Promise<string> {
     using _output = this.retainOutput(shell);
     return (
       await trimFile(shell.logPath, {
+        completion,
         byteBudget: this.cfg.byteBudget,
-        maxLines: clampLineLimit(
-          limit ?? shell.lineLimit ?? this.cfg.lineLimit,
-        ),
+        maxLines: limit ?? shell.lineLimit,
         maxLineLen: this.cfg.maxLineLen,
         logPath: shell.logPath,
       })
@@ -780,7 +787,7 @@ export class ShellRegistry {
     }
 
     if (shell.notifyOnComplete) {
-      const out = await this.trimmedOutput(shell);
+      const out = await this.trimmedOutput(shell, { completion: true });
       const message = formatShellCompletion(
         { ...shell, remote: shell.environment !== undefined },
         out,

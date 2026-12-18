@@ -8,10 +8,14 @@ EXTENDS Naturals, FiniteSets
 \* may be alive. `late` is TRUE while a container's failed final commit may
 \* still land (Modal's own shutdown commit); Settle is the two-minute grace
 \* period ending. A waiting container retries its claim from "new". Lose is a
-\* container that disappears at any point without its stop hook. Human
-\* recovery (deploy.py unblock) is not modelled. The code is Python and
-\* records no trace steps.
-\* Environment actions: Start Claim Recheck Spawn SpawnFail Stop Exit Survive Publish Settle Lose
+\* container that disappears at any point without its stop hook, for example
+\* after preemption; it stops renewing its lease but its group may live on.
+\* Gone is that group ending: the container was torn down, or it fenced itself
+\* after failing to renew for _FENCE_SECONDS. Expire is the lease passing
+\* _LOST_SECONDS, longer than the fence, so a replacement may then claim
+\* without a receipt. Human recovery (deploy.py unblock) is not modelled. The
+\* code is Python and records no trace steps.
+\* Environment actions: Start Claim Recheck Spawn SpawnFail Stop Exit Survive Publish Settle Lose Gone Expire
 CONSTANTS Containers, Bug
 VARIABLE s
 vars == <<s>>
@@ -25,6 +29,7 @@ Init ==
        group |-> [c \in Containers |-> FALSE],
        receipt |-> [c \in Containers |-> FALSE],
        late |-> [c \in Containers |-> FALSE],
+       expired |-> [c \in Containers |-> FALSE],
        claimed |-> [c \in Containers |-> None]]
 
 Start(c) ==
@@ -32,7 +37,7 @@ Start(c) ==
   /\ s' = [s EXCEPT !.phase[c] = "read", !.prev[c] = s.writer]
 
 \* The first writer is an atomic put-if-absent; later ones claim the previous
-\* writer's receipt once (claimed:<receipt> is put-if-absent).
+\* writer's receipt, or its expired lease, once (claimed:<receipt> is put-if-absent).
 Claim(c) ==
   /\ s.phase[c] = "read"
   /\ LET p == s.prev[c] IN
@@ -40,7 +45,7 @@ Claim(c) ==
        THEN s' = IF s.writer = None
                  THEN [s EXCEPT !.writer = c, !.phase[c] = "claimed"]
                  ELSE [s EXCEPT !.phase[c] = "new"]
-       ELSE s' = IF s.receipt[p] /\ s.claimed[p] = None
+       ELSE s' = IF (s.receipt[p] \/ s.expired[p]) /\ s.claimed[p] = None
                     /\ (~s.late[p] \/ Bug = "no-grace")
                  THEN [s EXCEPT !.claimed[p] = c, !.phase[c] = "recheck"]
                  ELSE [s EXCEPT !.phase[c] = "new"]
@@ -90,9 +95,24 @@ Lose(c) ==
   /\ s.phase[c] \in {"read", "recheck", "claimed", "running", "stopping", "exited"}
   /\ s' = [s EXCEPT !.phase[c] = "lost"]
 
+Gone(c) ==
+  /\ s.phase[c] \in {"lost", "failed"}
+  /\ s.group[c]
+  /\ s' = [s EXCEPT !.group[c] = FALSE]
+
+\* Renewal stops once the stop hook starts, and the hook ends within Modal's
+\* 30-second grace, far below _LOST_SECONDS: only a hook that ended without a
+\* receipt, or a lost container, can expire. The lease outlives the fence, so
+\* it expires only after the group ended.
+Expire(c) ==
+  /\ s.phase[c] \in {"failed", "lost"}
+  /\ ~s.expired[c]
+  /\ (~s.group[c] \/ Bug = "no-fence")
+  /\ s' = [s EXCEPT !.expired[c] = TRUE]
+
 Next == \E c \in Containers :
   Start(c) \/ Claim(c) \/ Recheck(c) \/ Spawn(c) \/ SpawnFail(c) \/ Stop(c)
-    \/ Exit(c) \/ Survive(c) \/ Publish(c) \/ Settle(c) \/ Lose(c)
+    \/ Exit(c) \/ Survive(c) \/ Publish(c) \/ Settle(c) \/ Lose(c) \/ Gone(c) \/ Expire(c)
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
@@ -102,6 +122,7 @@ TypeOK ==
                           "exited", "done", "failed", "lost"}
        /\ s.prev[c] \in Containers \cup {None}
        /\ s.group[c] \in BOOLEAN /\ s.receipt[c] \in BOOLEAN /\ s.late[c] \in BOOLEAN
+       /\ s.expired[c] \in BOOLEAN
        /\ s.claimed[c] \in Containers \cup {None}
 
 NoTwoWriters == Cardinality({c \in Containers : s.group[c]}) <= 1

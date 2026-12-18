@@ -802,8 +802,34 @@ export class ConnectedBackends {
         try {
           const response = await this.call(row, path, options);
           outcome = String(response.status);
+          if (
+            response.status >= 400 &&
+            response.status !== 401 &&
+            !(stage === "key_creation" && response.status === 429)
+          ) {
+            const detail = (response.data as { detail?: unknown } | null)
+              ?.detail;
+            const message = typeof detail === "string" ? detail : "";
+            if (message.trim() || response.api || response.status >= 500) {
+              const summary = `Remote ${stage === "status" ? "status check" : "sign-in"} failed (${response.status})`;
+              const safe = [password, code].some(
+                (value) =>
+                  typeof value === "string" && value && message.includes(value),
+              )
+                ? ""
+                : message.trim().slice(0, 512);
+              const error = new HttpError(
+                502,
+                safe ? `${summary}: ${safe}` : summary,
+              );
+              // Only the operator response may include untrusted remote text.
+              error.message = summary;
+              throw error;
+            }
+          }
           return response;
         } catch (error) {
+          if (error instanceof HttpError) throw error;
           const timedOut = error instanceof RemoteCallError && error.timedOut;
           outcome = timedOut ? "timeout" : "unavailable";
           throw new HttpError(

@@ -4,9 +4,7 @@
 import { open, stat, type FileHandle } from "node:fs/promises";
 import {
   byteTruncationMarker,
-  clampLineLimit,
-  DEFAULT_BYTE_BUDGET,
-  DEFAULT_MAX_LINES,
+  outputBudgets,
   trimOutput,
   type TrimOptions,
   type TrimResult,
@@ -84,19 +82,17 @@ export async function trimFile(
     return trimOutput(await readHead(path, READ_CAP), options);
   }
 
-  const byteBudget = options.byteBudget ?? DEFAULT_BYTE_BUDGET;
-  const maxLines = clampLineLimit(options.maxLines, DEFAULT_MAX_LINES);
-  const headTarget = Math.ceil(maxLines / 2);
-  const tailTarget = maxLines - headTarget;
-  const half = Math.floor(byteBudget / 2);
+  const { maxLines, byteBudget, headBytes, headTarget, tailTarget } =
+    outputBudgets(options);
   // Invariant: Byte cuts leave partial edge lines; retain only whole lines.
-  const headWindow = await readHead(path, half);
+  const headWindow = await readHead(path, headBytes);
   const headLines = headWindow.split("\n");
   headLines.pop();
   const head = headLines.slice(0, headTarget);
-  const tailWindow = await readTail(path, byteBudget - half);
+  const tailWindow = await readTail(path, byteBudget - headBytes);
   const tailLines = tailWindow.split("\n");
   tailLines.shift();
+  if (options.completion && tailLines.at(-1) === "") tailLines.pop();
   const tail = tailLines.slice(Math.max(0, tailLines.length - tailTarget));
   const keptBytes =
     Buffer.byteLength(head.join("\n"), "utf8") +

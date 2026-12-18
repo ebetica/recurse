@@ -197,7 +197,7 @@ const bashSchema = Type.Object({
 });
 
 const BASH_DESCRIPTION =
-  "Run a shell command; long calls auto-background. Output: 2000 lines/50 KiB; read full logs with read. Monitor batches cost turns: print state changes, not heartbeats; identical lines are suppressed. For reminders, use a monitored sleep loop with dated output; for goals, print only while unmet. Stop unneeded process groups with kill -- -<pgid>. At the live-shell limit, wait, read logs or stop a group; don't launch polling shells.";
+  "Run a shell command; long calls auto-background. Output: 2000 lines, 50 KiB foreground or 16 KiB on background/monitor exit; read full logs with read. Monitor batches cost turns: print state changes, not heartbeats; identical lines are suppressed. For reminders, use a monitored sleep loop with dated output; for goals, print only while unmet. Stop unneeded process groups with kill -- -<pgid>. At the live-shell limit, wait, read logs or stop a group; don't launch polling shells.";
 
 const WAIT_DESCRIPTION =
   "Wait for background shells; wait/notice intervals: 5m, 10m, 30m, 1h, 3h, then 6h.";
@@ -741,7 +741,7 @@ export function createShells(host: ShellsOptions) {
         command,
         mode,
         cwd,
-        undefined,
+        args.limit,
         api.callId,
         remote?.environment,
       );
@@ -813,7 +813,7 @@ export function createShells(host: ShellsOptions) {
       const on = shell.environment
         ? ` with environment: "${shell.environment.label}"`
         : "";
-      const handoff = `Output trimmed to 2000 lines/50KB (middle-truncated); full log: ${shell.logPath} — Read with offset/limit${shell.environment ? ` and${LOG_ENVIRONMENT}` : ""} to continue. End your message; you will be notified when done.\nStop it (whole group)${on}: \`kill -- -${pgid}\``;
+      const handoff = `Exit output trimmed to ${shell.lineLimit} lines/16 KiB (middle-truncated); full log: ${shell.logPath} — Read with offset/limit${shell.environment ? ` and${LOG_ENVIRONMENT}` : ""} to continue. End your message; you will be notified when done.\nStop it (whole group)${on}: \`kill -- -${pgid}\``;
       const othersReminder = () => {
         const reminder = registry.backgroundShellReminder(shell.id);
         return reminder ? `\n${reminder}` : "";
@@ -881,7 +881,7 @@ export function createShells(host: ShellsOptions) {
       const seconds = Math.round(registry.cfg.foregroundWaitMs / 1000);
       if (waited === "exited") {
         await registry.flushPersistence(shell);
-        const out = await registry.trimmedOutput(shell, args.limit);
+        const out = await registry.trimmedOutput(shell);
         if (shell.status !== "killed" && shell.exitCode === 0)
           return result(out);
         const status =
@@ -892,7 +892,7 @@ export function createShells(host: ShellsOptions) {
       }
       const capFull = async () => {
         const recovery = registry.liveShellCapMessage();
-        const out = await registry.trimmedOutput(shell, args.limit);
+        const out = await registry.trimmedOutput(shell);
         await registry.discardUnowned(shell);
         return result(
           `Command still running after ${seconds}s, but the live background-shell limit is full; it was not backgrounded. The command was stopped.\n${recovery}\nOutput so far:\n${out}`,
@@ -910,7 +910,7 @@ export function createShells(host: ShellsOptions) {
         return refuse(
           "Command exceeded the foreground window, but its shell task could not be recorded",
         );
-      const out = await registry.trimmedOutput(shell, args.limit);
+      const out = await registry.trimmedOutput(shell);
       return result(
         `Command still running after ${seconds}s — backgrounded as shell \`${shell.id}\` (pid ${shell.pid}, pgid ${pgid}). ${handoff}${othersReminder()}\nOutput so far:\n${out}`,
         { ...details, mode: "background" },

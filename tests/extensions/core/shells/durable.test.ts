@@ -313,14 +313,21 @@ test("a background completion wakes the idle conversation exactly once", async (
   );
   const started = await run(
     conversation,
-    { command: "sleep 0.5; echo finished", background: true },
+    {
+      command: "sleep 0.5; printf 'finished-%d\\n' {1..40}",
+      background: true,
+      limit: 6,
+    },
     "bg",
   );
   const id = /shell `([^`]+)`/.exec(started)![1];
   expect(started).toContain("in the background");
   const immediate = await run(
     conversation,
-    { command: "echo immediate", background: true },
+    {
+      command: "printf 'immediate-%-90d\\n' {1..400}; echo failed >&2; exit 7",
+      background: true,
+    },
     "immediate",
   );
   const immediateId = /shell `([^`]+)`/.exec(immediate)![1];
@@ -367,17 +374,29 @@ test("a background completion wakes the idle conversation exactly once", async (
     expect(notices).toHaveLength(1);
     expect(notices[0]).toContain(`\n${marker}`);
   }
-  expect(
-    texts.filter(
-      (text) =>
-        text.includes(`Shell \`${immediateId}\``) && text.includes("immediate"),
-    ),
-  ).toHaveLength(1);
-  expect(
-    texts.filter(
-      (text) => text.includes(`Shell \`${lateId}\``) && text.includes("late"),
-    ),
-  ).toHaveLength(1);
+  const completion = (shellId: string) => {
+    const notices = texts.filter((text) =>
+      text.includes(`Shell \`${shellId}\``),
+    );
+    expect(notices).toHaveLength(1);
+    return notices[0]!;
+  };
+  const failure = completion(immediateId);
+  expect(completion(lateId)).toContain("\nlate");
+  const lines = done[0]!.match(/^finished-\d+$/gm)!;
+  expect(lines.length).toBeLessThanOrEqual(6);
+  expect(lines).toContain("finished-40");
+  expect(failure).toContain("bytes truncated");
+  expect(failure).toMatch(/exited 7 .*was pid \d+, pgid \d+/);
+  expect(failure).toContain(
+    `\nLog: ${/full log: (.*?) —/.exec(immediate)![1]}\n`,
+  );
+  expect(failure).toMatch(/Read offset=\d+ limit=\d+/);
+  expect(failure).toContain("\nimmediate-1 ");
+  expect(failure).not.toContain("\nimmediate-100 ");
+  expect(failure).toContain("\nimmediate-300 ");
+  expect(failure).toContain("\nfailed");
+  expect(Buffer.byteLength(failure)).toBeLessThan(17 * 1024);
   const last = (await conversation.context(context)).messages.at(-1);
   expect(last?.role).toBe("assistant");
   await harness.close(context);

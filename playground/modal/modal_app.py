@@ -250,6 +250,13 @@ volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=False)
 sleep_dict = modal.Dict.from_name(f"{APP_NAME}-sleep-check", create_if_missing=True)
 SLEEP_CHECK_SECONDS = 3600
 _LATE_COMMIT_SECONDS = 120
+# A running writer renews its lease and fences itself (kills Bun, exits) once it has failed to
+# renew for _FENCE_SECONDS. A preempted container gets no exit hook, so a replacement treats a
+# writer whose lease is older than _LOST_SECONDS as stopped; the gap absorbs clock skew.
+_LEASE_RENEW_SECONDS = 15
+_WATCHDOG_SECONDS = 5
+_FENCE_SECONDS = 120
+_LOST_SECONDS = 300
 _MAX_SLEEP_KEYS = 1000
 
 _PI_CLI = f"{SNAPSHOT}/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
@@ -343,13 +350,23 @@ def _start_sleep_check(token: str) -> str:
 
 def _claim_writer(token: str) -> bool:
     """Only one replacement can claim a stop receipt, even on concurrent starts; a retry
-    resumes a claim whose Dict reply was lost."""
+    resumes a claim whose Dict reply was lost. The lease is written first, so a claimed writer
+    always has one, even if it is lost before Bun starts."""
+    sleep_dict.put(f"alive:{token}", time.time())
     previous = sleep_dict.get("writer")
     if previous == token:
         return True
     if previous is None:
         return sleep_dict.put("writer", token, skip_if_exists=True)
     receipt = sleep_dict.get(f"stopped:{previous}")
+    lost = None
+    if not receipt:
+        alive = sleep_dict.get(f"alive:{previous}")
+        if not isinstance(alive, (int, float)) or time.time() - alive < _LOST_SECONDS:
+            return False
+        lost = round(time.time() - alive)
+        sleep_dict.put(f"stopped:{previous}", f"lost:{previous}", skip_if_exists=True)
+        receipt = sleep_dict.get(f"stopped:{previous}")
     last = sleep_dict.get("last_stop")
     failed = isinstance(last, dict) and last.get("token") == previous and last.get("commit") != "ok"
     # After a failed final commit, the old container's shutdown commit may still land.
@@ -361,6 +378,9 @@ def _claim_writer(token: str) -> bool:
     if sleep_dict.get("writer") != previous:
         return False
     sleep_dict.put("writer", token)
+    if lost is not None:
+        print(f"[web] WARNING: previous server stopped renewing its lease {lost}s ago without a stop record "
+              "(for example after preemption); writes after its last Volume commit may be lost.", flush=True)
     if failed:
         print(f"[web] WARNING: previous server {last.get('container')} stopped, but its final Volume commit "
               f"was {last.get('commit')}; writes after its last successful commit may be lost. "
@@ -441,6 +461,7 @@ class Web:
         self.sleep_token = secrets.token_hex(16)
         self.handoff, self.stopping, self.placeholder = threading.Lock(), False, None
         with self.handoff:
+            self.renewed = time.monotonic()
             try:
                 claimed = _claim_writer(self.sleep_token)
             except Exception as exc:
@@ -452,8 +473,9 @@ class Web:
         self.registered = self._register_waiting()
         print("[web] Web startup waiting: the previous server has not confirmed that its processes "
               "stopped, or its failed final Volume commit may still land. This server starts within "
-              "seconds of the confirmation, or two minutes after a failed commit. If it still waits after "
-              "five minutes, the previous server may be lost: only after checking modal container list and "
+              "seconds of the confirmation, two minutes after a failed commit, or five minutes after a "
+              "lost server (for example a preempted one) last renewed its lease. If it still waits after "
+              "ten minutes, the previous server may predate leases: only after checking modal container list and "
               "independently verifying all other web containers, including starting or lost replacements, "
               f"are gone, run python3 playground/modal/deploy.py unblock {APP_NAME}.", flush=True)
         self.placeholder = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), _Waiting)
@@ -479,6 +501,7 @@ class Web:
                     return
                 if not self.registered:
                     self.registered = self._register_waiting()
+                self.renewed = time.monotonic()
                 try:
                     if not _claim_writer(self.sleep_token):
                         continue
@@ -498,11 +521,16 @@ class Web:
                 return
 
     def _start(self) -> None:
+        # The claim wrote the lease; renewing it from here on means a slow startup never fences.
+        self.leasing = True
+        threading.Thread(target=self._renew_lease, daemon=True).start()
+        threading.Thread(target=self._watch_lease, daemon=True).start()
         try:
             self._start_bun()
         except Exception:
             # Failed startup may not get an exit hook. No child means no writer.
             if not hasattr(self, "child"):
+                self.leasing = False
                 sleep_dict.put(f"stopped:{self.sleep_token}", self.sleep_token)
             raise
 
@@ -524,6 +552,48 @@ class Web:
         self.child = subprocess.Popen(
             [BUN, f"{SNAPSHOT}/src/local.ts", "--prebuilt"],
             cwd=SNAPSHOT, env=_env(extra), start_new_session=True)
+
+    def _holding(self) -> bool:
+        """True while this writer holds its lease: the exit hook owns shutdown once it started,
+        and a startup that spawned no Bun already published its stop receipt."""
+        return self.leasing and not self.stopping
+
+    def _renew_lease(self) -> None:
+        """Renew this writer's lease while it holds it; fence if another server became the writer.
+        `renewed` is taken before each put, so the fence never comes after the lease's timestamp."""
+        token = self.sleep_token
+        while self._holding():
+            attempted = time.monotonic()
+            try:
+                if sleep_dict.get("writer") != token:
+                    if self._holding():
+                        self._fence("another server became the writer")
+                    return
+                sleep_dict.put(f"alive:{token}", time.time())
+                self.renewed = attempted
+            except Exception as exc:
+                print(f"[web] lease renewal failed: {exc!r}", flush=True)
+            time.sleep(_LEASE_RENEW_SECONDS)
+
+    def _watch_lease(self) -> None:
+        """Fence once the lease went unrenewed for _FENCE_SECONDS, even if a Dict call hangs."""
+        while self._holding():
+            time.sleep(_WATCHDOG_SECONDS)
+            unrenewed = time.monotonic() - self.renewed
+            if unrenewed > _FENCE_SECONDS and self._holding():
+                self._fence(f"lease not renewed for {round(unrenewed)}s")
+
+    def _fence(self, reason: str) -> None:
+        """Stop writing without a handoff: kill Bun's process group, if any, and exit, skipping
+        commits; before Bun starts, exiting keeps it from starting."""
+        print(f"[web] stopping this server without a handoff: {reason}", flush=True)
+        try:
+            if child := getattr(self, "child", None):
+                os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        finally:
+            os._exit(1)
 
     @modal.exit()
     async def stop(self) -> None:
@@ -725,6 +795,7 @@ def keepalive() -> str | None:
     try:
         if writer := sleep_dict.get("writer"):
             sleep_dict.get(f"stopped:{writer}")
+            sleep_dict.get(f"alive:{writer}")
     except Exception as exc:
         print(f"[keepalive] cannot refresh writer state: {exc!r}", flush=True)
     volume.reload()
