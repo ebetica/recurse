@@ -1,5 +1,5 @@
 // Create read-only Durable forks at the parent's current point, off-tree.
-// Commit before replying; an optional question is the first operator message.
+// Commit before replying; an optional question is the first owner message.
 // Keep at most MAX_SIDES, deleting oldest even if running; refuse during clear.
 // Promotion to a subagent only starts its durable job (202) or says why not.
 import { jsonDictBody } from "./request";
@@ -89,11 +89,11 @@ export function registerSideRoutes(router: Router, deps: SideRoutesDeps) {
   });
 
   router.api("POST /api/conversations/{cid}/promote", async (ex) => {
-    // Invariant: Only the operator grants a side conversation full tools.
+    // Invariant: Only the owner grants a side conversation full tools.
     if (agentMarked(ex))
       throw new HttpError(
         403,
-        "only the operator can promote a side conversation",
+        "only the instance owner can promote a side conversation",
       );
     await jsonDictBody(ex);
     deps.requireActionReady();

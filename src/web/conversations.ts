@@ -43,12 +43,7 @@ import {
   queryStr,
 } from "./conversation_request";
 import { createLiveSteerCheck, createMessageSender } from "./deliver_message";
-import {
-  agentMarked,
-  authMethod,
-  callerAgent,
-  isOperator,
-} from "./request_auth";
+import { agentMarked, authMethod, callerAgent, isOwner } from "./request_auth";
 import { guestOf, guestStreamMs } from "./request";
 import {
   readableBy,
@@ -156,14 +151,14 @@ export interface ConversationsRoutesDeps {
         since: number | null;
         instance: string | null;
         textDeltas: boolean;
-        operator: boolean;
+        owner: boolean;
       },
     ): Promise<ViewPage>;
     readViewEvents(
       cid: string,
       lastEventId: string | null,
       textDeltas: boolean,
-      operator: boolean,
+      owner: boolean,
     ): Promise<readonly [number, Uint8Array]>;
     composeFilePage(
       cid: string,
@@ -206,7 +201,7 @@ export interface ConversationsRoutesDeps {
       attachmentDraft: string | null;
       tags?: Tags;
       muted: boolean;
-      operatorSelectedModel?: boolean;
+      userSelectedModel?: boolean;
       permissions?: PermissionRecord;
       /** Absent: the parent's environment, else the local one. */
       environment?: string;
@@ -240,7 +235,7 @@ export interface ConversationsRoutesDeps {
       model: string,
       effort: string | null,
       level: number | null,
-      operatorSelectedModel?: boolean,
+      userSelectedModel?: boolean,
     ): Promise<Rec | null>;
   };
   readonly compaction: {
@@ -281,7 +276,7 @@ export interface ConversationsRoutesDeps {
     toolDetails?(
       cid: string,
       artifactId: string,
-      includeOperatorFailure?: boolean,
+      includeOwnerFailure?: boolean,
     ): Promise<Rec | null>;
   };
   readonly drafts: {
@@ -341,10 +336,10 @@ export function registerConversationRoutes(
     }
     return entry.url;
   }
-  const operatorSelectedFileModel = (ex: Exchange, model: unknown): boolean => {
+  const userSelectedFileModel = (ex: Exchange, model: unknown): boolean => {
     const fileModel =
       typeof model === "string" && deps.config.isFileProviderModel(model);
-    if (fileModel && (!isOperator(ex) || agentMarked(ex)))
+    if (fileModel && (!isOwner(ex) || agentMarked(ex)))
       throw new HttpError(
         403,
         "Choose file-defined models through an effort level saved in Settings",
@@ -414,7 +409,7 @@ export function registerConversationRoutes(
           "agents create agents with tools/subagent.ts create",
         );
       const body = (await dictBody(ex, false)) ?? {};
-      const operatorSelectedModel = operatorSelectedFileModel(ex, body.model);
+      const userSelectedModel = userSelectedFileModel(ex, body.model);
       if (["fork_of", "sibling_of", "context"].some((key) => key in body))
         throw new HttpError(
           422,
@@ -444,7 +439,7 @@ export function registerConversationRoutes(
       if (level !== null && !isEffortLevel(level))
         throw new HttpError(422, `level must be ${EFFORT_LEVEL_RANGE}`);
       await checkEnvironment(body);
-      const permissions = await operatorPermissions(
+      const permissions = await ownerPermissions(
         deps.config.permissions,
         body.permissions,
       );
@@ -458,7 +453,7 @@ export function registerConversationRoutes(
           attachmentDraft: (draft ?? null) as string | null,
           tags,
           muted,
-          operatorSelectedModel,
+          userSelectedModel,
           ...(typeof body.environment === "string" && {
             environment: body.environment,
           }),
@@ -486,9 +481,9 @@ export function registerConversationRoutes(
     apiKey: SpawnKey | null = null,
   ) => {
     delete body.api_key;
-    const operatorSelectedModel = operatorSelectedFileModel(ex, body.model);
+    const userSelectedModel = userSelectedFileModel(ex, body.model);
     delete body.operator_selected_model;
-    if (operatorSelectedModel) body.operator_selected_model = true;
+    if (userSelectedModel) body.operator_selected_model = true;
     const cid = body.id;
     if (typeof cid !== "string" || !TEMP_ID_RE.test(cid))
       throw new HttpError(422, "a valid agent id is required");
@@ -689,14 +684,14 @@ export function registerConversationRoutes(
 
   const readToolDetail = async (
     ex: Exchange,
-    includeOperatorFailure = false,
+    includeOwnerFailure = false,
   ): Promise<Rec> => {
     const cid = ex.params.cid!;
     if (!deps.durable?.owns(store.load(cid))) throw new HttpError(404);
     const artifact = await deps.durable.toolDetails?.(
       cid,
       ex.params.artifact_id!,
-      includeOperatorFailure,
+      includeOwnerFailure,
     );
     if (!artifact) throw new HttpError(404);
     return artifact;
@@ -712,7 +707,7 @@ export function registerConversationRoutes(
         ex,
         await readToolDetail(
           ex,
-          isOperator(ex, { allowBackendKey: true }) && !agentMarked(ex),
+          isOwner(ex, { allowBackendKey: true }) && !agentMarked(ex),
         ),
         (data) => jsonResponse(data, 200, noStore),
       ),
@@ -771,7 +766,7 @@ export function registerConversationRoutes(
   router.api("GET /api/conversations/{cid}/prompt", async (ex) => {
     const view = await deps.reads.readBasePrompt(
       ex.params.cid!,
-      isOperator(ex, { allowBackendKey: true }) && !agentMarked(ex),
+      isOwner(ex, { allowBackendKey: true }) && !agentMarked(ex),
     );
     if (view == null) throw new HttpError(404);
     return view;
@@ -816,7 +811,7 @@ export function registerConversationRoutes(
     if (typeof store.metadataSnapshot(cid, ["side_of"])?.side_of === "string")
       throw new HttpError(409, "a side conversation uses its parent's model");
     const body = await dictBody(ex);
-    const operatorSelectedModel = operatorSelectedFileModel(ex, body.model);
+    const userSelectedModel = userSelectedFileModel(ex, body.model);
     const level = body.level ?? null;
     let model = body.model ?? null;
     let effort = body.effort ?? null;
@@ -846,7 +841,7 @@ export function registerConversationRoutes(
       model,
       effort as string | null,
       level as number | null,
-      operatorSelectedModel,
+      userSelectedModel,
     );
     if (applied === null) throw new HttpError(409, "unknown model");
     return {
@@ -861,7 +856,7 @@ export function registerConversationRoutes(
 
   router.api("POST /api/conversations/{cid}/safety", async (ex) => {
     // Invariant: Durable commits the per-action review state before queuing its
-    // notice; the next tool call follows the operator's setting. Refused until
+    // notice; the next tool call follows the owner's setting. Refused until
     // startup has migrated the records it rewrites.
     deps.requireActionReady();
     const cid = ex.params.cid!;
@@ -919,7 +914,7 @@ export function registerConversationRoutes(
 
   router.api("POST /api/conversations/{cid}/take-over", async (ex) => {
     if (agentMarked(ex))
-      throw new HttpError(403, "only the operator can change Take over");
+      throw new HttpError(403, "only the instance owner can change Take over");
     const cid = ex.params.cid!;
     const body = await dictBody(ex);
     const takenOver = body.taken_over;
@@ -944,8 +939,11 @@ export function registerConversationRoutes(
   });
 
   router.api("POST /api/conversations/{cid}/unread", async (ex) => {
-    if (!isOperator(ex, { allowBackendKey: true }) || agentMarked(ex))
-      throw new HttpError(403, "only the operator can change unread state");
+    if (!isOwner(ex, { allowBackendKey: true }) || agentMarked(ex))
+      throw new HttpError(
+        403,
+        "only the instance owner can change unread state",
+      );
     deps.requireActionReady();
     const { unread } = await dictBody(ex);
     if (typeof unread !== "boolean")
@@ -976,8 +974,8 @@ export function registerConversationRoutes(
   router.api(
     "POST /api/conversations/{cid}/remove-blocked-prompt",
     async (ex) => {
-      if (!isOperator(ex, { allowBackendKey: true }) || agentMarked(ex))
-        throw new HttpError(403, "only the operator can remove messages");
+      if (!isOwner(ex, { allowBackendKey: true }) || agentMarked(ex))
+        throw new HttpError(403, "only the instance owner can remove messages");
       deps.requireActionReady();
       const cid = ex.params.cid!;
       const { session, reply } = await dictBody(ex);
@@ -1058,8 +1056,7 @@ export function registerConversationRoutes(
           since: (ex.query.since ?? null) as number | null,
           instance: queryStr(ex, "instance"),
           textDeltas: ex.query.text_deltas === true,
-          operator:
-            isOperator(ex, { allowBackendKey: true }) && !agentMarked(ex),
+          owner: isOwner(ex, { allowBackendKey: true }) && !agentMarked(ex),
         })
         .catch((error) => {
           throw damagedStore(error) ?? error;
@@ -1088,7 +1085,7 @@ export function registerConversationRoutes(
       const durable = deps.durable;
       let acknowledgeClose: (() => void) | undefined;
       // Invariant: a guest never marks the agent viewed or holds back the
-      // operator's notifications, and its stream ends with its link.
+      // owner's notifications, and its stream ends with its link.
       const guest = guestOf(ex);
       const viewing = ex.query.viewing === true && guest === null;
       return conversationEvents(
@@ -1108,7 +1105,7 @@ export function registerConversationRoutes(
             cid,
             cursor,
             ex.query.text_deltas === true,
-            isOperator(ex, { allowBackendKey: true }) && !agentMarked(ex),
+            isOwner(ex, { allowBackendKey: true }) && !agentMarked(ex),
           );
         },
         durable?.owns(conv) && durable.subscribeView
@@ -1226,10 +1223,10 @@ export function registerConversationRoutes(
     let relayed: { sender: string; title: string | null } | null = null;
     if ("relayed_from" in body) {
       const method = String(authMethod(ex));
-      if (!isOperator(ex, { allowBackendKey: true }))
+      if (!isOwner(ex, { allowBackendKey: true }))
         throw new HttpError(
           403,
-          "relayed_from requires an operator session or backend key",
+          "relayed_from requires an owner session or backend key",
         );
       const from = body.relayed_from as Record<string, unknown> | null;
       const label =
@@ -1321,8 +1318,8 @@ function pyFloatText(text: string): boolean {
   );
 }
 
-/** The named set the operator picked for a new agent; null for the default. */
-async function operatorPermissions(
+/** The named set the owner picked for a new agent; null for the default. */
+async function ownerPermissions(
   sets: PermissionSets,
   name: unknown,
 ): Promise<PermissionRecord | null> {

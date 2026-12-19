@@ -417,7 +417,7 @@ export async function followConversation(input: FollowInput): Promise<{
     // ConversationRun send steps: a queued input, or one a run starts in its own
     // admission commit, is admitted; a `promote:` write marks idle promotion;
     // a queued input that ends unanswered was withdrawn (cancel or edit).
-    // Agent inputs count too: they share the operator admission path.
+    // Agent inputs count too: they share the user admission path.
     const placed: string[] = [];
     for (const change of traced ? publication.changes : [])
       if (change.type === "submission" && change.value.type === "input") {

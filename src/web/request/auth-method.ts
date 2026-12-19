@@ -49,7 +49,7 @@ export function guestOf(ex: Exchange): Guest | null {
 
 /**
  * Who sends a scoped caller's message (an API key or a share-link guest):
- * always service input, never the operator's. Null for other callers.
+ * always service input, never the owner's. Null for other callers.
  */
 export function scopedSender(
   ex: Exchange,

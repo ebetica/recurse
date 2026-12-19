@@ -28,7 +28,7 @@ async function cli(
   return { stdout, stderr, code };
 }
 
-// Feature: #4044 ./recurse api-key adds, lists and revokes keys as the operator.
+// Feature: #4044 ./recurse api-key adds, lists and revokes keys as the user.
 test("./recurse api-key adds, lists and revokes a key through the server", async () => {
   const { root, env } = appWorld({ password: true });
   const logged: string[] = [];
@@ -133,7 +133,7 @@ test("./recurse api-key adds, lists and revokes a key through the server", async
   }
 });
 
-// Feature: #4053 ./recurse share-link creates, lists and revokes links as the operator.
+// Feature: #4053 ./recurse share-link creates, lists and revokes links as the user.
 test("./recurse share-link creates a link a guest can open, lists and revokes it", async () => {
   const { root, env } = appWorld({ password: true });
   const sink = new WebLogSink(() => {});

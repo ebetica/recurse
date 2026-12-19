@@ -25,7 +25,4 @@ export {
 export { unavailableReason } from "./freshness.js";
 export { saveThreadViewport } from "./thread.js";
 export { scrollToLatest } from "./navigation.js";
-export {
-  configureOperatorSendScroll,
-  sendOperatorMessage,
-} from "./operator-send.js";
+export { configureUserSendScroll, sendUserMessage } from "./user-send.js";

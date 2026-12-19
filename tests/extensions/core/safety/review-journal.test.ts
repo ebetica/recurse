@@ -41,7 +41,7 @@ class Session {
     });
     return this;
   }
-  operator(id: string, body: string) {
+  user(id: string, body: string) {
     return this.add({
       type: "message",
       id,
@@ -119,9 +119,9 @@ test("a later duplicate call id retracts previously materialized result evidence
 
 for (const fromHook of [false, true]) {
   test(`${fromHook ? "automatic" : "explicit"} compaction discards all predecessor evidence`, () => {
-    const session = fresh().operator("old", "old authorization");
+    const session = fresh().user("old", "old authorization");
     const before = update(session);
-    session.compact("c1", fromHook).operator("new", "current request");
+    session.compact("c1", fromHook).user("new", "current request");
     const after = update(session);
     expect(after.reset).toBe(true);
     expect(after.generation).not.toBe(before.generation);
@@ -133,9 +133,9 @@ for (const fromHook of [false, true]) {
 
 test("cold process rebuild starts at the nearest compaction", () => {
   const session = fresh()
-    .operator("old", "retired evidence")
+    .user("old", "retired evidence")
     .compact("c1")
-    .operator("new", "live evidence");
+    .user("new", "live evidence");
   const first = update(session);
   clearReviewerEvidenceCache();
   const reads = session.reads;
@@ -149,21 +149,19 @@ test("cold process rebuild starts at the nearest compaction", () => {
 });
 
 test("session replacement and rewritten cursor rebuild with a new cache key", () => {
-  const source = fresh()
-    .operator("u1", "authorization")
-    .operator("u2", "request");
+  const source = fresh().user("u1", "authorization").user("u2", "request");
   const first = update(source);
   const replacement = new Session("session-b");
   replacement
-    .operator("copy-u1", "authorization changed")
-    .operator("copy-u2", "request");
+    .user("copy-u1", "authorization changed")
+    .user("copy-u2", "request");
   const rebuilt = update(replacement);
   expect(rebuilt.cacheKey).not.toBe(first.cacheKey);
   expect(rebuilt.journalEvidence).toContain("authorization changed");
 });
 
 test("same-session immutable cursor mismatch rebuilds and changes the key", () => {
-  const session = fresh().operator("u1", "before");
+  const session = fresh().user("u1", "before");
   const first = update(session);
   session.rows[0]!.message.content = stamped("after");
   const rebuilt = update(session);
@@ -172,10 +170,10 @@ test("same-session immutable cursor mismatch rebuilds and changes the key", () =
 });
 
 test("rewritten cached anchor rebuilds once instead of persisting an outage", () => {
-  const session = fresh().operator("u1", "before");
+  const session = fresh().user("u1", "before");
   const first = update(session);
   session.rows[0]!.message.content = stamped("after");
-  session.operator("u2", "suffix");
+  session.user("u2", "suffix");
   const rebuilt = update(session);
   expect(rebuilt.cacheKey).not.toBe(first.cacheKey);
   expect(rebuilt.journalEvidence).toContain("after");
@@ -184,7 +182,7 @@ test("rewritten cached anchor rebuilds once instead of persisting an outage", ()
 });
 
 test("current generation capacity, cycles, and malformed rows fail procedurally", () => {
-  const huge = fresh().operator("huge", "x".repeat(50 * 1024 * 1024));
+  const huge = fresh().user("huge", "x".repeat(50 * 1024 * 1024));
   expect(() => update(huge)).toThrow(/bounded capacity/);
 
   const cycle = fresh();
@@ -206,7 +204,7 @@ test("current generation capacity, cycles, and malformed rows fail procedurally"
 test("no reviewer journal files are created", () => {
   const root = mkdtempSync(join(tmpdir(), "pi-safety-no-journal-"));
   try {
-    const session = fresh().operator("u1", "request");
+    const session = fresh().user("u1", "request");
     updateReviewerJournal({
       conversationId: "no-files",
       session,

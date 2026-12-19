@@ -5,7 +5,7 @@ description: Manage Recurse effort levels, permission sets, remotes, themes, app
 
 # Recurse settings
 
-Call `recurse_settings` directly, or `tools.recurse_settings({action: ..., ...})` from codemode with the same arguments. Change settings only when the operator asks. File paths resolve against the tool's current cwd; no stdin.
+Call `recurse_settings` directly, or `tools.recurse_settings({action: ..., ...})` from codemode with the same arguments. Change settings only when the user asks. File paths resolve against the tool's current cwd; no stdin.
 
 ## Models
 
@@ -43,7 +43,7 @@ A set is a JSON object; every field is optional, and a missing field means no li
 
 ## Remotes
 
-- `add_remote` uses `label` and `url` to request a connection. Ask the operator to sign in to that backend in Settings → Remotes. Never ask for or handle passwords, tokens or keys. Requesting a connection does not sign in or contact the remote.
+- `add_remote` uses `label` and `url` to request a connection. Ask the user to sign in to that backend in Settings → Remotes. Never ask for or handle passwords, tokens or keys. Requesting a connection does not sign in or contact the remote.
 - `list_remotes` lists labels, URLs, connection states, API compatibility and last-contact information, never keys. Cached status refreshes in the background.
 - These actions share server-side connection operations with Settings. They do not grant Settings HTTP or credential access.
 
@@ -51,7 +51,7 @@ A set is a JSON object; every field is optional, and a missing field means no li
 
 An environment is another computer running `./recurse serve`; agents' file tools and commands can run there. Environment variables are a different thing: the `env_vars` tool sets those.
 
-- `add_environment` uses `label` (1–6 lowercase letters, digits or dashes; not `local`), `url` (the address `serve` printed, `https://host:port#sha256=…`) and `path`, a file holding the environment token. Ask the operator to save the token in a new file you name; never print or copy it. The token is used once and not stored. An address without its `#sha256=` part is refused with the certificate's fingerprint, to confirm with the operator.
+- `add_environment` uses `label` (1–6 lowercase letters, digits or dashes; not `local`), `url` (the address `serve` printed, `https://host:port#sha256=…`) and `path`, a file holding the environment token. Ask the user to save the token in a new file you name; never print or copy it. The token is used once and not stored. An address without its `#sha256=` part is refused with the certificate's fingerprint, to confirm with the user.
 - `remove_environment` uses `label`: the environment stops this server's commands and retires its folders there, then the entry is deleted, even if the environment is unreachable.
 - Scripts on the server add, list and remove environments with `./recurse environment` (see its `--help`).
 - `list_environments` lists each environment's label, address, fingerprint and status (`connected`, `connecting`, `unreachable` or `incompatible`, with a reason).
@@ -70,7 +70,7 @@ An environment is another computer running `./recurse serve`; agents' file tools
 
 Prefer palette colours before adding CSS. Use stable `[data-theme="…"]` hooks: `sidebar`, `sidebar-row`, `chat-header`, `thread`, `user-message`, `assistant-message`, `composer`, `button`, `input`, `dialog`, `pane`, `background`. Reuse theme variables such as `var(--bg)`, `var(--text)` and `var(--accent)`; avoid fragile internal classes. Respect `prefers-reduced-motion`. Images must be embedded data URLs, not remote resources.
 
-You cannot see the result unless you inspect it in a browser or the operator shares it. Make small changes and ask for feedback. If styling makes the app unusable, open its URL with `?customCss=off`; select a built-in theme to undo custom styling.
+You cannot see the result unless you inspect it in a browser or the user shares it. Make small changes and ask for feedback. If styling makes the app unusable, open its URL with `?customCss=off`; select a built-in theme to undo custom styling.
 
 ## Tree links
 
@@ -80,7 +80,7 @@ You cannot see the result unless you inspect it in a browser or the operator sha
 
 Tags label agents, for example by project. Names use 1–24 lowercase letters, digits or hyphens; each conversation holds at most 16 tags. `archived`, `snoozed` and `pinned` are reserved.
 
-Tagging UI is turned on by a custom sidebar script; the built-in layout has no tag controls. Operators use its **Tag…** box to type or pick a tag, and **Untag** to remove its project tag. Agents use `bun $RECURSE_SRC/tools/subagent.ts tag <id> --add project-name` or `--remove project-name`; they cannot change reserved tags.
+Tagging UI is turned on by a custom sidebar script; the built-in layout has no tag controls. Users use its **Tag…** box to type or pick a tag, and **Untag** to remove its project tag. Agents use `bun $RECURSE_SRC/tools/subagent.ts tag <id> --add project-name` or `--remove project-name`; they cannot change reserved tags.
 
 Sidebar scripts read `r.tags[name]`, use actions with `ask: "tag"` to ask for a name (`clear: "ask"` removes one), and return tagged rows in sections with `hideWhenEmpty: true`. Export `newAgent = { ask: "tag" }` to show an optional tag control on the New agent draft. A section's `{ label: "New agent", start: true, set: "project" }` preselects its tag; the control can change or clear it. The example script does both. Optional `newAgent.defaults = { project: { effort: 3 } }` applies an editable effort level when that tag is chosen.
 

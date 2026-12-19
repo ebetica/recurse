@@ -5,7 +5,8 @@ const DEFAULT_TRIGGER = "(turn started by a system message)";
 const LEGACY_TRIGGER_MAP = new Map([
   ["after your message", "(turn started by your message)"],
   ["after an agent message", "(turn started by an agent message)"],
-  ["after an operator message", "(turn started by an operator message)"],
+  ["after an operator message", "(turn started by a user message)"],
+  ["(turn started by an operator message)", "(turn started by a user message)"],
   ["after a system message", DEFAULT_TRIGGER],
 ]);
 const VALID_TRIGGERS = new Set([
@@ -21,7 +22,7 @@ const REASON_MAX = 200;
 
 interface TurnReport {
   /** Messages received besides the trigger, by sender. */
-  readonly operator?: number;
+  readonly user?: number;
   readonly agent?: number;
   readonly fromParent?: number;
   /** Earlier settled turns this report replaces. */
@@ -49,12 +50,12 @@ function cleanTrigger(value: unknown): string {
 }
 
 // The trigger, then nonzero message counts and earlier turns, in one bracket:
-// "(turn started by your message; received 2 operator, 1 agent)".
+// "(turn started by your message; received 2 from the user, 1 agent)".
 function headline(report: TurnReport): string {
   const trigger = cleanTrigger(report.trigger);
-  const { operator = 0, fromParent = 0, agent = 0, earlier = 0 } = report;
+  const { user = 0, fromParent = 0, agent = 0, earlier = 0 } = report;
   const received = [
-    `${operator} operator`,
+    `${user} from the user`,
     `${fromParent} from you`,
     `${agent} agent`,
   ].filter((part) => !part.startsWith("0 "));

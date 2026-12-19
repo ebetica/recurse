@@ -3,7 +3,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { attachHoldTip } from "../hold-tip.js";
-import { OPERATOR_TAGS } from "../../src/shared/agent_metadata/index.js";
+import { OWNER_TAGS } from "../../src/shared/agent_metadata/index.js";
 import { normalizeSearchText, textRank, titleTokens } from "../fuzzy-match.js";
 import { state } from "../state.js";
 import { shownTags } from "./tag-state.js";
@@ -118,7 +118,7 @@ export function askTag(
       ),
     ),
   ]
-    .filter((name) => !OPERATOR_TAGS.has(name))
+    .filter((name) => !OWNER_TAGS.has(name))
     .sort();
   let value = "";
   let picked = -1;
@@ -140,7 +140,7 @@ export function askTag(
         (a, b) =>
           a.tier - b.tier || a.score - b.score || a.name.localeCompare(b.name),
       );
-    const error = OPERATOR_TAGS.has(value)
+    const error = OWNER_TAGS.has(value)
       ? "This tag is reserved. Choose another name."
       : removing && value && !names.includes(value)
         ? "Choose a tag on these conversations."
@@ -150,7 +150,7 @@ export function askTag(
       if (optional && !name) done("");
       else if (
         name &&
-        !OPERATOR_TAGS.has(name) &&
+        !OWNER_TAGS.has(name) &&
         (!removing || names.includes(name))
       )
         done(name);

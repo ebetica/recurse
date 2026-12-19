@@ -1,4 +1,4 @@
-// The operator's sidebar script routes (operator-only under /api/sidebar/):
+// The owner's sidebar script routes (owner-only under /api/sidebar/):
 // read the script in use with its saved versions for Settings › Sidebar and
 // the sidebar, and undo or reset it. Agents change it with recurse_settings.
 // GETs privately revalidate the complete script/default/history snapshot.

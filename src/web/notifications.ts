@@ -1,4 +1,4 @@
-// Operator notification routes refuse agent-marked requests and expose only the
+// Owner notification routes refuse agent-marked requests and expose only the
 // VAPID public key. Also serves the root push worker and install manifest.
 // Standalone avoids cutout-sized jumps during live updates in installed
 // Android fullscreen apps, not seen in Chrome tabs.

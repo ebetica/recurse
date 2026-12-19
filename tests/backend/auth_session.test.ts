@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OperatorAuth } from "../../src/auth/session";
+import { OwnerAuth } from "../../src/auth/session";
 import fixture from "./fixtures/auth_session/cases.json";
 
 type Env = Record<string, string> | null;
@@ -13,7 +13,7 @@ async function withAuth<T>(
   file: string | { hex: string } | null,
   env: Env,
   now: number,
-  fn: (auth: OperatorAuth, dir: string) => Promise<T>,
+  fn: (auth: OwnerAuth, dir: string) => Promise<T>,
 ): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), "auth-session-"));
   const authFile = join(dir, "auth.json");
@@ -21,7 +21,7 @@ async function withAuth<T>(
   else if (file)
     await writeFile(authFile, new Uint8Array(Buffer.from(file.hex, "hex")));
   try {
-    const auth = new OperatorAuth({
+    const auth = new OwnerAuth({
       authFile,
       env: { ...env },
       displayName: "Recurse",

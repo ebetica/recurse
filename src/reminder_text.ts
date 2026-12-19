@@ -40,7 +40,7 @@ export const REMINDERS = {
   "restarted-shell": { policy: "notice" },
   "agent-tree": {
     policy: "notice",
-    text: "Reap finished/stale agents you no longer need; do not stop work you were not asked to, including operator-started agents.",
+    text: "Reap finished/stale agents you no longer need; do not stop work you were not asked to, including user-started agents.",
   },
 } as const satisfies Record<
   string,

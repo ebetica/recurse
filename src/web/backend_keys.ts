@@ -1,4 +1,4 @@
-// Minting shares login's throttle/delay; only operator sessions manage keys.
+// Minting shares login's throttle/delay; only owner sessions manage keys.
 // Malformed mint bodies never echo input, which may contain a password.
 import type { BackendKeys } from "../auth/backend_keys";
 import type { HomeCallbacks } from "../backends/home_callbacks";
@@ -9,21 +9,21 @@ import { keyedLabel } from "../shared/backend_label";
 import {
   authMethod,
   throttleKey,
-  isOperator,
+  isOwner,
   LOGIN_PASSWORD_MAX_CHARS,
 } from "./request_auth";
 import { HttpError, jsonResponse, type Router, type Exchange } from "./router";
 
-/** Refuse anything but an operator session (cookie, sign-in proxy or local). */
-export function requireOperator(ex: Exchange): void {
-  if (!isOperator(ex)) throw new HttpError(403, "operator session required");
+/** Refuse anything but an owner session (cookie, sign-in proxy or local). */
+export function requireOwner(ex: Exchange): void {
+  if (!isOwner(ex)) throw new HttpError(403, "instance owner session required");
 }
 
 export function registerBackendKeyRoutes(
   router: Router,
   deps: LoginDeps & { backendKeys: BackendKeys; homeCallbacks?: HomeCallbacks },
 ): void {
-  const { operator, throttle, backendKeys, homeCallbacks } = deps;
+  const { owner, throttle, backendKeys, homeCallbacks } = deps;
   router.post("/api/backend-keys", async (ex) => {
     let body: Record<string, unknown>;
     try {
@@ -34,7 +34,7 @@ export function registerBackendKeyRoutes(
         "invalid JSON body",
       );
     }
-    if (!(await operator.enabled()))
+    if (!(await owner.enabled()))
       throw new HttpError(
         422,
         "this backend has no password; connect without a key",
@@ -49,16 +49,16 @@ export function registerBackendKeyRoutes(
     };
     checkThrottle();
     await (deps.sleep ?? ((seconds) => Bun.sleep(seconds * 1000)))(0.5);
-    return operator.withPasswordLock(async () => {
+    return owner.withPasswordLock(async () => {
       checkThrottle();
-      const twoFactor = await operator.twoFactorEnabled();
+      const twoFactor = await owner.twoFactorEnabled();
       if (
         typeof body.password !== "string" ||
         [...body.password].length > LOGIN_PASSWORD_MAX_CHARS ||
         (twoFactor &&
           body.code !== undefined &&
           (typeof body.code !== "string" || body.code.length > 64)) ||
-        !(await operator.verifySignIn(
+        !(await owner.verifySignIn(
           body.password as string,
           twoFactor && typeof body.code === "string" ? body.code : "",
         ))
@@ -79,7 +79,7 @@ export function registerBackendKeyRoutes(
     });
   });
   router.api("GET /api/backend-keys", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const urls = new Map(
       ((await homeCallbacks?.homes()) ?? []).map((h) => [h.id, h.url]),
     );
@@ -112,7 +112,7 @@ export function registerBackendKeyRoutes(
     return jsonResponse({ ok: true });
   });
   router.api("DELETE /api/backend-keys/{id}", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     await backendKeys.revoke(ex.params.id);
     return { ok: true };
   });

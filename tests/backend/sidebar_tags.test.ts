@@ -15,7 +15,7 @@ import { fauxHost, until } from "./fixtures/durable_host/host";
 
 type Rec = Record<string, any>;
 
-// Feature: #2940 sidebar tags: operator route, agent CLI, reply stamp, snooze expiry.
+// Feature: #2940 sidebar tags: user route, agent CLI, reply stamp, snooze expiry.
 test("sidebar tags round-trip for the operator and agents, survive stale saves and restarts", async () => {
   const { root, env } = appWorld();
   const fixture = fauxHost(join(root, "faux"));
@@ -152,7 +152,7 @@ test("sidebar tags round-trip for the operator and agents, survive stale saves a
     expect((await row(cid)).tags["needs-review"]).toMatchObject({ by: agent });
     const refused = await cli(agent, "tag", cid, "--remove", "pinned");
     expect(refused.code).not.toBe(0);
-    expect(refused.stderr).toContain("only the operator");
+    expect(refused.stderr).toContain("only the user");
     expect((await cli(agent, "tag", cid, "--remove", "ci")).code).toBe(0);
 
     const store = (

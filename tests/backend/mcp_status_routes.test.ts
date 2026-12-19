@@ -51,7 +51,7 @@ test("authenticated MCP status reports real failures without leaking secrets", a
     const url = new URL("/api/settings/mcp-servers/status", app.running.url)
       .href;
     expect((await fetch(url)).status).toBe(401);
-    const headers = { cookie: `chat_auth=${await app.operator.makeToken()}` };
+    const headers = { cookie: `chat_auth=${await app.owner.makeToken()}` };
     for (const forbidden of [
       { type: "sse" },
       { toolExposure: { echo: "direct" } },

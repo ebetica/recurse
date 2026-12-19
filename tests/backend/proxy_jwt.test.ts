@@ -84,7 +84,7 @@ async function start(jwksUrl: string, clock: { now: number }) {
   const app = await buildApp({
     env,
     sink: new WebLogSink(() => {}),
-    operatorNow: () => clock.now,
+    ownerNow: () => clock.now,
   });
   cleanup.push(() => app.instance.shutdown());
   const running = await app.serve({ port: 0 });
@@ -97,7 +97,7 @@ async function start(jwksUrl: string, clock: { now: number }) {
   return { call, url: running.url };
 }
 
-test("verified proxy tokens name the operator and forged ones are refused", async () => {
+test("verified proxy tokens name the owner and forged ones are refused", async () => {
   const rsa = await keyPair("RS256");
   const ec = await keyPair("ES256");
   const attacker = await keyPair("RS256");

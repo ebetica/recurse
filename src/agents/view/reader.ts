@@ -893,7 +893,7 @@ export async function thinkingText(
 function servedBlock(
   block: Block,
   files: readonly JsonObject[] = [],
-  operator?: boolean,
+  owner?: boolean,
 ): ViewRow {
   // Invariant: truncateToolDetail returns a result that fits unchanged, reading
   // only a bounded prefix of a long one.
@@ -986,10 +986,10 @@ function servedBlock(
       ? { model_time_ms: block.model_time_ms }
       : {}),
     error:
-      block.error && operator !== undefined
-        ? threadFailure(block.error, block.error_detail ?? "", operator)
+      block.error && owner !== undefined
+        ? threadFailure(block.error, block.error_detail ?? "", owner)
         : block.error,
-    error_detail: operator === false ? null : block.error_detail,
+    error_detail: owner === false ? null : block.error_detail,
     stop_reason: block.stop_reason,
     running: block.running,
     input: withheldCommand ? "Command withheld" : block.input,
@@ -1027,7 +1027,7 @@ export function window(
     since?: number | null;
     instance?: string | null;
     textDeltas?: boolean;
-    operator?: boolean;
+    owner?: boolean;
   } = { caughtUp: false },
 ): ViewPage {
   const { rows } = view;
@@ -1049,7 +1049,7 @@ export function window(
       servedBlock(
         block,
         rows.attachments[block.call_id || block.id],
-        options.operator,
+        options.owner,
       ),
     ),
     older: page.older || Boolean(view.feed.oldest),
@@ -1057,7 +1057,7 @@ export function window(
     removed: page.removed,
     reset: page.reset,
     ...inputs.envelope,
-    ...(options.operator === false &&
+    ...(options.owner === false &&
       inputs.envelope.retry_notice && { retry_notice: "Retrying…" }),
   };
 }

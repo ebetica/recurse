@@ -163,7 +163,7 @@ describe("http_files corpus", () => {
 });
 
 describe("owner scoping", () => {
-  // Feature: #3142 local image paths expose only validated snapshots to the operator.
+  // Feature: #3142 local image paths expose only validated snapshots to the owner.
   test("local images resolve document paths and refuse non-images and agent callers", async () => {
     const png = new Uint8Array(Buffer.from(seed.png, "hex"));
     const source = join(dir, "path-image.png");

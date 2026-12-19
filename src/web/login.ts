@@ -7,14 +7,14 @@ import {
   COOKIE_DAYS,
   COOKIE_NAME,
   sessionFingerprint,
-  type OperatorAuth,
+  type OwnerAuth,
 } from "../auth/session";
 import {
   INFO,
   logEvent,
   type RuntimeLogger,
 } from "../observability/runtime_logging";
-import { requireBackendOperator } from "./backends";
+import { requireBackendOwner } from "./backends";
 import { apiBody } from "./request";
 export { secureCookie } from "./request_auth";
 import {
@@ -39,7 +39,7 @@ const FORM_MAX_FIELDS = 1000;
 const PASSWORD_MIN_CHARS = 12;
 
 export interface LoginDeps {
-  readonly operator: OperatorAuth;
+  readonly owner: OwnerAuth;
   readonly backendKeys?: import("../auth/backend_keys").BackendKeys;
   readonly throttle: LoginThrottle;
   readonly logger: RuntimeLogger;
@@ -158,11 +158,11 @@ function redirectHome(extra: Record<string, string> = {}): Response {
 
 export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
   const sleep = deps.sleep ?? ((seconds: number) => Bun.sleep(seconds * 1000));
-  const { operator, throttle } = deps;
+  const { owner, throttle } = deps;
 
   router.api("GET /api/settings/sign-in", async (ex) => {
-    requireBackendOperator(ex);
-    const login = ex.state.operator_login;
+    requireBackendOwner(ex);
+    const login = ex.state.ownerLogin;
     return sendReply(
       ex,
       { proxy_login: typeof login === "string" ? login : null },
@@ -172,14 +172,14 @@ export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
 
   router.post("/login", async (ex) => {
     const { password, code } = await formFields(ex);
-    if (!(await operator.enabled())) return redirectHome();
+    if (!(await owner.enabled())) return redirectHome();
     const ip = throttleKey(ex);
     const locked = async () => {
       const wait = throttle.retryAfter(ip);
       if (wait <= 0) return null;
       const secs = Math.trunc(wait) + 1;
       return htmlResponse(
-        await operator.loginPage(`Too many attempts — try again in ${secs}s`),
+        await owner.loginPage(`Too many attempts — try again in ${secs}s`),
         429,
         { "retry-after": String(secs) },
       );
@@ -187,19 +187,19 @@ export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
     const refused = await locked();
     if (refused) return refused;
     await sleep(0.5);
-    return operator.withPasswordLock(async () => {
+    return owner.withPasswordLock(async () => {
       const refused = await locked();
       if (refused) return refused;
-      const twoFactor = await operator.twoFactorEnabled();
+      const twoFactor = await owner.twoFactorEnabled();
       const tooLong = codePoints(password) > LOGIN_PASSWORD_MAX_CHARS;
       const token =
         tooLong || (twoFactor && code.length > 64)
           ? null
-          : await operator.signIn(password, twoFactor ? code : "");
+          : await owner.signIn(password, twoFactor ? code : "");
       if (!token) {
         throttle.recordFail(ip);
         return htmlResponse(
-          await operator.loginPage(
+          await owner.loginPage(
             twoFactor ? "Wrong password or code" : "Wrong password",
             tooLong || twoFactor ? "" : password,
           ),
@@ -227,8 +227,8 @@ export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
   router.api("POST /api/password", async (ex) => {
     const body = await apiBody(ex);
     const change = async () => {
-      await requireCurrentSession(ex, operator);
-      if (!(await operator.enabled()))
+      await requireCurrentSession(ex, owner);
+      if (!(await owner.enabled()))
         throw new HttpError(503, "authentication not configured");
       const current = truthy(body.current) ? body.current : "";
       const next = truthy(body.new) ? body.new : "";
@@ -239,7 +239,7 @@ export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
           429,
           `Too many attempts — try again in ${Math.trunc(wait) + 1}s`,
         );
-      if (!(await operator.verifyPassword(requireStr(current)))) {
+      if (!(await owner.verifyPassword(requireStr(current)))) {
         throttle.recordFail(ip);
         throw new HttpError(400, "Current password is incorrect");
       }
@@ -252,7 +252,7 @@ export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
           "New password must differ from the current one",
         );
       const fingerprint = sessionFingerprint(sessionCookie(ex));
-      await operator.setPassword(requireStr(next));
+      await owner.setPassword(requireStr(next));
       await deps.backendKeys?.revoke();
       // Invariant: Rotation is durable before this best-effort diagnostic.
       try {
@@ -266,10 +266,10 @@ export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
       const response = sendReply(ex, { ok: true }, jsonResponse);
       response.headers.append(
         "set-cookie",
-        sessionCookieHeader(await operator.makeToken(), secureCookie(ex)),
+        sessionCookieHeader(await owner.makeToken(), secureCookie(ex)),
       );
       return response;
     };
-    return operator.withPasswordLock(change);
+    return owner.withPasswordLock(change);
   });
 }

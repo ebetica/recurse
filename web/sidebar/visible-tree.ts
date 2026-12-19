@@ -92,7 +92,7 @@ function forest(nodes: TreeNode[]): TreeEntry[] {
 // Parent edges drive indentation and collapse, but roots are still peers in
 // one stable activity order. A draft sits after the selected row when possible.
 export function visibleTree(): TreeEntry[] {
-  // Guests see their link's tree without the operator's sections and actions.
+  // Guests see their link's tree without the owner's sections and actions.
   const out: TreeEntry[] =
     sharedTrees === null && can("operate")
       ? sectioned()

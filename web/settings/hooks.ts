@@ -1,4 +1,4 @@
-// Settings → Hooks: the operator's hook files and the "Run hooks" switch.
+// Settings → Hooks: the user's hook files and the "Run hooks" switch.
 // Code stays collapsed until asked for; an open editor is never overwritten.
 import { askToConfirm } from "../confirm-dialog.js";
 import { call } from "../api.js";

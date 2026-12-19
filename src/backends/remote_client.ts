@@ -1,7 +1,7 @@
 // Bounded backend calls refuse redirects; only pre-connect failure is unsent.
 // Stream with allowed headers and sandboxing; redact echoed keys.
 // API v1 JSON is bounded and decoded before redaction, including escaped keys.
-// Trusted agent markers require keys; never derive them from operator headers.
+// Trusted agent markers require keys; never derive them from user headers.
 import { slowSpan } from "../observability/slow-span";
 
 export interface RemoteTiming {

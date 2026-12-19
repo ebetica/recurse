@@ -550,7 +550,7 @@ function closePane(
   }
   return true;
 }
-/** Close pane `id` as the operator, leaving focus to the caller. */
+/** Close pane `id` as the user, leaving focus to the caller. */
 export function closeOpenPane(id: string): boolean {
   return closePane(id, true, false);
 }

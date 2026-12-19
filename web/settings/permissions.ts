@@ -33,7 +33,7 @@ const MESSAGES: [string, string][] = [
   ["all", "Any agent"],
 ];
 
-/** One line in the operator's words. */
+/** One line in the user's words. */
 function summary(set: PermissionSet): string {
   const tools = set.tools
     ? `Tools: ${set.tools.join(", ") || "none"}`

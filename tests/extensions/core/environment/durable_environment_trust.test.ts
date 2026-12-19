@@ -262,9 +262,7 @@ test("real host tools and safety retain trusted scope even with a poisoned store
           }),
           { stopReason: "toolUse" },
         ),
-        fauxAssistantMessage(
-          "DENY: fixture operator did not request this change",
-        ),
+        fauxAssistantMessage("DENY: fixture user did not request this change"),
         (request) => {
           deniedNative.push(
             request.messages.find(

@@ -248,11 +248,11 @@ test("backend key lifecycle preserves operator and service boundaries", async ()
         })
       ).status,
     ).toBe(403);
-    const operator = {
-      cookie: `chat_auth=${await keyApp.operator.makeToken()}`,
+    const owner = {
+      cookie: `chat_auth=${await keyApp.owner.makeToken()}`,
     };
     const listed = (await (
-      await call("GET", "/api/backend-keys", operator)
+      await call("GET", "/api/backend-keys", owner)
     ).json()) as Record<string, unknown>[];
     expect(listed).toHaveLength(1);
     expect(Object.keys(listed[0]).sort()).toEqual([
@@ -278,7 +278,7 @@ test("backend key lifecycle preserves operator and service boundaries", async ()
     const second = await mint("second");
     const third = await mint("third");
     expect(
-      (await call("DELETE", `/api/backend-keys/${second.id}`, operator)).status,
+      (await call("DELETE", `/api/backend-keys/${second.id}`, owner)).status,
     ).toBe(200);
     expect(
       (
@@ -294,7 +294,7 @@ test("backend key lifecycle preserves operator and service boundaries", async ()
         {},
         { name: "racing", password: PASSWORD },
       ),
-      call("POST", "/api/password", operator, {
+      call("POST", "/api/password", owner, {
         current: PASSWORD,
         new: `${PASSWORD}-changed`,
       }),
@@ -343,7 +343,7 @@ async function send(
 }
 const json = (r: { body: unknown }) => (r.body as { json?: any }).json;
 const cookie = async () =>
-  ["Cookie", `chat_auth=${await app.operator.makeToken()}`] as [string, string];
+  ["Cookie", `chat_auth=${await app.owner.makeToken()}`] as [string, string];
 const EVIL: H = [
   ["Origin", "https://evil.example"],
   ["Host", "127.0.0.1"],
@@ -401,7 +401,7 @@ describe("invariant 1: no credential -> refusal (every route)", () => {
   });
 
   test("open mode only when neither auth.json nor env has a credential", async () => {
-    expect(await app.operator.enabled()).toBe(true);
+    expect(await app.owner.enabled()).toBe(true);
     const saved = { ...app.env };
     for (const key of Object.keys(app.envCreds)) delete app.env[key];
     try {

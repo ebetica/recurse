@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { BackendKeys } from "../../src/auth/backend_keys";
 import { registerBackendKeyRoutes } from "../../src/web/backend_keys";
 import { ServiceAuth } from "../../src/auth/service";
-import { OperatorAuth } from "../../src/auth/session";
+import { OwnerAuth } from "../../src/auth/session";
 import {
   logger,
   type LogSink,
@@ -26,7 +26,7 @@ import spec from "./fixtures/http_auth/app.json";
 export interface AuthApp {
   readonly running: RunningServer;
   readonly router: Router;
-  readonly operator: OperatorAuth;
+  readonly owner: OwnerAuth;
   readonly throttle: LoginThrottle;
   readonly env: Record<string, string | undefined>;
   readonly envCreds: Record<string, string>;
@@ -83,14 +83,14 @@ export async function buildAuthApp(
   const env: Record<string, string | undefined> = { ...envCreds };
   const records: RuntimeLogRecord[] = [];
   const sink: LogSink = { write: (record) => void records.push(record) };
-  class ObservedOperatorAuth extends OperatorAuth {
+  class ObservedOwnerAuth extends OwnerAuth {
     override withPasswordLock<T>(work: () => Promise<T>): Promise<T> {
       const pending = super.withPasswordLock(work);
       options.passwordQueued?.();
       return pending;
     }
   }
-  const operator = new ObservedOperatorAuth({
+  const owner = new ObservedOwnerAuth({
     authFile: join(dataDir, "auth.json"),
     env,
     displayName: "Recurse",
@@ -105,7 +105,7 @@ export async function buildAuthApp(
     : undefined;
   const loginDeps = {
     backendKeys,
-    operator,
+    owner,
     throttle,
     logger: web,
     sleep: options.sleep,
@@ -129,7 +129,7 @@ export async function buildAuthApp(
       agentToken: options.agentToken,
       trustedProxies: options.trustedProxies,
       backendKeys,
-      operator,
+      owner,
       service: new ServiceAuth({
         principalsFile: join(dataDir, "principals.json"),
         tokenFile: null,
@@ -147,5 +147,5 @@ export async function buildAuthApp(
     host: options.host,
     trustedProxies: options.trustedProxies,
   });
-  return { running, router, operator, throttle, env, envCreds, records, calls };
+  return { running, router, owner, throttle, env, envCreds, records, calls };
 }

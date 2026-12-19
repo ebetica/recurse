@@ -162,11 +162,21 @@ export function routes(fx: Fixture): Routes {
         "I’ll compare the results.",
       );
       const reports = [
-        ["benchmarks", "The cold run finished."],
-        ["review", "Cache invalidation looks correct."],
         [
           "benchmarks",
-          "Warm reads are faster.\nThe median fell from 80 ms to 12 ms.",
+          "(turn started by your message)\nThe cold run finished.",
+        ],
+        [
+          "benchmarks",
+          "(turn started by an operator message; received 1 operator)\nThe cache is warm.",
+        ],
+        [
+          "review",
+          "(turn started by your message)\nCache invalidation looks correct.",
+        ],
+        [
+          "benchmarks",
+          "(turn started by a user message; received 1 from the user)\nWarm reads are faster.\nThe median fell from 80 ms to 12 ms.",
         ],
       ];
       script(agent).setResponses(
@@ -175,7 +185,7 @@ export function routes(fx: Fixture): Routes {
       for (const [sender, body] of reports)
         await submitDurable(
           agent,
-          `[recurse-origin: agent]\n[recurse-from: ${sender}]\n(turn started by your message)\n${body}`,
+          `[recurse-origin: agent]\n[recurse-from: ${sender}]\n${body}`,
         );
       const file = await seedUpload(
         agent,
@@ -376,22 +386,23 @@ export function routes(fx: Fixture): Routes {
       const image = await seedUpload(agent, NAVIGATION_IMAGES[0], "folded.png");
       const href = `/api/conversations/${agent}/attachments/${image.id}`;
       for (const origin of ["operator", "platform"]) {
+        const label = origin === "operator" ? "user" : origin;
         script(agent).setResponses([
           ...["first", "middle", "last"].map((part) =>
             fauxAssistantMessage(
               [
                 fauxText(
-                  `Hidden ${origin} ${part} prose.\n\n` +
+                  `Hidden ${label} ${part} prose.\n\n` +
                     (part === "middle"
-                      ? `![${origin}-${part}][shot]\n\n[shot]: ${href}`
-                      : `![${origin}-${part}](${href})`),
+                      ? `![${label}-${part}][shot]\n\n[shot]: ${href}`
+                      : `![${label}-${part}](${href})`),
                 ),
                 fauxToolCall("bash", { command: "printf image-step" }),
               ],
               { stopReason: "toolUse" },
             ),
           ),
-          fauxAssistantMessage(`${origin} images finished.`),
+          fauxAssistantMessage(`${label} images finished.`),
         ]);
         await submitDurable(
           agent,

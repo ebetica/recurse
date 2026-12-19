@@ -219,7 +219,7 @@ export function routes(fx: Fixture): Routes {
         [
           user("Show a diagram and a long explanation."),
           fauxAssistantMessage(
-            "```mermaid\ngraph LR\n A[Operator] --> B[Agent]\n B --> C[Result]\n```\n\n" +
+            "```mermaid\ngraph LR\n A[User] --> B[Agent]\n B --> C[Result]\n```\n\n" +
               "**Readable text** with a [link](https://example.com) and inline `code`.\n\n".repeat(
                 40,
               ),
@@ -543,18 +543,14 @@ export function routes(fx: Fixture): Routes {
           { "published-2.png": NAVIGATION_IMAGES[2] },
           { reply: "Both drafts are published." },
         );
-        const upload = await seedUpload(
-          cid,
-          NAVIGATION_IMAGES[1],
-          "operator.png",
-        );
+        const upload = await seedUpload(cid, NAVIGATION_IMAGES[1], "user.png");
         script(cid).setResponses([
-          fauxAssistantMessage("Operator image received."),
+          fauxAssistantMessage("User image received."),
           fauxAssistantMessage("Acknowledged."),
         ]);
         await submitDurable(
           cid,
-          `![operator.png](/api/conversations/${cid}/attachments/${upload.id})`,
+          `![user.png](/api/conversations/${cid}/attachments/${upload.id})`,
         );
       });
       return { demo: cid };

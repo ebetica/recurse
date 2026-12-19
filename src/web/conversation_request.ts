@@ -1,4 +1,4 @@
-// Request parsing shared by operator and service conversation routes.
+// Request parsing shared by owner and service conversation routes.
 
 import { jsonObjectBody } from "./request";
 import type { Exchange } from "./router";

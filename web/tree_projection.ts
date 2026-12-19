@@ -39,7 +39,7 @@ export function resolveLAction(
 
 interface ForestProjectionOptions {
   collapsed?: ReadonlySet<string>;
-  /** Agents explicitly opened by the operator, even after selection moves. */
+  /** Agents explicitly opened by the user, even after selection moves. */
   expanded?: ReadonlySet<string>;
   /** Levels below each root always open; the selection opens regardless. */
   openLevels?: number;

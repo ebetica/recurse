@@ -62,7 +62,7 @@ afterAll(async () => {
 });
 
 async function sign(exp: number): Promise<string> {
-  const creds = (await app.operator.currentCreds())!;
+  const creds = (await app.owner.currentCreds())!;
   const key = createHash("sha256")
     .update(new Uint8Array(Buffer.from(creds[1], "hex")))
     .update(":cookie-signing")
@@ -81,17 +81,14 @@ describe("http_auth corpus", () => {
         for (const key of Object.keys(app.envCreds)) delete app.env[key];
         if (item.setup.auth === "env") Object.assign(app.env, app.envCreds);
       }
-      if (item.setup?.save_cookie) saved = await app.operator.makeToken();
+      if (item.setup?.save_cookie) saved = await app.owner.makeToken();
       const headers: [string, string][] = [];
       for (const [name, raw] of item.request.headers ?? []) {
         let value = raw;
         if (value.includes("<cookie:valid>"))
-          value = value.replace(
-            "<cookie:valid>",
-            await app.operator.makeToken(),
-          );
+          value = value.replace("<cookie:valid>", await app.owner.makeToken());
         if (value.includes("<cookie:tampered>")) {
-          const token = await app.operator.makeToken();
+          const token = await app.owner.makeToken();
           value = value.replaceAll(
             "<cookie:tampered>",
             token.slice(0, -1) + (token.at(-1) !== "0" ? "0" : "1"),
@@ -178,9 +175,7 @@ describe("http_auth corpus", () => {
         if (current.cookie === "issue") {
           expect(cookie, item.name).toMatch(/^chat_auth=\d+\.[0-9a-f]{64};/);
           expect(cookie, item.name).toContain("; Max-Age=2592000;");
-          expect(await app.operator.checkToken(match?.[1]), item.name).toBe(
-            true,
-          );
+          expect(await app.owner.checkToken(match?.[1]), item.name).toBe(true);
         } else {
           expect(cookie, item.name).toContain('chat_auth="";');
           expect(cookie, item.name).toContain("; Max-Age=0;");
@@ -304,7 +299,7 @@ describe("http_auth corpus", () => {
         forwardedProto,
         forwarded,
       } of cases) {
-        await current.operator.setPassword(PASSWORD);
+        await current.owner.setPassword(PASSWORD);
         const base = `http://127.0.0.1:${current.running.port}`;
         const headers: Record<string, string> = { ...forwarded };
         if (origin)

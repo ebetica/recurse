@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { BackendKeys } from "../../src/auth/backend_keys";
-import { OperatorAuth } from "../../src/auth/session";
+import { OwnerAuth } from "../../src/auth/session";
 import { join } from "node:path";
 import {
   createModels,
@@ -37,17 +37,17 @@ import type {
 const fromSafetyWrite = () =>
   new Error().stack?.includes("setSafetyReviewOff") === true;
 
-// Regression: #2912 conversation operator actions reject agent and loopback credentials.
-test("operator conversation actions require operator authentication", async () => {
+// Regression: #2912 conversation owner actions reject agent and loopback credentials.
+test("owner conversation actions require owner authentication", async () => {
   const { root, env } = appWorld({ password: true });
   const app = await buildApp({ env, sink: new WebLogSink(() => {}) });
   const running = await app.serve({ port: 0 });
-  const operator = new OperatorAuth({
+  const owner = new OwnerAuth({
     authFile: join(env.CHAT_DATA_DIR!, "auth.json"),
     env,
     displayName: "Recurse",
   });
-  const cookie = `chat_auth=${await operator.makeToken()}`;
+  const cookie = `chat_auth=${await owner.makeToken()}`;
   const token = JSON.parse(
     readFileSync(join(env.CHAT_DATA_DIR!, "server.json"), "utf8"),
   ).token as string;
@@ -148,7 +148,7 @@ test("operator conversation actions require operator authentication", async () =
 }, 60_000);
 
 // Regression: #3665 an OFF whose record flush failed paired with an older OFF document and skipped review, and overlapping toggles replied without the current state.
-test("the operator safety route controls the next Durable bash review", async () => {
+test("the owner safety route controls the next Durable bash review", async () => {
   const { root, env } = appWorld();
   const app = await buildApp({ env, sink: new WebLogSink(() => {}) });
   const fixture = fauxHost(join(root, "faux"), "faux/faux-1", true);

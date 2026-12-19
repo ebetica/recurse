@@ -148,7 +148,7 @@ const errorText = (error: unknown) =>
 const errorName = (error: unknown) =>
   error instanceof Error ? error.constructor.name : typeof error;
 
-/** Whether this intent is platform status, never operator input. */
+/** Whether this intent is platform status, never user input. */
 function isPlatformNote(entry: Intent): boolean {
   return entry.origin === "platform";
 }
@@ -163,7 +163,7 @@ export function turnTrigger(entry: Intent, parent: unknown): string {
   // Invariant: Older durable intents predate `_ingress`; a sender still proves
   // an agent message when it is not this conversation's parent.
   if ((origin === undefined || origin === null) && entry.from) origin = "agent";
-  if (origin === "operator") return "(turn started by an operator message)";
+  if (origin === "operator") return "(turn started by a user message)";
   if (origin === "agent") return "(turn started by an agent message)";
   return "(turn started by a system message)";
 }

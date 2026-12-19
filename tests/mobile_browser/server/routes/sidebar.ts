@@ -56,11 +56,11 @@ export function routes(fx: Fixture): Routes {
     "seed-sidebar-order": async (body) => {
       const { phase } = body as { phase: number };
       const now = Date.now() / 1000;
-      const operatorAt = now - (phase ? 60 : 300);
-      for (const [id, operatorMessageAt, updated] of [
-        ["operator-recent", operatorAt, operatorAt],
+      const userAt = now - (phase ? 60 : 300);
+      for (const [id, userMessageAt, updated] of [
+        ["user-recent", userAt, userAt],
         ["agent-active", now - 3600, now - 30],
-        ["no-operator", null, now - 120],
+        ["no-user", null, now - 120],
       ] as const) {
         if (!phase)
           await save({
@@ -70,9 +70,9 @@ export function routes(fx: Fixture): Routes {
             updated,
             backend: "durable",
           });
-        conversations.saveActivity(id, updated, operatorMessageAt ?? undefined);
+        conversations.saveActivity(id, updated, userMessageAt ?? undefined);
       }
-      return { operator_message_at: operatorAt };
+      return { operator_message_at: userAt };
     },
     "seed-sidebar-sections": async () => {
       const now = Date.now() / 1000;

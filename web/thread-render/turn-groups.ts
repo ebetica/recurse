@@ -270,7 +270,7 @@ export function turnGroupBlocks(
     );
     if (
       !marker ||
-      boundary.operatorAnchored ||
+      boundary.userAnchored ||
       boundary.failOpen ||
       !boundary.leadingAgentMessage ||
       boundary.leadingAgentMessage.from === parent
@@ -286,7 +286,7 @@ export function turnGroupBlocks(
         slices: [],
         usageTurns: [],
         leadingAgentMessage: null,
-        operatorAnchored: false,
+        userAnchored: false,
         failOpen: false,
       },
     ];
@@ -299,7 +299,7 @@ export function turnGroupBlocks(
       .findLast((entry) => entry && !isNoticeOnlyAssistant(entry));
     const eligible =
       ownTurns.length === 1 &&
-      !boundary.operatorAnchored &&
+      !boundary.userAnchored &&
       !boundary.failOpen &&
       boundary.leadingAgentMessage &&
       boundary.leadingAgentMessage.from !== parent &&

@@ -14,7 +14,7 @@ import recorded from "./fixtures/conversation_title/recording.json";
 const root = mkdtempSync(join(tmpdir(), "conversation-title-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-test("names only first operator inputs, preserves renames, and never retries failures or restarts", async () => {
+test("names only first user inputs, preserves renames, and never retries failures or restarts", async () => {
   for (const scenario of [
     "default",
     "rename",
@@ -64,7 +64,7 @@ test("names only first operator inputs, preserves renames, and never retries fai
       ),
       ...naming,
       models,
-      operatorMessageAdmitted: (_cid, at) => {
+      userMessageAdmitted: (_cid, at) => {
         record.operator_message_at = at;
       },
       log: (event, fields) => {
@@ -95,8 +95,8 @@ test("names only first operator inputs, preserves renames, and never retries fai
       }
       await until(() => requests.length === 1);
       if (scenario === "rename") {
-        record.title = "Operator title";
-        record.title_order = "operator";
+        record.title = "User title";
+        record.title_order = "user";
       }
       gate.release();
       await until(() =>
@@ -112,7 +112,7 @@ test("names only first operator inputs, preserves renames, and never retries fai
         scenario === "error"
           ? null
           : scenario === "rename"
-            ? "Operator title"
+            ? "User title"
             : recorded.appliedTitle,
       );
       const capture = logs.find(

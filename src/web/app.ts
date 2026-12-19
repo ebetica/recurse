@@ -33,7 +33,7 @@ import { registerApiKeyRoutes } from "./api_keys";
 import { registerShareLinkRoutes } from "./share_links";
 import { registerBackendKeyRoutes } from "./backend_keys";
 import { ServiceAuth } from "../auth/service";
-import { OperatorAuth } from "../auth/session";
+import { OwnerAuth } from "../auth/session";
 import { defaultIconUrl } from "../branding";
 import { CHECKOUT_ROOT } from "../build_dir";
 import { piAgentDir, resolveRoots, preparePiAgentDir } from "../local_roots";
@@ -151,8 +151,8 @@ interface AppOptions {
   /** Where web/index.html and web/dist live (default the checkout). */
   readonly sourceRoot?: string;
   readonly sink?: WebLogSink;
-  /** Epoch-seconds clock for operator authentication. */
-  readonly operatorNow?: () => number;
+  /** Epoch-seconds clock for owner authentication. */
+  readonly ownerNow?: () => number;
 }
 
 export interface App {
@@ -261,9 +261,9 @@ export async function buildApp(options: AppOptions): Promise<App> {
     live: options.env.RECURSE_FRONTEND_LIVE === "1",
   });
 
-  const operator = new OperatorAuth({
+  const owner = new OwnerAuth({
     authFile: join(paths.DATA_DIR, "auth.json"),
-    now: options.operatorNow,
+    now: options.ownerNow,
     env: options.env,
     displayName: config.displayName,
     themesFile: paths.THEMES_FILE,
@@ -344,7 +344,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
   const apiKeys = new ApiKeys(paths.DATA_DIR);
   const shareLinks = new ShareLinks(paths.DATA_DIR);
   const loginDeps = {
-    operator,
+    owner,
     throttle: new LoginThrottle(),
     logger: web,
     backendKeys,
@@ -844,7 +844,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
       }
   });
   const explorer = registerExplorerRoutes(router, {
-    // Another named environment is browsed from `/` (these routes are operator-only).
+    // Another named environment is browsed from `/` (these routes are owner-only).
     cwd: async (cid, environment) =>
       explorerEnvironment(cid, environment) !== undefined
         ? "/"
@@ -895,7 +895,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
     : null;
   const jwtSettings = paths.RECURSE_PROXY_SIGN_IN?.jwt;
   const proxyJwt = jwtSettings
-    ? new ProxyJwtVerifier(jwtSettings, web, options.operatorNow)
+    ? new ProxyJwtVerifier(jwtSettings, web, options.ownerNow)
     : null;
   proxyJwt?.start();
   const composed = composeApp({
@@ -905,7 +905,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
     compression: { enabled: paths.HTTP_RESPONSE_COMPRESSION_ENABLED },
     decompression: { enabled: paths.HTTP_REQUEST_DECOMPRESSION_ENABLED },
     auth: requestAuth({
-      operator,
+      owner,
       backendKeys,
       apiKeys,
       service: new ServiceAuth({
@@ -926,7 +926,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
       logger: web,
       remoteEventLabel: (authorization) =>
         connectedBackends.callbackLabel(authorization),
-      operatorSeen: (origin) => connectedBackends.noteOperator(origin),
+      ownerSeen: (origin) => connectedBackends.noteUser(origin),
       homeSeen: () => connectedBackends.noteHome(),
       guests: { links: shareLinks, load: loadSaved },
     }),
@@ -944,7 +944,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
   };
 
   // Invariant: An agent's call forwarded by an environment is authenticated only by
-  // its per-agent token, as a loopback call; the operator's token is refused.
+  // its per-agent token, as a loopback call; the owner's token is refused.
   // Its environment is the tunnel that carried it, never anything it sent.
   const environmentCall = async (
     request: Request,

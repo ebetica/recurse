@@ -95,7 +95,7 @@ test("Check runs once without a conversation and retains admission until its gro
       }),
   });
   const headers = {
-    cookie: `chat_auth=${await app.operator.makeToken()}`,
+    cookie: `chat_auth=${await app.owner.makeToken()}`,
     "content-type": "application/json",
   };
   const statusUrl = new URL("/api/settings/mcp-servers/status", app.running.url)
@@ -249,7 +249,7 @@ test("an aborted HTTP request leaves a bounded hanging check owned until verifie
       }),
   });
   const headers = {
-    cookie: `chat_auth=${await app.operator.makeToken()}`,
+    cookie: `chat_auth=${await app.owner.makeToken()}`,
     "content-type": "application/json",
   };
   const statusUrl = new URL("/api/settings/mcp-servers/status", app.running.url)

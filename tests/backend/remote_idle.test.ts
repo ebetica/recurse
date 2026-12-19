@@ -779,9 +779,7 @@ test("passive probes allow sleep and revoked connections stay stopped until sign
     const quiet = async (expected = stopped) => {
       const control = livePolls;
       homeApp!.connectedBackends.idleAfterMs = 0;
-      homeApp!.connectedBackends.noteOperator(
-        homeServer!.url.replace(/\/$/, ""),
-      );
+      homeApp!.connectedBackends.noteUser(homeServer!.url.replace(/\/$/, ""));
       homeApp!.connectedBackends.remoteEvent("R", "relay");
       await homeApp!.connectedBackends.refreshStale();
       await until(() => livePolls >= control + 3);
@@ -1043,7 +1041,7 @@ test("a queued wire reply wakes and stale success cannot resume revoked polling"
       expect(keyed.requests.map((r) => r.id)).toEqual(queuedIds.slice(2));
 
       const homeOrigin = new URL(home.server.url).origin;
-      home.app.connectedBackends.noteOperator(homeOrigin);
+      home.app.connectedBackends.noteUser(homeOrigin);
       let callback:
         | { token: string; url: string; labels: string[] }
         | undefined;

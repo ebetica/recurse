@@ -197,7 +197,7 @@ export class AgentTools {
     );
     out.push(
       git
-        ? "If Git reports no author identity, ask the operator; never make one up."
+        ? "If Git reports no author identity, ask the user; never make one up."
         : `Git is not installed here. If a task needs Git (commits, worktrees, Artifacts, Changes), tell the user: ${gitMissing("<feature>")}`,
     );
     out.push("");

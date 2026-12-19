@@ -1,7 +1,7 @@
-// Sidebar tag changes. The operator's sidebar route changes any tag on up to
-// MAX_TAG_IDS conversations and is operator-only (request_auth.ts); agents use
+// Sidebar tag changes. The owner's sidebar route changes any tag on up to
+// MAX_TAG_IDS conversations and is owner-only (request_auth.ts); agents use
 // the per-conversation route through tools/subagent.ts, which refuses the
-// operator's tags (archived, snoozed, pinned), within the caller's read reach.
+// owner's tags (archived, snoozed, pinned), within the caller's read reach.
 import {
   parseTagChange,
   applyTagChange,
@@ -14,11 +14,11 @@ import { jsonDictBody } from "./request";
 import { agentMarked } from "./request_auth";
 import { HttpError, jsonResponse, type Exchange, type Router } from "./router";
 
-/** Validate custom tags supplied by the operator on initial creation. */
+/** Validate custom tags supplied by the owner on initial creation. */
 export function creationTags(ex: Exchange, value: unknown): Tags | undefined {
   if (value === undefined) return undefined;
   if (agentMarked(ex))
-    throw new HttpError(403, "only the operator can choose initial tags");
+    throw new HttpError(403, "only the instance owner can choose initial tags");
   if (!Array.isArray(value) || value.some((tag) => typeof tag !== "string"))
     throw new HttpError(422, "tags must list custom tag names");
   if (!value.length) return {};
@@ -77,7 +77,7 @@ export function registerTagRoutes(router: Router, deps: TagRoutesDeps) {
     }
   };
 
-  /** An API key changes only ids in its scope, as itself, never operator tags. */
+  /** An API key changes only ids in its scope, as itself, never owner tags. */
   const sidebarTags = async (
     ex: Exchange,
     key?: { by: string; allowed(id: string): boolean },

@@ -65,7 +65,7 @@ export function attachmentOwnerForSelection(
   createDraft: () => Promise<string>,
 ): Promise<AttachmentOwner> {
   // Invariant: Capture both branches synchronously. In particular, never read
-  // selectedId after awaiting draft creation: the operator may have navigated
+  // selectedId after awaiting draft creation: the user may have navigated
   // by then.
   const draft = selection.draft;
   const selectedId = selection.selectedId;

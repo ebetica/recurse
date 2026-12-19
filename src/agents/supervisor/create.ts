@@ -170,12 +170,12 @@ export interface CreateOptions {
   parent?: string | null;
   model?: string | null;
   /** Only HTTP authentication may authorize a raw file-endpoint selection. */
-  operatorSelectedModel?: boolean;
+  userSelectedModel?: boolean;
   /** undefined inherits; null or "" records the default. */
   workdir?: string | null;
   attachmentDraft?: string | null;
   muted?: boolean;
-  /** Validated operator tags, saved before the conversation is published. */
+  /** Validated user tags, saved before the conversation is published. */
   tags?: Tags;
   takenOver?: boolean;
   spawnRequestId?: string | null;
@@ -373,7 +373,7 @@ export class SupervisorCreate {
     effort: string | null,
     level: number | null,
     parentConv: ConversationRecord | null,
-    operatorSelectedModel = false,
+    userSelectedModel = false,
   ): Selection {
     const { config } = this.deps;
     if (level !== null && model !== null)
@@ -393,7 +393,7 @@ export class SupervisorCreate {
       }
     }
     if (model !== null) {
-      if (config.models.isFileProviderModel(model) && !operatorSelectedModel)
+      if (config.models.isFileProviderModel(model) && !userSelectedModel)
         throw new ValueError(
           "unsupported raw file-defined model selection; choose an effort level saved in Settings",
         );
@@ -505,7 +505,7 @@ export class SupervisorCreate {
       o.effort ?? null,
       o.level ?? null,
       parentConv,
-      o.operatorSelectedModel === true,
+      o.userSelectedModel === true,
     );
     if (
       service?.allowedModels != null &&
@@ -868,7 +868,7 @@ export class SupervisorCreate {
     }
   }
 
-  /** Set the operator Take-over flag and mute; notify on control changes. */
+  /** Set the user Take-over flag and mute; notify on control changes. */
   async setTakenOver(
     cid: string,
     takenOver: boolean,

@@ -2,7 +2,7 @@
 // Comments hold the reviewed snapshot; repaints preserve editors and focus.
 // Lazy patches/contents expose truncation honestly; summary reads are cached.
 // Default/HEAD list untracked names; folded lists report their own cap.
-import { sendOperatorMessage } from "./conversation/operator-send.js";
+import { sendUserMessage } from "./conversation/user-send.js";
 import { backendFor } from "./backends/backend.js";
 import { parseConversationId } from "./backends/conversation-id/index.js";
 import { html, render, nothing, type TemplateResult } from "lit";
@@ -665,7 +665,7 @@ function submitBarTemplate(agentId: string): TemplateResult {
     repaintShell();
     let ok = false;
     try {
-      const r = await sendOperatorMessage(agentId, { content: msg });
+      const r = await sendUserMessage(agentId, { content: msg });
       ok = r.ok;
       if (ok) {
         const result = (await r.json()) as { steer?: unknown };

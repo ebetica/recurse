@@ -1,4 +1,4 @@
-// Foreground operator messages start here so enqueueing always applies the
+// Foreground user messages start here so enqueueing always applies the
 // thread scroll policy supplied by the app. Retries and restored outbox entries
 // use the transport directly, without starting another viewport jump.
 import { backendFor } from "../backends/backend.js";
@@ -6,21 +6,21 @@ import { parseConversationId } from "../backends/conversation-id/index.js";
 
 let applySendScroll: (recipient: string | null) => void;
 
-export function configureOperatorSendScroll(
+export function configureUserSendScroll(
   prepare: (recipient: string | null) => void,
 ): void {
   applySendScroll = prepare;
 }
 
 type DeliveryOptions = Parameters<ReturnType<typeof backendFor>["jpost"]>[2];
-type OperatorMessage = {
+type UserMessage = {
   content: string;
   client_message_id?: string;
   attachment_ids?: string[];
 };
 
 /** Start foreground work only after applying the recipient's scroll policy. */
-export function startOperatorSend<T>(
+export function startUserSend<T>(
   recipient: string | null,
   enqueue: () => T,
 ): T {
@@ -29,20 +29,20 @@ export function startOperatorSend<T>(
 }
 
 /** Deliver a new foreground message without a browser-side outbox. */
-export function sendOperatorMessage(
+export function sendUserMessage(
   recipient: string,
-  body: OperatorMessage,
+  body: UserMessage,
   options?: DeliveryOptions,
 ): Promise<Response> {
-  return startOperatorSend(recipient, () =>
-    deliverQueuedOperatorMessage(recipient, body, options),
+  return startUserSend(recipient, () =>
+    deliverQueuedUserMessage(recipient, body, options),
   );
 }
 
 /** Transport for existing composer jobs and persisted comment attempts only. */
-export function deliverQueuedOperatorMessage(
+export function deliverQueuedUserMessage(
   recipient: string,
-  body: OperatorMessage,
+  body: UserMessage,
   options?: DeliveryOptions,
 ): Promise<Response> {
   return backendFor(recipient).call(
@@ -58,7 +58,7 @@ export function deliverQueuedOperatorMessage(
   );
 }
 
-/** Stop is not an operator message and must never change thread scrolling. */
+/** Stop is not a user message and must never change thread scrolling. */
 export function deliverStop(
   recipient: string,
   body: { stop_id: string; run_id?: string },

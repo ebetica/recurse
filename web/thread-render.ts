@@ -355,7 +355,7 @@ export function pendingActionT(
   </div>`;
 }
 
-// Operator inputs remain plain bubbles. A turn-internal delivery line that
+// User inputs remain plain bubbles. A turn-internal delivery line that
 // lost its provenance (backend reminder, lifecycle notice) is stripped here
 // so it never reaches a bubble; notice-only rows never arrive — they fold as
 // activity through isAgentActivityMessage above.
@@ -1326,7 +1326,7 @@ export function activityBoundaryT(
   const input = sections.inputs[0];
   const foldedAgentResponse =
     !boundary.failOpen &&
-    !boundary.operatorAnchored &&
+    !boundary.userAnchored &&
     boundary.leadingAgentMessage &&
     boundary.leadingAgentMessage.from !== conv.parent &&
     !isPlatformInterruption(boundary.leadingAgentMessage);

@@ -1,4 +1,4 @@
-// Pure view model for token usage attributed to one operator-response boundary.
+// Pure view model for token usage attributed to one user-response boundary.
 // Inputs are completed backend turns assigned by activity-boundary.ts.
 // Recorded turn totals account for every model call; without them, visible
 // reply usage supplies only a lower bound.

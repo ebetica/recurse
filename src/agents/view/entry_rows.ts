@@ -266,6 +266,7 @@ function originOf(value: string, role: string, content?: unknown): string {
     line = pythonStrip(line);
     if (!line.startsWith("[recurse-origin:") || !line.endsWith("]")) continue;
     const claimed = pythonStrip(line.slice("[recurse-origin:".length, -1));
+    if (claimed === "user") return "operator";
     if (claimed === "operator" || claimed === "agent") return claimed;
     if (["service", "scheduled", "platform"].includes(claimed)) return claimed;
   }

@@ -1,6 +1,6 @@
 // Fail-soft launcher Git reads keep serving the current generation on errors.
 // Setup clones URLs once, links local Git targets, leaves plain dirs untouched.
-// Changed URL/failed or deleted clone requires operator repair, never
+// Changed URL/failed or deleted clone requires user repair, never
 // repointing.
 import { lstat, rm, stat } from "node:fs/promises";
 import { join } from "node:path";

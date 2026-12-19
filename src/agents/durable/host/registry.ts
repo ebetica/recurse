@@ -1,5 +1,5 @@
 // Harness extension order is hook order: guard, tools, hooks, side fork.
-// Safety review is always installed; operator hooks run just before it, so it
+// Safety review is always installed; user hooks run just before it, so it
 // reviews the call as they changed it. RTK rewrites only after approval.
 // Prompts snapshot per request; wrappers shorten help, not Pi tool behavior.
 import type { RunEnd } from "../follow.ts";
@@ -531,7 +531,7 @@ export async function installTools(
   const usableEnvironment = (label: string) => {
     if (!environments?.has(label))
       throw new Error(
-        `environment ${label} is not set up; use environment: local or ask the operator`,
+        `environment ${label} is not set up; use environment: local or ask the user`,
       );
     const client = environments.client(label);
     const state = client.state.state;

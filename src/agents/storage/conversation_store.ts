@@ -620,19 +620,15 @@ export class ConversationStore {
   }
   // Persist a live activity stamp without making piggyback fields write
   // triggers.
-  saveActivity(
-    cid: string,
-    updated: number,
-    operatorMessageAt?: number,
-  ): boolean {
+  saveActivity(cid: string, updated: number, userMessageAt?: number): boolean {
     const current = this.projection.get(cid);
     if (!current) return false;
     const payload = canonicalMetadata(current);
     for (const key of PIGGYBACK_METADATA_KEYS)
       if (key in current) payload[key] = current[key];
     payload.updated = updated;
-    if (operatorMessageAt !== undefined)
-      payload.operator_message_at = operatorMessageAt;
+    if (userMessageAt !== undefined)
+      payload.operator_message_at = userMessageAt;
     if (!this.admitMetadata(cid, payload)) return false;
     const next = { ...current, ...canonicalMetadata(payload), updated };
     this.lastSaved.set(cid, canonicalMetadata(next));
@@ -949,7 +945,7 @@ export class ConversationStore {
     if (!(await this.agentStore.flush(cid)))
       throw new Error("finished state flush failed");
   }
-  /** Set the operator's unread mark without acknowledging future replies. */
+  /** Set the user's unread mark without acknowledging future replies. */
   async setUnread(cid: string, unread: boolean): Promise<boolean> {
     const current = this.projection.get(cid);
     if (!current || this.ended.has(cid) || typeof current.side_of === "string")

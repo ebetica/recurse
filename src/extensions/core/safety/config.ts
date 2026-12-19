@@ -1,4 +1,4 @@
-// Reload additive operator rules asynchronously at each new run.
+// Reload additive user rules asynchronously at each new run.
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -45,7 +45,7 @@ export function parseSafetyConfig(value: unknown, path: string): SafetyConfig {
   return { additionalRules, path };
 }
 
-// Recurse-global operator instructions for the reviewer, as free-form Markdown,
+// Recurse-global user instructions for the reviewer, as free-form Markdown,
 // beside pi-safety.json. The file is optional.
 function safetyPromptPath(configDir: string): string {
   return join(configDir, "pi-safety.md");

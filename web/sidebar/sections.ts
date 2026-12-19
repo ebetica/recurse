@@ -1,5 +1,5 @@
 // Sidebar sections for every backend: runs the arrangement over all
-// conversations, remembers which sections the operator folded on this device,
+// conversations, remembers which sections the user folded on this device,
 // and draws section headers and the row and section action buttons. On
 // hover devices, buttons overlay the right edge on hover or keyboard focus.
 import { html, nothing, type TemplateResult } from "lit";

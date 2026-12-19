@@ -17,7 +17,7 @@ describe("reviewer prompt", () => {
     );
   });
   // test-check-allow: T9 Operator instructions follow and override built-in rules.
-  test("operator instructions render after the rules, Markdown verbatim", () => {
+  test("user instructions render after the rules, Markdown verbatim", () => {
     const extra = buildReviewerSystemPrompt([
       "Deny changing billing.",
       "# Notes\nBatch jobs are OK.",
@@ -25,7 +25,7 @@ describe("reviewer prompt", () => {
     expect(extra).toContain(
       "- Deny changing billing.\n# Notes\nBatch jobs are OK.",
     );
-    expect(extra.indexOf("Operator instructions:")).toBeGreaterThan(
+    expect(extra.indexOf("User instructions:")).toBeGreaterThan(
       extra.indexOf("Review scope:"),
     );
   });

@@ -1,4 +1,4 @@
-/** Verify new decision citations against local operator messages for merge review. */
+/** Verify new decision citations against local user messages for merge review. */
 import { createReadStream, existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -65,10 +65,10 @@ async function scan(path: string, id: string, wanted: Map<string, string[]>) {
     if (!messages) return;
     const text = body.join("\n");
     for (const part of text.split(/^\[recurse-origin: /m).slice(1)) {
-      if (part.startsWith("operator]\n"))
+      if (/^(?:user|operator)\]\n/.test(part))
         messages.push(
           part
-            .slice(10)
+            .slice(part.indexOf("\n") + 1)
             .replace(/\n\[recurse-delivery: .*$/ms, "")
             .trim(),
         );
@@ -132,7 +132,7 @@ async function verify(base: string, head: string) {
     for (const source of sources) {
       const words = wanted.get(source)!;
       if (!words.length) {
-        console.error(`Operator source not found: ${source}`);
+        console.error(`User source not found: ${source}`);
         process.exitCode = 1;
       }
       for (const message of words)
@@ -149,7 +149,7 @@ if (import.meta.main) {
   if (!base || base.startsWith("-") || head.startsWith("-") || extra) {
     console.log(`Usage: bun tools/decision_log_verify.ts BASE [HEAD]
 Check added or changed decisions since the merge base in committed history.
-Requires local CHAT_DATA_DIR transcripts. Prints private operator text for
+Requires local CHAT_DATA_DIR transcripts. Prints private user text for
 manual comparison; do not publish the output. Missing sources fail the check.`);
     if (base !== "--help") process.exitCode = 1;
   } else await verify(base, head);

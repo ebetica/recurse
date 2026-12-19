@@ -1,6 +1,6 @@
 // Share links let a visitor without the password into one agent's subtree or one published Artifact version.
 // Only the secret's digest is stored; the guest cookie is signed with this
-// file's own `cookie_key`, never the operator's key (rotating it signs out
+// file's own `cookie_key`, never the owner's key (rotating it signs out
 // every guest). Re-read per request, so revocation applies at once.
 import {
   createHash,
@@ -19,7 +19,7 @@ const ID = /^[a-f0-9]{16}$/;
 const HEX64 = /^[a-f0-9]{64}$/;
 const COOKIE =
   /^g1\.([a-f0-9]{16})\.([a-f0-9]{16})\.(\d{1,12})\.([a-f0-9]{64})$/;
-/** Link lifetimes the operator can pick, in days; null never expires. */
+/** Link lifetimes the owner can pick, in days; null never expires. */
 export const SHARE_LINK_DAYS = [1, 7, 30, null] as const;
 export const validShareLinkLabel = (label: unknown): label is string =>
   typeof label === "string" &&

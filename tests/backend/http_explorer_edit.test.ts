@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { BackendKeys } from "../../src/auth/backend_keys";
-import { OperatorAuth } from "../../src/auth/session";
+import { OwnerAuth } from "../../src/auth/session";
 import { ServiceAuth } from "../../src/auth/service";
 import { FffWorker } from "../../src/extensions/extra/fff/fff_worker";
 import { logger } from "../../src/observability/runtime_logging";
@@ -51,7 +51,7 @@ async function editor() {
       summaryInterval: 0,
       compression: { enabled: true },
       auth: requestAuth({
-        operator: new OperatorAuth({
+        owner: new OwnerAuth({
           authFile: join(state, "auth.json"),
           env: {},
           displayName: "Recurse",

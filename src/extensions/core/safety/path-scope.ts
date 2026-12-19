@@ -285,7 +285,7 @@ function configTarget(
   return { path: undefined, unknown };
 }
 
-/** Trusted evidence when a file tool resolves to an operator configuration. */
+/** Trusted evidence when a file tool resolves to a user configuration. */
 export function protectedFileTarget(
   configDir: string,
   cwd: string,

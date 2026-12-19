@@ -102,7 +102,7 @@ export function createMessageSender(
         : null);
     const sender = callerAgent(ex);
     // Invariant: a scoped caller's (API key or guest) message is service
-    // input, never the operator's, and is refused while the agent's safety
+    // input, never the owner's, and is refused while the agent's safety
     // review is off. A guest may message only an agent that is guest-safe now.
     const scoped = scopedSender(ex);
     const refusal = scoped
@@ -112,7 +112,7 @@ export function createMessageSender(
         )
       : null;
     if (refusal !== null) throw new HttpError(403, refusal);
-    // Invariant: Unresolved agent provenance never becomes operator input.
+    // Invariant: Unresolved agent provenance never becomes owner input.
     if (
       !relay &&
       !scoped &&

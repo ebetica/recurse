@@ -95,7 +95,7 @@ export async function run(input: { root: string; endpoint: string }) {
     );
     const rawCreate = await request(
       "/api/conversations",
-      { model: "file-provider/file-model", operatorSelectedModel: true },
+      { model: "file-provider/file-model", userSelectedModel: true },
       headers,
     );
     const explicit = await request("/api/conversations", {

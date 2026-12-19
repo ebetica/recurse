@@ -500,7 +500,7 @@ export const testRecordedActivityLines: BrowserTest = async (browser, base) => {
         .toBe("first live thought");
       await statusBar.locator(".status-bar-thinking-copy").click();
       liveThinkingText =
-        "**Drafting**\nThe model is gathering the latest repository context before it chooses the smallest safe change. This long paragraph has no internal newlines and should keep its newest sentence visible.\n\nIt then compares the focused browser behavior with the settled thread and records the latest checkpoint so the operator can read what is happening now.";
+        "**Drafting**\nThe model is gathering the latest repository context before it chooses the smallest safe change. This long paragraph has no internal newlines and should keep its newest sentence visible.\n\nIt then compares the focused browser behavior with the settled thread and records the latest checkpoint so the user can read what is happening now.";
       await page.reload();
       await page.locator(".status-bar-box").waitFor();
       await page.locator(".status-bar-box .status-bar-thinking-copy").click();

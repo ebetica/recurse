@@ -119,7 +119,7 @@ async function openSidebar(
 async function assertTakeoverTag(row: Locator): Promise<void> {
   const marker = row.locator(".takeover-tag");
   expect(await marker.count()).toBe(1);
-  expect(await marker.getAttribute("title")).toBe("Taken over by the operator");
+  expect(await marker.getAttribute("title")).toBe("Taken over by the user");
   expect(await marker.getAttribute("aria-hidden")).toBe("true");
 }
 
@@ -128,10 +128,10 @@ async function assertStatusRows(page: Page): Promise<void> {
   const heldRunning = heldRunningRow.locator(".agent-state");
   expect((await heldRunning.getAttribute("class")) ?? "").toContain("running");
   expect(await heldRunning.getAttribute("aria-label")).toBe(
-    "Running this agent's current turn, taken over by the operator",
+    "Running this agent's current turn, taken over by the user",
   );
   expect(await heldRunning.getAttribute("title")).toBe(
-    "Running this agent's current turn, taken over by the operator",
+    "Running this agent's current turn, taken over by the user",
   );
   await assertTakeoverTag(heldRunningRow);
   expect(await heldRunningRow.locator(".kids").isVisible()).toBeTrue();
@@ -141,20 +141,18 @@ async function assertStatusRows(page: Page): Promise<void> {
   const heldWaiting = heldWaitingRow.locator(".agent-state");
   expect((await heldWaiting.getAttribute("class")) ?? "").toContain("waiting");
   expect(await heldWaiting.getAttribute("aria-label")).toBe(
-    "Waiting on background work, taken over by the operator",
+    "Waiting on background work, taken over by the user",
   );
   expect(await heldWaiting.getAttribute("title")).toBe(
-    "Waiting on background work, taken over by the operator",
+    "Waiting on background work, taken over by the user",
   );
   await assertTakeoverTag(heldWaitingRow);
 
   const heldRow = page.locator('.agent[data-id="shot-held-idle"]');
   const held = heldRow.locator(".agent-state");
   expect((await held.getAttribute("class")) ?? "").toContain("taken-over");
-  expect(await held.getAttribute("aria-label")).toBe(
-    "Taken over by the operator",
-  );
-  expect(await held.getAttribute("title")).toBe("Taken over by the operator");
+  expect(await held.getAttribute("aria-label")).toBe("Taken over by the user");
+  expect(await held.getAttribute("title")).toBe("Taken over by the user");
   expect(await heldRow.locator(".takeover-tag").count()).toBe(0);
 
   const idleRow = page.locator('.agent[data-id="shot-idle"]');

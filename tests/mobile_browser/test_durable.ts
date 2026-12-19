@@ -151,6 +151,9 @@ export const tests: BrowserTest[] = [
       try {
         await page.goto(`${base}#agent=${agent}`);
         await page.getByText("The last two commits are listed.").waitFor();
+        await browserExpect(page.locator(".msg.user .bubble")).toHaveText(
+          "Show the last two commits.",
+        );
         await page
           .getByRole("button", { name: "Expand all", exact: true })
           .click();
@@ -175,7 +178,7 @@ export const tests: BrowserTest[] = [
       }
     }
   },
-  // Regression: #3911 a hook's continuation message rendered as an operator bubble.
+  // Regression: #3911 a hook's continuation message rendered as a user bubble.
   async function test_hook_context_shows_the_text_sent(browser, base) {
     const { agent } = await postFixture(base, "hook-context");
     for (const width of [1280, 390]) {
@@ -656,7 +659,7 @@ Report any differences and include the commands you ran.`;
     expect(aligned).toEqual([true, true]);
   },
 
-  // Regression: #4120 #4109 attached messages from removed workers looked like operator bubbles.
+  // Regression: #4120 #4109 attached messages from removed workers looked like user bubbles.
   async function test_worker_reports(browser, base) {
     const { agent } = await postFixture(base, "seed-worker-reports");
     for (const width of [1280, 412]) {
@@ -677,7 +680,7 @@ Report any differences and include the commands you ran.`;
           "Cache audit (removed)",
         ]);
         await browserExpect(reports.locator(".agent-message-row")).toHaveText([
-          "Warm reads are faster. 2 messages",
+          "Warm reads are faster. 3 messages",
           "Cache invalidation looks correct.",
           "No stale entries found.",
         ]);
@@ -689,13 +692,13 @@ Report any differences and include the commands you ran.`;
         ]);
         await browserExpect(
           page.locator(".activity-group-toggle"),
-        ).toContainText("3 agent messages");
+        ).toContainText("4 agent messages");
         const removed = reports.last().getByRole("button", {
           name: "Show message from Cache audit: No stale entries found.",
         });
         const link = reports.getByRole("link", { name: "Benchmarks" });
         const toggle = reports.first().getByRole("button", {
-          name: /2 messages from Benchmarks: Warm reads are faster/,
+          name: /3 messages from Benchmarks: Warm reads are faster/,
         });
         if (touch) {
           await expectHitCorners(link);
@@ -709,6 +712,7 @@ Report any differences and include the commands you ran.`;
           reports.locator(".agent-message-content"),
         ).toHaveText([
           /^Warm reads are faster\.\nThe median fell from 80 ms to 12 ms\.$/,
+          "The cache is warm.",
           "The cold run finished.",
         ]);
         await screenshot(page, `reports-open-${width}`);

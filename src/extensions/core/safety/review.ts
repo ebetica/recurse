@@ -66,8 +66,8 @@ export type SafetyVerdict = {
   reviewAttempts?: SafetyReviewAttempt[];
   /** Infrastructure failures fail open and do not count as policy denials. */
   procedural?: boolean;
-  /** Sanitized diagnostic for the operator log and tool view only. */
-  operatorFailure?: ReviewFailureDetail;
+  /** Sanitized diagnostic for the user log and tool view only. */
+  ownerFailure?: ReviewFailureDetail;
 };
 
 function responseText(content: readonly unknown[]): string {
@@ -425,7 +425,7 @@ function failedVerdict(
     decision: "deny",
     reason,
     procedural: true,
-    operatorFailure: { ...(status === undefined ? {} : { status }), message },
+    ownerFailure: { ...(status === undefined ? {} : { status }), message },
     ...(reviewAttempts?.length ? { reviewAttempts } : {}),
   };
 }

@@ -45,7 +45,7 @@ test("a missing reply image starts one reviewed repair turn", async () => {
       if (typeof input !== "string") return fauxAssistantMessage("Unexpected");
       if (input.includes("Show the plots"))
         return fauxAssistantMessage(
-          input.startsWith("[recurse-origin: operator]")
+          input.startsWith("[recurse-origin: user]")
             ? initial
             : "Unexpected origin",
         );

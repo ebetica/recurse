@@ -11,7 +11,7 @@ export class TakenOverReapBlocked extends Error {
   readonly cid: string;
   constructor(cid: string, title: string | null = null) {
     super(
-      `Agent ${title ? `${cid} ("${title}")` : cid} is taken over by the operator; only the operator can delete it.`,
+      `Agent ${title ? `${cid} ("${title}")` : cid} is taken over by the user; only the user can delete it.`,
     );
     this.cid = cid;
   }

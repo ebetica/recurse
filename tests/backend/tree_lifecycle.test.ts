@@ -77,7 +77,7 @@ test("adopting a managed checkout protects it from an older cleanup snapshot", a
 });
 
 // Regression: #2166 concurrent creates returned 500 rather than retryable refusal
-test("concurrent operator creates return a retryable refusal, not 500", async () => {
+test("concurrent user creates return a retryable refusal, not 500", async () => {
   const { root, env } = world();
   const instance = await build(env);
   await ready(instance);

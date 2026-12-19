@@ -3,7 +3,7 @@
 // roots the script leaves out go to a visible "Unsorted" section. The built-in
 // script is default_sidebar.js.
 import type { SidebarRow, Tags } from "./rows.js";
-import { OPERATOR_TAGS } from "../agent_metadata/index.js";
+import { OWNER_TAGS } from "../agent_metadata/index.js";
 import { EFFORT_LEVEL_RANGE, isEffortLevel } from "../effort_levels.js";
 import "./rows.js";
 
@@ -32,7 +32,7 @@ export function checkNewAgent(value: unknown): NewAgent | undefined {
     for (const [tag, defaults] of Object.entries(config.defaults)) {
       if (
         !/^[a-z0-9-]{1,24}$/.test(tag) ||
-        OPERATOR_TAGS.has(tag) ||
+        OWNER_TAGS.has(tag) ||
         !defaults ||
         typeof defaults !== "object" ||
         Object.keys(defaults).some((key) => key !== "effort") ||
@@ -126,7 +126,7 @@ const LIMITS = {
   totalRowActions: 12,
   text: 40,
 };
-/** An arrangement whose output fails the checks; shown to the operator. */
+/** An arrangement whose output fails the checks; shown to the user. */
 export class ArrangementError extends Error {}
 
 function text(value: unknown, what: string): string {
@@ -197,7 +197,7 @@ function action(
       a.if !== undefined ||
       a.unless !== undefined ||
       checked.set.some(
-        (name) => !/^[a-z0-9-]{1,24}$/.test(name) || OPERATOR_TAGS.has(name),
+        (name) => !/^[a-z0-9-]{1,24}$/.test(name) || OWNER_TAGS.has(name),
       )
     )
       throw new ArrangementError(

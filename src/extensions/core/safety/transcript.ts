@@ -49,9 +49,9 @@ const MAX_TOOL_COMMAND_CHARS = 4_000;
 const MAX_TOOL_OUTPUT_CHARS = 300;
 const MAX_ACTION_CHARS = 60_000;
 const MESSAGE_START =
-  /(?:^|\n)## Message\r?\n(?=(?:\[[^\]\r\n]+ UTC\] )?\[recurse-origin: (?:operator|agent|scheduled|platform|service)\])/g;
+  /(?:^|\n)## Message\r?\n(?=(?:\[[^\]\r\n]+ UTC\] )?\[recurse-origin: (?:user|operator|agent|scheduled|platform|service)\])/g;
 const FRAME_HEADER =
-  /(?:^|\n)(?:\[[^\]\r\n]+ UTC\] )?\[recurse-origin: (operator|agent|scheduled|platform|service)\](?: \[from agent [^\]\r\n]{1,512}\])?\r?\n/g;
+  /(?:^|\n)(?:\[[^\]\r\n]+ UTC\] )?\[recurse-origin: (user|operator|agent|scheduled|platform|service)\](?: \[from agent [^\]\r\n]{1,512}\])?\r?\n/g;
 
 type SplitEvidence = { text: string; origin: RecurseOrigin };
 
@@ -71,7 +71,7 @@ function splitUserEvidence(text: string, durableOnly = false): SplitEvidence[] {
   const result: SplitEvidence[] = [];
   while (match) {
     const bodyStart = FRAME_HEADER.lastIndex;
-    const rawOrigin = match[1];
+    const rawOrigin = match[1] === "user" ? "operator" : match[1];
     const next = FRAME_HEADER.exec(evidence);
     const bodyEnd = next?.index ?? evidence.length;
     const body = evidence.slice(bodyStart, bodyEnd).trimEnd();

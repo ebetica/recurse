@@ -1,4 +1,4 @@
-// Thin operator Settings/provider-auth routes; agent markers never qualify.
+// Thin owner Settings/provider-auth routes; agent markers never qualify.
 // Auth bumps revision/refreshes snapshot, then rewrites catalog best-effort.
 // Provider credentials and instance storage retain separate ownership.
 // Home sync uses only settings_sync's route inventory.
@@ -69,7 +69,7 @@ import { conditionalJson } from "./caching";
 import { apiBody, jsonDictBody } from "./request";
 import { HttpError, jsonResponse, sendReply, type Router } from "./router";
 import type { RecurseUpdates } from "../recurse_update";
-import { requireOperator } from "./backend_keys";
+import { requireOwner } from "./backend_keys";
 import { McpCheckBusy, type McpChecks } from "../mcp_checks";
 
 type Rec = Record<string, unknown>;
@@ -511,16 +511,16 @@ export function registerSettingsRoutes(
   router.api("GET /api/settings/update", async () =>
     deps.recurseUpdates.status(),
   );
-  // Invariant: Only an operator session checks on demand or updates Recurse;
+  // Invariant: Only an owner session checks on demand or updates Recurse;
   // agents, service principals, backend keys and loopback tokens never do.
   router.api("POST /api/settings/update/check", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const status = await deps.recurseUpdates.status({ checkNow: true });
     if (status.skipped) throw new HttpError(409, status.skipped);
     return sendReply(ex, status, (data) => jsonResponse(data, 202));
   });
   router.api("POST /api/settings/update", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const refused = deps.recurseUpdates.apply();
     if (refused) throw new HttpError(409, refused);
     return sendReply(ex, await deps.recurseUpdates.status(), (data) =>
@@ -717,7 +717,7 @@ export function registerSettingsRoutes(
       `POST ${prefix}/code`,
       async (ex) => {
         // Invariant: A rate-limited server-side exchange falls back to a
-        // command the operator runs from their own IP: {"fallback": "local",
+        // command the owner runs from their own IP: {"fallback": "local",
         // ...}.
         const body = await apiBody(ex);
         const code = field(body, "code", "") as string;

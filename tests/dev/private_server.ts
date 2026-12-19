@@ -23,7 +23,7 @@ export interface PrivateServer {
 
 /**
  * The server's environment: HOME, settings, scratch and data under `root`
- * and `data`, the operator login, and a Git identity for agent commits.
+ * and `data`, the user login, and a Git identity for agent commits.
  */
 export function privateEnv(
   root: string,

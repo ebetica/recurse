@@ -325,7 +325,7 @@ RowJump ==
     LET r == [Release(s) EXCEPT !.claim = "jump"]
     IN Next1([r EXCEPT !.jumpDue = off])
 
-\* pinOperatorSend: the appended sent message becomes the tracked row. A send
+\* pinUserSend: the appended sent message becomes the tracked row. A send
 \* that opens its conversation (a new agent) pins it before it is shown.
 Send ==
   \/ s.away /\ s.pin = "none"

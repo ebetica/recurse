@@ -15,7 +15,7 @@ import { buildAuthApp, type AuthApp } from "./http_auth_app";
 import { until } from "./fixtures/durable_host/host";
 import { startOAuthMcpServer } from "./fixtures/mcp_oauth_server";
 
-// Feature: #2761 Settings signs in with registered or operator-owned OAuth clients and refreshes their grants.
+// Feature: #2761 Settings signs in with registered or owner-owned OAuth clients and refreshes their grants.
 test("Settings signs an HTTP MCP server in through the Recurse callback, across a restart, then refreshes and revokes", async () => {
   const root = await mkdtemp(join(tmpdir(), "mcp-sign-in-"));
   const fixture = startOAuthMcpServer();
@@ -27,7 +27,7 @@ test("Settings signs an HTTP MCP server in through the Recurse callback, across 
   });
   const ownAppOptions = {
     registrationEndpoint: null,
-    clientSecret: "operator-$client-secret",
+    clientSecret: "owner-$client-secret",
     tokenRedirect: undefined as string | undefined,
   };
   const ownApp = startOAuthMcpServer(ownAppOptions);
@@ -99,7 +99,7 @@ test("Settings signs an HTTP MCP server in through the Recurse callback, across 
         }),
     });
   let app: AuthApp = await start();
-  const cookie = `chat_auth=${await app.operator.makeToken()}`;
+  const cookie = `chat_auth=${await app.owner.makeToken()}`;
   const at = (path: string) => new URL(path, app.running.url).href;
   const post = (path: string, body: unknown, origin?: string, host?: string) =>
     fetch(at(path), {
@@ -143,7 +143,7 @@ test("Settings signs an HTTP MCP server in through the Recurse callback, across 
     expect(begun.status).toBe(200);
     const { url } = (await begun.json()) as { url: string };
     expect(url.startsWith(`${server.origin}/authorize?`)).toBe(true);
-    expect(decodeURIComponent(url)).not.toContain("operator-$client-secret");
+    expect(decodeURIComponent(url)).not.toContain("owner-$client-secret");
     const consent = await fetch(url, { redirect: "manual" });
     expect(consent.status).toBe(302);
     return consent.headers.get("location")!;
@@ -417,8 +417,8 @@ test("Settings signs an HTTP MCP server in through the Recurse callback, across 
         ownApp: {
           url: ownApp.url,
           oauth: {
-            clientId: "operator-app",
-            clientSecret: "operator-$$client-secret",
+            clientId: "owner-app",
+            clientSecret: "owner-$$client-secret",
           },
         },
       },
@@ -440,15 +440,15 @@ test("Settings signs an HTTP MCP server in through the Recurse callback, across 
     expect(
       JSON.parse(await readFile(configPath, "utf8")).mcpServers.ownApp.oauth
         .clientSecret,
-    ).toBe("operator-$$client-secret");
-    ownApp.clients.set("operator-app", {
+    ).toBe("owner-$$client-secret");
+    ownApp.clients.set("owner-app", {
       redirect_uris: [at("/api/settings/mcp-servers/oauth-callback")],
     });
     const ownCallback = await authorize("ownApp", ownApp);
     const ownPort = app.running.port;
     await app.running.close();
     app = await start(ownPort);
-    expect(ownCallback).not.toContain("operator-$client-secret");
+    expect(ownCallback).not.toContain("owner-$client-secret");
     expect(
       (await fetch(ownCallback, { headers: { cookie }, redirect: "manual" }))
         .status,
@@ -472,12 +472,12 @@ test("Settings signs an HTTP MCP server in through the Recurse callback, across 
     expect(ownApp.grants).toEqual(["authorization_code", "refresh_token"]);
     expect(ownApp.clients.size).toBe(1);
     expect(JSON.stringify(await tracker("ownApp"))).not.toContain(
-      "operator-$client-secret",
+      "owner-$client-secret",
     );
     const readConfig = await fetch(at("/api/settings/mcp-servers"), {
       headers: { cookie },
     });
-    expect(await readConfig.text()).not.toContain("operator-$client-secret");
+    expect(await readConfig.text()).not.toContain("owner-$client-secret");
     const moved = JSON.parse(masked);
     moved.mcpServers.ownApp.oauth.clientId = "different-app";
     expect((await save(JSON.stringify(moved))).status).toBe(400);

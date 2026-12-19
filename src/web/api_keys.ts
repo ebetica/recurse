@@ -1,4 +1,4 @@
-// Operator-only Settings routes for agent-tree API keys (auth/api_keys.ts).
+// Owner-only Settings routes for agent-tree API keys (auth/api_keys.ts).
 // Minting pins a key to a top-level agent whose set limits messages to its
 // family or tree and allows no remote subagents (the agents route lists those),
 // so a key's agents cannot reach further. The secret is returned once.
@@ -9,7 +9,7 @@ import {
   validMaxAgents,
   type ApiKeys,
 } from "../auth";
-import { requireOperator } from "./backend_keys";
+import { requireOwner } from "./backend_keys";
 import { jsonDictBody } from "./request";
 import { HttpError, type Router } from "./router";
 
@@ -29,7 +29,7 @@ export function registerApiKeyRoutes(
     };
   };
   router.api("GET /api/settings/api-keys", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     return (await deps.apiKeys.list()).map(
       (key): ApiKeyRow => ({
         id: key.id,
@@ -44,7 +44,7 @@ export function registerApiKeyRoutes(
     );
   });
   router.api("GET /api/settings/api-keys/agents", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     return deps
       .all()
       .filter(
@@ -63,7 +63,7 @@ export function registerApiKeyRoutes(
       }));
   });
   router.api("POST /api/settings/api-keys", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const body = await jsonDictBody(ex);
     if (!validApiKeyName(body.name))
       throw new HttpError(
@@ -93,7 +93,7 @@ export function registerApiKeyRoutes(
     }
   });
   router.api("DELETE /api/settings/api-keys/{id}", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     if (!(await deps.apiKeys.revoke(ex.params.id!)))
       throw new HttpError(404, "API key not found");
     return { ok: true };

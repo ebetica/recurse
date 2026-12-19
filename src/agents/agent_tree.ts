@@ -658,7 +658,7 @@ export class AgentTree {
       parent,
       model,
       ...(req.operator_selected_model === true
-        ? { operatorSelectedModel: true }
+        ? { userSelectedModel: true }
         : {}),
       takenOver: req.taken_over === true,
       muted: truthy(req.muted),

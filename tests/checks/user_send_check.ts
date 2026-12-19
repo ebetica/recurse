@@ -1,12 +1,12 @@
 import ts from "typescript";
 
 const started = performance.now();
-const owner = "web/conversation/operator-send.ts";
+const owner = "web/conversation/user-send.ts";
 const allowed = new Map([
   [
-    "deliverQueuedOperatorMessage",
+    "deliverQueuedUserMessage",
     new Set([
-      `${owner}:sendOperatorMessage`,
+      `${owner}:sendUserMessage`,
       "web/composer.ts:runJobAttempt",
       "web/artifacts/comment-outbox.ts:attempt",
     ]),
@@ -68,9 +68,9 @@ for await (const file of new Bun.Glob("web/**/*.{ts,tsx,js,mjs}").scan(".")) {
       if (callers && !callers.has(`${file}:${scope}`))
         report(
           node,
-          `${name} bypasses startOperatorSend; use sendOperatorMessage or enqueue inside startOperatorSend`,
+          `${name} bypasses startUserSend; use sendUserMessage or enqueue inside startUserSend`,
         );
-      if (name === "startOperatorSend") foreground = true;
+      if (name === "startUserSend") foreground = true;
       if (
         ts.isPropertyAccessExpression(node.expression) &&
         node.expression.name.text === "push"
@@ -87,7 +87,7 @@ for await (const file of new Bun.Glob("web/**/*.{ts,tsx,js,mjs}").scan(".")) {
           !foreground &&
           !restoration
         )
-          report(node, "foreground enqueue must be inside startOperatorSend");
+          report(node, "foreground enqueue must be inside startUserSend");
       }
     }
     if (
@@ -100,13 +100,13 @@ for await (const file of new Bun.Glob("web/**/*.{ts,tsx,js,mjs}").scan(".")) {
     )
       report(
         node,
-        "deliver endpoint belongs to conversation/operator-send.ts; use sendOperatorMessage",
+        "deliver endpoint belongs to conversation/user-send.ts; use sendUserMessage",
       );
     ts.forEachChild(node, (child) => visit(child, scope, foreground));
   };
   visit(source, "", false);
 }
 console.log(
-  `operator send check: ${files} files, ${failures} violations (${((performance.now() - started) / 1000).toFixed(2)}s)`,
+  `user send check: ${files} files, ${failures} violations (${((performance.now() - started) / 1000).toFixed(2)}s)`,
 );
 if (failures) process.exit(1);

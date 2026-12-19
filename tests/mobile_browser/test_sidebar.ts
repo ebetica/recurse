@@ -584,7 +584,7 @@ export const tests: BrowserTest[] = [
     }
   },
   // Regression: #2696 discovery before the home tree must not freeze empty ranks.
-  async function test_sidebar_prefers_operator_messages_on_hourly_resort(
+  async function test_sidebar_prefers_user_messages_on_hourly_resort(
     browser,
     base,
   ) {
@@ -618,18 +618,14 @@ export const tests: BrowserTest[] = [
     });
     await page.goto(base);
     const rows = page.locator(
-      '.agent[data-id="operator-recent"], .agent[data-id="agent-active"], .agent[data-id="no-operator"]',
+      '.agent[data-id="user-recent"], .agent[data-id="agent-active"], .agent[data-id="no-user"]',
     );
     const order = () =>
       rows.evaluateAll((elements) =>
         elements.map((el) => el.getAttribute("data-id")),
       );
-    await page.locator('.agent[data-id="operator-recent"]').waitFor();
-    expect(await order()).toEqual([
-      "no-operator",
-      "operator-recent",
-      "agent-active",
-    ]);
+    await page.locator('.agent[data-id="user-recent"]').waitFor();
+    expect(await order()).toEqual(["no-user", "user-recent", "agent-active"]);
     await page.unrouteAll({ behavior: "wait" });
     const latest = await seed(1);
     await page.waitForResponse(async (response) => {
@@ -637,27 +633,19 @@ export const tests: BrowserTest[] = [
       const payload = await response.json();
       return (payload.unchanged ? [] : (payload.changed ?? payload)).some(
         (node: any) =>
-          node.id === "operator-recent" && node.operator_message_at === latest,
+          node.id === "user-recent" && node.operator_message_at === latest,
       );
     });
-    expect(await order()).toEqual([
-      "no-operator",
-      "operator-recent",
-      "agent-active",
-    ]);
+    expect(await order()).toEqual(["no-user", "user-recent", "agent-active"]);
     await page.clock.setFixedTime(now + 3_600_001);
     await page.waitForFunction(() => {
       const ids = Array.from(
         (globalThis as any).document.querySelectorAll(".agent"),
         (el: any) => el.dataset.id,
       );
-      return ids.indexOf("operator-recent") < ids.indexOf("no-operator");
+      return ids.indexOf("user-recent") < ids.indexOf("no-user");
     });
-    expect(await order()).toEqual([
-      "operator-recent",
-      "no-operator",
-      "agent-active",
-    ]);
+    expect(await order()).toEqual(["user-recent", "no-user", "agent-active"]);
     await screenshot(page, "sidebar/sidebar-1280");
     await context.close();
   },

@@ -1,5 +1,5 @@
 // Folder reads and file views/saves via a pinned Worker with bounded pages
-// (explorer_remote.ts for other environments): the operator's at any path, a
+// (explorer_remote.ts for other environments): the owner's at any path, a
 // guest's only inside the agent's folder. Search returns fff's page as is.
 // Homes forward via the backend proxy (API 8+). Markdown saves warn.
 import { realpath } from "node:fs/promises";
@@ -14,7 +14,7 @@ import {
   type ExplorerScope,
 } from "./explorer_io";
 import type { RemoteExplorer } from "./explorer_remote";
-import { agentMarked, isOperator } from "./request_auth";
+import { agentMarked, isOwner } from "./request_auth";
 import { guestOf } from "./request";
 import {
   HttpError,
@@ -96,8 +96,8 @@ export function registerExplorerRoutes(
     write = false,
   ): Promise<ExplorerScope> => {
     if (guestOf(ex)) return await guestScope(ex, write);
-    if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
-      throw new HttpError(403, "only the operator can browse files");
+    if (agentMarked(ex) || !isOwner(ex, { allowBackendKey: true }))
+      throw new HttpError(403, "only the instance owner can browse files");
     const owner = ex.params.cid!;
     const root = await deps.cwd(owner, environmentOf(ex));
     if (!root) throw new HttpError(404, "conversation not found");

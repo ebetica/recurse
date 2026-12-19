@@ -1,6 +1,6 @@
 // Sidebar tags on a conversation record: `{name: {at, by, until?}}`, where
 // `by` is "operator" or an agent id and times are epoch seconds. Only the
-// operator sets or clears OPERATOR_TAGS. A tag whose `until` has passed is
+// owner sets or clears OWNER_TAGS. A tag whose `until` has passed is
 // expired: rows drop it when served, and the next change deletes it.
 
 interface Tag {
@@ -15,7 +15,7 @@ export interface TagChange {
   clear: string[];
 }
 
-export const OPERATOR_TAGS: ReadonlySet<string> = new Set([
+export const OWNER_TAGS: ReadonlySet<string> = new Set([
   "archived",
   "snoozed",
   "pinned",
@@ -29,11 +29,11 @@ export class TagRefused extends Error {}
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
-/** Validate a change at `now`; only `operator` may touch OPERATOR_TAGS. */
+/** Validate a change at `now`; only the owner may touch OWNER_TAGS. */
 export function parseTagChange(
   set: unknown,
   clear: unknown,
-  operator: boolean,
+  owner: boolean,
   now: number,
 ): TagChange {
   if (set !== undefined && !isRecord(set))
@@ -46,8 +46,8 @@ export function parseTagChange(
       throw new TagRefused(
         "tag names are 1-24 lowercase letters, digits or '-'",
       );
-    if (!operator && OPERATOR_TAGS.has(name))
-      throw new TagRefused(`only the operator can change the ${name} tag`);
+    if (!owner && OWNER_TAGS.has(name))
+      throw new TagRefused(`only the user can change the ${name} tag`);
     return name;
   };
   for (const [name, until] of Object.entries(set ?? {})) {

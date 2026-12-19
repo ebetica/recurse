@@ -133,7 +133,7 @@ export function permitTools(
   // blocked, failed or aborted; only a call replayed after a restart is missed.
   const running = new Set<string>();
   let moving: string | null = null;
-  // Invariant: installed first, always, so operator hooks, safety review and
+  // Invariant: installed first, always, so user hooks, safety review and
   // the tool all see the environment pinned here.
   registry.install(
     defineExtension({

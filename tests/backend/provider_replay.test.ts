@@ -178,7 +178,7 @@ for (const name of ["openai-codex-sse", "openai-codex-auto", "anthropic-sse"]) {
 // Regression: #3617 Claude uses summarized thinking without a progress reminder and keeps provider fallbacks.
 test("Claude turns request summarized thinking and preserve fallbacks", async () => {
   const agentDir = mkdtempSync(join(tmpdir(), "thinking-display-"));
-  const configuredModel = "operator-summary";
+  const configuredModel = "user-summary";
   const configuredBeta = "fine-grained-tool-streaming-2025-05-14";
   await Bun.write(
     join(agentDir, "models.json"),

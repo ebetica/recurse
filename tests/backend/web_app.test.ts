@@ -68,7 +68,7 @@ test("RECURSE_TRUSTED_PROXIES decides whose forwarding headers count", async () 
   expect(await proxied.text()).toContain("cross-site request blocked");
 });
 
-test("a sign-in proxy names the operator only from a trusted peer", async () => {
+test("a sign-in proxy names the owner only from a trusted peer", async () => {
   const { root, env } = appWorld({ password: true });
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   await writeFile(join(root, "proxy-secret"), "s3cret\n");
@@ -395,7 +395,7 @@ test("a create right after serve() is refused until ready", async () => {
   await Promise.all(app.detached);
 });
 
-// Feature: #4212 The operator’s autosaves should reach the owner once, without starting a run.
+// Feature: #4212 The owner’s autosaves should reach the owner once, without starting a run.
 test("the next owner request includes one Doc edit note for repeated autosaves", async () => {
   const { root, env } = appWorld();
   cleanup.push(() => void retire(root, join(dirname(root), ".trash")));

@@ -104,7 +104,7 @@ test("idle interrupt delivers the message but reports no running turn stopped", 
   }
 });
 
-test("an operator message sent mid-reply waits for the reply; Stop then Send cuts at once", async () => {
+test("a user message sent mid-reply waits for the reply; Stop then Send cuts at once", async () => {
   const { host, faux, deliver } = world();
   const first = held(fauxAssistantMessage("whole first reply"));
   const second = held(fauxAssistantMessage("cut second reply"));

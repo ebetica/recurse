@@ -306,7 +306,7 @@ type SendPin = {
   frozenTop: number | null;
   held: boolean;
 };
-// Follows the reply's bottom only until the operator's send reaches the top.
+// Follows the reply's bottom only until the user's send reaches the top.
 let sendPin: SendPin | null = null;
 export function releaseBottomFollow(): void {
   disclosureHold = null;
@@ -324,7 +324,7 @@ export function followLatestReply(): void {
 }
 const rowElement = (row: string) =>
   msgsEl.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(row)}"]`);
-// Operator messages after the row: stored ones, then queued copies.
+// User messages after the row: stored ones, then queued copies.
 function sendsAfter(row: HTMLElement | null): [HTMLElement[], HTMLElement[]] {
   const after = [...msgsEl.querySelectorAll<HTMLElement>(".msg.user")].filter(
     (bubble) =>
@@ -336,20 +336,20 @@ function sendsAfter(row: HTMLElement | null): [HTMLElement[], HTMLElement[]] {
     after.filter((bubble) => !bubble.dataset.rowId),
   ];
 }
-export function prepareOperatorSendScroll(recipient: string | null): void {
+export function prepareUserSendScroll(recipient: string | null): void {
   const conv = state.currentConv;
   if (recipient && conv?.id === recipient) {
     if (["running", "interrupting"].includes(conv.status))
       holdQueuedSend(recipient);
-    else pinOperatorSend(recipient);
+    else pinUserSend(recipient);
   }
 }
 
 /**
  * Follows a send to the viewport top without scrolling past it: the newest
- * operator message after the last stored row at send time, until a queued send.
+ * user message after the last stored row at send time, until a queued send.
  */
-export function pinOperatorSend(conversation: string): void {
+export function pinUserSend(conversation: string): void {
   disclosureHold = null;
   bottomFollowConversation = null;
   viewportHold = null;
@@ -658,9 +658,9 @@ if (typeof ResizeObserver !== "undefined") {
 function pendingBubble(conv: Conversation, m: Message): TemplateResult {
   const { cancel, retry } = pendingMessageActions(conv, m);
   // Guests can't retry or remove messages (web/access.ts).
-  const operator = can("operate");
+  const owner = can("operate");
   const btn =
-    operator && canRemovePendingMessage(m)
+    owner && canRemovePendingMessage(m)
       ? pendingMessageRemoveButton(cancel)
       : nothing;
   const bubble = html`<div class="bubble">${userBubble(m.content)}</div>`;
@@ -685,7 +685,7 @@ function pendingBubble(conv: Conversation, m: Message): TemplateResult {
   </button>`;
   const failure = html`<div class="pending-failure" role="alert">
     <span class="pending-failure-text" title=${full}>${detail}</span>
-    ${operator ? retryBtn : nothing}${operator && canRemovePendingMessage(m)
+    ${owner ? retryBtn : nothing}${owner && canRemovePendingMessage(m)
       ? pendingMessageDismissButton(cancel)
       : nothing}
   </div>`;

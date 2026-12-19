@@ -298,7 +298,7 @@ export function captureRequests(
         return completion && reply
           ? Promise.resolve(result).then((response) => {
               // Invariant: A failed reviewer reply may echo credentials or
-              // request text. Its operator diagnostic is recorded separately.
+              // request text. Its user diagnostic is recorded separately.
               const stopReason = (
                 response as { stopReason?: string } | undefined
               )?.stopReason;

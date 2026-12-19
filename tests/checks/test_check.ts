@@ -1009,7 +1009,7 @@ if (import.meta.main) {
         `Cap regressions always fail. On success, lower any improved caps in ${capsPath} and print a reminder to commit the change.\n` +
         "--diff compares the working tree with git merge-base REF HEAD; --diff-exact uses BASE directly. The resolved base SHA is printed once. Use only one diff flag.\n" +
         "Both diff modes require every Feature/Regression tag PR id at the resolved base to remain in a tag directly above the same named test, including moves between test files and regardless of tag kind. Missing ids need a PR-body line Removes-feature: #PR <file> <test name> or Removes-regression: #PR <file> <test name>, matching the original kind; trailing reasons are allowed.\n" +
-        "Both diff modes require an exact PR-body line Test-review: PASS <full head SHA> for added or changed test-check-allow comments or allowance entries, including moved or renamed comments. The SHA must equal git HEAD and tests/ must have no uncommitted changes. The Coordinator adds this line only after an independent test reviewer passes that exact head. Old operator approval lines are not accepted. File size sweeps are checked by the static gate.",
+        "Both diff modes require an exact PR-body line Test-review: PASS <full head SHA> for added or changed test-check-allow comments or allowance entries, including moved or renamed comments. The SHA must equal git HEAD and tests/ must have no uncommitted changes. The Coordinator adds this line only after an independent test reviewer passes that exact head. Old user approval lines are not accepted. File size sweeps are checked by the static gate.",
     );
   else {
     const strictFlags = args.filter(

@@ -9,7 +9,7 @@ const pending = new Map<string, Promise<boolean>>();
 const decoder = new TextDecoder();
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** Record a known identity; return false when the operator must supply one. */
+/** Record a known identity; return false when the user must supply one. */
 export function prepareGitIdentity(
   repoDir: string,
   environ: Env = process.env,

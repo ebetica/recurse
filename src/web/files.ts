@@ -1,7 +1,7 @@
 // Owner-scoped files and draft uploads: foreign owners are 404; bound bodies.
 // Downloads are inert; image/media/Artifact previews retain sandbox CSP.
-// Saved app state is operator-only HTTP: raw JSON, owner-scoped, no-store.
-// Operator-only path images: bounded no-store snapshots scoped by conversation.
+// Saved app state is owner-only HTTP: raw JSON, owner-scoped, no-store.
+// Owner-only path images: bounded no-store snapshots scoped by conversation.
 
 import type { ArtifactDeletion } from "../shared/artifact_records";
 import { realpath } from "node:fs/promises";
@@ -59,7 +59,7 @@ import {
 import { rangedResponse, type OpenedFile } from "./static";
 import { conditionalBytes, PRIVATE_REVALIDATE, weakEtag } from "./caching";
 import { resizable, thumbnail } from "./thumbnails";
-import { agentMarked, isOperator } from "./request_auth";
+import { agentMarked, isOwner } from "./request_auth";
 import { guestOf } from "./request";
 import { readPathImage } from "./path_image";
 
@@ -524,9 +524,12 @@ export function registerFileRoutes(
     async (ex) => {
       if (
         !guestOf(ex) &&
-        (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
+        (agentMarked(ex) || !isOwner(ex, { allowBackendKey: true }))
       )
-        throw new HttpError(403, "only the operator can view local images");
+        throw new HttpError(
+          403,
+          "only the instance owner can view local images",
+        );
       if (str(ex, "artifact") !== null)
         throw new HttpError(
           404,
@@ -1171,8 +1174,11 @@ export function registerFileRoutes(
   );
   registerArtifactCommentRoutes(router, deps, artifactOwner, artifactFailure);
   const appState = (ex: Exchange) => {
-    if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
-      throw new HttpError(403, "only the operator can access saved App state");
+    if (agentMarked(ex) || !isOwner(ex, { allowBackendKey: true }))
+      throw new HttpError(
+        403,
+        "only the instance owner can access saved App state",
+      );
     return { owner: artifactOwner(ex.query.agent), id: ex.params.artifact_id! };
   };
   const appStateOptions = {

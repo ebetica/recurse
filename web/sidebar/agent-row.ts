@@ -47,7 +47,7 @@ const RELATIONSHIP_DESCRIPTION: Record<TreeRelationship, string> = {
 const TAKEN_OVER_TAG = html`<span
   class="takeover-tag"
   aria-hidden="true"
-  title="Taken over by the operator"
+  title="Taken over by the user"
   >${unsafeHTML(TAKEN_OVER_ICON)}</span
 >`;
 const SAFETY_OFF_TAG = html`<span

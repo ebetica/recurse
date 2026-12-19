@@ -39,13 +39,13 @@ test("an agent's tools act as that agent with its own token", async () => {
     );
   try {
     await until(() => app.instance.lifecycle.readinessSnapshot().ready);
-    const { token: operatorToken } = await Bun.file(
+    const { token: ownerToken } = await Bun.file(
       join(data, "server.json"),
     ).json();
     await writeFile(
       join(data, "server.json"),
       JSON.stringify({
-        token: operatorToken,
+        token: ownerToken,
         port: Number(new URL(running.url).port),
       }),
     );
@@ -76,7 +76,7 @@ test("an agent's tools act as that agent with its own token", async () => {
       {
         method: "POST",
         headers: {
-          "x-loopback-token": String(operatorToken),
+          "x-loopback-token": String(ownerToken),
           "x-recurse-bundled-tool": "subagent",
           "content-type": "application/json",
         },
@@ -131,18 +131,18 @@ test("an agent's tools act as that agent with its own token", async () => {
       detail: "x-recurse-agent does not match the agent token",
     });
     const borrowed = await call({
-      "x-loopback-token": String(operatorToken),
+      "x-loopback-token": String(ownerToken),
       "x-recurse-agent": sender,
     });
     expect(borrowed.status).toBe(403);
     expect(
-      (await call({ "x-loopback-token": String(operatorToken) })).status,
+      (await call({ "x-loopback-token": String(ownerToken) })).status,
     ).toBe(200);
 
     const reaped = await fetch(`${running.url}/api/conversations/${sender}`, {
       method: "DELETE",
       headers: {
-        "x-loopback-token": String(operatorToken),
+        "x-loopback-token": String(ownerToken),
         "x-recurse-bundled-tool": "subagent",
       },
     });

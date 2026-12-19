@@ -80,7 +80,7 @@ cover it. All three conditions are required, even for tests on the Pass list;
 the missing-evidence NOTE exception does not apply to allowances. A reason that describes the inputs
 ("boundary cases", "near misses", "pure state selector", "direct inputs
 distinguish…", "constructed inputs") instead of a real path is this rule.
-Example: `// test-check-allow: T9 Operator-reported approximation patterns and
+Example: `// test-check-allow: T9 User-reported approximation patterns and
 Markdown boundary cases.` over invented Markdown strings, when the same PR's
 browser test sends them through the fake provider.
 
@@ -157,7 +157,7 @@ already adds or has a browser or integration test of the same behaviour.
   `tests/checks/test_check.ts --diff REF --pr-body FILE` requires that line for new
   or changed allowance comments and JSON entries, including moved or renamed
   comments. It compares the full SHA with `git HEAD`; stale or abbreviated
-  SHAs and old `Operator-approved-test-allowance:` lines do not qualify.
+  SHAs and old approval lines do not qualify.
   Uncommitted changes under `tests/` also invalidate the review declaration.
 - Implementers never write the line or create their own test reviewers; only
   the Coordinator adds it after checking the independent review transcript

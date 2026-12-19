@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Validate operator decisions, instruction links and Markdown sweep sizes.
+// Validate user decisions, instruction links and Markdown sweep sizes.
 import { existsSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
@@ -14,7 +14,7 @@ const OPTIONAL = ["play", "ground"].join("");
 const problems: string[] = [];
 const ledger = readSweepLedger();
 const claim =
-  /\b(?:by\s+design|deliberately|intentionally|on\s+purpose|we\s+(?:have\s+)?(?:chose|choose|decided|prefer)|chosen\s+by|operator(?:['’]s)?\s+(?:has\s+)?(?:asked|wants|chose|decided|prefers|approved|choice|decision|preference)|recorded\s+decision|decision\s+(?:this|the)\s+(?:repo|repository|project)|per\s+the\s+operator)\b/i;
+  /\b(?:by\s+design|deliberately|intentionally|on\s+purpose|we\s+(?:have\s+)?(?:chose|choose|decided|prefer)|chosen\s+by|operator(?:['’]s)?\s+(?:has\s+)?(?:asked|wants|chose|decided|prefers|approved|choice|decision|preference)|the\s+user\s+(?:has\s+)?(?:asked|wants|decided|approved)|recorded\s+decision|decision\s+(?:this|the)\s+(?:repo|repository|project)|per\s+the\s+(?:operator|user))\b/i;
 const log = existsSync(logPath) ? await readFile(logPath, "utf8") : undefined;
 const entries = new Set(
   log === undefined ? [] : decisions(log).map(({ id }) => id),

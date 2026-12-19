@@ -47,7 +47,7 @@ const STATES: Record<
   },
   "taken-over": {
     label: "Taken over",
-    description: "Taken over by the operator",
+    description: "Taken over by the user",
   },
   interrupting: {
     label: "Interrupting",
@@ -75,7 +75,7 @@ const KNOWN = new Set(Object.keys(STATES));
 
 // Presents canonical status, safely visible for malformed/legacy values.
 // Takeover changes only the idle ring; running/settled states and errors remain
-// visible with the operator-hold tag beside them.
+// visible with the user-hold tag beside them.
 export function presentAgentState(
   status: TreeNode["status"],
   restartParked?: boolean,
@@ -101,7 +101,7 @@ export function presentAgentState(
   return {
     ...state,
     label: `${state.label} · Taken over`,
-    description: `${state.description}, taken over by the operator`,
+    description: `${state.description}, taken over by the user`,
   };
 }
 

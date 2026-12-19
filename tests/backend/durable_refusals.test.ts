@@ -18,7 +18,7 @@ const refused = (rawStopReason: string, errorMessage: string) =>
     rawStopReason,
   }) as AssistantMessage;
 const said = (request: ModelContext) => JSON.stringify(request.messages);
-const operator = (text: string) => `[recurse-origin: operator]\n${text}`;
+const user = (text: string) => `[recurse-origin: operator]\n${text}`;
 
 for (const [rawStopReason, errorMessage, shown] of [
   [
@@ -44,9 +44,9 @@ for (const [rawStopReason, errorMessage, shown] of [
       seen(fauxAssistantMessage("First answer.")),
       seen(refused(rawStopReason, errorMessage)),
     ]);
-    await first.host.send("c1", operator("first message"), "op:1");
+    await first.host.send("c1", user("first message"), "op:1");
     await until(idle(first.host));
-    await first.host.send("c1", operator("REFUSED MESSAGE"), "op:2");
+    await first.host.send("c1", user("REFUSED MESSAGE"), "op:2");
     await until(idle(first.host));
     expect(said(requests[1]!)).toContain("REFUSED MESSAGE");
     const view = await first.host.view("c1", { limit: 50 });
@@ -62,7 +62,7 @@ for (const [rawStopReason, errorMessage, shown] of [
 
     const second = fauxHost(dir);
     second.faux.setResponses([seen(fauxAssistantMessage("Next answer."))]);
-    await second.host.send("c1", operator("next message"), "op:3");
+    await second.host.send("c1", user("next message"), "op:3");
     await until(idle(second.host));
     const next = said(requests[2]!);
     expect(next).toContain("first message");
@@ -92,11 +92,11 @@ test("a refusal after a retried overload leaves the message out", async () => {
       return fauxAssistantMessage("Next answer.");
     },
   ]);
-  await host.send("c1", operator("first message"), "op:1");
+  await host.send("c1", user("first message"), "op:1");
   await until(idle(host));
-  await host.send("c1", operator("REFUSED MESSAGE"), "op:2");
+  await host.send("c1", user("REFUSED MESSAGE"), "op:2");
   await until(idle(host), 30_000);
-  await host.send("c1", operator("next message"), "op:3");
+  await host.send("c1", user("next message"), "op:3");
   await until(idle(host));
   expect(said(requests[0]!)).toContain("First answer.");
   expect(said(requests[0]!)).not.toContain("REFUSED MESSAGE");
@@ -130,15 +130,15 @@ test("a refusal after an overflow compaction leaves the retained message out", a
       return typeof answer === "function" ? answer(request) : answer;
     }),
   );
-  await host.send("c1", operator("first message"), "op:1");
+  await host.send("c1", user("first message"), "op:1");
   await until(idle(host));
   await host.send(
     "c1",
-    operator(`REFUSED MESSAGE ${"word ".repeat(20_000)}`),
+    user(`REFUSED MESSAGE ${"word ".repeat(20_000)}`),
     "op:2",
   );
   await until(idle(host), 30_000);
-  await host.send("c1", operator("next message"), "op:3");
+  await host.send("c1", user("next message"), "op:3");
   await until(idle(host));
   expect(said(requests[0]!)).toContain("SUMMARY");
   expect(said(requests[0]!)).not.toContain("REFUSED MESSAGE");
@@ -170,14 +170,14 @@ test("a crash between the omission and the refusal restores the message", async 
   await host.open("c1");
   await until(idle(host), 30_000);
   expect(requests).toHaveLength(0);
-  await host.send("c1", operator("next message"), "op:3");
+  await host.send("c1", user("next message"), "op:3");
   await until(idle(host));
   expect(said(requests[0]!)).toContain("REFUSED MESSAGE");
   expect(
     ((await host.prompt("c1")).request as { context: ModelContext }).context
       .messages,
   ).toEqual(requests[0]!.messages);
-  await host.send("c1", operator("another message"), "op:4");
+  await host.send("c1", user("another message"), "op:4");
   await until(idle(host));
   expect(said(requests[1]!)).toContain("Answer after restart.");
   expect(said(requests[1]!)).toContain("REFUSED MESSAGE");
@@ -199,11 +199,11 @@ test("a failure that is not a refusal keeps the message for the next request", a
       return fauxAssistantMessage("Next answer.");
     },
   ]);
-  await host.send("c1", operator("first message"), "op:1");
+  await host.send("c1", user("first message"), "op:1");
   await until(idle(host));
-  await host.send("c1", operator("FAILED MESSAGE"), "op:2");
+  await host.send("c1", user("FAILED MESSAGE"), "op:2");
   await until(idle(host));
-  await host.send("c1", operator("next message"), "op:3");
+  await host.send("c1", user("next message"), "op:3");
   await until(idle(host));
   expect(said(requests[0]!)).toContain("FAILED MESSAGE");
   await host.close();

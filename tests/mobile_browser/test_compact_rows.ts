@@ -711,7 +711,7 @@ export const tests: BrowserTest[] = [
   },
 
   // Regression: #3341 #3313 #3317 keep following after a hidden jump.
-  async function test_durable_operator_compact_two_places(browser, base) {
+  async function test_durable_user_compact_two_places(browser, base) {
     const { agent } = await postFixture(base, "seed-durable-compactable");
     const page = await browser.newPage({
       viewport: { width: 1280, height: 900 },

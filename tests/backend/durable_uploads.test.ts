@@ -46,7 +46,7 @@ function tallPng(width = 16, height = 2244, noisy = false): Uint8Array {
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-test("Durable operator attachments reach the provider, transcript and inspector after reopen", async () => {
+test("Durable user attachments reach the provider, transcript and inspector after reopen", async () => {
   const world = await switchoverWorld();
   const { instance } = world;
   const cid = "uploads";
@@ -68,7 +68,7 @@ test("Durable operator attachments reach the provider, transcript and inspector 
     );
     const file = await instance.reap.admitConversationUpload(
       cid,
-      new TextEncoder().encode("operator document"),
+      new TextEncoder().encode("user document"),
       "notes.txt",
     );
     const ids = [String(image.id), String(file.id)];

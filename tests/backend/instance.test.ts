@@ -116,7 +116,7 @@ test("Agent Skills locations load for roots and children and refresh between req
     expect(request).toContain(
       file
         ? "/skill:repo-agents [Attached file(s) are on disk"
-        : "/skill:repo-agents [recurse-origin: operator]",
+        : "/skill:repo-agents [recurse-origin: user]",
     );
     const system = JSON.stringify(captured.system_messages);
     for (const [dir, name] of locations.slice(1, -1)) {
@@ -139,16 +139,16 @@ test("Agent Skills locations load for roots and children and refresh between req
   }
 });
 
-test("Durable delivery persists only unique operator admission times", async () => {
+test("Durable delivery persists only unique user admission times", async () => {
   const { env } = world();
   const { instance, faux } = await buildFaux(env);
   const active = held(fauxAssistantMessage("Before clear"));
   faux.setResponses([
-    fauxAssistantMessage("Operator reply"),
+    fauxAssistantMessage("User reply"),
     fauxAssistantMessage("Agent reply"),
-    fauxAssistantMessage("Second operator reply"),
+    fauxAssistantMessage("Second user reply"),
     active.step,
-    fauxAssistantMessage("Held operator reply"),
+    fauxAssistantMessage("Held user reply"),
   ]);
   await ready(instance);
   const conv = await instance.create.create({ title: "Ordering" });

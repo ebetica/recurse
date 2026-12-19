@@ -39,7 +39,7 @@ async function openPane(page: Page, width: number, pane: "explorer" | "diff") {
 }
 
 export const tests: BrowserTest[] = [
-  // Feature: #4063 guests open a share link, read its subtree with Explorer and Changes, and never see operator controls.
+  // Feature: #4063 guests open a share link, read its subtree with Explorer and Changes, and never see owner controls.
   async function test_share_link_guest_reads_subtree(browser) {
     const server = await startServer({ auth: true });
     const repo = join(server.data, "target-repo");
@@ -48,7 +48,7 @@ export const tests: BrowserTest[] = [
     await git(repo, "add", "-A");
     await git(repo, "commit", "-qm", "base");
     await Bun.write(join(repo, "a.txt"), "base\nguest can see this line\n");
-    const operator = (path: string, body?: unknown) =>
+    const ownerRequest = (path: string, body?: unknown) =>
       fetch(`${server.base}${path}`, {
         method: body === undefined ? "GET" : "POST",
         headers: {
@@ -60,26 +60,26 @@ export const tests: BrowserTest[] = [
       });
     try {
       const { agent } = (await (
-        await operator("__browser-test/seed-durable-rejected", {
+        await ownerRequest("__browser-test/seed-durable-rejected", {
           agent: "shared-failure",
           kind: "bad-request",
           errorMessage: '400: {"message":"Private provider detail"}',
         })
       ).json()) as { agent: string };
-      await operator(`api/conversations/${agent}/rename`, {
+      await ownerRequest(`api/conversations/${agent}/rename`, {
         title: "Helper",
       });
       const payload = `<img src=x onerror="window.__guestXss=1"> payload`;
       expect(
         (
-          await operator(`api/conversations/${agent}/deliver`, {
+          await ownerRequest(`api/conversations/${agent}/deliver`, {
             content: payload,
           })
         ).ok,
       ).toBe(true);
       for (const width of [1280, 390]) {
         const link = (await (
-          await operator("api/settings/share-links", {
+          await ownerRequest("api/settings/share-links", {
             label: `Review ${width}`,
             agent: server.root,
           })
@@ -114,7 +114,7 @@ export const tests: BrowserTest[] = [
           ).toBeUndefined();
           if (!phone) {
             await page.getByText("First answer.", { exact: true }).waitFor();
-            await operator(`api/conversations/${agent}/deliver`, {
+            await ownerRequest(`api/conversations/${agent}/deliver`, {
               content: "Rejected question",
             });
           }
@@ -167,7 +167,7 @@ export const tests: BrowserTest[] = [
   async function test_share_link_guest_sends_and_stops(browser) {
     const server = await startServer({ auth: true });
     try {
-      const operator = (path: string, body: unknown) =>
+      const ownerRequest = (path: string, body: unknown) =>
         fetch(`${server.base}${path}`, {
           method: "POST",
           headers: {
@@ -178,7 +178,7 @@ export const tests: BrowserTest[] = [
           body: JSON.stringify(body),
         });
       const { agent } = (await (
-        await operator("__browser-test/seed-durable-stop", {
+        await ownerRequest("__browser-test/seed-durable-stop", {
           agent: "guest-talk",
           title: "Talk",
           permissions: {
@@ -188,7 +188,7 @@ export const tests: BrowserTest[] = [
         })
       ).json()) as { agent: string };
       const link = (await (
-        await operator("api/settings/share-links", {
+        await ownerRequest("api/settings/share-links", {
           label: "Chat",
           agent,
           can_message: true,
@@ -260,7 +260,7 @@ export const tests: BrowserTest[] = [
   // Regression: #4297 Copy link exposed the conversation; leaving phone layout could abort reopening the link (#4224, #4063).
   async function test_artifact_copy_link_shares_only_one_artifact(browser) {
     const server = await startServer({ auth: true });
-    const operator = (path: string, body: unknown) =>
+    const ownerRequest = (path: string, body: unknown) =>
       fetch(`${server.base}${path}`, {
         method: "POST",
         headers: {
@@ -272,7 +272,7 @@ export const tests: BrowserTest[] = [
       });
     try {
       const { agent, id } = (await (
-        await operator("__browser-test/seed-artifact-sections", {
+        await ownerRequest("__browser-test/seed-artifact-sections", {
           markdown:
             "# Shared report\n\nOnly this report is shared.\n\n## Field checks\n\n- [x] Record counts\n- [ ] Review results\n\n| Site | Count |\n| --- | ---: |\n| Lake | 12 |\n| Marsh | 8 |\n",
         })
@@ -425,7 +425,7 @@ export const tests: BrowserTest[] = [
       const version = listed[0]!.version;
       const comments = `${server.base}api/artifacts/${id}/comments`;
       const asked = (await (
-        await operator(`api/artifacts/${id}/comments?agent=${agent}`, {
+        await ownerRequest(`api/artifacts/${id}/comments?agent=${agent}`, {
           version,
           quote: "Only this report is shared.",
           text: "Check the counts",
@@ -444,10 +444,10 @@ export const tests: BrowserTest[] = [
           })
         ).ok,
       ).toBeTrue();
-      await operator(`api/artifacts/${id}/comments?agent=${agent}`, {
+      await ownerRequest(`api/artifacts/${id}/comments?agent=${agent}`, {
         version,
         quote: "Field checks",
-        text: "Unsent operator note",
+        text: "Unsent owner note",
       });
       await addComment(
         {
@@ -459,7 +459,7 @@ export const tests: BrowserTest[] = [
         {
           id: `agent.${agent}`,
           kind: "agent",
-          name: "Operator",
+          name: "Owner",
           moderator: true,
         },
         {
@@ -487,7 +487,7 @@ export const tests: BrowserTest[] = [
                   id: "0123456789abcdef",
                   replacement: "fedcba9876543210",
                   rev: 1,
-                  text: "Operator's unmarked comment",
+                  text: "Owner's unmarked comment",
                   anchor: { version, quote: "Only this report is shared." },
                 },
               ],
@@ -511,8 +511,8 @@ export const tests: BrowserTest[] = [
           "Counts checked",
         ]);
         await browserExpect(cards.locator(".report-comment-meta")).toHaveText([
-          "Operator",
-          "Operator · Agent",
+          "Owner",
+          "Owner · Agent",
         ]);
         await browserExpect(
           page.getByRole("button", { name: /^Resolve/ }),
@@ -529,7 +529,7 @@ export const tests: BrowserTest[] = [
           page.getByRole("button", { name: "Edit", exact: true }),
         ).toHaveCount(0);
         const other = (await (
-          await operator("__browser-test/publish-review-artifact", {
+          await ownerRequest("__browser-test/publish-review-artifact", {
             agent,
             markdown: "Private",
           })
@@ -613,7 +613,7 @@ export const tests: BrowserTest[] = [
           "Only this report is shared.",
         );
         const later = (await (
-          await operator("__browser-test/publish-review-artifact", {
+          await ownerRequest("__browser-test/publish-review-artifact", {
             agent,
             id,
             markdown: "Updated report",
@@ -646,10 +646,10 @@ export const tests: BrowserTest[] = [
           ).toBeVisible();
         }
         const deck = (await (
-          await operator("__browser-test/seed-slide-deck", {})
+          await ownerRequest("__browser-test/seed-slide-deck", {})
         ).json()) as { agent: string; id: string; version: string };
         const link = (await (
-          await operator("api/settings/share-links", {
+          await ownerRequest("api/settings/share-links", {
             label: "Slide review",
             agent: deck.agent,
             artifact: deck.id,
@@ -702,7 +702,7 @@ export const tests: BrowserTest[] = [
   // Feature: #4063 a revoked link ends the guest's open app on the expired-link page.
   async function test_share_link_revoked_inside_app(browser) {
     const server = await startServer({ auth: true });
-    const operator = (method: string, path: string, body?: unknown) =>
+    const ownerRequest = (method: string, path: string, body?: unknown) =>
       fetch(`${server.base}${path}`, {
         method,
         headers: {
@@ -714,7 +714,7 @@ export const tests: BrowserTest[] = [
       });
     try {
       const link = (await (
-        await operator("POST", "api/settings/share-links", {
+        await ownerRequest("POST", "api/settings/share-links", {
           label: "Soon revoked",
           agent: server.root,
         })
@@ -726,7 +726,7 @@ export const tests: BrowserTest[] = [
         await page.goto(`${server.base}${link.path.slice(1)}`);
         await page.waitForURL(/#agent=/);
         await page.locator(".agent").first().waitFor();
-        await operator("DELETE", `api/settings/share-links/${link.id}`);
+        await ownerRequest("DELETE", `api/settings/share-links/${link.id}`);
         await page.evaluate(() => {
           (globalThis as any).location.hash = "agent=missing";
         });

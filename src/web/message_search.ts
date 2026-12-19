@@ -2,7 +2,7 @@
 // Targets come from live records or the archive index, never caller file paths.
 // `all` searches live agents; `deleted` adds retained reaped agents; explicit
 // archive ids also read cleared history. Narrowed callers see only their reach.
-import { callerAgent, isOperator } from "./request_auth";
+import { callerAgent, isOwner } from "./request_auth";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import {
@@ -30,7 +30,7 @@ interface SearchDeps extends SearchSelection {
 function authorize(ex: Exchange, deps: SearchDeps): void {
   if (
     !deps.loopbackAuthenticated(ex) &&
-    !isOperator(ex, { allowBackendKey: true })
+    !isOwner(ex, { allowBackendKey: true })
   )
     throw new HttpError(403);
   deps.requireReady();

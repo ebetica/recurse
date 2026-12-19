@@ -1,4 +1,4 @@
-// Environments an operator's launcher starts for one agent, recorded in launched.json.
+// Environments a user's launcher starts for one agent, recorded in launched.json.
 import { randomBytes } from "node:crypto";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -210,9 +210,7 @@ export class LaunchedEnvironments {
     }
     const launcher = await this.launcher(spec);
     if (launcher === undefined)
-      throw new Error(
-        `no launcher ${spec}: the operator adds launchers/<name>.ts`,
-      );
+      throw new Error(`no launcher ${spec}: the user adds launchers/<name>.ts`);
     const label = this.#label(launcher, agent);
     if (!AGENT_ID.test(agent) || !validEnvironmentLabel(label))
       throw new Error(`${label} is not a usable environment label`);

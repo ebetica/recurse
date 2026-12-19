@@ -28,7 +28,7 @@ export interface Created {
 
 /**
  * Resolve `request` (the default when empty) and narrow it by `creator`'s set;
- * a null creator is the operator, who may give any set.
+ * a null creator is the user, who may give any set.
  */
 export function createPermissions(
   sets: PermissionSets,

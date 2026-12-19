@@ -524,10 +524,10 @@ test("document saves merge, retain conflicts and recover interrupted publication
   expect(await Bun.file(other).exists()).toBe(false);
 });
 
-// Regression: #4144 Saving from an unapplied draft silently dropped the operator’s text.
+// Regression: #4144 Saving from an unapplied draft silently dropped the user’s text.
 test("a conflicted draft is not a merge base until its edits reach HEAD", async () => {
   const { doc, page, git, request, put } = await openDoc();
-  const ours = "Operator\n\nClosing\n",
+  const ours = "User\n\nClosing\n",
     theirs = "Agent\n\nClosing\n";
   await writeFile(page, theirs);
   await git("commit", "-qam", "Unpublished change");

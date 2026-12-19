@@ -29,15 +29,25 @@ Modal commits the Volume in the background without locking out other writers.
 Even with one container configured, a lost server may still be writing when its
 replacement starts. Before reloading the Volume or starting Bun, a replacement
 must atomically claim the previous writer's stop receipt in the sleep-check Dict.
+[`_claim_writer`](modal_app.py) writes an `alive:` lease before claiming.
+[`Web._renew_lease`](modal_app.py) renews it every 15 seconds. After 120 seconds
+without renewal, [`Web._watch_lease`](modal_app.py) fences the writer: it kills
+Bun's process group and exits to prevent two writers from running at once.
+
 Failed startup leaves a receipt if Bun never spawned. Otherwise,
 [`Web.stop`](modal_app.py) writes the receipt once `_stop_web` proves
 Bun's process group is gone, even after forced cleanup. The same Dict update
 records exit and commit timings in `last_stop` and the final commit outcome:
 `ok`, `timeout`, `error: …` or `skipped` (forced kill or nonzero exit).
-If cleanup fails, the exit hook never runs or the container is lost before it
-writes the receipt, startup may need [manual confirmation](deploy.md#when-a-deployment-fails).
-A live writer can look absent after seven days without keepalive reads (disabled
-or prolonged outage), or 30 days after writing in Dicts created before 2025-05-20.
+
+If the writer leaves no receipt, a replacement writes a `lost:` receipt five
+minutes after the last renewal, takes over and logs a warning: **writes after
+that writer's last Volume commit may be lost**. This assumes clock skew fits
+within the three-minute gap between fencing and takeover.
+[Manual confirmation with `deploy.py unblock`](deploy.md#when-a-deployment-fails)
+may still be needed if the previous writer left neither a receipt nor a lease,
+or a replacement died after claiming the receipt but before registering itself
+as writer.
 
 The web container starts Bun in its own process group
 with `RECURSE_SLEEP_WHEN_IDLE=1`: when nobody uses the instance it tells

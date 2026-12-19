@@ -1,4 +1,4 @@
-// Operators/live loopback agents share transport; keys stay private here.
+// Owners/live loopback agents share transport; keys stay private here.
 // Agents never reach Settings, credentials or safety changes, whatever the key.
 // Bound per-label calls through EOF/cancellation; offline calls queue nothing.
 // Validate paths; refuse redirects; sandbox remote apps under an opaque origin.
@@ -7,7 +7,7 @@ import { authMethod } from "./request_auth";
 import { validBackendLabel } from "../shared/backend_label";
 import { backendAgentAllowed, remoteSettingsRoute } from "../auth/backend_keys";
 import type { ConnectedBackends } from "../backends/connected";
-import { requireBackendOperator, requireLocalAgent } from "./backends";
+import { requireBackendOwner, requireLocalAgent } from "./backends";
 import { MAX_UPLOAD_BODY_BYTES } from "../agents/runtime/attachments";
 import { HttpError, type Router } from "./router";
 
@@ -44,7 +44,7 @@ export function registerBackendProxy(
       const agent =
         authMethod(ex) === "loopback"
           ? requireLocalAgent(ex, agents)
-          : (requireBackendOperator(ex), null);
+          : (requireBackendOwner(ex), null);
       const path = ex.params.path!;
       const parts = path.split("/");
       if (

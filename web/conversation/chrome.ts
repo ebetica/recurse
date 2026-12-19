@@ -63,7 +63,7 @@ const unavailable = $("#safety-reason")!;
 // Serializes absolute-state POSTs so slow replies cannot reverse the choice.
 let busy = false;
 
-// DESIRED state (what the operator has set): an optimistic pending value wins,
+// DESIRED state (what the user has set): an optimistic pending value wins,
 // then the shown conversation, then the sidebar snapshot; undefined until the
 // server has reported one.
 function desiredOff(conv: Conversation): boolean | undefined {
@@ -159,7 +159,7 @@ export function closeSafetyConfirmation(): boolean {
   return true;
 }
 
-/** Require a separate operator click outside the themeable safety switch. */
+/** Require a separate user click outside the themeable safety switch. */
 function confirmSafetyOff(): Promise<boolean> {
   const returnFocus =
     document.activeElement === inputEl ? inputEl : effortMenuInvoker();

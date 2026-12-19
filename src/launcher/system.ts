@@ -206,7 +206,7 @@ const stderrSink: LogSink = {
 /** The `recurse.supervisor` logger, written to stderr. */
 const LOG = logger("supervisor", stderrSink);
 
-/** A low-volume operator notice. */
+/** A low-volume user notice. */
 export function say(message: string): void {
   LOG.info(message);
 }

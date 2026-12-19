@@ -93,7 +93,7 @@ SaveDraft(e) ==
              !.tabs[e].phase = "merge"]
 
 \* Merge-file may conflict on divergent text. Clean merges add just the
-\* operator's novel tokens; unchanged context isn't a second insertion.
+\* user's novel tokens; unchanged context isn't a second insertion.
 SaveMerge(e) ==
   /\ Phase(e) = "merge"
   /\ \E result \in (IF Tab(e).base = Tree(Head) THEN {"advance"}

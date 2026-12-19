@@ -225,7 +225,7 @@ export default function (pi) {
   }, 30_000);
 });
 
-test("operators add, list and remove environments; agents are placed where their creator works, and an environment field from older tools still places them", async () => {
+test("users add, list and remove environments; agents are placed where their creator works, and an environment field from older tools still places them", async () => {
   const environmentDir = await mkdtemp(
     join(tmpdir(), "placement-environment-"),
   );
@@ -534,7 +534,7 @@ test("an agent on a removed environment is refused there, never run locally, and
     },
   ]);
   const notSetUp =
-    "environment m1 is not set up; use environment: local or ask the operator";
+    "environment m1 is not set up; use environment: local or ask the user";
   await host.send("c1", "work on m1", "r1");
   await until(idle(host), 30_000);
   expect(results[0]).toContain(notSetUp);

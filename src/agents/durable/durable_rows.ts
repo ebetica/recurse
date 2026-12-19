@@ -497,7 +497,7 @@ export interface PageOptions {
   instance?: string | null;
   /** Change pages may carry only appended assistant text (`text_from`). */
   textDeltas?: boolean;
-  operator?: boolean;
+  owner?: boolean;
 }
 
 /** One Durable conversation's projection and its paging position. */

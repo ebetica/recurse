@@ -1,4 +1,4 @@
-// Stored operator-interrupted replies (stopReason "interrupted", written by
+// Stored user-interrupted replies (stopReason "interrupted", written by
 // Recurse's earlier Pi patch) replay as context in a form providers accept:
 // unfinished tool calls are dropped, and only Anthropic and OpenAI Responses
 // replay signed thinking; other thinking becomes text or is dropped.

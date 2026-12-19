@@ -217,7 +217,7 @@ function groupLabel(text: string): HTMLElement {
   return label;
 }
 
-// A row's visible name reads as what the operator types.
+// A row's visible name reads as what the user types.
 function itemLabel(item: MenuItem): string {
   return item.kind === "command"
     ? `/${item.command.name}`

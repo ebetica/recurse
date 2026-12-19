@@ -115,8 +115,8 @@ export const tests: BrowserTest[] = [
         ).toContainText(
           "HTTP 503: Mammoth rejected <b>review context</b> Use a shorter request.",
         );
-        const operatorView = await detail;
-        const { safety_review_failure: failure } = await operatorView.json();
+        const userView = await detail;
+        const { safety_review_failure: failure } = await userView.json();
         expect(failure.status).toBe(503);
         expect(failure.message).toHaveLength(200);
         expect(failure.message).not.toMatch(/[\r\n\u0085\u2028\u2029]/u);
@@ -126,7 +126,7 @@ export const tests: BrowserTest[] = [
         expect(failure.message).toEndWith("decide what to do next. REDACTED");
         expect(failure.message).not.toContain("abc123");
         expect(failure.message).not.toContain("Provider response padding");
-        const agentView = await view.request.get(operatorView.url(), {
+        const agentView = await view.request.get(userView.url(), {
           headers: { "x-recurse-agent": agent },
         });
         expect(agentView.ok()).toBe(true);

@@ -325,7 +325,7 @@ function buildDeletedHistorySection(body: HTMLElement): void {
     .catch(() => {
       msg.textContent = "Couldn't load deleted agents' history settings.";
     })
-    // Invariant: the stored value loads before the operator can type, so it
+    // Invariant: the stored value loads before the user can type, so it
     // never replaces their edit.
     .finally(() => (input.disabled = button.disabled = false));
   form.addEventListener("submit", async (event) => {

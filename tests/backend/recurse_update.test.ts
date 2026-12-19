@@ -391,7 +391,7 @@ test("Update now moves a release install to the next tag, restarts it and keeps 
       {
         role: "user",
         origin: "operator",
-        text: `[recurse-origin: operator]\n${PROMPT}`,
+        text: `[recurse-origin: user]\n${PROMPT}`,
       },
       { role: "assistant", origin: "assistant", text: REPLY },
     ]);

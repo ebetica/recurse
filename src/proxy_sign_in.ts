@@ -1,7 +1,7 @@
 // Proxy sign-in settings: RECURSE_OPERATOR_LOGINS plus one header mode, plain
 // (RECURSE_PROXY_USER_HEADER, needs RECURSE_TRUSTED_PROXIES) or verified token
 // (RECURSE_PROXY_JWT_*, https JWKS unless loopback). Refuses both modes, no
-// operators, unknown algorithms and credential or forwarding header names.
+// owners, unknown algorithms and credential or forwarding header names.
 import { valueError } from "./config_files";
 
 const JWT_ALGORITHMS = [
@@ -33,7 +33,7 @@ export interface ProxySignIn {
   /** Verified-token mode, or null. */
   readonly jwt: ProxyJwt | null;
   /** Normalized identities (see `normalLogin`). */
-  readonly operators: readonly string[];
+  readonly owners: readonly string[];
   readonly secretFile: string | null;
 }
 
@@ -132,7 +132,7 @@ export function parseProxySignIn(
     );
   const secretFile = env.RECURSE_PROXY_SECRET_FILE?.trim() || null;
   const listed = env.RECURSE_OPERATOR_LOGINS;
-  const operators = (listed ?? "").split(",").map(normalLogin).filter(Boolean);
+  const owners = (listed ?? "").split(",").map(normalLogin).filter(Boolean);
   const jwt = parseJwt(env, jwtHeader);
   if (header === null) {
     if (secretFile !== null)
@@ -141,8 +141,7 @@ export function parseProxySignIn(
       );
     if (listed === undefined && jwt === null) return null;
   }
-  if (operators.length === 0)
-    throw valueError("RECURSE_OPERATOR_LOGINS is empty");
+  if (owners.length === 0) throw valueError("RECURSE_OPERATOR_LOGINS is empty");
   if (header !== null) {
     checkHeader("RECURSE_PROXY_USER_HEADER", header);
     if (!env.RECURSE_TRUSTED_PROXIES?.trim())
@@ -150,5 +149,5 @@ export function parseProxySignIn(
         "RECURSE_PROXY_USER_HEADER needs RECURSE_TRUSTED_PROXIES: the server must know which addresses may set it",
       );
   }
-  return { header, jwt, operators, secretFile };
+  return { header, jwt, owners, secretFile };
 }

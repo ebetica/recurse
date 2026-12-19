@@ -1,5 +1,5 @@
 // Private home connections in Pi's credential directory; atomic 0600 writes.
-// Only operator sign-in contacts pending URLs; agent requests store no key.
+// Only user sign-in contacts pending URLs; agent requests store no key.
 // Health is probed on demand; rejected keys persistently stop automatic calls.
 // Pending addresses require confirmation at the same URL, even after restart.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -129,7 +129,7 @@ export class ConnectedBackends {
   private readonly versionChecks = new WeakMap<RecordRow, VersionCheck>();
   private readonly probed = new Map<string, number>();
   private queue: Promise<unknown> = Promise.resolve();
-  private lastOperator = 0;
+  private lastUser = 0;
   private lastHome = 0;
   private origin: string | null = null;
   private readonly events = new Map<
@@ -140,7 +140,7 @@ export class ConnectedBackends {
   private readonly registered = new Map<string, string>();
   private readonly registering = new Set<string>();
   private readonly registerRetry = new Map<string, number>();
-  /** Operator use lasts this long after the last browser request. */
+  /** User use lasts this long after the last browser request. */
   idleAfterMs = 180_000;
   /** Maximum relay long-poll wait; tests may shorten it. */
   pollWaitSeconds = 25;
@@ -742,7 +742,7 @@ export class ConnectedBackends {
   ): Promise<void> {
     return this.establish(label, value, password, code);
   }
-  /** Sign in to the remote `label` at `url`, the address the operator saw. */
+  /** Sign in to the remote `label` at `url`, the address the user saw. */
   signIn(
     label: string,
     url: unknown,
@@ -778,7 +778,7 @@ export class ConnectedBackends {
           signIn ? 404 : 409,
           signIn ? "backend needing sign-in not found" : "label taken",
         );
-      // Invariant: The password goes only to the address the operator saw.
+      // Invariant: The password goes only to the address the user saw.
       if (signIn && pending!.url !== url)
         throw new HttpError(
           409,
@@ -822,7 +822,7 @@ export class ConnectedBackends {
                 502,
                 safe ? `${summary}: ${safe}` : summary,
               );
-              // Only the operator response may include untrusted remote text.
+              // Only the user response may include untrusted remote text.
               error.message = summary;
               throw error;
             }
@@ -1211,10 +1211,10 @@ export class ConnectedBackends {
     const row = this.rows.find((r) => r.label === label && !r.pending);
     return row && traced(row);
   }
-  /** Note operator use; a same-origin Origin is this home's address. */
-  noteOperator(origin: string | null): void {
-    const resumed = Date.now() - this.lastOperator >= this.idleAfterMs;
-    this.lastOperator = Date.now();
+  /** Note user use; a same-origin Origin is this home's address. */
+  noteUser(origin: string | null): void {
+    const resumed = Date.now() - this.lastUser >= this.idleAfterMs;
+    this.lastUser = Date.now();
     if (resumed) {
       this.registered.clear();
       this.registerRetry.clear();
@@ -1246,12 +1246,11 @@ export class ConnectedBackends {
   noteHome(): void {
     this.lastHome = Date.now();
   }
-  /** Nothing is busy and no operator or home request came for idleAfterMs. */
+  /** Nothing is busy and no user or home request came for idleAfterMs. */
   idle(): boolean {
     return (
       !this.busy() &&
-      Date.now() - Math.max(this.lastOperator, this.lastHome) >=
-        this.idleAfterMs
+      Date.now() - Math.max(this.lastUser, this.lastHome) >= this.idleAfterMs
     );
   }
   /** Resume polling a sleeping remote after this home's request reached it. */

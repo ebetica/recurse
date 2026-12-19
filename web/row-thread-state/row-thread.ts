@@ -325,9 +325,9 @@ export function rowIdFromMessageId(
 
 // Strips backend delivery chrome from raw user rows before display.
 const ORIGIN_TAG_HEAD =
-  /^\[recurse-origin: (?:operator|agent|scheduled|platform|service)\][ \t]*\r?\n/;
+  /^\[recurse-origin: (?:user|operator|agent|scheduled|platform|service)\][ \t]*\r?\n/;
 const ORIGIN_TAG_LINE =
-  /^\[recurse-origin: (?:operator|agent|scheduled|platform|service)\]\s*$/;
+  /^\[recurse-origin: (?:user|operator|agent|scheduled|platform|service)\]\s*$/;
 const SENDER_LINE = /^\[recurse-from: [A-Za-z0-9][A-Za-z0-9_-]{0,127}\]\s*$/;
 const SENDER_NAME_LINE = /^\[recurse-from-name: .+\]\s*$/;
 const SIDE_QUESTION_LINE = /^\[recurse-side-question: .+\]\s*$/;
@@ -356,7 +356,7 @@ function stripRowEnvelope(text: string): string {
   return bare;
 }
 
-// Maps structured non-operator provenance to folded system input. Untagged rows
+// Maps structured non-user provenance to folded system input. Untagged rows
 // fail open like the turns path; stamps remain authoritative.
 function userOrigin(origin: string): string | undefined {
   if (origin === "operator") return "operator";
@@ -817,7 +817,7 @@ function settledCompactionRows(rows: readonly ViewBlock[]): ViewBlock[] {
   return projected;
 }
 
-// Operator inputs start turns; agent inputs during tool rounds are steering
+// User inputs start turns; agent inputs during tool rounds are steering
 // segments of the same turn. A completed reply separates later wake-ups.
 export function rowsToTurns(
   rows: readonly ViewBlock[],
@@ -928,7 +928,7 @@ export function rowsToTurns(
       }
       if (row.role === "shell-notice") {
         // Invariant: Shell notices close the open turn at their stored
-        // position. Later rows follow the marker; only operator input opens
+        // position. Later rows follow the marker; only user input opens
         // response boundaries.
         const body = noticeBody(row);
         const system: MessageEntry = {
@@ -1154,7 +1154,7 @@ export function rowsToTurns(
       addRowUsage(active.usage, row.usage);
       const interrupted =
         row.stop_reason === "aborted" || row.stop_reason === "abort";
-      // Invariant: An operator stop settles the whole turn: once a row carries
+      // Invariant: A user stop settles the whole turn: once a row carries
       // the abort outcome, later rows (an error stirred up by the abort, or a
       // trailing idle row) must not regrade it to Failed or clear it.
       if (interrupted) active.turn.status = "interrupted";

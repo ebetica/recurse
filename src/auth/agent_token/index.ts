@@ -1,4 +1,4 @@
-// The per-agent token Recurse tools use instead of the operator's server.json token.
+// The per-agent token Recurse tools use instead of the owner's server.json token.
 // Only Node built-ins, so the standalone agent CLIs can import it.
 export {
   AGENT_TOKEN_PREFIX,

@@ -1,8 +1,8 @@
 // Agents request/list connections, never supply credentials or contact URLs.
-// Only operator sessions sign in, dismiss or disconnect. Listing probes stale
+// Only owner sessions sign in, dismiss or disconnect. Listing probes stale
 // connections in the background; remotes reach /api/remote-events only with
 // a callback token.
-import { authMethod, callerAgent, isOperator } from "./request_auth";
+import { authMethod, callerAgent, isOwner } from "./request_auth";
 import type { ConnectedBackends } from "../backends/connected";
 import { apiBody, jsonDictBody } from "./request";
 import { HttpError, jsonResponse, type Router, type Exchange } from "./router";
@@ -18,13 +18,13 @@ export function requireLocalAgent(
   return cid;
 }
 
-export function requireBackendOperator(ex: Exchange): void {
+export function requireBackendOwner(ex: Exchange): void {
   if (
     ex.request.headers.has("x-loopback-token") ||
     ex.request.headers.has("authorization") ||
-    !isOperator(ex)
+    !isOwner(ex)
   )
-    throw new HttpError(403, "operator session required");
+    throw new HttpError(403, "instance owner session required");
 }
 
 export function registerBackendRoutes(
@@ -47,14 +47,14 @@ export function registerBackendRoutes(
       ? cid
       : null;
   };
-  const requireOperator = requireBackendOperator;
+  const requireOwner = requireBackendOwner;
   router.api("GET /api/backends", async (ex) => {
-    if (!requester(ex)) requireOperator(ex);
+    if (!requester(ex)) requireOwner(ex);
     return store.listForAgents(agents.title);
   });
   router.api("POST /api/backends", async (ex) => {
     const cid = requester(ex);
-    if (!cid) requireOperator(ex);
+    if (!cid) requireOwner(ex);
     let body: Record<string, unknown>;
     try {
       body = await jsonDictBody(ex);
@@ -69,7 +69,7 @@ export function registerBackendRoutes(
     return { ok: true };
   });
   router.api("POST /api/backends/{label}/sign-in", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const body = await apiBody(ex);
     const label = ex.params.label!;
     const cid = store
@@ -106,7 +106,7 @@ export function registerBackendRoutes(
     return jsonResponse({ ok: true });
   });
   router.api("DELETE /api/backends/{label}", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     return { ok: true, warning: await store.disconnect(ex.params.label!) };
   });
 }

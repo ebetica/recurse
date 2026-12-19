@@ -1,4 +1,4 @@
-// Operator-only local images are bounded snapshots, never live file streams.
+// Owner-only local images are bounded snapshots, never live file streams.
 // Sniff the returned bytes, not filenames; SVG requires a recognizable XML root
 // and is served only with the existing scriptless SVG sandbox policy.
 

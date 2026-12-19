@@ -8,7 +8,7 @@
   --standalone-top-inset: 0px;
   --standalone-left-inset: 0px;
   --standalone-right-inset: 0px;
-  /* Spec: operator 2026-10-15 requests 90% desktop text; phones stay unchanged. */
+  /* Spec: user 2026-10-15 requests 90% desktop text; phones stay unchanged. */
   font-size: 90%;
 }
 * { box-sizing: border-box; }

@@ -9,8 +9,8 @@ import { INFO, logEvent, type RuntimeLogger } from "../observability";
 export interface IdentitySource {
   /** Lowercased header naming the signed-in user. */
   readonly header: string;
-  /** Normalized operator identities. */
-  readonly operators: ReadonlySet<string>;
+  /** Normalized owner identities. */
+  readonly owners: ReadonlySet<string>;
   /** The Recurse-Proxy-Secret value the proxy must send, if any. */
   readonly secret: string | null;
 }
@@ -22,7 +22,7 @@ type Identity =
   | {
       readonly kind: "signed-in";
       readonly login: string;
-      readonly operator: boolean;
+      readonly owner: boolean;
     };
 
 function sameSecret(supplied: string | null, want: string): boolean {
@@ -48,14 +48,14 @@ export function proxyIdentity(
   if (raw.includes(",")) return { kind: "rejected", reason: "joined_values" };
   const login = normalLogin(raw);
   if (!login) return { kind: "rejected", reason: "empty" };
-  return { kind: "signed-in", login, operator: source.operators.has(login) };
+  return { kind: "signed-in", login, owner: source.owners.has(login) };
 }
 
 /** The identity in a verified-token header (see auth/proxy_jwt.ts). */
 export async function jwtIdentity(
   verifier: ProxyJwtVerifier,
   header: string,
-  operators: ReadonlySet<string>,
+  owners: ReadonlySet<string>,
   headers: { get(name: string): string | null },
 ): Promise<Identity> {
   const token = headers.get(header);
@@ -63,7 +63,7 @@ export async function jwtIdentity(
   const result = await verifier.verify(token.trim());
   if (result.kind !== "verified") return result;
   const login = normalLogin(result.identity);
-  return { kind: "signed-in", login, operator: operators.has(login) };
+  return { kind: "signed-in", login, owner: owners.has(login) };
 }
 
 /** Logs `proxy_identity_rejected` at most once a minute per reason. */

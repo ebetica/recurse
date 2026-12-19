@@ -1,5 +1,5 @@
 // Settings updates: a single install.sh --check runs at a time, automatically
-// when the release's cached result is due or immediately on operator request.
+// when the release's cached result is due or immediately on user request.
 // Results are cached in the data directory. "Update now" uses the supervisor's
 // child-private IPC channel. Manual actions honor the same refusal reasons.
 import { readFile, rename, writeFile } from "node:fs/promises";

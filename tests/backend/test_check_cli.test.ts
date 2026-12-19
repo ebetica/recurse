@@ -205,7 +205,7 @@ test("CLI honors adjacent reasoned allowances except T5", async () => {
     );
     await put(
       "body.txt",
-      "Operator-approved-test-allowance: tests/backend/new.ts:(file) — operator reason",
+      "Operator-approved-test-allowance: tests/backend/new.ts:(file) — user reason",
     );
     expect((await diff()).exitCode).toBe(1);
     const head = await baseline();
@@ -250,7 +250,7 @@ test("CLI honors adjacent reasoned allowances except T5", async () => {
     );
     await put(
       "body.txt",
-      `Operator-approved-test-allowance: ${file}:T4 — operator reason`,
+      `Operator-approved-test-allowance: ${file}:T4 — user reason`,
     );
     expect((await diff()).exitCode).toBe(1);
     const manifestHead = await baseline();

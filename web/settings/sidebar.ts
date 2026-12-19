@@ -1,6 +1,6 @@
 // Sidebar sheet: subagent levels shown automatically, then the read-only
 // script with diff, undo, reset and saved versions, each in its own card.
-// Agents write scripts; the operator reviews and reverts them here.
+// Agents write scripts; the user reviews and reverts them here.
 import { html, nothing, render } from "lit";
 import { call } from "../api.js";
 import { state as app } from "../state.js";

@@ -79,7 +79,7 @@ const SCRIPTS: Array<[string, string[]]> = [
   ["browser imports", ["bun", "tests/checks/browser_import_check.ts"]],
   ["standalone imports", ["bun", "tests/checks/standalone_import_check.ts"]],
   ["theme hooks", ["bun", "tests/checks/theme_hooks_check.ts"]],
-  ["operator sends", ["bun", "tests/checks/operator_send_check.ts"]],
+  ["user sends", ["bun", "tests/checks/user_send_check.ts"]],
   ["model steps", ["bun", "tests/checks/model_steps.ts"]],
   ["prompt budget", ["bun", "tests/checks/prompt_budget.ts"]],
   ["reminders", ["bun", "tests/checks/reminder_check.ts"]],
@@ -127,7 +127,7 @@ const BANS: Array<{
     pattern: /\bauth_method\b/,
     owners: ["src/web/request_auth.ts", "src/web/request/auth-method.ts"],
     reason:
-      "read how a request authenticated with authMethod() from src/web/request or isOperator() from src/web/request_auth.ts",
+      "read how a request authenticated with authMethod() from src/web/request or isOwner() from src/web/request_auth.ts",
   },
   {
     specs: ["web"],

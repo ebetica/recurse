@@ -1,4 +1,4 @@
-// Name a new conversation from its first operator message in the background.
+// Name a new conversation from its first user message in the background.
 // Close and deletion abort the naming task and wait for it to settle.
 import { AbortScope } from "../../../utils/tasks";
 import { WARNING } from "../../../observability/runtime_logging";

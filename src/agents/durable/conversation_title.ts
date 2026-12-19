@@ -1,4 +1,4 @@
-// Naming uses only the first operator message, never conversation context.
+// Naming uses only the first user message, never conversation context.
 // Commit the attempt before calling Pi; failures and restarts never retry it.
 // Exact request/reply share that document and the existing prompt inspector.
 import {

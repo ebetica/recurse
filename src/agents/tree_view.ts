@@ -130,7 +130,7 @@ function checkedParent(conv: Conv): string | null {
   return parent;
 }
 
-/** The operator's take-over marker; mute never counts. */
+/** The user's take-over marker; mute never counts. */
 function isTakenOver(conv: Conv): boolean {
   return pyTruthy(conv.taken_over);
 }

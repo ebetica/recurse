@@ -10,7 +10,7 @@ const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 let removable: { entry: MessageEntry; remove: () => Promise<boolean> } | null =
   null;
 
-/** The newest reply whose blocked prompt the operator may remove, if any. */
+/** The newest reply whose blocked prompt the user may remove, if any. */
 export function setRemovableReply(
   entry: MessageEntry | null,
   remove: (entry: MessageEntry) => Promise<boolean>,

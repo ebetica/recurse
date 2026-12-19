@@ -1,10 +1,10 @@
-// Settings → Hooks (operator only; writes run under the storage lease): global
+// Settings → Hooks (owner only; writes run under the storage lease): global
 // hook files and the "Run hooks" switch. Also the hooks tool's read-only list
 // of the files that run for one live agent within the caller's read reach;
 // agents manage their own files.
 import type { Config } from "../config";
 import { HookSettingsError, type Hooks } from "../extensions/extra/hooks";
-import { requireOperator } from "./backend_keys";
+import { requireOwner } from "./backend_keys";
 import type { ApiKey, ApiReply } from "../shared/api/index";
 import { apiBody } from "./request";
 import {
@@ -56,16 +56,16 @@ export function registerHooksRoutes(
     return state(ex);
   };
   router.api("GET /api/settings/hooks", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     return state(ex);
   });
   router.api("POST /api/settings/hooks/file", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const { name, source } = await apiBody(ex);
     return change(ex, () => deps.hooks.save(name, source));
   });
   router.api("POST /api/settings/hooks/delete", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const { name } = await apiBody(ex);
     return change(ex, () => deps.hooks.remove(name));
   });
@@ -84,7 +84,7 @@ export function registerHooksRoutes(
     );
   });
   router.api("POST /api/settings/hooks/enabled", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const { enabled } = await apiBody(ex);
     if (typeof enabled !== "boolean")
       throw new HttpError(400, "Choose whether hooks run.");

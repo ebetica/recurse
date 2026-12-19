@@ -36,7 +36,7 @@ export function hasUserAttachments(entry: { content: string }): boolean {
   return images.length > 0 || files.length > 0;
 }
 
-/** Remove only Pi's exact image coordinate note from operator-visible text. */
+/** Remove only Pi's exact image coordinate note from user-visible text. */
 function stripPiImageResizeNotes(content: string): string {
   return content
     .split(/\r?\n/u)
@@ -44,7 +44,7 @@ function stripPiImageResizeNotes(content: string): string {
     .join("\n");
 }
 
-/** Split operator text into visible prose and safe upload controls. */
+/** Split user text into visible prose and safe upload controls. */
 export function userBubbleParts(content: string): UserBubbleParts {
   const images: UserBubbleImage[] = [];
   const files: UserBubbleFile[] = [];

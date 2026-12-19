@@ -2,7 +2,7 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 \* One conversation's run lifecycle as one bounded state machine, not a
-\* Pi/storage refinement: operator sends (`s`), the cache capture of its latest
+\* Pi/storage refinement: user sends (`s`), the cache capture of its latest
 \* provider request (`c`: warm replay, idle compaction) and its views and
 \* unread dot (`u`). All three read one run state: s.turn and s.queue.
 \* Delivery means one committed model-context input, not one provider request.
@@ -189,7 +189,7 @@ Respond(m) ==
                    !.reply[m] = "none"]
   /\ UNCHANGED <<c, u>>
 
-\* The operator retries a failed entry, under the same key.
+\* The user retries a failed entry, under the same key.
 Resend(m) ==
   /\ s.client[m] = "failed"
   /\ s' = [s EXCEPT !.client[m] = "saved"]
@@ -214,7 +214,7 @@ Reload ==
   /\ UNCHANGED <<c, u>>
 
 \* A reply ends with tool calls while steers wait; nothing cuts a stream, so
-\* the next tools/final boundary drains all operator steers in order.
+\* the next tools/final boundary drains all user steers in order.
 ToolCalls ==
   /\ s.turn = "stream" /\ Len(s.queue) > 0
   /\ s' = [s EXCEPT !.turn = "tools"]
@@ -264,7 +264,7 @@ Promote ==
      IN s' = t /\ Follow(t)
   /\ UNCHANGED u
 
-\* The operator removes or edits a queued input. Pi aborts it only while it
+\* The user removes or edits a queued input. Pi aborts it only while it
 \* is still queued, atomically with placement, so a placed input stays placed.
 Withdraw(m) ==
   /\ Once(s.withdrawn # {}) /\ \E i \in 1..Len(s.queue) : s.queue[i] = m

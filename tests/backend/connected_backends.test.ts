@@ -32,7 +32,7 @@ import { API_MAJOR, API_REVISION } from "../../src/shared/api_v1_schema";
 import { buildAuthApp, PASSWORD } from "./http_auth_app";
 import { until } from "./fixtures/durable_host/host";
 
-// Regression: #2758 Sign-in timeouts remain actionable while credentials, operator gates and revocation remain protected. (also #3029 Unknown compatibility still probes readiness.)
+// Regression: #2758 Sign-in timeouts remain actionable while credentials, owner gates and revocation remain protected. (also #3029 Unknown compatibility still probes readiness.)
 test("home connects to password and open backends without exposing credentials", async () => {
   const directory = await mkdtemp(join(tmpdir(), "connected-backends-"));
   const piDir = join(directory, "home", "pi");
@@ -52,7 +52,7 @@ test("home connects to password and open backends without exposing credentials",
     },
   });
   try {
-    const cookie = `chat_auth=${await unavailable.operator.makeToken()}`;
+    const cookie = `chat_auth=${await unavailable.owner.makeToken()}`;
     const base = `http://127.0.0.1:${unavailable.running.port}`;
     expect(
       (await fetch(base + "/api/tree", { headers: { cookie } })).status,
@@ -204,7 +204,7 @@ test("home connects to password and open backends without exposing credentials",
   const homeUrl = `http://127.0.0.1:${home.running.port}`;
   const remoteUrl = `http://127.0.0.1:${remote.running.port}`;
   const remoteHeaders = {
-    cookie: `chat_auth=${await remote.operator.makeToken()}`,
+    cookie: `chat_auth=${await remote.owner.makeToken()}`,
   };
   const call = (path: string, method = "GET", body?: unknown, headers = {}) =>
     fetch(homeUrl + path, {
@@ -316,7 +316,7 @@ test("home connects to password and open backends without exposing credentials",
       expect(
         await settings({ action: "add_remote", label: "dismiss", url }),
       ).toContain(
-        `Backend dismiss (${url}) needs sign-in: ask the operator to enter its password in Settings → Remotes.`,
+        `Backend dismiss (${url}) needs sign-in: ask the user to enter its password in Settings → Remotes.`,
       );
       const listed = await settings({ action: "list_remotes" });
       expect(listed).toContain("pending");

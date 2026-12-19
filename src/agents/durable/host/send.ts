@@ -58,7 +58,7 @@ export async function send(
         clear.held.push(held);
         await writeClear(host, cid, clear);
         if (requestId.startsWith("op:operator:"))
-          host.deps.operatorMessageAdmitted?.(cid, Date.now() / 1000);
+          host.deps.userMessageAdmitted?.(cid, Date.now() / 1000);
       }
       const interrupted =
         options.interrupt && !existing && expectedRun !== undefined
@@ -75,9 +75,9 @@ export async function send(
     await host.models();
     await syncAgent(host, cid, opened.harness, conversation);
     opened.row.modelError = undefined;
-    const operator = requestId.startsWith("op:operator:");
+    const fromUser = requestId.startsWith("op:operator:");
     const existing =
-      operator || options.interrupt || (!held.note && host.deps.deliverDocEdits)
+      fromUser || options.interrupt || (!held.note && host.deps.deliverDocEdits)
         ? await opened.storage.submissionByRequest(
             conversation.id,
             requestId,
@@ -101,7 +101,7 @@ export async function send(
       host.deps.log("durable_send_refused", { cid, request_id: requestId });
       return null;
     }
-    if (operator && existing === undefined) {
+    if (fromUser && existing === undefined) {
       if (
         before &&
         (!before.parent || before.side_of) &&
@@ -110,7 +110,7 @@ export async function send(
         !before.operator_message_at
       )
         startTitle(host, cid, opened, splitPiUserText(content)[3]);
-      host.deps.operatorMessageAdmitted?.(cid, Date.now() / 1000);
+      host.deps.userMessageAdmitted?.(cid, Date.now() / 1000);
     }
 
     host.deps.log("durable_send_admitted", {

@@ -1,11 +1,11 @@
-// Explicit operator-only push, separate from the browser proxy. A signed,
+// Explicit owner-only push, separate from the browser proxy. A signed,
 // expiring preview binds both values to confirmation without storing secrets.
 // Calls have per-call and whole-request deadlines; nothing is enqueued.
 // MCP is excluded: definitions can run commands outside review.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { ConnectedBackends } from "../backends/connected";
 import { SYNC_KINDS, stable, type SyncItem } from "../backends/settings_sync";
-import { requireBackendOperator } from "./backends";
+import { requireBackendOwner } from "./backends";
 import { apiBody } from "./request";
 import { HttpError, type Router, type Exchange } from "./router";
 
@@ -45,7 +45,7 @@ export function registerSettingsSyncRoutes(
     }
   };
   router.api("GET /api/backends/{label}/settings-sync", async (ex) => {
-    requireBackendOperator(ex);
+    requireBackendOwner(ex);
     const signal = AbortSignal.timeout(20_000);
     const models = await call(ex, signal, "/api/models");
     const available = new Set(models.models.map((model: any) => model.id));
@@ -112,7 +112,7 @@ export function registerSettingsSyncRoutes(
     return { items, preview, signature: sign(preview) };
   });
   router.api("POST /api/backends/{label}/settings-sync", async (ex) => {
-    requireBackendOperator(ex);
+    requireBackendOwner(ex);
     const body = await apiBody(ex);
     if (
       typeof body.preview !== "string" ||

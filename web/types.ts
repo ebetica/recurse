@@ -146,9 +146,9 @@ export interface Message {
   error_detail?: string | null;
   // Failed model requests merged into this reply, when more than one.
   error_attempts?: number;
-  // A refused reply: the turn's operator text, left out of later requests.
+  // A refused reply: the turn's user text, left out of later requests.
   refused_text?: string;
-  // The provider blocked the request's prompt; the operator may remove it.
+  // The provider blocked the request's prompt; the user may remove it.
   prompt_blocked?: boolean;
   // Precommit send failure retains retry/cancel, never auto-resends.
   uncertain?: boolean;
@@ -156,7 +156,7 @@ export interface Message {
   notices?: string[] | null;
   // Files explicitly registered by this agent for this reply.
   attachments?: AgentAttachment[];
-  // durable operator-upload references for Files
+  // durable user-upload references for Files
   attachment_ids?: string[];
   // Pi's provider-reported aggregate for this finished reply
   usage?: TurnUsage;

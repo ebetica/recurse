@@ -514,7 +514,7 @@ button.agent-attachment:focus-visible, .agent-attachment-file-download:focus-vis
   color: var(--text); border-color: var(--border); background: var(--panel-2); }
 .refused-note > span, .blocked-note > span { flex: 1; min-width: 0; }
 .refused-resend, .blocked-remove { flex: none; }
-/* a blocked prompt the operator can remove from later requests */
+/* a blocked prompt the user can remove from later requests */
 .msg .error-note.blocked-note { display: flex; align-items: center; gap: var(--space-3); }
 /* a safety/extension notice (e.g. why an action was blocked): amber, distinct
    from the red error note, and pre-wrapped since reasons can be multi-line */

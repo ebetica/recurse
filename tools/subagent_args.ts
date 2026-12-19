@@ -25,12 +25,12 @@ options:
                    Requires a backend key; reconnect open-mode remotes with authentication
   --sibling        create a child of your parent; a top-level caller creates
                    another top-level agent
-  --taken-over     create already taken over: the operator controls it; its replies
+  --taken-over     create already taken over: the user controls it; its replies
                    are not reported to you. Cannot combine with --remote
   --environment LABEL
                    run the child's tools in this environment (default: your
                    current one); see Settings → Environments. new:NAME starts
-                   a fresh one with the operator's launcher NAME, stopped
+                   a fresh one with the user's launcher NAME, stopped
                    once no live agent uses it. Cannot combine with --remote
   --worktree name  give the child a fresh managed worktree (held by the child)
                    instead of sharing your directory; source defaults to your cwd
@@ -155,7 +155,7 @@ options:
                  or '-'); repeatable
   --remove tags  comma-separated tags to remove; repeatable
 
-The operator's tags (archived, snoozed, pinned) are refused.
+The user's tags (archived, snoozed, pinned) are refused.
 `,
   rm: `usage: subagent.ts rm [-h] cid [cid ...]
 

@@ -193,7 +193,7 @@ export class McpServers {
         .map((status) =>
           status.state === "failed"
             ? `MCP server ${status.name} unavailable: ${status.reason}.`
-            : `MCP server ${status.name} needs sign-in; the operator signs in under Settings > Agents > MCP servers.`,
+            : `MCP server ${status.name} needs sign-in; the user signs in under Settings > Agents > MCP servers.`,
         )
         .join("\n");
     } catch {

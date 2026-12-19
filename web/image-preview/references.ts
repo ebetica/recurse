@@ -1,5 +1,5 @@
 // Authored image references stay inert until classified. Local paths use the
-// operator-only, byte-sniffed route; web images require a click per image and
+// owner-only, byte-sniffed route; web images require a click per image and
 // send no referrer. Small raster data URLs need no network permission.
 import { backendFor } from "../backends/backend.js";
 import { apiPath } from "../../src/shared/api/index.js";

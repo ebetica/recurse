@@ -1,6 +1,6 @@
 // Local v1 reads project cached base tree rows, live usage and shell snapshots.
 // Context reads never open stores or scan history; cold/unknown usage is null.
-// Compaction shares the operator lifecycle. Keys see only their subtree;
+// Compaction shares the owner lifecycle. Keys see only their subtree;
 // creates share /spawn admission, bounded by the key root's set and quotas.
 import { dirname } from "node:path";
 import { brandingFile, readBrand } from "../../branding";

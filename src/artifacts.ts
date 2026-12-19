@@ -139,7 +139,7 @@ export async function removeArtifact(
         deps.deliverPlatformNote(
           owner,
           `[Artifact deleted] “${result.title}” (id: ${result.id}${result.version ? `, version: ${result.version}` : ""}) was deleted. ` +
-            "Do not recreate it unless the operator explicitly asks.",
+            "Do not recreate it unless the user explicitly asks.",
         ),
       );
     }

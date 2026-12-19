@@ -1,5 +1,5 @@
 // `./recurse environment add|list|remove`: manage this server's environments
-// from a script, signed in as the operator (auth/operator_cli.ts).
+// from a script, signed in as the user (auth/owner_cli.ts).
 import {
   Failure,
   main,

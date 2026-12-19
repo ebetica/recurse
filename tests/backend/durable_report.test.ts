@@ -220,7 +220,7 @@ test("a child's report waits while its subagents work, then wakes the parent onc
     await g1.started;
     await send(a.child, "HOLD-c1", a.parent);
     await c1.started;
-    await send(a.child, "operator steer", null);
+    await send(a.child, "user steer", null);
     await send(a.child, "sibling note", "outsider");
     await send(a.child, "parent follow-up", a.parent);
     c1.release();
@@ -228,7 +228,7 @@ test("a child's report waits while its subagents work, then wakes the parent onc
     expect(await reports(a.parent, a.child)).toEqual([]);
     g1.release();
     expect(await onlyReport(a)).toBe(
-      "(turn started by an agent message; received 1 operator, 2 from you, 1 agent; 1 earlier turn ended)\nchild reply",
+      "(turn started by an agent message; received 1 from the user, 2 from you, 1 agent; 1 earlier turn ended)\nchild reply",
     );
 
     for (const end of ["error", "abort", "delete"] as const) {

@@ -25,7 +25,7 @@ type Step = {
 interface Translated {
   lines: object[];
   constants: string;
-  /** CONSTRAINT operators that leave out unlogged steps the trace can't need. */
+  /** CONSTRAINT predicates that leave out unlogged steps the trace can't need. */
   constraint?: string;
   /** Definitions of a module extending the spec, for `<-` overrides. */
   module?: string;
@@ -274,7 +274,7 @@ const MODELS: Record<string, Traced> = {
           "tests/backend/http_conversations.test.ts",
           "tests/backend/subagent.test.ts",
           "-t",
-          "work spawned inside a hold|real lifecycle flocks|being deleted|FI-1|consumer seams|concurrent operator creates|cannot exceed the service quota|subagent move returns",
+          "work spawned inside a hold|real lifecycle flocks|being deleted|FI-1|consumer seams|concurrent user creates|cannot exceed the service quota|subagent move returns",
         ],
         { RECURSE_MODEL_TRACE_DIR: dir },
       );
@@ -541,7 +541,7 @@ const MODELS: Record<string, Traced> = {
     spec: "specs/tla/permissions/Permissions.tla",
     hidden: 0,
     invariants:
-      "TypeOK OnlyOperatorWidens ToolsAllowed MessagesAllowed SubagentsAllowed EditorsAllowed MoversAllowed DeletesAllowed",
+      "TypeOK OnlyUserWidens ToolsAllowed MessagesAllowed SubagentsAllowed EditorsAllowed MoversAllowed DeletesAllowed",
     async record(dir) {
       await run(
         "permission set route tests",
@@ -591,7 +591,7 @@ const MODELS: Record<string, Traced> = {
         const name = {
           EditDefinition: 1,
           SetDefault: 1,
-          OperatorCreate: 2,
+          UserCreate: 2,
           AgentCreate: 3,
         }[action];
         if (name !== undefined && typeof list[name] === "string")
@@ -615,7 +615,7 @@ const MODELS: Record<string, Traced> = {
           {
             EditDefinition: [0],
             SetDefault: [0],
-            OperatorCreate: [0, 1],
+            UserCreate: [0, 1],
             AgentCreate: [0, 1, 2],
             ToolCall: [0],
             Message: [0, 1],
@@ -626,7 +626,7 @@ const MODELS: Record<string, Traced> = {
           }[action] ?? [];
         for (const index of at) list[index] = id(list[index]);
         if (action === "EditDefinition") list[2] = set(list[2] as Logged);
-        if (action === "OperatorCreate") list[3] = set(list[3] as Logged);
+        if (action === "UserCreate") list[3] = set(list[3] as Logged);
         if (action === "AgentCreate") {
           list[4] = set(list[4] as Logged);
           list[5] = list[5] ?? 6;
@@ -651,9 +651,7 @@ const MODELS: Record<string, Traced> = {
       });
       const catalog = new Set<string>(["ReadOnly"]);
       for (const { action, params } of lines) {
-        const at = { EditDefinition: 2, OperatorCreate: 3, AgentCreate: 4 }[
-          action
-        ];
+        const at = { EditDefinition: 2, UserCreate: 3, AgentCreate: 4 }[action];
         const value = at === undefined ? undefined : params[at];
         if (
           !value ||

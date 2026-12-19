@@ -17,7 +17,7 @@ import { join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { BackendKeys } from "../../src/auth/backend_keys";
-import { OperatorAuth } from "../../src/auth/session";
+import { OwnerAuth } from "../../src/auth/session";
 import { ServiceAuth } from "../../src/auth/service";
 import { FffWorker } from "../../src/extensions/extra/fff/fff_worker";
 import { logger } from "../../src/observability/runtime_logging";
@@ -86,7 +86,7 @@ test("operator Explorer reads only the current folder with bounded pages and pre
       summaryInterval: 0,
       compression: { enabled: true },
       auth: requestAuth({
-        operator: new OperatorAuth({
+        owner: new OwnerAuth({
           authFile: join(state, "auth.json"),
           env: {},
           displayName: "Recurse",

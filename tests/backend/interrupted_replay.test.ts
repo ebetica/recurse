@@ -53,7 +53,7 @@ function interrupted(
       content,
       stopReason: "interrupted" as "stop",
     },
-    { role: "user", content: "operator note", timestamp: 3 },
+    { role: "user", content: "user note", timestamp: 3 },
   ];
 }
 

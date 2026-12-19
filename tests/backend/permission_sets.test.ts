@@ -130,7 +130,7 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
       );
       return { id, response };
     };
-    const operatorSpawn = async (body: Record<string, unknown>) => {
+    const userSpawn = async (body: Record<string, unknown>) => {
       const { id, response } = await spawn(body);
       expect(response.status).toBe(200);
       await idle(id);
@@ -157,7 +157,7 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
       );
     };
 
-    const before = await operatorSpawn({});
+    const before = await userSpawn({});
     await writeFile(
       join(config, "permissions.json"),
       JSON.stringify({
@@ -168,7 +168,7 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
         },
       }),
     );
-    const parent = await operatorSpawn({ permissions: "reader-bash" });
+    const parent = await userSpawn({ permissions: "reader-bash" });
     expect(record(parent).permissions).toEqual({
       name: "reader-bash",
       set: { tools: READER, messages: "family" },
@@ -264,7 +264,7 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
       ].join("\n"),
     );
 
-    const readOnly = await operatorSpawn({ permissions: "read-only" });
+    const readOnly = await userSpawn({ permissions: "read-only" });
     const refused = await spawn({}, readOnly);
     expect(refused.response.status).toBe(403);
     expect(await refused.response.json()).toEqual({
@@ -286,8 +286,8 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     );
     expect(proxied.status).toBe(403);
 
-    const cousinRoot = await operatorSpawn({});
-    const cousin = await operatorSpawn({ parent: cousinRoot });
+    const cousinRoot = await userSpawn({});
+    const cousin = await userSpawn({ parent: cousinRoot });
     const toCousin = await call(
       "POST",
       `/api/conversations/${cousin}/deliver`,
@@ -329,7 +329,7 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
       detail:
         "not permitted by permissive: messaging remote agents needs messages: all (yours: family)",
     });
-    const treeAgent = await operatorSpawn({
+    const treeAgent = await userSpawn({
       permissions: "gpu-worker",
       parent: cousinRoot,
     });
@@ -504,7 +504,7 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     );
     expect(later[2]!.messages).toContain("Tool bash is not available");
 
-    const scripter = await operatorSpawn({ permissions: "scripter" });
+    const scripter = await userSpawn({ permissions: "scripter" });
     expect(requests.get(scripter)![0]!.tools.sort()).toEqual([
       "codemode",
       "read",
@@ -522,7 +522,7 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     await until(() => (requests.get(scripter)?.length ?? 0) >= 3, 30_000);
     const result = requests.get(scripter)![2]!.messages;
     expect(result).toContain("tools.bash does not exist. Available: read.");
-    const legacy = await operatorSpawn({ permissions: "legacy" });
+    const legacy = await userSpawn({ permissions: "legacy" });
     expect(requests.get(legacy)![0]!.tools.sort()).toEqual([
       "bash",
       "env_vars",
@@ -542,12 +542,12 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     });
     await until(() => (requests.get(legacy)?.length ?? 0) >= 4, 30_000);
     expect(requests.get(legacy)![3]!.messages).toContain("seen=allowed");
-    const fresh = await operatorSpawn({});
+    const fresh = await userSpawn({});
     expect(record(fresh).permissions).toEqual({
       name: "read-only",
       set: { tools: ["read", "write"] },
     });
-    const boxed = await operatorSpawn({ permissions: "boxed" });
+    const boxed = await userSpawn({ permissions: "boxed" });
     expect(record(boxed).permissions).toEqual({
       name: "boxed",
       set: { environments: ["local"] },
@@ -575,7 +575,7 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
       "write is refused: without the shell tools",
       "write is refused: without the shell tools",
     ]);
-    const coder = await operatorSpawn({ permissions: "coder" });
+    const coder = await userSpawn({ permissions: "coder" });
     const coderRun = await app.instance.durable.open(coder);
     await setSafetyReviewOff(coderRun.conversation, true, BACKGROUND_CONTEXT);
     scripts.set(coder, [
@@ -634,7 +634,7 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
       set: { tools: READER, messages: "family", subagents: { maxEffort: 3 } },
     });
 
-    const editor = await operatorSpawn({ permissions: "permissive" });
+    const editor = await userSpawn({ permissions: "permissive" });
     const editorRun = await app.instance.durable.open(editor);
     await setSafetyReviewOff(editorRun.conversation, true, BACKGROUND_CONTEXT);
     const setFile = join(root, "tester.json");
@@ -661,7 +661,7 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     const edits = requests.get(editor)!;
     expect(edits[3]!.messages).toContain('\\"default\\": \\"tester\\"');
     expect(edits[4]!.messages).toContain("read-only is built in");
-    const limited = await operatorSpawn({
+    const limited = await userSpawn({
       permissions_json: { tools: ["settings"], settings: ["read"] },
     });
     const limitedRun = await app.instance.durable.open(limited);

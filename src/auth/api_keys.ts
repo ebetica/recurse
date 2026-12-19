@@ -1,5 +1,5 @@
 // Agent-tree API keys: v1 access pinned to one top-level agent's subtree.
-// A key is never the operator; its messages use the service origin. The file
+// A key is never the owner; its messages use the service origin. The file
 // holds digests and is re-read per request, so revocation is immediate; any
 // future waiting v1 route must re-check the key on every wake.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";

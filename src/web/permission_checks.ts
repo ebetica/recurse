@@ -1,6 +1,6 @@
 // Route enforcement of agents' permission sets. Every check attributes the
 // request through callerAgent (the agent token), the one place that names the calling agent.
-// The operator and remote backends carry no local set and are not limited.
+// The owner and remote backends carry no local set and are not limited.
 // Family/tree messages also limit reads: other agents look missing (readableBy).
 import { LOCAL_ENVIRONMENT } from "../environments";
 import { isEffortLevel } from "../shared/effort_levels";
@@ -27,7 +27,7 @@ import { HttpError, type Exchange } from "./router";
 
 type Load = (cid: string) => Record<string, unknown> | null;
 
-/** The calling agent and its stored set; null when the operator calls. */
+/** The calling agent and its stored set; null when the owner calls. */
 export function callerPermissions(
   ex: Exchange,
   load: Load,
@@ -48,7 +48,7 @@ const parentIn = (load: Load) => (cid: string) => {
 
 /**
  * The agents the caller may read, or null when it reads every agent: the
- * operator, remote backends and callers whose messages level is all.
+ * owner, remote backends and callers whose messages level is all.
  */
 export function readableBy(
   ex: Exchange,
@@ -197,7 +197,7 @@ export async function spawnPermissions(
   if (body.workdir !== undefined) body.environment = placed;
   if (created.effort !== null) body.effort = created.effort;
   body.permission_grant = created.record;
-  // The model has no remote actor: a remote create is the operator's with the capped set.
+  // The model has no remote actor: a remote create is the owner's with the capped set.
   const step: CreateStep = {
     caller: caller?.id ?? null,
     request:
@@ -270,14 +270,14 @@ export function traceMessage(ex: Exchange, target: string, load: Load): void {
     });
 }
 
-/** Record an admitted delete request: actor (null: the operator), agent. */
+/** Record an admitted delete request: actor (null: the owner), agent. */
 export function traceDelete(ex: Exchange, target: string, load: Load): void {
   modelStep("Permissions", "Delete", PERMISSIONS_TRACE, {
     params: [callerPermissions(ex, load)?.id ?? null, target],
   });
 }
 
-/** Record an admitted move: actor (null: the operator), agent, new parent. */
+/** Record an admitted move: actor (null: the owner), agent, new parent. */
 export function traceMove(
   ex: Exchange,
   load: Load,

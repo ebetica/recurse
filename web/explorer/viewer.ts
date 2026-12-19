@@ -18,7 +18,7 @@ import {
   PREVIEW_TOO_LARGE,
 } from "../html-file-view.js";
 import { documentEdit } from "../document-edit.js";
-import { sendOperatorMessage } from "../conversation/index.js";
+import { sendUserMessage } from "../conversation/index.js";
 import {
   commentKey,
   comments,
@@ -453,7 +453,7 @@ async function saveFile(view: Viewer, overwrite = false): Promise<void> {
       }
       view.repaint();
     }
-    const told = await sendOperatorMessage(view.cid, {
+    const told = await sendUserMessage(view.cid, {
       content: `I edited ${path}`,
     }).catch(() => null);
     if (!told?.ok && view.preview === data && !view.editing)

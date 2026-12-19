@@ -673,7 +673,7 @@ export function registerStaticRoutes(
       __VERSION__: version,
       __THEME__: theme.css,
     };
-    // Invariant: the app knows at first paint whether it is the operator or a
+    // Invariant: the app knows at first paint whether it is the owner or a
     // guest; `<` is escaped so the JSON cannot end the script element.
     const access = JSON.stringify(accessOf(ex)).replace(/</g, "\\u003c");
     const page = shell

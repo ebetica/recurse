@@ -32,7 +32,7 @@ const bodyEl = $("#prompt-body")!;
 const titleEl = $("#prompt-title")!;
 
 // A labelled prompt section: a header with a Copy control and the raw text in a
-// scrollable <pre>, so the operator can read AND lift the exact bytes.
+// scrollable <pre>, so the user can read AND lift the exact bytes.
 function block(label: string, text: string): TemplateResult {
   return html`<section class="prompt-block">
     <div class="prompt-block-head">

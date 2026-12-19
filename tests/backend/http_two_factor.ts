@@ -34,7 +34,7 @@ export async function exerciseTwoFactorSignIn(): Promise<void> {
   });
   const base = `http://127.0.0.1:${remote.running.port}`;
   const homeBase = `http://127.0.0.1:${home.running.port}`;
-  let cookie = `chat_auth=${await remote.operator.makeToken()}`;
+  let cookie = `chat_auth=${await remote.owner.makeToken()}`;
   const previousCookie = cookie;
   const captures: string[] = [];
   const withHeldQueue = async (
@@ -48,7 +48,7 @@ export async function exerciseTwoFactorSignIn(): Promise<void> {
     const acquired = new Promise<void>((resolve) => {
       entered = resolve;
     });
-    const holding = remote.operator.withPasswordLock(async () => {
+    const holding = remote.owner.withPasswordLock(async () => {
       entered();
       await gate;
     });
@@ -155,7 +155,7 @@ export async function exerciseTwoFactorSignIn(): Promise<void> {
     });
     expect((await settings("enable", PASSWORD, "wrong")).status).toBe(400);
     now++;
-    const otherCookie = `chat_auth=${await remote.operator.makeToken()}`;
+    const otherCookie = `chat_auth=${await remote.owner.makeToken()}`;
     expect(
       (
         await settings("enable", PASSWORD, authenticatorCode(secret, now), {
@@ -221,8 +221,8 @@ export async function exerciseTwoFactorSignIn(): Promise<void> {
         })
       ).status,
     ).toBe(403);
-    expect((await stat(remote.operator.authFile)).mode & 0o777).toBe(0o600);
-    const stored = await readFile(remote.operator.authFile, "utf8");
+    expect((await stat(remote.owner.authFile)).mode & 0o777).toBe(0o600);
+    const stored = await readFile(remote.owner.authFile, "utf8");
     expect(JSON.parse(stored).two_factor.recovery_hashes).toHaveLength(10);
     for (const code of codes)
       expect(stored).not.toContain(code.replaceAll("-", ""));
@@ -308,7 +308,7 @@ export async function exerciseTwoFactorSignIn(): Promise<void> {
     const recovered = await login(PASSWORD, codes[0], "recovery");
     expect(recovered.status).toBe(303);
     expect((await login(PASSWORD, codes[0], "recovery")).status).toBe(401);
-    const homeCookie = `chat_auth=${await home.operator.makeToken()}`;
+    const homeCookie = `chat_auth=${await home.owner.makeToken()}`;
     const connect = (code?: string) =>
       fetch(homeBase + "/api/backends", {
         method: "POST",
@@ -383,9 +383,7 @@ export async function exerciseTwoFactorSignIn(): Promise<void> {
     expect(await (await call("/api/settings/two-factor")).json()).toEqual({
       enabled: false,
     });
-    const cleared = JSON.parse(
-      await readFile(remote.operator.authFile, "utf8"),
-    );
+    const cleared = JSON.parse(await readFile(remote.owner.authFile, "utf8"));
     expect(cleared.two_factor).toBeUndefined();
     await home.running.close();
     await remote.running.close();

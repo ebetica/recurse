@@ -514,7 +514,7 @@ describe("Stop", () => {
   });
 });
 
-test("operator steers and multiple shell completions join one model request", async () => {
+test("user steers and multiple shell completions join one model request", async () => {
   const w = world();
   const gate = join(String(w.records.c1!.workdir), "finish-shells");
   const waiting = heldAnswer("waiting");
@@ -535,7 +535,7 @@ test("operator steers and multiple shell completions join one model request", as
     await host.setSafetyReviewOff("c1", true);
     await host.send("c1", "run shells", "r1");
     await waiting.started;
-    await host.send("c1", "operator steer", "r2");
+    await host.send("c1", "user steer", "r2");
     writeFileSync(gate, "");
     const { harness } = await host.open("c1");
     await until(
@@ -548,7 +548,7 @@ test("operator steers and multiple shell completions join one model request", as
     await until(idle(host));
     expect(faux.state.callCount).toBe(3);
     const users = await requestUsers(host);
-    expect(users.slice(0, 2)).toEqual(["run shells", "operator steer"]);
+    expect(users.slice(0, 2)).toEqual(["run shells", "user steer"]);
     const completions = users.slice(2);
     expect(completions).toHaveLength(2);
     expect(completions.every((text) => text.includes("exited 0"))).toBe(true);

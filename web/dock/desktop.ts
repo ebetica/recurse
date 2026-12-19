@@ -1,6 +1,6 @@
 // The shell preloads desktop windows; phones load them lazily when widened.
 // Phone overlays remain; focus waits for visible, enabled targets until input.
-// Only operator arrangements save; unsaved fresh grids are not rebuilt.
+// Only user arrangements save; unsaved fresh grids are not rebuilt.
 // Saved windows restore before pane data; pane reads follow the focused read.
 import { onShowChat } from "../navigation/index.js";
 import type { DockHost, DockPanelSpec, DockPlace } from "./host.js";

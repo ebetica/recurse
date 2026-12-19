@@ -9,7 +9,7 @@ import { publishLoopbackToken } from "../../src/web/request_auth";
 import { appWorld, PASSWORD } from "./web_app_support";
 import { until } from "./fixtures/durable_host/host";
 
-// Feature: #2692 Operators stream remote APIs and files without sharing credentials or active content.
+// Feature: #2692 Owners stream remote APIs and files without sharing credentials or active content.
 test("connected backend proxy streams and enforces the operator boundary", async () => {
   const worlds = [appWorld(), appWorld({ password: true })];
   const serviceToken = crypto.randomUUID();

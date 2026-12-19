@@ -800,8 +800,8 @@ export const tests: BrowserTest[] = [
     const viewer = page.locator(".image-view");
     const detail = viewer.locator(".files-detail");
     const position = viewer.locator(".files-position");
-    await page.locator('#messages img[alt="operator.png"]').tap();
-    await viewer.locator('.files-detail[aria-label="operator.png"]').waitFor();
+    await page.locator('#messages img[alt="user.png"]').tap();
+    await viewer.locator('.files-detail[aria-label="user.png"]').waitFor();
     expect(await position.textContent()).toMatch(/ of 7$/);
     await page.goBack();
     await viewer.waitFor({ state: "detached" });
@@ -815,7 +815,7 @@ export const tests: BrowserTest[] = [
       );
     expect(order).toHaveLength(7);
     expect(order.slice(0, 3)).toEqual([
-      "operator.png",
+      "user.png",
       "published-2.png",
       "next-reply.png",
     ]);

@@ -1,5 +1,5 @@
 // Mute desires park on the node while its runner owns disk state.
-// Model/effort stays pending until the next operator message is admitted.
+// Model/effort stays pending until the next user message is admitted.
 // Nested guards require explicit live tokens, never ambient ownership; a node
 // token names the node that issued it. Locks go title → node → mute.
 import {
@@ -49,15 +49,15 @@ const thinking = (value: string): Thinking | null =>
     : null;
 
 export const SAFETY_OFF_NOTICE =
-  "[Safety review turned OFF] The operator has turned off the per-action " +
+  "[Safety review turned OFF] The user has turned off the per-action " +
   "safety review for this conversation. The change applies to your next action: " +
   "bash, write, and edit actions run WITHOUT any review or approval " +
   "— nothing will stop a destructive or irreversible command, so weigh every " +
   "side-effecting action yourself and proceed with care. Review stays off until " +
-  "the operator turns it back on.";
+  "the user turns it back on.";
 
 export const SAFETY_ON_NOTICE =
-  "[Safety review turned ON] The operator has turned the per-action safety " +
+  "[Safety review turned ON] The user has turned the per-action safety " +
   "review back on for this conversation. The change applies to your next action: " +
   "bash, write, and edit actions are reviewed before they " +
   "run.";
@@ -219,7 +219,7 @@ export class ConfigActions {
     return changed;
   }
 
-  // Consume one pending model intent after an operator-originated message is
+  // Consume one pending model intent after a user-originated message is
   // admitted.
   applyPendingModelAtAdmission(cid: string): Promise<boolean> {
     const { store } = this.deps;
@@ -238,7 +238,7 @@ export class ConfigActions {
     model: string,
     effort: string | null = null,
     level: number | null = null,
-    operatorSelectedModel = false,
+    userSelectedModel = false,
   ): Promise<Record<string, unknown> | null> {
     const { config, store } = this.deps;
     return this.withConfigurationMetadataGuard(cid, async (titleToken) => {
@@ -253,7 +253,7 @@ export class ConfigActions {
       if (
         config.models.isFileProviderModel(resolved) &&
         level === null &&
-        !operatorSelectedModel
+        !userSelectedModel
       )
         return null;
       if (level !== null) {

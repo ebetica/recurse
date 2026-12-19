@@ -16,11 +16,11 @@ const port = Number.parseInt(process.argv[2] ?? "", 10);
 if (!Number.isInteger(port))
   throw new Error("usage: browser_test_app.ts <port>");
 
-let operatorTime: number | undefined;
+let userTime: number | undefined;
 const app = await buildApp({
   env: process.env,
   sourceRoot: process.env.RECURSE_BROWSER_TEST_FRONTEND_ROOT ?? CHECKOUT_ROOT,
-  operatorNow: () => operatorTime ?? Date.now() / 1000,
+  ownerNow: () => userTime ?? Date.now() / 1000,
 });
 const { instance, router } = app;
 installMcpCheckGate(instance.mcpChecks, router);
@@ -44,7 +44,7 @@ router.post("/__browser-test/auth-clock", async (ex) => {
   const { now } = (await ex.request.json()) as { now: number };
   if (!Number.isSafeInteger(now) || now < 0)
     throw new Error("invalid authentication time");
-  operatorTime = now;
+  userTime = now;
   return jsonResponse({ now });
 });
 for (const [name, work] of Object.entries(routes)) {

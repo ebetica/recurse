@@ -43,7 +43,7 @@ test("an API key reaches only its root's subtree until revoked", async () => {
       body: new URLSearchParams({ password: PASSWORD }),
     });
     const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
-    const operator = (path: string, method = "GET", body?: unknown) =>
+    const owner = (path: string, method = "GET", body?: unknown) =>
       fetch(`${running.url}${path}`, {
         method,
         headers: { cookie, "content-type": "application/json" },
@@ -61,12 +61,12 @@ test("an API key reaches only its root's subtree until revoked", async () => {
     const oc = await create({ title: "Other child", parent: o, permissions });
     const open = await create({ title: "Permissive" });
 
-    const refused = await operator("/api/settings/api-keys", "POST", {
+    const refused = await owner("/api/settings/api-keys", "POST", {
       name: "wide",
       agent: open,
     });
     expect(refused.status).toBe(422);
-    const minted = await operator("/api/settings/api-keys", "POST", {
+    const minted = await owner("/api/settings/api-keys", "POST", {
       name: "router",
       agent: r,
     });
@@ -76,7 +76,7 @@ test("an API key reaches only its root's subtree until revoked", async () => {
       key: string;
     };
     expect(key).toMatch(/^recurse-api_[a-f0-9]{16}_[a-f0-9]{64}$/);
-    const listed = await (await operator("/api/settings/api-keys")).json();
+    const listed = await (await owner("/api/settings/api-keys")).json();
     expect(JSON.stringify(listed)).not.toContain(key.slice(-64));
     expect(listed).toMatchObject([
       {
@@ -154,7 +154,7 @@ test("an API key reaches only its root's subtree until revoked", async () => {
     expect(await tagged.json()).toEqual({ missing: [o] });
     const tags = async (id: string) =>
       (
-        (await (await operator(`/api/v1/agents/${id}`)).json()) as {
+        (await (await owner(`/api/v1/agents/${id}`)).json()) as {
           tags?: Record<string, { by: string }>;
         }
       ).tags;
@@ -199,7 +199,7 @@ test("an API key reaches only its root's subtree until revoked", async () => {
       "[recurse-origin: service]\\n[recurse-from: key.router]\\nhello from slack",
     );
     await until(() => app.instance.durable.metadata(c).status === "idle");
-    const off = await operator(`/api/conversations/${c}/safety`, "POST", {
+    const off = await owner(`/api/conversations/${c}/safety`, "POST", {
       off: true,
     });
     expect(await off.json()).toMatchObject({ safety_off: true });
@@ -213,7 +213,7 @@ test("an API key reaches only its root's subtree until revoked", async () => {
     expect(faux.state.callCount).toBe(1);
 
     const reparent = (id: string, parent: string | null) =>
-      operator(`/api/conversations/${id}/reparent`, "POST", { parent });
+      owner(`/api/conversations/${id}/reparent`, "POST", { parent });
     expect((await reparent(c, o)).status).toBe(200);
     await until(async () => (await call(`/api/v1/agents/${c}`)).status === 404);
     expect((await reparent(c, r)).status).toBe(200);
@@ -242,17 +242,15 @@ test("an API key reaches only its root's subtree until revoked", async () => {
       code: "rate_limited",
     });
 
-    expect((await operator(`/api/conversations/${r}`, "DELETE")).status).toBe(
-      202,
-    );
+    expect((await owner(`/api/conversations/${r}`, "DELETE")).status).toBe(202);
     await until(
-      async () => (await operator(`/api/v1/agents/${r}`)).status === 404,
+      async () => (await owner(`/api/v1/agents/${r}`)).status === 404,
     );
     expect(await (await call("/api/v1/agents")).json()).toEqual({
       detail: "this key's agent was deleted",
       code: "forbidden",
     });
-    const revived = await operator("/api/agent-archive/revive", "POST", {
+    const revived = await owner("/api/agent-archive/revive", "POST", {
       target: r,
     });
     expect(revived.status).toBe(200);
@@ -280,7 +278,7 @@ test("an API key reaches only its root's subtree until revoked", async () => {
       "recurse-api_x",
     );
     expect(
-      (await operator(`/api/settings/api-keys/${keyId}`, "DELETE")).status,
+      (await owner(`/api/settings/api-keys/${keyId}`, "DELETE")).status,
     ).toBe(200);
     const revoked = await call("/api/v1/version");
     const bodies = [];
@@ -327,7 +325,7 @@ test("an API key creates bounded children under its subtree", async () => {
       body: new URLSearchParams({ password: PASSWORD }),
     });
     const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
-    const operator = (path: string, method = "GET", body?: unknown) =>
+    const owner = (path: string, method = "GET", body?: unknown) =>
       fetch(`${running.url}${path}`, {
         method,
         headers: { cookie, "content-type": "application/json" },
@@ -349,7 +347,7 @@ test("an API key creates bounded children under its subtree", async () => {
     const mint = async (name: string, agent: string, max_agents?: number) =>
       (
         (await (
-          await operator("/api/settings/api-keys", "POST", {
+          await owner("/api/settings/api-keys", "POST", {
             name,
             agent,
             max_agents,
@@ -444,7 +442,7 @@ test("an API key creates bounded children under its subtree", async () => {
     ]);
     expect(
       (
-        await operator(`/api/conversations/${c}/reparent`, "POST", {
+        await owner(`/api/conversations/${c}/reparent`, "POST", {
           parent: r,
         })
       ).status,
@@ -491,15 +489,13 @@ test("an API key creates bounded children under its subtree", async () => {
       await until(() =>
         app.instance.tree.queuedSpawns().some((q) => q.cid === "c3c3c3c3c3c3"),
       );
-      const keys = (await (
-        await operator("/api/settings/api-keys")
-      ).json()) as {
+      const keys = (await (await owner("/api/settings/api-keys")).json()) as {
         id: string;
         name: string;
       }[];
       const id = keys.find((k) => k.name === "router")!.id;
       expect(
-        (await operator(`/api/settings/api-keys/${id}`, "DELETE")).status,
+        (await owner(`/api/settings/api-keys/${id}`, "DELETE")).status,
       ).toBe(200);
       void pending.then((response) => (revoked = response));
     });

@@ -1,4 +1,4 @@
-// The Artifact pane's Copy link. The operator gets a new read-only share link
+// The Artifact pane's Copy link. The owner gets a new read-only share link
 // (src/web/share_links.ts) to this Artifact that opens the
 // Artifact-only view; a guest, who can't create links, gets the plain address.
 import { call } from "../api.js";

@@ -6,7 +6,7 @@
     "origin": "operator",
     "live": false,
     "id": "recorded-0",
-    "text": "Operator input."
+    "text": "User input."
   },
   {
     "kind": "text",
@@ -105,7 +105,7 @@
     },
     "has_thinking": true,
     "id": "recorded-6",
-    "text": "Final operator reply."
+    "text": "Final user reply."
   },
   {
     "kind": "text",

@@ -108,9 +108,10 @@ export function formatUserMessages(
     const skill: [string, string] | null =
       leadingSkill === null ? splitSkillInvocation(content) : null;
     if (skill !== null) [leadingSkill, content] = skill;
+    const origin = messageOrigin(message, recipient);
     rendered.push(
       [
-        `[recurse-origin: ${messageOrigin(message, recipient)}]`,
+        `[recurse-origin: ${origin === "operator" ? "user" : origin}]`,
         ...senderLines(message.from, message.from_name),
         ...(sideQuestion ? [SIDE_QUESTION_LINE] : []),
       ].join("\n") + `\n${content}`,

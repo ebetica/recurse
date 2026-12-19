@@ -1,5 +1,5 @@
 // `./recurse share-link create|list|revoke`: manage share links
-// (share_links.ts) from a script, signed in as the operator (operator_cli.ts).
+// (share_links.ts) from a script, signed in as the owner (owner_cli.ts).
 // Only `create` prints the link with its secret, once, in its JSON line.
 import {
   Failure,
@@ -10,14 +10,14 @@ import {
   signIn,
   SIGN_IN_FLAGS,
   SIGN_IN_USAGE,
-} from "./operator_cli";
+} from "./owner_cli";
 
 const USAGE = `usage: recurse share-link create LABEL --agent ID [--expires 1d|7d|30d|never] [--can-message]
        recurse share-link list
        recurse share-link revoke ID
 
 Create, list or revoke share links. Anyone with a link can read every message
-in its agent's subtree without the operator password. Prints one JSON line and
+in its agent's subtree without the instance password. Prints one JSON line and
 exits 0, or prints the server's message and exits 1. Only create prints the
 link; store it then, it is never shown again.
 

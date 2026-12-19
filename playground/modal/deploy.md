@@ -120,17 +120,19 @@ the log's path on the Volume and its last 40 lines. Full logs of the last 20
 deploys stay in `data/deploy-state/logs/` on the Volume; `modal app logs NAME`
 shows the running app.
 
-[`deploy.py status`](deploy.py) also shows whether the current writer confirmed its
-stop and the last recorded web stop, if available. If that stop's final Volume
-commit was not `ok`, `status` warns that **writes after the last successful
-commit may be lost**. [`_claim_writer`](modal_app.py) refuses claims until
-120 seconds after that stop, in case a late commit reaches the Volume. The
-replacement logs the same warning when it takes over.
+[`deploy.py status`](deploy.py) also shows whether the current writer has a
+stop receipt and, if not, the age of its lease when available. It shows the
+last recorded web stop and warns if the final Volume commit was not `ok`:
+**writes after the last successful commit may be lost**. If that stop was the
+current writer's, [`_claim_writer`](modal_app.py) waits until 120 seconds after
+the stop in case a late commit reaches the Volume. The replacement logs the
+same warning when it takes over.
 
 If the web logs say “Web startup waiting”, [`Web.web`](modal_app.py) starts a
 placeholder that answers HTTP 503. The replacement retries the claim every 2
-seconds. If it still waits after 5 minutes, check `modal container list` for
-the app. Only waiting replacements should remain.
+seconds. Allow about 10 minutes before checking `modal container list` for the
+app, because the replacement waits for a lost writer's lease to expire five
+minutes after its last renewal. Only waiting replacements should remain.
 
 **Independently verify that all other web containers are gone,
 including starting or lost replacements**, before running this from another

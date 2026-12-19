@@ -1,6 +1,6 @@
-// Share links over HTTP (auth/share_links.ts): operator-only Settings routes,
+// Share links over HTTP (auth/share_links.ts): owner-only Settings routes,
 // the public /shared/<id> page and its secret exchange (sets the guest
-// cookie), and GET /api/access (operator or guest). The secret appears only in
+// cookie), and GET /api/access (owner or guest). The secret appears only in
 // the create reply, a URL fragment and the exchange's POST body.
 import { randomBytes } from "node:crypto";
 import type { ApiReply, ShareLinkRow } from "../shared/api/index";
@@ -14,13 +14,13 @@ import {
   type ShareLinks,
 } from "../auth";
 import * as artifacts from "../artifacts";
-import { requireOperator } from "./backend_keys";
+import { requireOwner } from "./backend_keys";
 import { guestOf, jsonDictBody } from "./request";
 import {
   clearGuestCookie,
   GUEST_LINK_INVALID,
   htmlResponse,
-  isOperator,
+  isOwner,
   secureCookie,
   throttleKey,
   type LoginThrottle,
@@ -62,9 +62,9 @@ fetch(location.pathname + "/session", {
 </script></body></html>
 `;
 
-/** Whether the browser is the operator or a guest, as GET /api/access says. */
+/** Whether the browser is the owner or a guest, as GET /api/access says. */
 export function accessOf(ex: Exchange): ApiReply<"GET /api/access"> | null {
-  if (isOperator(ex)) return { role: "operator" };
+  if (isOwner(ex)) return { role: "operator" };
   const guest = guestOf(ex);
   if (guest === null) return null;
   const { link } = guest;
@@ -129,11 +129,11 @@ export function registerShareLinkRoutes(
   };
 
   router.api("GET /api/settings/share-links", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     return (await deps.links.list()).map(row);
   });
   router.api("POST /api/settings/share-links", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const body = await jsonDictBody(ex);
     if (!validShareLinkLabel(body.label))
       throw new HttpError(
@@ -204,7 +204,7 @@ export function registerShareLinkRoutes(
     }
   });
   router.api("DELETE /api/settings/share-links/{id}", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     if (!(await deps.links.revoke(ex.params.id!)))
       throw new HttpError(404, "share link not found");
     return { ok: true };
@@ -259,7 +259,7 @@ export function registerShareLinkRoutes(
     }
     deps.throttle.recordSuccess(client);
     const secure = secureCookie(ex);
-    if (isOperator(ex)) {
+    if (isOwner(ex)) {
       const reply = jsonResponse(
         { role: "operator", open: open(link, body.target) },
         200,

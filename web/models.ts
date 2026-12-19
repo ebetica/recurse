@@ -376,7 +376,7 @@ function syncPreview(at: number, legacyUnpicked: boolean): void {
   if (modelStatus.textContent !== status) modelStatus.textContent = status;
 }
 
-// A legacy conversation has a neutral track until the operator chooses a stop.
+// A legacy conversation has a neutral track until the user chooses a stop.
 function paintSlider(disabled: boolean): void {
   const current = previewLevel ?? committedLevel();
   const maximum = maximumLevel();

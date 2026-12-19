@@ -206,7 +206,7 @@ export class Supervisor {
     this.child?.send?.(this.lastReport);
   }
 
-  /** The server relays an operator's Settings "Update now". */
+  /** The server relays a user's Settings "Update now". */
   onServerMessage(message: unknown): void {
     if ((message as { type?: unknown } | null)?.type !== "update") return;
     if (this.updating !== null || this.pendingReexecSha !== null) {

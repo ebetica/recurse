@@ -4,7 +4,7 @@
  * metered links and fails when a case grows past its recorded budget.
  *
  * Starts `bun src/server.ts` through `tests/dev/private_server.ts` (the built
- * app, gzip on, operator login) on a throwaway data directory and an
+ * app, gzip on, user login) on a throwaway data directory and an
  * ephemeral loopback port, with a loopback scripted model provider (no real
  * model calls or credentials). It seeds
  * state through the real HTTP API, agent tools, Pi session import and the

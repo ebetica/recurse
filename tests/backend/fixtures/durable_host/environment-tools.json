@@ -65,7 +65,7 @@
   },
   {
     "name": "publish",
-    "description": "Show files in the operator's reply and Files pane, live from their paths (not copied): moving or deleting a file breaks its link. Images display inline. Other agents need file paths, not publication. Limit: 120 files/minute.",
+    "description": "Show files in the user's reply and Files pane, live from their paths (not copied): moving or deleting a file breaks its link. Images display inline. Other agents need file paths, not publication. Limit: 120 files/minute.",
     "parameters": {
       "type": "object",
       "required": ["paths"],

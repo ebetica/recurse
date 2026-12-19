@@ -153,7 +153,7 @@ export function deleteAgent(
 
   // Invariant: Hide the branch optimistically, but leave selectedId untouched.
   // Navigation happens only after the server confirms the delete below, so a
-  // slow teardown cannot replace the conversation the operator is still
+  // slow teardown cannot replace the conversation the user is still
   // reading.
   for (const id of removedIds) delete state.nodes[id];
   renderAgentList();
@@ -195,7 +195,7 @@ export function deleteAgent(
       // update throws.
       if (op.confirmed) return;
       // Invariant: Restoring the row is not enough: name the refusal where the
-      // operator can see it, with the server's own diagnostic for
+      // user can see it, with the server's own diagnostic for
       // inspectability.
       const reason = error instanceof DeleteRefused ? error.message : "";
       const title = op.removedNodes[dying]?.title || "agent";

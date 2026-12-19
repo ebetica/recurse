@@ -94,8 +94,8 @@ function stripDeliveryTrailer(content: string): string {
 }
 
 // The committed row stores the whole prompt: platform context ahead of a
-// "## Message" frame line, then the operator's text. Identity compares the
-// text the operator sent, so the frame comes off first (then the receipt).
+// "## Message" frame line, then the user's text. Identity compares the
+// text the user sent, so the frame comes off first (then the receipt).
 function committedMessageIdentity(content: string): string {
   return stripDeliveryTrailer(splitHiddenFrame(content));
 }

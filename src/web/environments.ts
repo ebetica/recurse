@@ -1,10 +1,10 @@
-// Operator-only environment settings (API v1 since revision 12): list, add and
+// Owner-only environment settings (API v1 since revision 12): list, add and
 // remove the environments agents run on; a failed add says why in `code`.
 // Agent-marked, loopback and backend-key requests are refused; agents use the
 // safety-reviewed recurse_settings tool. The token is used once, never stored.
 import { EnvironmentError, type ConfiguredEnvironments } from "../environments";
 import { jsonDictBody } from "./request";
-import { agentMarked, isOperator } from "./request_auth";
+import { agentMarked, isOwner } from "./request_auth";
 import type { ApiKey, ApiReply } from "../shared/api/index";
 import {
   HttpError,
@@ -15,14 +15,14 @@ import {
   type Router,
 } from "./router";
 
-function operatorOnly<K extends ApiKey>(
+function ownerOnly<K extends ApiKey>(
   handler: (ex: Exchange) => Promise<ApiReply<K>>,
 ): (ex: ApiExchange<K>) => Promise<ApiResult<K>> {
   return async (ex) => {
-    if (agentMarked(ex) || !isOperator(ex))
+    if (agentMarked(ex) || !isOwner(ex))
       return jsonResponse(
         {
-          detail: "only the operator can change environments",
+          detail: "only the instance owner can change environments",
           code: "forbidden",
         },
         403,
@@ -60,11 +60,11 @@ export function registerEnvironmentRoutes(
 ): void {
   router.api(
     "GET /api/v1/environments",
-    operatorOnly(() => environments.overview()),
+    ownerOnly(() => environments.overview()),
   );
   router.api(
     "POST /api/v1/environments",
-    operatorOnly(async (ex) => {
+    ownerOnly(async (ex) => {
       const body = await jsonDictBody(ex);
       for (const name of ["label", "address", "token"])
         if (typeof body[name] !== "string" || !body[name])
@@ -79,7 +79,7 @@ export function registerEnvironmentRoutes(
   );
   router.api(
     "DELETE /api/v1/environments/{label}",
-    operatorOnly(async (ex) => environments.remove(ex.params.label!)),
+    ownerOnly(async (ex) => environments.remove(ex.params.label!)),
     { longRunning: true },
   );
 }

@@ -225,7 +225,7 @@ export const tests: BrowserTest[] = [
       String((await artifacts.get(store, owner, String(artifact.id))).version),
     );
   },
-  // Regression: #4315 a refresh retried a failed draft before Retry. Regression: #4316 Agent replies kept resolved passages underlined. Feature: #4304 Artifact comments are saved with the Artifact, follow the operator to another device and resolve on Submit.
+  // Regression: #4315 a refresh retried a failed draft before Retry. Regression: #4316 Agent replies kept resolved passages underlined. Feature: #4304 Artifact comments are saved with the Artifact, follow the user to another device and resolve on Submit.
   async function test_artifact_comments_stay_on_the_artifact(
     browser,
     base,

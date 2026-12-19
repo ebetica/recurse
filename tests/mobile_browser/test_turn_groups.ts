@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { mkdir } from "node:fs/promises";
 declare const getComputedStyle: any;
 import { row, tree, mockConversation } from "./conversation_mock";
-import steeredOperatorRows from "../web/fixtures/steered-operator-rows.json";
+import steeredUserRows from "../web/fixtures/steered-user-rows.json";
 import { type BrowserTest } from "./harness";
 import { gotoRoot, reloadConversation, waitForLayout } from "./app_page";
 import { expectHitCorners } from "./page_checks";
@@ -63,7 +63,7 @@ const wakeGroupRows = (count: number) => [
 const thought = (id: string, title: string) =>
   row(id, "assistant", "", { has_thinking: true, thinking_title: title });
 const singleReplyRows = () => [
-  row("operator", "user", "Please review the sample text."),
+  row("user-input", "user", "Please review the sample text."),
   ..."read bash read bash bash bash bash bash bash bash write bash bash bash"
     .split(" ")
     .flatMap((name, index) => [
@@ -142,7 +142,7 @@ export const turnGroupTests: BrowserTest[] = [
     }
   },
 
-  async function test_recorded_operator_steering_one_footer(browser, base) {
+  async function test_recorded_user_steering_one_footer(browser, base) {
     const page = await browser.newPage({
       viewport: { width: 412, height: 915 },
       isMobile: true,
@@ -155,7 +155,7 @@ export const turnGroupTests: BrowserTest[] = [
       await mockConversation(page, base, "main", () => ({
         id: "main",
         status: "idle",
-        rows: steeredOperatorRows.slice(0, 7),
+        rows: steeredUserRows.slice(0, 7),
       }));
       await gotoRoot(page, base);
       await page.locator(".activity-group-toggle").first().waitFor();
@@ -169,17 +169,13 @@ export const turnGroupTests: BrowserTest[] = [
         });
       }
       expect(
-        await page
-          .getByText(steeredOperatorRows[6].text, { exact: true })
-          .count(),
+        await page.getByText(steeredUserRows[6].text, { exact: true }).count(),
       ).toBe(1);
       expect(await page.locator(".activity-group-toggle").count()).toBe(1);
-      const operator = page.locator("#messages > .activity-boundary").first();
-      expect(await operator.locator(".turn-foot").count()).toBe(1);
+      const user = page.locator("#messages > .activity-boundary").first();
+      expect(await user.locator(".turn-foot").count()).toBe(1);
       expect(
-        await operator
-          .getByText(steeredOperatorRows[6].text, { exact: true })
-          .count(),
+        await user.getByText(steeredUserRows[6].text, { exact: true }).count(),
       ).toBe(1);
       await page.locator(".activity-group-toggle").first().click();
       const first = page.locator(".activity-group").first();
@@ -586,7 +582,7 @@ export const turnGroupTests: BrowserTest[] = [
           await reloadConversation(page);
           const text = (value: string) =>
             page.getByText(value, { exact: true });
-          const operator = text(rows[30].text);
+          const user = text(rows[30].text);
           const firstReply = text("First reply stays visible.");
           const finalReply = text(rows.at(-1)!.text);
           await finalReply.waitFor();
@@ -599,7 +595,7 @@ export const turnGroupTests: BrowserTest[] = [
           await summary.scrollIntoViewIfNeeded();
           const assertClosed = async () => {
             const rowBox = await box(summary);
-            const tops = [await box(operator)];
+            const tops = [await box(user)];
             if (shape === "multi") {
               expect(await firstReply.count()).toBe(1);
               tops.push(await box(firstReply));
@@ -651,7 +647,7 @@ export const turnGroupTests: BrowserTest[] = [
           const opened = await box(body);
           const rowBox = await box(summary);
           expect(
-            (await box(operator)).y + (await box(operator)).height,
+            (await box(user)).y + (await box(user)).height,
           ).toBeLessThanOrEqual(opened.y);
           expect(opened.y + opened.height).toBeLessThanOrEqual(rowBox.y);
           expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(
@@ -929,7 +925,7 @@ export const turnGroupTests: BrowserTest[] = [
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
         const trigger =
-          "(turn started by an agent message; received 1 operator; 1 earlier turn ended)";
+          "(turn started by an agent message; received 1 from the user; 1 earlier turn ended)";
         const senders = [
           [
             "child",

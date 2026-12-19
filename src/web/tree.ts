@@ -1,6 +1,6 @@
 // Authenticated tree/subagent routes; fail closed before readiness.
 // The CLI index projects stored records with live turn status and stays loopback-only.
-// Transcript reads also accept backend keys and operator sessions; narrowed callers see only their reach.
+// Transcript reads also accept backend keys and owner sessions; narrowed callers see only their reach.
 // Stop exact runs or owned idle groups, never a replacement run.
 
 import type { ServedTreeRow } from "../shared/tree_protocol";
@@ -19,7 +19,7 @@ import { guestOf, jsonDictBody } from "./request";
 import { inScope } from "../auth";
 import { TEMP_ID_RE } from "./conversations";
 import { ReviveRefused } from "../agents/supervisor/revive";
-import { isOperator, throttleKey } from "./request_auth";
+import { isOwner, throttleKey } from "./request_auth";
 import {
   HttpError,
   jsonResponse,
@@ -462,7 +462,7 @@ export function registerTreeRoutes(router: Router, deps: TreeRoutesDeps): void {
     async (ex) => {
       if (
         !deps.loopbackAuthenticated(ex) &&
-        !isOperator(ex, { allowBackendKey: true })
+        !isOwner(ex, { allowBackendKey: true })
       )
         throw new HttpError(403);
       const limit = Math.min(Math.max(Number(ex.query.limit), 1), 50);

@@ -1,4 +1,4 @@
-// The operator's Explorer for an agent on another environment via the server's
+// The owner's Explorer for an agent on another environment via the server's
 // pi-env connection there (`HOME_AGENT`), never node:fs, with the local bounds,
 // a deadline on every call (a timed-out reader is closed and dropped) and 503
 // when unreachable. Held readers are capped per conversation and environment.

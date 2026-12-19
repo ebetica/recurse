@@ -17,7 +17,7 @@ test("JSON object bodies retain route validation and non-JSON decoding", async (
       authEnv: auth.envCreds,
     },
   );
-  const cookie = `${COOKIE_NAME}=${await auth.operator.makeToken()}`;
+  const cookie = `${COOKIE_NAME}=${await auth.owner.makeToken()}`;
   const routes = [
     { port: auth.running.port, path: "/api/password", bom: "\ufeff{}" },
     {

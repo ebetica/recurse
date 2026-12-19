@@ -143,9 +143,9 @@ export function createArtifact(
       defineTool({
         name: "artifact",
         description:
-          "Create/delete only on explicit operator request; update requested Artifacts instead of duplicating them. Create/list/rename return ids, titles and working paths. " +
+          "Create/delete only on explicit user request; update requested Artifacts instead of duplicating them. Create/list/rename return ids, titles and working paths. " +
           "Edit the returned working path; git commit publishes automatically. Restore with git restore --source=<sha>, then commit. " +
-          "File tools/bash expand $CHAT_DATA_DIR. Writing Markdown in index.md makes a Doc the operator can read, comment on and edit in the rich editor. " +
+          "File tools/bash expand $CHAT_DATA_DIR. Writing Markdown in index.md makes a Doc the user can read, comment on and edit in the rich editor. " +
           "For Doc subpages, use relative links from index.md to other .md files. " +
           "Slides use slides.json; see the slides skill. Apps use index.html with local imports, bundled by Bun. " +
           'Apps may use the network; browser storage is unavailable. <meta name="recurse-fill-pane"> sizes an App to the visible pane. Saved App state uses window.recurse.getState(), window.recurse.setState(value) and the recurse:statechange event. ' +

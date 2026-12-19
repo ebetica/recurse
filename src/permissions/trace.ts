@@ -14,7 +14,7 @@ import {
 export const PERMISSIONS_TRACE = modelTracing ? "permissions" : undefined;
 
 export interface CreateStep {
-  /** The calling agent; null for the operator. */
+  /** The calling agent; null for the user. */
   caller: string | null;
   /** A set name, "default" (no flag) or "custom" (an inline set). */
   request: string;
@@ -50,7 +50,7 @@ export function traceCreate(
   const state = { perm: { [cid]: loggedSet(stored?.set ?? {}), "...": 0 } };
   const custom = step?.custom === undefined ? null : loggedSet(step.custom);
   if (!step?.caller)
-    modelStep("Permissions", "OperatorCreate", PERMISSIONS_TRACE, {
+    modelStep("Permissions", "UserCreate", PERMISSIONS_TRACE, {
       params: [
         cid,
         parent,

@@ -1,5 +1,5 @@
 // Pi palettes generate web tokens; themes.json selects family/appearance.
-// Operator bubbles keep Pi lightness/hue with capped chroma.
+// User bubbles keep Pi lightness/hue with capped chroma.
 // Custom palettes are singles; optional CSS is separate, capped on read/write.
 // Legacy values stay readable; report invalid entries and retain unknown keys.
 import {

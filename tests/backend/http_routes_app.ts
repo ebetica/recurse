@@ -12,7 +12,7 @@ import {
 } from "../../src/agents/supervisor/reads";
 import { BackendKeys } from "../../src/auth/backend_keys";
 import { ServiceAuth } from "../../src/auth/service";
-import { OperatorAuth } from "../../src/auth/session";
+import { OwnerAuth } from "../../src/auth/session";
 import { logger } from "../../src/observability/runtime_logging";
 import { composeApp, startServer, type RunningServer } from "../../src/server";
 import {
@@ -206,7 +206,7 @@ export async function buildRoutesApp(
     logger: logger("http", sink),
     summaryInterval: 0,
     auth: requestAuth({
-      operator: new OperatorAuth({
+      owner: new OwnerAuth({
         authFile: join(paths.DATA_DIR, "auth.json"),
         env: authEnv,
         displayName: "Recurse",

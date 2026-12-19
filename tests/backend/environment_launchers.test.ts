@@ -233,7 +233,7 @@ async function launchers(
   return { piAgent, state, calls };
 }
 
-// Regression: #4187 (feature #4142) agents get their own environment from an operator's launcher, and a stopped box's record is checked once it has gone
+// Regression: #4187 (feature #4142) agents get their own environment from a user's launcher, and a stopped box's record is checked once it has gone
 test("a child created on new:<launcher> runs its tools in the box the launcher started, others never see it, a failed start shows on the child, a crashed start is stopped, and reaping stops the box; made-up records, linked launchers, launcher writes and a token reused even after the box restarts are refused, an unused box is stopped after a restart, and removal returns before its stop", async () => {
   const { root, env } = appWorld();
   const { piAgent, state, calls } = await launchers(root, env);

@@ -1,6 +1,6 @@
 export { agent, agentStatus } from "./agent";
 export {
-  OPERATOR_TAGS,
+  OWNER_TAGS,
   TagRefused,
   parseTagChange,
   liveTags,

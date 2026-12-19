@@ -17,7 +17,7 @@
       "offset": 9,
       "kind": "text",
       "role": "user",
-      "text": "Large operator input (redacted)",
+      "text": "Large user input (redacted)",
       "origin": "user",
       "name": null,
       "args": "",

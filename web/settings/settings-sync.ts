@@ -1,7 +1,7 @@
 // Remote values and refusal reasons are text, never markup.
 import { call } from "../api.js";
 
-/** A remote sheet's sync action and operator-confirmed preview. */
+/** A remote sheet's sync action and user-confirmed preview. */
 export function settingsSyncControl(label: string): {
   button: HTMLButtonElement;
   panel: HTMLElement;

@@ -49,7 +49,7 @@ interface ReviveDeps {
   load(cid: string): ConversationRecord | null;
   create(options: CreateOptions): Promise<ConversationRecord>;
   launcherOf?(label: string): string | undefined;
-  /** Initial foreign open drops protected env; later operator edits survive. */
+  /** Initial foreign open drops protected env; later user edits survive. */
   revived(cid: string): Promise<ReviveState | undefined>;
   deliver: SupervisorDelivery["deliver"];
   /** Log an event, at INFO unless `warning`. */

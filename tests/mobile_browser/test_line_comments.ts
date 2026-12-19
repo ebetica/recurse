@@ -34,7 +34,7 @@ const SUMMARY = {
   baseSha: "a".repeat(40),
   baseSource: "auto:origin/main",
   headSha: "b".repeat(40),
-  branch: "operator/comments",
+  branch: "user/comments",
   cwd: "/wt",
   cwdSource: "stored",
   stat: " 1 file changed",

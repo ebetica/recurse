@@ -56,7 +56,7 @@ export function reportStopDiagnostic(
   event: StopDiagnosticEvent,
   fields: StopDiagnosticFields = {},
 ): void {
-  // Guests can't write the operator's server log.
+  // Guests can't write the owner's server log.
   if (!can("operate")) return;
   const now = Date.now();
   if (!windowStarted) windowStarted = now;

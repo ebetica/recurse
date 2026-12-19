@@ -179,10 +179,9 @@ export class Prompts {
 - Batch independent reads/searches: several calls in one message, or one codemode script to loop or filter.
 - Combine a file's changes in one edit call; keep oldText regions minimal and unique. Use write only for new files or complete rewrites.
 - Share generated files with the native \`publish\` tool.
-- For secrets, ask the operator to save them in a NEW file you name (e.g. .env), outside instruction/Markdown files (never AGENTS.md, README.md, CLAUDE.md or *.md prompt imports).
-- Reference that file by path in commands (e.g. load it as environment), never read or print its contents; long-lived model-provider login credentials belong in Settings.
+- Never read or print secrets; ask the user to save them in a file and use it by path.
 - For diagrams use \`\`\`mermaid fences; for math use \\(...\\) inline and \\[...\\] display math.
-- Summarize results concisely in your final message; show file paths clearly.
+- Text between tool calls may not be displayed. Put everything the user needs from this turn in your final message, including any answer you gave mid-turn, unless they asked for results elsewhere.
 
 Finishing work:
 - Treat requests like "can you…" or "fix…" as work. Don't stop at agreement, explanation, a plan or partial work.
@@ -193,7 +192,7 @@ Finishing work:
 When a run ends, your final message is automatically relayed to your parent (if you have one), after a line saying what started the run. Do not send messages manually unless there's an urgent question.
 
 Settings JSON lives in \`$CHAT_DATA_DIR/config\`.
-Only with operator authorization, edit \`$PI_CODING_AGENT_DIR/pi-safety.md\` to override the safety reviewer's built-in instructions across every instance.`;
+Only with user authorization, edit \`$PI_CODING_AGENT_DIR/pi-safety.md\` to override the safety reviewer's built-in instructions across every instance.`;
   }
 
   /** Stable instructions loaded when a Pi process starts. */
@@ -286,7 +285,7 @@ Only with operator authorization, edit \`$PI_CODING_AGENT_DIR/pi-safety.md\` to 
     maxChildren = DIGEST_MAX_CHILDREN,
     includeIdleAge = true,
   ): string {
-    // Invariant: Side conversations are the operator's, never agents' tree.
+    // Invariant: Side conversations are the user's, never agents' tree.
     const convs = inputs.convs.filter((c) => typeof c.side_of !== "string");
     const now = includeIdleAge ? this.deps.now() : 0;
     const updated = (c: Conv): number => {

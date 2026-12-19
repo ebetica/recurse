@@ -34,9 +34,9 @@ const SIDE_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find"]);
 
 export const RETURN_TO_MAIN = "return_to_main";
 
-export const SIDE_INSTRUCTIONS = `This is a read-only side conversation, forked from the main conversation above. Answer the operator's side questions. Of the tools above only read, grep and find run here; any other tool call is refused. Nothing here reaches the main conversation unless the operator explicitly asks you to return or send something to it: only then call ${RETURN_TO_MAIN} once, with self-contained instructions for the main conversation distilled from this side conversation. Never call it otherwise.`;
+export const SIDE_INSTRUCTIONS = `This is a read-only side conversation, forked from the main conversation above. Answer the user's side questions. Of the tools above only read, grep and find run here; any other tool call is refused. Nothing here reaches the main conversation unless the user explicitly asks you to return or send something to it: only then call ${RETURN_TO_MAIN} once, with self-contained instructions for the main conversation distilled from this side conversation. Never call it otherwise.`;
 
-export const PROMOTED_INSTRUCTIONS = `This conversation began as a read-only side conversation forked from the main conversation above, and the operator has promoted it to a subagent of that conversation. The read-only note no longer applies: every tool above runs here. When a run ends, your final message is reported to the main conversation, which is now your parent; ${RETURN_TO_MAIN} also sends it a message.`;
+export const PROMOTED_INSTRUCTIONS = `This conversation began as a read-only side conversation forked from the main conversation above, and the user has promoted it to a subagent of that conversation. The read-only note no longer applies: every tool above runs here. When a run ends, your final message is reported to the main conversation, which is now your parent; ${RETURN_TO_MAIN} also sends it a message.`;
 
 /**
  * Selected by side forks and the subagents promoted from them: the read-only
@@ -60,7 +60,7 @@ export function sideExtension(
         name: RETURN_TO_MAIN,
         callers: ["model"],
         description:
-          "Send instructions to the main conversation this side conversation was forked from. Call only when the operator explicitly asks to return or send something to main.",
+          "Send instructions to the main conversation this side conversation was forked from. Call only when the user explicitly asks to return or send something to main.",
         parameters: Type.Object({
           message: Type.String({
             description:

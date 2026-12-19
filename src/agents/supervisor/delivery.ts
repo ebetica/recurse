@@ -286,7 +286,7 @@ export class SupervisorDelivery {
       return null;
     if (options.origin === "service") {
       // Invariant: A service request never enters a turn launched with the
-      // operator-only unreviewed-tools escape hatch.
+      // owner-only unreviewed-tools escape hatch.
       const refused = await configActions.withNodeGuard(cid, async () => {
         const conv = conversations.load(cid, { withPending: false });
         const active = conv?.active_turn;
@@ -350,7 +350,7 @@ export class SupervisorDelivery {
       // Pi gets. A next-turn-only message is a note: written, it starts no run.
       const text = Array.isArray(content) ? content.join("\n\n") : content;
       const origin = messageOrigin(msg, cid);
-      await this.applyOperatorModel(cid, msg);
+      await this.applyUserModel(cid, msg);
       return durable.send(
         cid,
         stampMessage({ ...msg, content: text }, cid, this.isSide(cid)),
@@ -458,11 +458,11 @@ export class SupervisorDelivery {
     const stamp = (requestId: string | undefined) =>
       /^op:([^:]*):([^:]*):/.exec(requestId ?? "") ?? [];
     const [, origin, sender] = stamp(report.requestId);
-    const counts = { operator: 0, fromParent: 0, agent: 0 };
+    const counts = { user: 0, fromParent: 0, agent: 0 };
     for (const requestId of report.received) {
       const [, from, by] = stamp(requestId);
       if (by === parent) counts.fromParent += 1;
-      else if (from === "operator") counts.operator += 1;
+      else if (from === "operator") counts.user += 1;
       else if (from === "agent" || by) counts.agent += 1;
     }
     const created = conv.created;
@@ -624,8 +624,8 @@ export class SupervisorDelivery {
     return { id: storeId, replayed: false };
   }
 
-  /** An operator message consumes the conversation's pending model choice. */
-  private async applyOperatorModel(cid: string, msg: JsonObject) {
+  /** A user message consumes the conversation's pending model choice. */
+  private async applyUserModel(cid: string, msg: JsonObject) {
     if (msg.origin !== "operator") return;
     try {
       await this.deps.configActions.applyPendingModelAtAdmission(cid);
@@ -645,7 +645,7 @@ export class SupervisorDelivery {
     requestLegacyRun: boolean,
   ): Promise<string | null> {
     if (admitted.id === null || admitted.replayed) return admitted.id;
-    await this.applyOperatorModel(cid, msg);
+    await this.applyUserModel(cid, msg);
     this.deps.refreshTreeRow(cid);
     if (requestLegacyRun) this.requestRun(cid);
     return admitted.id;

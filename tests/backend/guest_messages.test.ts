@@ -51,7 +51,7 @@ test("a messaging link sends, uploads and edits as a guest only in its subtree",
       redirect: "manual",
       body: new URLSearchParams({ password: PASSWORD }),
     });
-    const operatorCookie = login.headers.get("set-cookie")!.split(";")[0]!;
+    const ownerCookie = login.headers.get("set-cookie")!.split(";")[0]!;
     const send = (
       cookie: string,
       path: string,
@@ -81,7 +81,7 @@ test("a messaging link sends, uploads and edits as a guest only in its subtree",
     const other = await create({ title: "Other", permissions });
     const guestOf = async (canMessage: boolean) => {
       const minted = await send(
-        operatorCookie,
+        ownerCookie,
         "/api/settings/share-links",
         "POST",
         {
@@ -247,7 +247,7 @@ test("a messaging link sends, uploads and edits as a guest only in its subtree",
       ).status,
     ).toBe(200);
 
-    await send(operatorCookie, `/api/conversations/${child}/safety`, "POST", {
+    await send(ownerCookie, `/api/conversations/${child}/safety`, "POST", {
       off: true,
     });
     expect((await save(guest, child, "again.txt")).status).toBe(403);
@@ -292,7 +292,7 @@ test("a guest browses an agent on another environment only inside its folder", a
       redirect: "manual",
       body: new URLSearchParams({ password: PASSWORD }),
     });
-    const operator = login.headers.get("set-cookie")!.split(";")[0]!;
+    const owner = login.headers.get("set-cookie")!.split(";")[0]!;
     const send = (cookie: string, path: string, body: unknown) =>
       fetch(`${url}${path}`, {
         method: "POST",
@@ -301,7 +301,7 @@ test("a guest browses an agent on another environment only inside its folder", a
       });
     expect(
       (
-        await send(operator, "/api/v1/environments", {
+        await send(owner, "/api/v1/environments", {
           label: "m1",
           address: environment.address("127.0.0.1"),
           token,
@@ -321,7 +321,7 @@ test("a guest browses an agent on another environment only inside its folder", a
       ).id,
     );
     const guestOf = async (canMessage: boolean) => {
-      const minted = await send(operator, "/api/settings/share-links", {
+      const minted = await send(owner, "/api/settings/share-links", {
         label: canMessage ? "talk" : "look",
         agent: cid,
         can_message: canMessage,

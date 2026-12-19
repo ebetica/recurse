@@ -265,20 +265,20 @@ test("shell hygiene preserves heredocs and quoted bytes through the fake provide
       ).toContain(output);
       expect(readFileSync(launched, "utf8")).toEndWith(`\n${expected}`);
     }
-    for (const operator of ["&>", ">&", "&>>"]) {
+    for (const redirect of ["&>", ">&", "&>>"]) {
       const file = join(
         root,
-        `rewrite-${operator.length}-${operator.indexOf("&")}`,
+        `rewrite-${redirect.length}-${redirect.indexOf("&")}`,
       );
-      const command = `printf '%s' ${quoted} ${operator} ${JSON.stringify(file)}`;
+      const command = `printf '%s' ${quoted} ${redirect} ${JSON.stringify(file)}`;
       await finishedOutput(
         conversation,
-        await run(conversation, { command }, `redirect-${operator}`),
+        await run(conversation, { command }, `redirect-${redirect}`),
       );
       expect(readFileSync(launched, "utf8")).toEndWith(
         `\n${command.replace(
-          ` ${operator} `,
-          ` ${operator.includes(">>") ? ">>" : ">"} `,
+          ` ${redirect} `,
+          ` ${redirect.includes(">>") ? ">>" : ">"} `,
         )}`,
       );
       expect(readFileSync(file, "utf8")).toBe(payload);

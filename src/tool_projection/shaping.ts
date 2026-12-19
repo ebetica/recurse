@@ -64,7 +64,7 @@ function programBasename(token: string): string {
   return token.replace(/\\/gu, "/").split("/").at(-1)!;
 }
 
-/** Split on unquoted shell operators while leaving quoted text intact. */
+/** Split on unquoted shell control symbols while leaving quoted text intact. */
 function splitUnquoted(text: string, pipes: boolean): string[] {
   const chunks: string[] = [];
   let current = "";

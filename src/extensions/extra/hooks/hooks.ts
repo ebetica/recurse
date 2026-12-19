@@ -369,7 +369,7 @@ export class Hooks {
   }
 
   /** The model's lines for `failures`: local files only, each file once per
-   * run; global failures reach only the operator log and Settings. */
+   * run; global failures reach only the user log and Settings. */
   private async tell(
     cid: string,
     key: () => Promise<RunKey>,

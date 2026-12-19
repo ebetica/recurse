@@ -1,6 +1,6 @@
 // Stop dispatch. The browser paints POST-in-flight feedback; authoritative
 // running, interrupting, and idle state always comes from /view.
-import { deliverStop } from "./operator-send.js";
+import { deliverStop } from "./user-send.js";
 import { inputEl } from "../dom.js";
 import { state } from "../state.js";
 import { canStopProcesses, type StopActivation } from "../stop-control.js";

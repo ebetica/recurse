@@ -297,7 +297,7 @@ test("Durable read diagnostics are plain text in the view, not model content", (
 
 test("Durable display preserves harness text authored in a file", () =>
   fixture(async (cwd) => {
-    const authored = "<harness>\n[info] written by the operator\n</harness>";
+    const authored = "<harness>\n[info] written by the user\n</harness>";
     await writeFile(path.join(cwd, "authored.txt"), authored);
     await callTools(
       cwd,

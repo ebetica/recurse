@@ -185,7 +185,7 @@ test("meta file additions use the Settings endpoint and credential without repla
 });
 
 // Regression: #3378 file-defined endpoints cannot select themselves through defaults, naming or agent-origin raw model fields.
-test("file providers require operator selections and never supply automatic naming or defaults", async () => {
+test("file providers require user selections and never supply automatic naming or defaults", async () => {
   const root = await modelRoot("models-json-selection-");
   try {
     const { server, requests } = await responding(root);
@@ -291,7 +291,7 @@ test("file-only provider runs with its own endpoint and literal key", async () =
     const native = builtin(root);
     const marker = join(root, "must-not-execute");
     const provider = {
-      name: "Operator provider",
+      name: "User provider",
       api: "anthropic-messages",
       baseUrl: new URL("/file-provider/", server.url).href,
       apiKey: "file-literal-private-key",
@@ -554,10 +554,10 @@ test("Settings and turns share literal models.json metadata and headers", async 
           anthropic: {
             models: [
               {
-                id: "operator-model",
+                id: "user-model",
                 contextWindow: 64000,
                 headers: {
-                  "User-Agent": "operator-cli/1",
+                  "User-Agent": "user-cli/1",
                   "x-literal-header": "literal-header-private-marker",
                 },
               },
@@ -567,7 +567,7 @@ test("Settings and turns share literal models.json metadata and headers", async 
       }),
     );
     const settings = await listed(root);
-    const selected = "anthropic/operator-model";
+    const selected = "anthropic/user-model";
     expect(settings.models.some((model) => model.id === selected)).toBe(true);
     await settings.config.levels.setEffortLevel(1, selected, "off");
     expect(settings.config.levels.resolveEffortLevel(1)[0]).toBe(selected);
@@ -613,8 +613,8 @@ test("Settings and turns share literal models.json metadata and headers", async 
       `anthropic/${native.id}`,
     ]);
     expect(requests).toHaveLength(2);
-    expect(requests[0]!.body.model).toBe("operator-model");
-    expect(requests[0]!.headers.get("user-agent")).toBe("operator-cli/1");
+    expect(requests[0]!.body.model).toBe("user-model");
+    expect(requests[0]!.headers.get("user-agent")).toBe("user-cli/1");
     expect(requests[0]!.headers.get("x-literal-header")).toBe(
       "literal-header-private-marker",
     );
@@ -659,7 +659,7 @@ test("models.json expression entries are unlisted without executing or expanding
                 id: "env-model",
                 headers: { "x-env": "$MODELS_JSON_HEADER_SECRET" },
               },
-              { id: "operator-model", headers: { "x-price": "USD $5" } },
+              { id: "user-model", headers: { "x-price": "USD $5" } },
             ],
           },
           "json-only-provider": {
@@ -680,11 +680,11 @@ test("models.json expression entries are unlisted without executing or expanding
       settings.models.some((model) => model.id === "anthropic/env-model"),
     ).toBe(false);
     expect(
-      settings.models.some((model) => model.id === "anthropic/operator-model"),
+      settings.models.some((model) => model.id === "anthropic/user-model"),
     ).toBe(true);
     expect(settings.warnings).toContain("pi_model_config_invalid");
     const result = await turns(root, String(server.url), native, [
-      "anthropic/operator-model",
+      "anthropic/user-model",
     ]);
     expect(await Bun.file(marker).exists()).toBe(false);
     expect(result.modelIds).not.toContain("command-model");
@@ -795,10 +795,10 @@ test("configured Codex headers use a real SSE request without changing its nativ
           "openai-codex": {
             models: [
               {
-                id: "operator-codex-model",
+                id: "user-codex-model",
                 reasoning: true,
                 headers: {
-                  "user-agent": "operator-codex/1",
+                  "user-agent": "user-codex/1",
                   "x-literal": "literal-header-private-marker",
                 },
               },
@@ -811,11 +811,11 @@ test("configured Codex headers use a real SSE request without changing its nativ
       root,
       String(server.url),
       native,
-      ["openai-codex/operator-codex-model"],
+      ["openai-codex/user-codex-model"],
       { codex: true },
     );
     expect(requests).toHaveLength(1);
-    expect(requests[0]!.headers.get("user-agent")).toBe("operator-codex/1");
+    expect(requests[0]!.headers.get("user-agent")).toBe("user-codex/1");
     expect(requests[0]!.headers.get("x-literal")).toBe(
       "literal-header-private-marker",
     );
@@ -823,7 +823,7 @@ test("configured Codex headers use a real SSE request without changing its nativ
     expect(
       new URL(requests[0]!.headers.get("x-test-original-url")!).origin,
     ).toBe(new URL(native.baseUrl).origin);
-    expect(requests[0]!.body.model).toBe("operator-codex-model");
+    expect(requests[0]!.body.model).toBe("user-codex-model");
     expect(result.selectedModels[0]).toMatchObject({
       baseUrl: native.baseUrl,
       api: native.api,

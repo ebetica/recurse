@@ -1,8 +1,8 @@
-// Settings → Permissions (operator only; writes run under the storage lease):
+// Settings → Permissions (owner only; writes run under the storage lease):
 // list the named sets, add or replace a custom one, remove it, choose the
 // default. Agents edit the same file through recurse_settings.
 import type { PermissionSets } from "../permissions";
-import { requireOperator } from "./backend_keys";
+import { requireOwner } from "./backend_keys";
 import type { ApiKey, ApiReply } from "../shared/api/index";
 import { apiBody } from "./request";
 import {
@@ -50,21 +50,21 @@ export function registerPermissionsRoutes(
     return state(ex);
   };
   router.api("GET /api/settings/permissions", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     return state(ex);
   });
   router.api("POST /api/settings/permissions/set", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const body = await apiBody(ex);
     return change(ex, () => deps.permissions.save(name(body.name), body.set));
   });
   router.api("POST /api/settings/permissions/delete", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const body = await apiBody(ex);
     return change(ex, () => deps.permissions.remove(name(body.name)));
   });
   router.api("POST /api/settings/permissions/default", async (ex) => {
-    requireOperator(ex);
+    requireOwner(ex);
     const body = await apiBody(ex);
     return change(ex, () => deps.permissions.setDefault(name(body.name)));
   });

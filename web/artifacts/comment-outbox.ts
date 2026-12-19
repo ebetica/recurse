@@ -14,9 +14,9 @@ import {
 import type { Message, Turn } from "../types.js";
 import { addOptimisticPending, paint } from "../conversation/thread.js";
 import {
-  deliverQueuedOperatorMessage,
-  startOperatorSend,
-} from "../conversation/operator-send.js";
+  deliverQueuedUserMessage,
+  startUserSend,
+} from "../conversation/user-send.js";
 import { refreshConv } from "../conversation/fetch.js";
 import { uploadBlob, type PreparedCrop } from "./comment-crops.js";
 import { readCrop, removeCrop, saveCrop } from "./crop-store.js";
@@ -601,7 +601,7 @@ async function attempt(
       persist(send);
     }
     if (!data.admitted) {
-      const response = await deliverQueuedOperatorMessage(data.recipient, {
+      const response = await deliverQueuedUserMessage(data.recipient, {
         content,
         client_message_id: data.clientId,
       });
@@ -654,7 +654,7 @@ export function queueComments(
   } catch {
     return false;
   }
-  return startOperatorSend(data.recipient, () => {
+  return startUserSend(data.recipient, () => {
     sends.push(send);
     void attempt(send);
     repaint(data.recipient);

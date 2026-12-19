@@ -9,7 +9,7 @@ import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
 import { appWorld, PASSWORD } from "./web_app_support";
 import { fauxHost } from "./fixtures/durable_host/host";
 
-// Feature: #2893 operator branding updates the manifest and native settings tool
+// Feature: #2893 user branding updates the manifest and native settings tool
 test("name and icon persist through HTTP and native settings actions without restarting", async () => {
   const { root, env } = appWorld({ password: true });
   const fixture = fauxHost(env.CHAT_DATA_DIR!);

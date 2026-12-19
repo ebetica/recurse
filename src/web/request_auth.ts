@@ -1,7 +1,7 @@
 // Authenticate before decode: CSRF, scoped bearer, local/loopback/session.
-// Service calls never grant operator rights; agent markers narrow key routes.
+// Service calls never grant owner rights; agent markers narrow key routes.
 // Joined duplicate headers fail closed; every session-cookie copy must verify.
-// Operator routes refuse agent markers; callback tokens reach one route only.
+// Owner routes refuse agent markers; callback tokens reach one route only.
 
 import { constants } from "node:fs";
 import { BRAND_ICON_NAMES } from "../branding";
@@ -32,7 +32,7 @@ import {
 import { CALLBACK_TOKEN_PREFIX } from "../backends/connected";
 import { AGENT_TOKEN_PREFIX } from "../auth/agent_token";
 import { keyedLabel } from "../shared/backend_label";
-import { COOKIE_NAME, htmlEscape, type OperatorAuth } from "../auth/session";
+import { COOKIE_NAME, htmlEscape, type OwnerAuth } from "../auth/session";
 import { type ProxySignIn } from "../proxy_sign_in";
 import type { ProxyJwtVerifier } from "../auth";
 import {
@@ -272,25 +272,21 @@ export function sessionCookie(ex: Exchange): string | null {
 }
 
 /** Every joined chat_auth cookie copy must verify, not only the last. */
-async function cookieAuthed(
-  ex: Exchange,
-  operator: OperatorAuth,
-): Promise<boolean> {
+async function cookieAuthed(ex: Exchange, owner: OwnerAuth): Promise<boolean> {
   const copies = cookieValues(ex.request.headers.get("cookie")).get(
     COOKIE_NAME,
   );
-  if (!copies) return operator.checkToken(null);
-  for (const copy of copies)
-    if (!(await operator.checkToken(copy))) return false;
+  if (!copies) return owner.checkToken(null);
+  for (const copy of copies) if (!(await owner.checkToken(copy))) return false;
   return true;
 }
 
 /** Recheck cookie authority after acquiring the credential-change queue. */
 export async function requireCurrentSession(
   ex: Exchange,
-  operator: OperatorAuth,
+  owner: OwnerAuth,
 ): Promise<void> {
-  if (authMethod(ex) === "cookie" && !(await cookieAuthed(ex, operator)))
+  if (authMethod(ex) === "cookie" && !(await cookieAuthed(ex, owner)))
     throw new HttpError(401, "unauthorized");
 }
 
@@ -370,7 +366,7 @@ function loopbackPeer(ex: Exchange): boolean {
 }
 
 /**
- * The operator's local CLI credential (server.json) over loopback, or a
+ * The owner's local CLI credential (server.json) over loopback, or a
  * request the middleware already authenticated with a per-agent token.
  */
 export function loopbackAuthenticated(ex: Exchange, token: string): boolean {
@@ -435,7 +431,7 @@ export function htmlResponse(
 }
 
 interface RequestAuthDeps {
-  readonly operator: OperatorAuth;
+  readonly owner: OwnerAuth;
   readonly service: ServiceAuth;
   readonly backendKeys?: BackendKeys;
   readonly apiKeys?: ApiKeys;
@@ -457,8 +453,8 @@ interface RequestAuthDeps {
   readonly logger: RuntimeLogger;
   /** The connection label a remote's callback token belongs to. */
   readonly remoteEventLabel?: (authorization: string) => string | null;
-  /** An operator browser request, with its CSRF-checked Origin if any. */
-  readonly operatorSeen?: (origin: string | null) => void;
+  /** An owner browser request, with its CSRF-checked Origin if any. */
+  readonly ownerSeen?: (origin: string | null) => void;
   /** A connected home's request other than a relay poll or its result. */
   readonly homeSeen?: () => void;
   /** Share links and the agent records their guests' links are bound to. */
@@ -478,10 +474,10 @@ export const GUEST_LINK_INVALID = "This link has expired or was revoked.";
 export { authMethod, callerAgent } from "./request";
 
 /**
- * The operator's browser session (cookie, sign-in proxy or local). With
+ * The owner's browser session (cookie, sign-in proxy or local). With
  * `allowBackendKey`, a connected home's backend key also counts.
  */
-export function isOperator(
+export function isOwner(
   ex: Exchange,
   { allowBackendKey = false }: { allowBackendKey?: boolean } = {},
 ): boolean {
@@ -506,7 +502,7 @@ export function agentMarked(ex: Exchange): boolean {
   );
 }
 
-function operatorConversationPath(path: string): boolean {
+function ownerConversationPath(path: string): boolean {
   return /^\/api\/conversations\/[^/]+\/(safety|take-over|pin|promote|path-image|unread|remove-blocked-prompt)$/.test(
     path.replace(/\/+$/, ""),
   );
@@ -516,7 +512,7 @@ const editPath = /^\/api\/(?:backends\/[^/]+\/)?artifacts\/[^/]+\/edit\/?$/;
 const appStatePath =
   /^\/api\/(?:backends\/[^/]+\/)?artifacts\/[^/]+\/app-state\/?$/;
 
-function operatorOnlyPath(path: string): boolean {
+function ownerOnlyPath(path: string): boolean {
   const normalized = path.replace(/\/+$/, "");
   return (
     normalized === "/api/settings" ||
@@ -530,7 +526,7 @@ function operatorOnlyPath(path: string): boolean {
     ["/login", "/logout", "/api/password"].includes(normalized) ||
     appStatePath.test(normalized) ||
     editPath.test(normalized) ||
-    operatorConversationPath(normalized)
+    ownerConversationPath(normalized)
   );
 }
 
@@ -542,14 +538,14 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
   const proxy: IdentitySource | null = signIn?.header
     ? {
         header: signIn.header,
-        operators: new Set(signIn.operators),
+        owners: new Set(signIn.owners),
         secret: signIn.secretFile ? (deps.proxySecret ?? null) : null,
       }
     : null;
   const jwt = signIn?.jwt ?? null;
   if (jwt && !deps.proxyJwt)
     throw new Error("RECURSE_PROXY_JWT_HEADER is set without a verifier");
-  const jwtOperators = new Set(signIn?.operators);
+  const jwtOwners = new Set(signIn?.owners);
   const retryLater = { "retry-after": "30" };
   const proxyHeader = proxy?.header ?? jwt?.header ?? null;
   const rejected = rejectionLog(deps.logger);
@@ -563,21 +559,21 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
       relayPoll ||
       (ex.request.method === "GET" &&
         ["/api/status", "/api/version", "/api/tree/events"].includes(ex.path));
-    const operator = (ex: Exchange) => {
+    const owner = (ex: Exchange) => {
       if (headers.has("sec-fetch-site"))
-        deps.operatorSeen?.(
+        deps.ownerSeen?.(
           ex.request.method === "GET" ? null : headers.get("origin"),
         );
       else if (!passive) deps.homeSeen?.();
       return next(ex);
     };
-    const operatorOnly = operatorOnlyPath(ex.path);
-    if (operatorOnly && agentMarked(ex))
+    const ownerOnly = ownerOnlyPath(ex.path);
+    if (ownerOnly && agentMarked(ex))
       return jsonResponse(
         {
           detail: headers.has("x-recurse-agent-caller")
             ? "remote agent not allowed here"
-            : "only the operator can perform this action",
+            : "only the instance owner can perform this action",
         },
         403,
       );
@@ -615,7 +611,7 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
       return htmlResponse("cross-site request blocked", 403);
     }
     // Invariant: A valid bearer is a distinct machine principal, not another
-    // way to satisfy the operator cookie. Cookie polls carry no Authorization.
+    // way to satisfy the owner cookie. Cookie polls carry no Authorization.
     const authorization = headers.get("authorization");
     if (
       authorization?.toLowerCase().startsWith(`bearer ${BACKEND_KEY_PREFIX}`)
@@ -668,7 +664,7 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
       if (!passive) deps.homeSeen?.();
       return next(ex);
     }
-    // Invariant: an API key is never the operator or an agent; it reaches
+    // Invariant: an API key is never the owner or an agent; it reaches
     // only the allowlisted v1 routes, scoped to its subtree by the handlers.
     if (authorization?.toLowerCase().startsWith(`bearer ${API_KEY_PREFIX}`)) {
       const key = await deps.apiKeys?.verify(authorization, throttleKey(ex));
@@ -868,7 +864,7 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
         );
       const identity = proxy
         ? proxyIdentity(proxy, headers, trustedPeer)
-        : await jwtIdentity(deps.proxyJwt!, proxyHeader, jwtOperators, headers);
+        : await jwtIdentity(deps.proxyJwt!, proxyHeader, jwtOwners, headers);
       if (identity.kind === "unavailable")
         return ex.path.startsWith("/api/")
           ? jsonResponse({ detail: identity.detail }, 503, retryLater)
@@ -882,10 +878,10 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
           ? jsonResponse({ detail: "unauthorized" }, 401)
           : htmlResponse("sign-in proxy identity refused", 401);
       }
-      if (identity.operator) {
+      if (identity.owner) {
         ex.state.auth_method = "proxy";
-        ex.state.operator_login = identity.login;
-        return operator(ex);
+        ex.state.ownerLogin = identity.login;
+        return owner(ex);
       }
       signedInAs = identity.login;
     }
@@ -897,7 +893,7 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
     )
       return next(ex);
     // Invariant (R8): a local agent is identified by its own token, and the
-    // x-recurse-agent header may only repeat it. The operator's server.json
+    // x-recurse-agent header may only repeat it. The owner's server.json
     // token never speaks for an agent.
     const supplied = headers.get("x-loopback-token");
     let agent: string | null = null;
@@ -929,16 +925,19 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
         headers.get("x-recurse-bundled-tool") ?? "",
       );
       if (
-        operatorOnly ||
+        ownerOnly ||
         audience === "web" ||
         (audience === "tool" && !bundled)
       ) {
         if (
-          !(await deps.operator.enabled()) ||
-          !(await cookieAuthed(ex, deps.operator))
+          !(await deps.owner.enabled()) ||
+          !(await cookieAuthed(ex, deps.owner))
         )
-          return operatorOnly
-            ? jsonResponse({ detail: "operator authentication required" }, 403)
+          return ownerOnly
+            ? jsonResponse(
+                { detail: "instance owner authentication required" },
+                403,
+              )
             : jsonResponse(
                 {
                   detail: "web app only: use /api/v1 or tools/subagent.ts",
@@ -953,30 +952,30 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
       ex.state.auth_method = "loopback";
       return next(ex);
     }
-    if (proxyHeader === null && !(await deps.operator.enabled())) {
+    if (proxyHeader === null && !(await deps.owner.enabled())) {
       ex.state.auth_method = "local";
-      return operator(ex);
+      return owner(ex);
     }
-    const authed = await cookieAuthed(ex, deps.operator);
+    const authed = await cookieAuthed(ex, deps.owner);
     if (!authed && ex.path === "/login") return next(ex);
     if (!authed)
       return guest(signedInAs, async () => {
         if (mintKey) return next(ex);
         if (signedInAs !== null) {
-          const refusal = `Signed in as ${signedInAs}, which is not this instance's operator.`;
+          const refusal = `Signed in as ${signedInAs}, which is not this instance's owner.`;
           if (ex.path.startsWith("/api/"))
             return jsonResponse({ detail: refusal }, 403);
-          return (await deps.operator.enabled())
-            ? htmlResponse(await deps.operator.loginPage(refusal), 403)
+          return (await deps.owner.enabled())
+            ? htmlResponse(await deps.owner.loginPage(refusal), 403)
             : htmlResponse(htmlEscape(refusal), 403);
         }
         if (ex.path.startsWith("/api/"))
           return jsonResponse({ detail: "unauthorized" }, 401);
-        if (!(await deps.operator.enabled()))
+        if (!(await deps.owner.enabled()))
           return htmlResponse("Sign in through your sign-in proxy.", 401);
-        return htmlResponse(await deps.operator.loginPage(), 401);
+        return htmlResponse(await deps.owner.loginPage(), 401);
       });
     ex.state.auth_method = "cookie";
-    return operator(ex);
+    return owner(ex);
   };
 }

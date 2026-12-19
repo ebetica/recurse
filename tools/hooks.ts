@@ -10,7 +10,7 @@
  * agent's own ("agent") hooks are the .ts files in hooks/agents/<id>/ of the server's
  * data folder (on the server, even when you run on an environment; `list` shows
  * their paths); add, edit or remove them with your file tools there, for
- * yourself or another agent. They run before the operator's global hooks; a block ends the chain.
+ * yourself or another agent. They run before the user's global hooks; a block ends the chain.
  * before_agent_start and tool_result may return env: { NAME: "v" | null } to
  * set or remove variables for your later bash commands (not hooks, codemode
  * or MCP); your own `env set` wins; RECURSE_*, PI_*, CHAT_DATA_DIR, BUN_* and

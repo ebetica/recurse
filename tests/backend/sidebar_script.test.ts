@@ -21,7 +21,7 @@ import {
 
 type Rec = Record<string, any>;
 
-// Feature: #2962 sidebar scripts: agent tool with dry run, history, operator undo and reset.
+// Feature: #2962 sidebar scripts: agent tool with dry run, history, user undo and reset.
 test("agents save checked sidebar scripts and the operator undoes and resets them", async () => {
   const { root, env } = appWorld();
   const fixture = fauxHost(join(root, "faux"));

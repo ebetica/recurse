@@ -18,7 +18,7 @@ export function isAgentMessage(entry: MessageEntry): boolean {
 }
 
 // Platform traffic is presentation metadata, never inferred from authored
-// prose. Missing provenance therefore fails open as operator input.
+// prose. Missing provenance therefore fails open as user input.
 export function isPlatformInterruption(entry: MessageEntry): boolean {
   if (entry.kind !== "user" || entry.role !== "user") return false;
   const provenance = [entry.origin, entry.source].find(
@@ -32,14 +32,14 @@ export function isAgentActivityMessage(entry: MessageEntry): boolean {
   if (isAgentMessage(entry) || isPlatformInterruption(entry)) return true;
   // Invariant: A backend reminder or lifecycle line batched behind the row's
   // parsed origin tag loses its structured provenance but keeps its wording:
-  // fold such rows even though they look operator-shaped.
+  // fold such rows even though they look user-shaped.
   if (isInternalNoticeOnly(entry)) return true;
   const origin = typeof entry.origin === "string" ? entry.origin.trim() : "";
   const source = typeof entry.source === "string" ? entry.source.trim() : "";
   // Invariant: Immutable pre-cron-removal rows still carry scheduled/cron
   // provenance. A present stamp decides alone: only an unstamped row falls
   // through to its content header, so a leaked agent tag can never fold a
-  // stamped operator row and hide operator prose.
+  // stamped user row and hide user prose.
   if (origin !== "" || source !== "")
     return (
       origin === "agent" ||
@@ -49,7 +49,7 @@ export function isAgentActivityMessage(entry: MessageEntry): boolean {
       source === "cron"
     );
   // Invariant: Structured provenance stays authoritative. Only unstamped rows
-  // fall back to origin tags; untagged input fails open as operator prose.
+  // fall back to origin tags; untagged input fails open as user prose.
   if (typeof entry.content !== "string") return false;
   const contentOrigin = parsedContentOrigin(entry.content);
   return contentOrigin !== null && contentOrigin !== "operator";
@@ -59,28 +59,28 @@ export function isAgentActivityMessage(entry: MessageEntry): boolean {
 const BG_REMINDER_HEAD = /^Background shells still running \(\d+\):\s*$/;
 const BG_REMINDER_ITEM = /^-\s+\S+\s+\((?:running|stopping),[^()\n]*\)/;
 const BG_REMINDER_TAIL = /^… and \d+ more\s*$/;
-// Unquoted origin tags mark backend chrome; operator tags preserve mixed rows.
+// Unquoted origin tags mark backend chrome; user tags preserve mixed rows.
 const CONTENT_ORIGIN =
-  /\[recurse-origin: (operator|agent|scheduled|platform|service)\]/;
+  /\[recurse-origin: (user|operator|agent|scheduled|platform|service)\]/;
 function parsedContentOrigin(content: unknown): string | null {
   if (typeof content !== "string" || !content.includes("[recurse-origin:"))
     return null;
   const scan = new RegExp(CONTENT_ORIGIN.source, "g");
   let found: string | null = null;
   for (const match of content.matchAll(scan)) {
-    if (match[1] === "operator") return "operator";
+    if (match[1] === "user" || match[1] === "operator") return "operator";
     found ??= match[1] ?? null;
   }
   return found;
 }
-// Surviving tag-only envelopes are leaked backend chrome, never operator prose.
+// Surviving tag-only envelopes are leaked backend chrome, never user prose.
 const ENVELOPE_LINE =
-  /^\[recurse-origin(?:-quoted)?: (?:operator|agent|scheduled|platform|service)\]\s*$/;
+  /^\[recurse-origin(?:-quoted)?: (?:user|operator|agent|scheduled|platform|service)\]\s*$/;
 // Surviving sender-only lines are leaked attribution stripped by the backend.
 const SENDER_LINE = /^\[recurse-from(?:-name)?(?:-quoted)?: [^\n\]]*\]\s*$/;
 // Quoted inner envelopes mark twice-forwarded fragments, not authored prose.
 const QUOTED_ENVELOPE =
-  /\[recurse-origin-quoted: (?:operator|agent|scheduled|platform|service)\]/;
+  /\[recurse-origin-quoted: (?:user|operator|agent|scheduled|platform|service)\]/;
 const QUOTED_ENVELOPE_GLOBAL = new RegExp(QUOTED_ENVELOPE.source, "g");
 // Bracketed notices beside envelope chrome are backend text, not prose.
 const BRACKETED_LINE = /^\[.*\]$/;
@@ -101,7 +101,7 @@ const REMINDER_BLOCK =
 
 // Strips only turn-report framing: a known trigger with optional "; …" notes.
 const TURN_TRIGGER =
-  /\(turn started by (?:your message|an agent message|an operator message|a system message)(?:; [^()\n]+)?\)/u;
+  /\(turn started by (?:your message|an agent message|a user message|an operator message|a system message)(?:; [^()\n]+)?\)/u;
 const TURN_REPORT = new RegExp(
   `^(.* ended) ${TURN_TRIGGER.source} (with no final message\\.)`,
   "u",
@@ -134,7 +134,7 @@ function isInternalNoticeLine(line: string): boolean {
 }
 
 // Envelope/receipt/quoted-envelope chrome identifies backend delivery rows.
-// Backend stripping and authored-tag escaping keep operator prose distinct.
+// Backend stripping and authored-tag escaping keep user prose distinct.
 function hasDeliveryChrome(content: string): boolean {
   if (QUOTED_ENVELOPE.test(content)) return true;
   return content
@@ -193,7 +193,7 @@ function unwrapReminderBlocks(content: string): string {
 }
 
 // The row's prose with turn-internal delivery lines removed. Pure, so mixed
-// rows keep their operator text while notice-only rows collapse to blank.
+// rows keep their user text while notice-only rows collapse to blank.
 export function stripInternalNoticeLines(content: unknown): string {
   if (typeof content !== "string" || !mayHoldInternalNotice(content)) {
     return typeof content === "string" ? content : "";
@@ -314,7 +314,7 @@ const TRUNCATED_NOTE =
 
 export function turnOutcomeLabel(status: Turn["status"]): string {
   if (status === "error") return "Failed";
-  // Invariant: An operator-requested stop (Stop button / qq) settles the turn
+  // Invariant: A user-requested stop (Stop button / qq) settles the turn
   // as interrupted — the server records stop/abort, not an error — so it reads
   // Stopped, never Failed.
   if (status === "interrupted") return "Stopped";

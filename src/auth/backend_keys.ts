@@ -1,4 +1,4 @@
-// Inbound per-home keys grant operator authority, not provider/service auth.
+// Inbound per-home keys grant owner authority, not provider/service auth.
 // Agent provenance narrows that authority on both proxy and receiving sides.
 // Recheck disk digests per request; serialize atomic 0600 credential writes.
 
@@ -232,7 +232,7 @@ function backendV1Allowed(method: string, path: string): boolean {
   );
 }
 
-/** Narrow operator keys to agent routes when provenance is present. */
+/** Narrow owner keys to agent routes when provenance is present. */
 export function backendAgentAllowed(method: string, path: string): boolean {
   if (
     /^\/api\/conversations\/[^/]+\/(?:path-image\/?|tree(?:\/.*)?)$/.test(path)
@@ -258,7 +258,7 @@ export function backendAgentAllowed(method: string, path: string): boolean {
 }
 
 /**
- * Remote operator Settings routes; MCP OAuth starts at its callback origin.
+ * Remote owner Settings routes; MCP OAuth starts at its callback origin.
  */
 export function remoteSettingsRoute(path: string, method: string): boolean {
   return (

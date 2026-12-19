@@ -1,5 +1,5 @@
 // `./recurse api-key add|list|revoke`: manage agent-tree API keys
-// (api_keys.ts) from a script, signed in as the operator (operator_cli.ts).
+// (api_keys.ts) from a script, signed in as the owner (owner_cli.ts).
 // Only `add` prints the secret, once, in its JSON line.
 import {
   Failure,
@@ -10,7 +10,7 @@ import {
   signIn,
   SIGN_IN_FLAGS,
   SIGN_IN_USAGE,
-} from "./operator_cli";
+} from "./owner_cli";
 
 const USAGE = `usage: recurse api-key add NAME --agent ID [--max-agents N]
        recurse api-key list

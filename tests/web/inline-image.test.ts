@@ -7,7 +7,7 @@ import {
 
 describe("inline image source allowlist", () => {
   // test-check-allow: T9 Local attachment capabilities reject unsafe URLs.
-  test("allows this instance's flat operator-upload URLs only", () => {
+  test("allows this instance's flat user-upload URLs only", () => {
     expect(isAllowedInlineImageSrc("/api/attachments/abc123.png")).toBe(true);
     expect(isAllowedInlineImageSrc("/api/attachments/worker1/abc123.png")).toBe(
       false,

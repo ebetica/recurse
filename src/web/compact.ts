@@ -1,4 +1,4 @@
-// Shared compaction admission for operator and v1 routes; history is retained.
+// Shared compaction admission for owner and v1 routes; history is retained.
 import type { QueuedAction } from "../shared/api/index";
 import { pyTruthy } from "../agents/runtime/turn_prep";
 import type { ConversationsRoutesDeps } from "./conversations";

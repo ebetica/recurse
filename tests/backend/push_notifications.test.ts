@@ -179,8 +179,8 @@ test("provider failure sentences protect the thread, parent report and push noti
       });
       await until(() => pushes.length > 0);
       const notice = JSON.parse(decrypt(pushes.shift()!.body, ua, auth));
-      const row = async (operator: boolean) =>
-        (await instance.durable.view(child, { operator })).blocks.find(
+      const row = async (owner: boolean) =>
+        (await instance.durable.view(child, { owner })).blocks.find(
           (row) => row.role === "assistant",
         );
       const thread = await row(true);

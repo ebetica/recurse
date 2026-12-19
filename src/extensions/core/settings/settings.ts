@@ -1,6 +1,6 @@
 // Native settings share validation and connection operations with Settings.
 // The bundled recurse-settings skill holds usage.
-// Mutations require operator requests; custom CSS uses shared theme validation.
+// Mutations require user requests; custom CSS uses shared theme validation.
 // Tree links name local roots without granting access or changing state.
 import type { Context } from "@earendil-works/chord/context";
 import { Type } from "typebox";
@@ -220,7 +220,7 @@ export function createSettings(
               await remotes.request(label, url);
               result = {
                 ok: true,
-                note: `Backend ${label} (${url}) needs sign-in: ask the operator to enter its password in Settings → Remotes.`,
+                note: `Backend ${label} (${url}) needs sign-in: ask the user to enter its password in Settings → Remotes.`,
               };
             } else result = remotes.list();
           } else if (

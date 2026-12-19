@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { ServiceAuth } from "../../src/auth/service";
-import { OperatorAuth } from "../../src/auth/session";
+import { OwnerAuth } from "../../src/auth/session";
 import { logger, type LogSink } from "../../src/observability/runtime_logging";
 import { composeApp, startServer, type RunningServer } from "../../src/server";
 import { publishLoopbackToken, requestAuth } from "../../src/web/request_auth";
@@ -20,7 +20,7 @@ export async function serveOpen(
     logger: logger("http", sink),
     summaryInterval: 0,
     auth: requestAuth({
-      operator: new OperatorAuth({
+      owner: new OwnerAuth({
         authFile: join(dataDir, "auth.json"),
         env: {},
         displayName: "Recurse",

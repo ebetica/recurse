@@ -941,13 +941,17 @@ async function linesBackwardDetailAsync(
 export const SIDE_QUESTION_LINE =
   "[recurse-side-question: set aside the main conversation's current task and do not continue it; answer only this question]";
 
+function storedOrigin(stamp: string): string {
+  return stamp === "user" ? "operator" : stamp;
+}
+
 const ORIGIN_LINE_RE =
-  /^\[recurse-origin: (operator|agent|scheduled|platform|service)\]$/;
+  /^\[recurse-origin: (user|operator|agent|scheduled|platform|service)\]$/;
 const SENDER_LINE_RE =
   /^\[recurse-from: ([A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:@[A-Za-z0-9._-]{1,32})?|key\.[A-Za-z0-9._-]{1,32}|guest\.[a-f0-9]{16})\]$/;
 const SENDER_NAME_LINE_RE = /^\[recurse-from-name: ([^\n]+)\](?![\s\S])/;
 const ORIGIN_TAG_RE =
-  /^\[recurse-origin: (operator|agent|scheduled|platform|service)\][ \t]*\r?\n/;
+  /^\[recurse-origin: (user|operator|agent|scheduled|platform|service)\][ \t]*\r?\n/;
 const PYTHON_SPACE =
   "\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const DELIVERY_TRAILER_RE = new RegExp(
@@ -1026,7 +1030,7 @@ export function splitStampedSkillText(
   const args = lines.join("\n");
   const text = args ? `${command} ${args}` : command;
   return {
-    parts: [origin, sender, senderName, text],
+    parts: [storedOrigin(origin), sender, senderName, text],
     ...(splitPiUserText(text)[0] === null ? { text_is_authored: true } : {}),
   };
 }
@@ -1054,7 +1058,7 @@ export function splitPiUserText(original: string): PiUserText {
     const [sender, senderName, split] = consumeSenderLines(
       text.slice(tag[0].length).split("\n"),
     );
-    return [tag[1]!, sender, senderName, split.join("\n")];
+    return [storedOrigin(tag[1]!), sender, senderName, split.join("\n")];
   }
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
@@ -1063,7 +1067,7 @@ export function splitPiUserText(original: string): PiUserText {
     const [sender, senderName, consumed] = consumeSenderLines(
       lines.slice(index + 1),
     );
-    return [origin, sender, senderName, consumed.join("\n")];
+    return [storedOrigin(origin), sender, senderName, consumed.join("\n")];
   }
   return [null, null, null, text];
 }

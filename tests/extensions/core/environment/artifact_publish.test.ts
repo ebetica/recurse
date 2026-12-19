@@ -48,17 +48,17 @@ test("native Artifact actions expose editable paths through codemode", async () 
     "another-agent",
     String(other.id),
   );
-  const operator = {
+  const owner = {
     id: "operator",
     kind: "operator",
-    name: "Operator",
+    name: "Owner",
     moderator: true,
   } as const;
   const asked = await addComment(
     artifactContext,
     "another-agent",
     String(other.id),
-    operator,
+    owner,
     {
       version,
       quote: "Another report",
@@ -71,16 +71,14 @@ test("native Artifact actions expose editable paths through codemode", async () 
     "another-agent",
     String(other.id),
     asked.id,
-    operator,
+    owner,
     { rev: 1, status: "sent" },
   );
-  await addComment(
-    artifactContext,
-    "another-agent",
-    String(other.id),
-    operator,
-    { version, quote: "report", text: "Unsent thought" },
-  );
+  await addComment(artifactContext, "another-agent", String(other.id), owner, {
+    version,
+    quote: "report",
+    text: "Unsent thought",
+  });
   const conv = await instance.create.create({ title: "Native Artifact" });
   const cid = String(conv.id);
   const source = join(root, "target", "artifact-source.md");
@@ -172,7 +170,7 @@ text("after: " + await tools.artifact({action:"comments",id:${JSON.stringify(oth
         JSON.stringify({
           comment: asked.id,
           status: "sent",
-          author: { kind: "operator", name: "Operator" },
+          author: { kind: "operator", name: "Owner" },
           version,
           quote: "Another report",
           text_range: { start: 2, end: 16 },
@@ -197,7 +195,7 @@ text("after: " + await tools.artifact({action:"comments",id:${JSON.stringify(oth
   ).toEqual([
     [
       "resolved",
-      { kind: "operator", name: "Operator" },
+      { kind: "operator", name: "Owner" },
       { start: 2, end: 16 },
       "Name the owner",
     ],

@@ -1,4 +1,4 @@
-// Only the current operator view may edit the deck.
+// Only the current user view may edit the deck.
 import {
   SLIDES_ENTRY,
   parseDeck,

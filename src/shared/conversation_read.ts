@@ -29,7 +29,7 @@ export interface ConversationRead {
   effort?: string;
   // Instance ladder level, matching stored model and effort.
   level?: number | null;
-  // Composer selection to apply when the next operator message is admitted.
+  // Composer selection to apply when the next user message is admitted.
   pending_model?: Json | null;
   // Unaccepted provider prompt's start time for visible cold-start status.
   provider_starting?: number | null;

@@ -1,4 +1,4 @@
-// Anyone who may read an Artifact reads its comments; the operator and messaging-link guests write.
+// Anyone who may read an Artifact reads its comments; the owner and messaging-link guests write.
 // Agents read here and change comments through the artifact tool.
 import {
   CommentForbidden,
@@ -11,7 +11,7 @@ import {
 import { guestName } from "../auth";
 import type { FilesRoutesDeps } from "./files";
 import { apiBody, guestOf } from "./request";
-import { agentMarked, isOperator } from "./request_auth";
+import { agentMarked, isOwner } from "./request_auth";
 import {
   HttpError,
   jsonResponse,
@@ -33,12 +33,11 @@ function commenter(ex: Exchange): Commenter | null {
           moderator: false,
         }
       : null;
-  if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
-    return null;
+  if (agentMarked(ex) || !isOwner(ex, { allowBackendKey: true })) return null;
   return {
     id: "operator",
     kind: "operator",
-    name: "Operator",
+    name: "Owner",
     moderator: true,
   };
 }

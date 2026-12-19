@@ -79,7 +79,7 @@ test("latest committed response replaces pre-compaction usage without a turn-end
     const { conversation } = await host.open("c1");
     faux.setResponses([entries.at(-1)!.model![0] as AssistantMessage]);
     const submission = await conversation.submit(
-      { type: "input", content: "Placeholder operator input" },
+      { type: "input", content: "Placeholder user input" },
       context,
     );
     await submission.wait(context);

@@ -156,8 +156,8 @@ export interface DurableHostDeps extends PromotionRecord {
     owner: string,
     send: (text: string, messageId: string) => Promise<boolean>,
   ): Promise<false | void | (() => Promise<void>)>;
-  /** Persist the time of a newly admitted trusted operator message. */
-  operatorMessageAdmitted?(cid: string, at: number): void;
+  /** Persist the time of a newly admitted trusted user message. */
+  userMessageAdmitted?(cid: string, at: number): void;
   /** Deliver a return_to_main message to the sender's main conversation. */
   returnToMain?(from: string, message: string): Promise<string | null>;
   /** Deliver one settled run's report to the parent (report.ts). */
@@ -832,7 +832,7 @@ export class DurableHost {
     return true;
   }
 
-  // The operator's /compact: start a manual compaction, which summarizes while
+  // The user's /compact: start a manual compaction, which summarizes while
   // the conversation keeps working and places its summary at the next boundary.
   // Null when the conversation is being deleted.
   async compact(cid: string): Promise<QueuedAction | null> {
@@ -946,13 +946,13 @@ export class DurableHost {
   toolDetails(
     cid: string,
     artifactId: string,
-    includeOperatorFailure = false,
+    includeOwnerFailure = false,
   ): Promise<Rec | null> {
-    return toolDetails(this, cid, artifactId, includeOperatorFailure);
+    return toolDetails(this, cid, artifactId, includeOwnerFailure);
   }
 
   /**
-   * Operator-only control for AgentNode.setSafety: commit request `rev`.
+   * Owner-only control for AgentNode.setSafety: commit request `rev`.
    * `admits` runs inside the commit: false commits nothing, returns false.
    */
   async setSafetyReviewOff(

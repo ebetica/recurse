@@ -164,7 +164,7 @@ test("test_isolated_data_dir_declaration_rejects_ambient_alias", async () => {
   const isolated = join(root, "isolated");
   mkdirSync(live);
   mkdirSync(isolated);
-  writeFileSync(join(live, "marker"), "operator-live");
+  writeFileSync(join(live, "marker"), "user-live");
   await withEnv(
     { CHAT_DATA_DIR: live, RECURSE_ISOLATED_DATA_DIR: isolated },
     async () => {

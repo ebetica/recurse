@@ -41,7 +41,7 @@ export const ReviveDoc = defineDoc<ReviveState>({
   checkpointWhen: () => false,
 });
 
-// Only the initial imported open resets foreign settings; later operator
+// Only the initial imported open resets foreign settings; later user
 // toggles survive.
 export async function sanitizeImported(
   harness: Harness,

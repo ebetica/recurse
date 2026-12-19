@@ -49,7 +49,7 @@ export function createPublish(
       defineTool({
         name: "publish",
         description:
-          "Show files in the operator's reply and Files pane, live from their paths (not copied): moving or deleting a file breaks its link. Images display inline. Other agents need file paths, not publication. Limit: 120 files/minute.",
+          "Show files in the user's reply and Files pane, live from their paths (not copied): moving or deleting a file breaks its link. Images display inline. Other agents need file paths, not publication. Limit: 120 files/minute.",
         parameters: Type.Object({
           paths: Type.Array(Type.String(), { minItems: 1 }),
           name: Type.Optional(Type.String()),

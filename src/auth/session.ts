@@ -110,7 +110,7 @@ export function htmlEscape(text: string): string {
     .replaceAll("'", "&#x27;");
 }
 
-interface OperatorAuthOptions {
+interface OwnerAuthOptions {
   /** `DATA_DIR/auth.json`. */
   readonly authFile: string;
   /** Read on every call (CHAT_AUTH_SALT, CHAT_AUTH_HASH). */
@@ -124,12 +124,12 @@ interface OperatorAuthOptions {
   readonly now?: () => number;
 }
 
-export class OperatorAuth {
+export class OwnerAuth {
   readonly authFile: string;
-  private readonly env: OperatorAuthOptions["env"];
+  private readonly env: OwnerAuthOptions["env"];
   private readonly displayName: string;
   private readonly themesFile: string | undefined;
-  private readonly defaultIconUrl: OperatorAuthOptions["defaultIconUrl"];
+  private readonly defaultIconUrl: OwnerAuthOptions["defaultIconUrl"];
   private readonly now: () => number;
   private pending: PendingSetup | null = null;
   private passwords: Promise<unknown> = Promise.resolve();
@@ -141,7 +141,7 @@ export class OperatorAuth {
     return task;
   }
 
-  constructor(options: OperatorAuthOptions) {
+  constructor(options: OwnerAuthOptions) {
     this.authFile = options.authFile;
     this.env = options.env;
     this.displayName = options.displayName;

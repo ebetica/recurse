@@ -40,7 +40,7 @@ export {
   signIn,
   SIGN_IN_FLAGS,
   SIGN_IN_USAGE,
-} from "./operator_cli";
+} from "./owner_cli";
 export {
   GUEST_COOKIE,
   SHARE_LINK_DAYS,

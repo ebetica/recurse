@@ -395,7 +395,7 @@ const GUEST_ALLOWED = [
   ].map((tail) => `HEAD /api/conversations/{cid}${tail}`),
 ].sort();
 
-async function operatorCookie(url: string): Promise<string> {
+async function ownerCookie(url: string): Promise<string> {
   const login = await fetch(`${url}/login`, {
     method: "POST",
     redirect: "manual",
@@ -451,7 +451,7 @@ async function guestAgent(
 
 // Feature: #4053 a share-link guest reaches only reads of its subtree, and writes only on messaging links.
 test("a guest cookie passes the auth layer only on subtree reads, and writes on messaging links", async () => {
-  const cookie = await operatorCookie(served.url);
+  const cookie = await ownerCookie(served.url);
   const agent = await guestAgent("Shared");
   const created = await shareLink(served.url, cookie, {
     label: "demo",
@@ -585,7 +585,7 @@ test("a guest cookie passes the auth layer only on subtree reads, and writes on 
     (await comments(talkGuest, "DELETE", undefined, `/${made.id}?rev=3&`))
       .status,
   ).toBe(403);
-  const operatorComment = (await (
+  const ownerComment = (await (
     await comments(
       cookie,
       "POST",
@@ -596,7 +596,7 @@ test("a guest cookie passes the auth layer only on subtree reads, and writes on 
   const claimed = await comments(
     talkGuest,
     "POST",
-    { version: doc.version, quote: "", text: "x", id: operatorComment.id },
+    { version: doc.version, quote: "", text: "x", id: ownerComment.id },
     "?",
   );
   expect(claimed.status).toBe(409);
@@ -615,10 +615,10 @@ test("a guest cookie passes the auth layer only on subtree reads, and writes on 
     cookie,
     "PUT",
     { rev: 1, status: "sent" },
-    `/${operatorComment.id}?`,
+    `/${ownerComment.id}?`,
   );
   expect(
-    (await comments(talkGuest, "PUT", { rev: 2 }, `/${operatorComment.id}?`))
+    (await comments(talkGuest, "PUT", { rev: 2 }, `/${ownerComment.id}?`))
       .status,
   ).toBe(403);
   expect(await listed(cookie)).toMatchObject([{ rev: 3 }, { rev: 2 }]);
@@ -655,8 +655,8 @@ test("a guest cookie passes the auth layer only on subtree reads, and writes on 
   ).toEqual({ role: "operator" });
 });
 
-test("guest cookies never cross with operator cookies and lose to every other credential", async () => {
-  const cookie = await operatorCookie(served.url);
+test("guest cookies never cross with owner cookies and lose to every other credential", async () => {
+  const cookie = await ownerCookie(served.url);
   const agent = await guestAgent("Precedence");
   const mint = async () =>
     (await (
@@ -705,14 +705,14 @@ test("guest cookies never cross with operator cookies and lose to every other cr
       })
     ).status,
   ).toBe(403);
-  const operatorSwap = await exchange(served.url, first.path, {
+  const ownerSwap = await exchange(served.url, first.path, {
     cookie: `${guest}; ${cookie}`,
   });
-  expect(await operatorSwap.json()).toEqual({
+  expect(await ownerSwap.json()).toEqual({
     role: "operator",
     open: `/#agent=${agent}`,
   });
-  expect(operatorSwap.headers.get("set-cookie")).toContain('recurse_guest=""');
+  expect(ownerSwap.headers.get("set-cookie")).toContain('recurse_guest=""');
 
   const token = JSON.parse(
     readFileSync(join(guestRoot, "data", "server.json"), "utf8"),
@@ -757,7 +757,7 @@ test("guest cookies never cross with operator cookies and lose to every other cr
 });
 
 test("a revoked or expired link answers 401 and clears the guest cookie", async () => {
-  const cookie = await operatorCookie(served.url);
+  const cookie = await ownerCookie(served.url);
   const agent = await guestAgent("Revoked");
   const mint = async () =>
     (await (
@@ -805,7 +805,7 @@ test("a revoked or expired link answers 401 and clears the guest cookie", async 
 });
 
 test("only guest-safe agents with safety review on get messaging links", async () => {
-  const cookie = await operatorCookie(served.url);
+  const cookie = await ownerCookie(served.url);
   const unrestricted = await guestAgent("Permissive");
   const safe = await guestAgent("Safe", {
     name: "guest-safe",
@@ -866,7 +866,7 @@ test("only guest-safe agents with safety review on get messaging links", async (
   ).toMatchObject({ can_message: true, live: true });
 });
 
-test("in open mode a share link is a deep link for the operator", async () => {
+test("in open mode a share link is a deep link for the owner", async () => {
   const world = appWorld();
   const open = await buildApp({
     env: world.env,
@@ -896,7 +896,7 @@ test("in open mode a share link is a deep link for the operator", async () => {
 });
 
 async function subtreeWorld() {
-  const cookie = await operatorCookie(served.url);
+  const cookie = await ownerCookie(served.url);
   const top = await guestAgent("Top");
   const root = await guestAgent("Root", undefined, { parent: top });
   const child = await guestAgent("Child", undefined, { parent: root });
@@ -978,12 +978,12 @@ test("a guest reads only agents in its link's subtree", async () => {
   expect(rows.map((row) => row.id).sort()).toEqual([root, child].sort());
   const top_ = rows.find((row) => row.id === root)!;
   expect([top_.parent, top_.agent.parent]).toEqual([null, null]);
-  const operatorTree = await fetch(`${served.url}/api/tree`, {
+  const ownerTree = await fetch(`${served.url}/api/tree`, {
     headers: { cookie },
   });
-  await operatorTree.arrayBuffer();
+  await ownerTree.arrayBuffer();
   const based = await get("/api/tree", "GET", {
-    "x-recurse-tree-base": operatorTree.headers.get("etag")!,
+    "x-recurse-tree-base": ownerTree.headers.get("etag")!,
   });
   const body = await based.json();
   expect(Array.isArray(body)).toBe(true);
@@ -1186,11 +1186,11 @@ test("guest streams mark nothing viewed, have their own cap and end with the lin
   });
   expect(over.status).toBe(429);
   await over.arrayBuffer();
-  const operator = await fetch(`${served.url}/api/tree/events`, {
+  const owner = await fetch(`${served.url}/api/tree/events`, {
     headers: { cookie },
   });
-  expect(operator.status).toBe(200);
-  for (const response of [...streams, operator]) await response.body!.cancel();
+  expect(owner.status).toBe(200);
+  for (const response of [...streams, owner]) await response.body!.cancel();
 
   const watching = await fetch(`${served.url}/api/tree/events`, {
     headers: { cookie: guest },
@@ -1229,7 +1229,7 @@ test("guest streams mark nothing viewed, have their own cap and end with the lin
 });
 
 test("unknown link ids and wrong secrets look alike and are throttled", async () => {
-  const cookie = await operatorCookie(served.url);
+  const cookie = await ownerCookie(served.url);
   const agent = await guestAgent("Guessed");
   const { id } = (await (
     await shareLink(served.url, cookie, { label: "g", agent })

@@ -1,4 +1,4 @@
-// Service principals never grant operator or outbound model authority.
+// Service principals never grant owner or outbound model authority.
 // Per-request key-ID lookup enforces scopes/quotas and sees token rotation.
 // Fixed digests equalize unknown IDs/wrong secrets; never scan token secrets.
 // Read bounded regular files afresh; transient ENOENT never uses cached auth.

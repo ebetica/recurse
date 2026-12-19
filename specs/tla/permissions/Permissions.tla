@@ -13,9 +13,9 @@ VARIABLES status, parent, perm, name, def, dflt, auth
 vars == <<status, parent, perm, name, def, dflt, auth>>
 
 \* Agents are positive integers. 0 is the top level as a parent and the
-\* operator as an actor.
+\* user as an actor.
 Top == 0
-Operator == 0
+User == 0
 Levels == 1..3  \* messages: 1 family < 2 tree < 3 all
 
 \* ---- Sets: [tools, environments, messages, subagents, settings]; subagents 0
@@ -78,7 +78,7 @@ Init ==
   /\ auth = parent
 
 \* ---- Admission rules, shared by the actions and the invariants ----
-Actors == {Operator} \cup Agents
+Actors == {User} \cup Agents
 Requests == Names \cup {Permissive, "default", Custom}
 \* A request's resolved name and its set (x for an inline request).
 \* Names are display only to correct code, so only the live-definition
@@ -97,10 +97,10 @@ ChildSet(c, p, n, x) ==
        ELSE SetOf(c))
 \* The effort a requested effort e is narrowed to.
 ChildEffort(c, e) == Min(e, SetOf(c).sub)
-\* An agent edits only with a set allowing it (unnarrowed, or one the operator
+\* An agent edits only with a set allowing it (unnarrowed, or one the user
 \* gave "permissions"); the editor-narrowed control drops that.
 Editor(c) ==
-  \/ c = Operator
+  \/ c = User
   \/ /\ c \in Live /\ "settings" \in SetOf(c).tools
      /\ (Bug = "editor-narrowed" \/ "permissions" \in SetOf(c).settings)
 \* The environment-unchecked control admits a call on any environment.
@@ -115,13 +115,13 @@ CanMessage(c, a) ==
 CanDelete(c, a) ==
   /\ c \in Live
   /\ Bug = "delete-unchecked" \/ c = a \/ Within(parent, c, a, SetOf(c).messages)
-Mover(c) == c = Operator \/ (c \in Live /\ SetOf(c).messages = 3)
+Mover(c) == c = User \/ (c \in Live /\ SetOf(c).messages = 3)
 \* The move-family control lets any live agent move agents.
 CanMove(c) == Mover(c) \/ (Bug = "move-family" /\ c \in Live)
 \* Revive restores the stored set, capped by an agent reviver's set unless the
 \* revive-uncapped control drops the cap.
 RevivedSet(c, a) ==
-  IF c = Operator \/ Bug = "revive-uncapped" THEN perm[a]
+  IF c = User \/ Bug = "revive-uncapped" THEN perm[a]
   ELSE Meet(perm[a], SetOf(c))
 
 \* Requested efforts: the bounded check asks for the most; traces log any.
@@ -140,8 +140,8 @@ Attach(a, p) ==
   /\ parent' = [parent EXCEPT ![a] = p]
   /\ auth' = [auth EXCEPT ![a] = p]
 
-\* The operator gives any named or inline set x; p is the parent.
-OperatorCreate(a, p, n, x) ==
+\* The user gives any named or inline set x; p is the parent.
+UserCreate(a, p, n, x) ==
   /\ status[a] = "none" /\ p \in Live \cup {Top}
   /\ status' = [status EXCEPT ![a] = "live"]
   /\ Attach(a, p)
@@ -179,7 +179,7 @@ ToolCall(c, t, m) == ~Bounded /\ CanCallTool(c, t, m) /\ Unchanged
 Message(c, a) == ~Bounded /\ CanMessage(c, a) /\ Unchanged
 
 \* The delete route admits actor c's request to delete a; Reap retires it.
-Delete(c, a) == ~Bounded /\ (c = Operator \/ CanDelete(c, a)) /\ Unchanged
+Delete(c, a) == ~Bounded /\ (c = User \/ CanDelete(c, a)) /\ Unchanged
 
 \* Actor c moves a under p (or to the top level). Sets never change.
 Move(c, a, p) ==
@@ -191,7 +191,7 @@ Move(c, a, p) ==
   /\ UNCHANGED <<status, perm, name, def, dflt>>
 
 \* Actor c revives reaped agent a under p: the bounded check places it under
-\* the actor (the operator: top level); traces take the parent the code chose.
+\* the actor (the user: top level); traces take the parent the code chose.
 Revive(c, a, p) ==
   /\ CanMove(c) /\ status[a] = "reaped"
   /\ p \in Live \cup {Top} /\ p # a
@@ -211,8 +211,8 @@ Reap(a) ==
 
 Next ==
   \/ \E a \in Agents, p \in Agents \cup {Top} :
-       \/ \E n \in Names \cup {Permissive} : OperatorCreate(a, p, n, Full)
-       \/ \E x \in Catalog : OperatorCreate(a, p, Custom, x)
+       \/ \E n \in Names \cup {Permissive} : UserCreate(a, p, n, Full)
+       \/ \E x \in Catalog : UserCreate(a, p, Custom, x)
        \/ \E c \in Agents :
             \/ \E n \in Requests \ {Custom}, e \in Efforts :
                  AgentCreate(c, a, p, n, Full, e)
@@ -251,9 +251,9 @@ NarrowOnly ==
        CanMove(c) /\ status[a] = "reaped" => Leq(RevivedSet(c, a), perm[c])
 
 \* R3: the set every admission reads is the stored copy, which only creation,
-\* revive's cap and the operator write: editing a definition widens no running
+\* revive's cap and the user write: editing a definition widens no running
 \* agent.
-OnlyOperatorWidens == \A a \in Live : Leq(SetOf(a), perm[a])
+OnlyUserWidens == \A a \in Live : Leq(SetOf(a), perm[a])
 
 \* R4: an admitted tool call's tool and environment are in the caller's set.
 ToolsAllowed ==
@@ -271,7 +271,7 @@ SubagentsAllowed ==
   \A c \in Agents, p \in Agents \cup {Top}, e \in 1..MaxEffort :
     CanCreate(c, p) => perm[c].sub > 0 /\ ChildEffort(c, e) <= perm[c].sub
 
-\* R7: only the operator and agents whose set allows editing permissions
+\* R7: only the user and agents whose set allows editing permissions
 \* (unnarrowed, or narrowed with "permissions" listed) change definitions or
 \* the default.
 EditorsAllowed == \A c \in Agents :

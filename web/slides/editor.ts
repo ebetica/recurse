@@ -1,4 +1,4 @@
-// Only the operator's current deck loads the interaction and rich-text editors.
+// Only the user's current deck loads the interaction and rich-text editors.
 import {
   serializeDeck as serialize,
   type SlideColors,

@@ -46,13 +46,13 @@ import { unavailableReason } from "./conversation/index.js";
 import { poll, waitForInitialAuthoritativeRead } from "./polling/index.js";
 import {
   addOptimisticPending,
-  pinOperatorSend,
+  pinUserSend,
   paint,
 } from "./conversation/thread.js";
 import {
-  deliverQueuedOperatorMessage,
-  startOperatorSend,
-} from "./conversation/operator-send.js";
+  deliverQueuedUserMessage,
+  startUserSend,
+} from "./conversation/user-send.js";
 import { dropRowThread } from "./row-thread-state.js";
 import { newestCommittedOffset } from "./row-thread-state/index.js";
 import {
@@ -485,7 +485,7 @@ function setComposerCommandStatus(
 }
 
 function composerCommandAvailable(name: string, convId: string): boolean {
-  // Guests send only messages; commands act as the operator (web/access.ts).
+  // Guests send only messages; commands act as the owner (web/access.ts).
   if (!can("operate")) return false;
   // Invariant: Side conversations and revive stay on the home backend.
   if (
@@ -524,7 +524,7 @@ async function runComposerCommand(
   }
   setComposerCommandStatus(key, convId, `/${name}…`, "pending", true);
   try {
-    // Invariant: This is an operator mutation, so failures participate in
+    // Invariant: This is a user mutation, so failures participate in
     // global connection health. Never client-timeout an ambiguous committed
     // action.
     let data: { id?: string; muted?: boolean; queued?: boolean } = {};
@@ -795,7 +795,7 @@ export function send(): void {
       });
       d.creator = job;
     }
-    startOperatorSend(job.convId, () => {
+    startUserSend(job.convId, () => {
       jobs.push(job);
       (d.pending = d.pending || []).push({ role: "user", content });
       takeAttachmentsForSend();
@@ -831,7 +831,7 @@ export function send(): void {
       );
       return;
     }
-    startOperatorSend(job.convId, () => {
+    startUserSend(job.convId, () => {
       jobs.push(job);
       takeAttachmentsForSend();
       clearComposer(composerOwner);
@@ -1050,7 +1050,7 @@ async function runJobAttempt(job: SendJob): Promise<void> {
     // Invariant: Every retry reuses the job id, safely replaying an admitted
     // ack. Network errors/5xx retain retries; permanent validation errors stay
     // failed. Persisted sends can safely retry a timed-out response.
-    r = await deliverQueuedOperatorMessage(
+    r = await deliverQueuedUserMessage(
       job.convId || "",
       {
         content: job.content,
@@ -1141,7 +1141,7 @@ function jobSucceeded(job: SendJob): void {
     state.draft.creator === job
   ) {
     adoptDraftSkills(job.convId);
-    pinOperatorSend(job.convId);
+    pinUserSend(job.convId);
     navigate({ kind: "promote", agent: job.convId });
   }
   state.openConvHash = "";

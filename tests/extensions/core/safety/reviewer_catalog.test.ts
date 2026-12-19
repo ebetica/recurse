@@ -102,7 +102,7 @@ test.each(["complete", "partial"])(
           "anthropic-organization-id": "other-organization",
           "anthropic-version": "invalid",
           "content-type": "application/x-model-file",
-          "User-Agent": "operator-policy/1",
+          "User-Agent": "user-policy/1",
           "x-literal-header": "literal-header-private-marker",
         },
       });

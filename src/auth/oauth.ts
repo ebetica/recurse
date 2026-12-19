@@ -36,7 +36,7 @@ const WORKER_ENV_STRIP = [
 type Json = Record<string, unknown>;
 type Environment = Readonly<Record<string, string | undefined>>;
 
-/** A message safe to show the operator (Python's ValueError). */
+/** A message safe to show the owner (Python's ValueError). */
 export class AuthInputError extends Error {
   override name = "AuthInputError";
 }
@@ -534,7 +534,7 @@ export async function postForm(
 }
 
 /**
- * Validate raw token-endpoint JSON the operator obtained locally. The text is
+ * Validate raw token-endpoint JSON the owner obtained locally. The text is
  * never echoed, not even in these errors.
  */
 export function parseTokenJson(tokenText: string, restartHint: string): Json {

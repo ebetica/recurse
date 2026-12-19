@@ -14,7 +14,7 @@
   overflow-x: hidden; overflow-y: scroll; overscroll-behavior-y: contain;
   overflow-anchor: none; padding: 0 var(--space-3) var(--space-4);
   /* Reserve a themed track without widening the sidebar. Disabling scroll
-     anchoring makes keyed status/title/count polls preserve the operator's
+     anchoring makes keyed status/title/count polls preserve the user's
      exact position even when metadata above the viewport wraps differently. */
   scrollbar-gutter: stable; scrollbar-width: thin;
   scrollbar-color: var(--muted) transparent; }
@@ -138,7 +138,7 @@
   border-width: 1.5px; }
 .agent .agent-state.idle .state-mark { width: 8px; height: 8px;
   border-width: 1.5px; background: transparent; }
-/* Taken over: the operator holds this agent. A yellow open ring; dashed
+/* Taken over: the user holds this agent. A yellow open ring; dashed
    so it never reads as the solid yellow interrupted ring, and slightly
    larger so the dashes resolve at a glance. */
 .agent .agent-state.taken-over { color: var(--warn); }

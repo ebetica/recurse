@@ -95,7 +95,7 @@ function tokenize(
       fdRedirect &&
       !/^[0-9]/.test(source[index + fdRedirect[0].length] ?? " ")
     ) {
-      // Spec: Fd-prefixed redirects form one operator; duplications are handled
+      // Spec: Fd-prefixed redirects form one token; duplications are handled
       // separately.
       if (!three.startsWith("2>&") && !three.startsWith("1>&")) {
         push("op", fdRedirect[0], index, index + fdRedirect[0].length);
@@ -157,7 +157,7 @@ function tokenize(
         index = end;
         continue;
       }
-      // Spec: Digits directly before > start a redirect operator, not a word.
+      // Spec: Digits directly before > start a redirect token, not a word.
       if (/[0-9]/.test(current)) {
         let end = index;
         while (end < source.length && /[0-9]/.test(source[end]!)) end += 1;
@@ -234,7 +234,7 @@ function headTailSpan(
       pipe = token;
       pipes += 1;
     } else {
-      // Invariant: Other operators compound the expression and prevent
+      // Invariant: Other shell control symbols compound the expression and prevent
       // rewriting.
       return undefined;
     }

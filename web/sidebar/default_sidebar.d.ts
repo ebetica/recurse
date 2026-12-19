@@ -27,7 +27,7 @@ export interface SidebarRow extends Agent {
   background_shells: number;
   /** API v1 Agent: live monitor shell count. */
   monitor_shells: number;
-  /** API v1 Agent: operator take-over marker. */
+  /** API v1 Agent: user take-over marker. */
   taken_over: boolean;
   /** API v1 Agent: absent here; side conversations stay in the Side pane. */
   side_of?: string;
@@ -38,7 +38,7 @@ export interface SidebarRow extends Agent {
 
   /** Experimental: active state, including working/waiting descendants. */
   busy: boolean;
-  /** Experimental: marked unread manually or by a new reply to the operator. */
+  /** Experimental: marked unread manually or by a new reply to the user. */
   unread: boolean;
   /** Experimental: ancestry depth; roots are 0. */
   depth: number;
@@ -65,7 +65,7 @@ export interface SidebarRow extends Agent {
   branch?: string;
   /** Experimental: recorded directory, only when already available. */
   cwd?: string;
-  /** API v1 Agent: latest operator message in epoch seconds, or null. */
+  /** API v1 Agent: latest user message in epoch seconds, or null. */
   operator_message_at: number | null;
   /** API v1 Agent: latest finished turn in epoch seconds, or null. */
   replied_at: number | null;

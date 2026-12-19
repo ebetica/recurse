@@ -5,7 +5,7 @@ import { ArtifactInvalid, ArtifactLimit } from "../artifacts";
 import { edit } from "../artifacts/index";
 import type { FilesRoutesDeps } from "./files";
 import { apiBody } from "./request";
-import { agentMarked, isOperator } from "./request_auth";
+import { agentMarked, isOwner } from "./request_auth";
 import { HttpError, jsonResponse, sendReply, type Router } from "./router";
 
 export function registerArtifactEditRoute(
@@ -40,8 +40,8 @@ export function registerArtifactEditRoute(
   router.api(
     "PUT /api/artifacts/{artifact_id}/edit",
     async (ex) => {
-      if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
-        throw new HttpError(403, "only the operator can edit documents");
+      if (agentMarked(ex) || !isOwner(ex, { allowBackendKey: true }))
+        throw new HttpError(403, "only the instance owner can edit documents");
       deps.requireActionReady();
       const { agent, base, key, files, images } = await apiBody(ex);
       const cid = owner(agent);

@@ -57,7 +57,7 @@ configureRowPaint({ paint, anchoredPaint });
 configureThreadTemplates(threadRender, commentOutbox);
 configureDisclosure(threadState, threadState.loadOlder);
 threadState.configureRowFileUpdates(files);
-configureOperatorSendScroll(prepareOperatorSendScroll);
+configureUserSendScroll(prepareUserSendScroll);
 configureSidePane(poll);
 configureSidebarActions({ refreshTree: poll, startDraft: startNewAgent });
 verifyNavigationSteps();
@@ -146,7 +146,7 @@ import {
   anchoredPaint,
   configureThreadTemplates,
   paint,
-  prepareOperatorSendScroll,
+  prepareUserSendScroll,
   toggleLatestTurnEye,
 } from "./conversation/thread.js";
 import {
@@ -157,7 +157,7 @@ import {
 import { requestStop, stopPublicationPending } from "./conversation/stop.js";
 import {
   closeSafetyConfirmation,
-  configureOperatorSendScroll,
+  configureUserSendScroll,
   requestTakeoverToggle,
   safetyConfirmationOpen,
   scrollToLatest,
@@ -523,7 +523,7 @@ async function toggleCursorTakeover(): Promise<void> {
   );
   if (result.ok) {
     flashKeyStatus(
-      result.takenOver ? "Taken over by the operator" : "Take-over released",
+      result.takenOver ? "Taken over by the user" : "Take-over released",
     );
     return;
   }
@@ -540,7 +540,7 @@ async function toggleCursorTakeover(): Promise<void> {
 }
 
 // Keys for controls a guest doesn't have (web/access.ts) do nothing.
-const OPERATOR_COMMANDS: ReadonlySet<KeyCommand> = new Set<KeyCommand>([
+const OWNER_COMMANDS: ReadonlySet<KeyCommand> = new Set<KeyCommand>([
   "compose",
   "comment",
   "new-agent",
@@ -555,7 +555,7 @@ const OPERATOR_COMMANDS: ReadonlySet<KeyCommand> = new Set<KeyCommand>([
 ]);
 
 function execute(command: KeyCommand | null): void {
-  if (command && OPERATOR_COMMANDS.has(command) && !can("operate")) return;
+  if (command && OWNER_COMMANDS.has(command) && !can("operate")) return;
   if (command?.startsWith("window-")) {
     if (!runWindowCommand(command.slice(7) as WindowCommand))
       setKeyState(initialKeymapState());

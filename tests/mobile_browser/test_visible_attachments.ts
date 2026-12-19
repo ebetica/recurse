@@ -627,10 +627,10 @@ export const tests: BrowserTest[] = [
         await page
           .getByText("platform images finished.", { exact: true })
           .waitFor();
-        for (const origin of ["operator", "platform"])
+        for (const label of ["user", "platform"])
           for (const part of ["first", "middle", "last"]) {
             const images = page.locator(
-              `#messages img[alt="${origin}-${part}"]`,
+              `#messages img[alt="${label}-${part}"]`,
             );
             expect(await images.count()).toBe(1);
             await browserExpect(images).toBeVisible();
@@ -651,18 +651,18 @@ export const tests: BrowserTest[] = [
           });
         expect(
           await page
-            .getByText("Hidden operator middle prose.", { exact: true })
+            .getByText("Hidden user middle prose.", { exact: true })
             .isVisible(),
         ).toBeFalse();
         for (const toggle of await page
           .locator(".activity-group-toggle")
           .all()) {
           await toggle.click();
-          for (const origin of ["operator", "platform"])
+          for (const label of ["user", "platform"])
             for (const part of ["first", "middle", "last"])
               expect(
                 await page
-                  .locator(`#messages img[alt="${origin}-${part}"]`)
+                  .locator(`#messages img[alt="${label}-${part}"]`)
                   .count(),
               ).toBe(1);
           await toggle.click();
@@ -672,9 +672,7 @@ export const tests: BrowserTest[] = [
           .getByText("platform images finished.", { exact: true })
           .waitFor();
         expect(
-          await page
-            .locator('#messages img[alt="operator-middle"]')
-            .isVisible(),
+          await page.locator('#messages img[alt="user-middle"]').isVisible(),
         ).toBeTrue();
       } finally {
         await page.close();

@@ -13,7 +13,7 @@ import {
   CompletedReplyStorageUnavailable,
 } from "../../src/agents/view";
 import { ServiceAuth } from "../../src/auth/service";
-import { OperatorAuth } from "../../src/auth/session";
+import { OwnerAuth } from "../../src/auth/session";
 import { logger } from "../../src/observability/runtime_logging";
 import { composeApp, startServer, type RunningServer } from "../../src/server";
 import {
@@ -557,7 +557,7 @@ export async function buildConversationsApp(
     logger: logger("http", sink),
     summaryInterval: 0,
     auth: requestAuth({
-      operator: new OperatorAuth({
+      owner: new OwnerAuth({
         authFile: join(data, "auth.json"),
         env: options.authEnv ?? {},
         displayName: "Recurse",

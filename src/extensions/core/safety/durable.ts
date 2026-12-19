@@ -1,7 +1,7 @@
 // Direct and nested ToolTask calls share review policy/evidence; direct MCP
 // stays blocked. The authenticated host owns identity, policy and the toggle.
 // Outcomes survive restart. Sanitized, capped failure details go only to the
-// operator log and tool view, never to a model or the memo.
+// user log and tool view, never to a model or the memo.
 
 import type { Context } from "@earendil-works/chord/context";
 import type { Models, Usage } from "@earendil-works/pi-ai";
@@ -492,7 +492,7 @@ export function createDurableSafety(host: SafetyOptions): Extension {
   const histories = new WeakMap<Conversation, ReviewHistory>();
   const started = new Map<
     string,
-    { ms: number; operatorFailure?: ReviewFailureDetail }
+    { ms: number; ownerFailure?: ReviewFailureDetail }
   >();
   // By task and call: the memo key of a call reviewed with hook variables.
   const memoKeys = new Map<string, string>();
@@ -599,7 +599,7 @@ export function createDurableSafety(host: SafetyOptions): Extension {
     safetyStartedMs: number,
     context: Context,
     nested?: { parentCallId: string; mcpServer?: string },
-  ): Promise<{ outcome: Outcome; operatorFailure?: ReviewFailureDetail }> {
+  ): Promise<{ outcome: Outcome; ownerFailure?: ReviewFailureDetail }> {
     const conversationId = agent.id;
     const reviewModels =
       typeof host.reviewModels === "function"
@@ -808,11 +808,11 @@ export function createDurableSafety(host: SafetyOptions): Extension {
             : {}),
           elapsed_ms: positiveElapsedMs(safetyStartedMs, now()) ?? 0,
           attempts: verdict.reviewAttempts?.length ?? 0,
-          ...(verdict.operatorFailure?.status === undefined
+          ...(verdict.ownerFailure?.status === undefined
             ? {}
-            : { http_status: verdict.operatorFailure.status }),
-          ...(verdict.operatorFailure?.message
-            ? { error: formatRedactedLogText(verdict.operatorFailure.message) }
+            : { http_status: verdict.ownerFailure.status }),
+          ...(verdict.ownerFailure?.message
+            ? { error: formatRedactedLogText(verdict.ownerFailure.message) }
             : {}),
         });
       } catch {
@@ -832,7 +832,7 @@ export function createDurableSafety(host: SafetyOptions): Extension {
         : {}),
       ...(safetyWaitMs === undefined ? {} : { safetyWaitMs }),
     };
-    return { outcome, operatorFailure: verdict.operatorFailure };
+    return { outcome, ownerFailure: verdict.ownerFailure };
   }
 
   async function recordDenied(
@@ -898,7 +898,7 @@ export function createDurableSafety(host: SafetyOptions): Extension {
       call.name === "bash"
         ? agent.hookEnvironment?.[environment ?? "local"]?.text
         : undefined;
-    const allow = (operatorFailure?: ReviewFailureDetail) => {
+    const allow = (ownerFailure?: ReviewFailureDetail) => {
       // Invariant: The shell runs only the hook lines kept here for this
       // call, none when there were none, never ones set after this check.
       if (
@@ -910,7 +910,7 @@ export function createDurableSafety(host: SafetyOptions): Extension {
       if (started.size >= 1024) started.delete(started.keys().next().value!);
       started.set(`${api.taskId}\u0000${call.id}`, {
         ms: startedMs,
-        operatorFailure,
+        ownerFailure,
       });
       return changed ? { arguments: args as JsonObject } : undefined;
     };
@@ -960,7 +960,7 @@ export function createDurableSafety(host: SafetyOptions): Extension {
     try {
       if (run.open && !resumedDenial) return { block: BREAKER_OPEN };
       let outcome = await api.memo<Outcome>(memo, context);
-      let operatorFailure: ReviewFailureDetail | undefined;
+      let ownerFailure: ReviewFailureDetail | undefined;
       if (!outcome) {
         const review = await reviewCall(
           call.name,
@@ -973,7 +973,7 @@ export function createDurableSafety(host: SafetyOptions): Extension {
           nested,
         );
         outcome = await api.memo<Outcome>(memo, review.outcome, context);
-        operatorFailure = review.operatorFailure;
+        ownerFailure = review.ownerFailure;
       }
       if (context.abortSignal?.aborted) return { block: CANCELLED };
       try {
@@ -987,7 +987,7 @@ export function createDurableSafety(host: SafetyOptions): Extension {
         safeLog("[pi-safety] Availability display state could not be saved.");
       }
       if (outcome.procedural || outcome.configurationFailure)
-        return allow(call.parent ? undefined : operatorFailure);
+        return allow(call.parent ? undefined : ownerFailure);
       if (outcome.decision === "allow") return allow();
       await recordDenied(agent, run.key, denialKey, outcome, context);
       let breaker = {
@@ -1081,8 +1081,8 @@ export function createDurableSafety(host: SafetyOptions): Extension {
               // Invariant: Pi renders only severity/message into model content.
               // Only direct calls carry this field; nested diagnostics go to
               // the calling program. The tool-details route gates this metadata.
-              ...(pending?.operatorFailure
-                ? { operatorFailure: pending.operatorFailure }
+              ...(pending?.ownerFailure
+                ? { operatorFailure: pending.ownerFailure }
                 : {}),
             },
           ]

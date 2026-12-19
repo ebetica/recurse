@@ -1,4 +1,4 @@
-// Operator sign-in for command-line tools (`./recurse environment`,
+// Owner sign-in for command-line tools (`./recurse environment`,
 // `./recurse api-key`). It signs in through POST /login and keeps the session
 // cookie only in memory; the password comes from a file or the terminal, never
 // argv or the environment, which other processes can read.
@@ -25,15 +25,15 @@ export function parseArgs(argv: readonly string[], valued: readonly string[]) {
   return { flags, words };
 }
 
-/** The flags every operator CLI accepts, with their --help lines. */
+/** The flags every owner CLI accepts, with their --help lines. */
 export const SIGN_IN_FLAGS = ["--server", "--password-file", "--code"];
 export const SIGN_IN_USAGE = `  --server URL       default: http://127.0.0.1:<port> from server.json in
                      $CHAT_DATA_DIR, else ./.recurse-data in this checkout;
                      for a ./recurse <target> instance set CHAT_DATA_DIR to
                      its data folder or pass --server
-  --password-file F  operator password, in a file only you can read;
+  --password-file F  instance password, in a file only you can read;
                      else asked on the terminal. Not needed when no
-                     operator password is set.
+                     instance password is set.
   --code CODE        two-factor code, when two-factor sign-in is on`;
 
 const callerPath = (path: string) =>
@@ -54,8 +54,8 @@ async function defaultServer(): Promise<string> {
 async function prompt(): Promise<string> {
   const input = process.stdin;
   if (!input.isTTY)
-    throw new Failure("operator password required: pass --password-file F");
-  process.stderr.write("Operator password: ");
+    throw new Failure("instance password required: pass --password-file F");
+  process.stderr.write("Instance password: ");
   input.setRawMode(true);
   input.resume();
   let typed = "";
@@ -98,8 +98,8 @@ export async function serverUrl(
 }
 
 /**
- * The session cookie, or none when `probe` (an operator-only path) answers
- * without asking for sign-in, i.e. the server has no operator password.
+ * The session cookie, or none when `probe` (an owner-only path) answers
+ * without asking for sign-in, i.e. the server has no owner password.
  */
 export async function signIn(
   server: string,

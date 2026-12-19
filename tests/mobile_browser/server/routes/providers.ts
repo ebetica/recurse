@@ -357,7 +357,7 @@ export function routes(fx: Fixture): Routes {
         BACKGROUND_CONTEXT,
       );
       faux.setResponses([contextEntries.at(-2)!.model![0] as AssistantMessage]);
-      await submitDurable(cid, "Placeholder operator input");
+      await submitDurable(cid, "Placeholder user input");
       return {
         agent: cid,
         tokens: promptTokens((await instance.durable.contextUsage(cid)).usage),

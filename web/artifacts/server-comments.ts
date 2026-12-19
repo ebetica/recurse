@@ -1,5 +1,5 @@
 // Keeps Artifact comments on the server that owns the Artifact. Staged notes
-// are saved there as drafts so they follow the operator to other devices, and
+// are saved there as drafts so they follow the owner to other devices, and
 // resolved on submission. Share-link guests see open comments only.
 import { html, type TemplateResult } from "lit";
 import { guest } from "../access.js";
@@ -695,7 +695,7 @@ function pendingCards(
     .map((item) => ({
       ...item.anchor,
       id: ownIds(item)[0]!,
-      author: { kind: "operator", name: "Operator" },
+      author: { kind: "operator", name: "Owner" },
       mine: true,
       status: "sent",
       text: item.text,
@@ -705,13 +705,13 @@ function pendingCards(
     }));
 }
 
-const KINDS = { operator: "Operator", guest: "Guest", agent: "Agent" };
+const KINDS = { operator: "Owner", guest: "Guest", agent: "Agent" };
 /** Who wrote a comment, with what kind of author they are unless the name already says it. */
 function authorOf({ mine, author }: ArtifactComment): string {
   const kind = KINDS[author.kind];
   return mine
     ? "You"
-    : author.name === kind
+    : author.kind === "operator" || author.name === kind
       ? kind
       : `${author.name} · ${kind}`;
 }

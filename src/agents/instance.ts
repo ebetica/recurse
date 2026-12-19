@@ -766,7 +766,7 @@ export async function buildInstance(options: InstanceOptions) {
       ).catch(failed);
       return ack ? () => ack().catch(failed) : ack;
     },
-    operatorMessageAdmitted: (cid, at) => {
+    userMessageAdmitted: (cid, at) => {
       conversations.saveActivity(cid, at, at);
     },
     // Invariant: Top-level and taken-over agents notify once per reported run
@@ -787,13 +787,13 @@ export async function buildInstance(options: InstanceOptions) {
       );
       const outcome = await delivery.reportDurableRun(cid, report);
       const row = conversations.metadataSnapshot(cid);
-      const reportsToOperator =
+      const reportsToUser =
         outcome === "done" &&
         row !== null &&
         typeof row.side_of !== "string" &&
         (!row.parent || row.taken_over === true);
       const notify =
-        reportsToOperator &&
+        reportsToUser &&
         !report.queued &&
         notifiedRuns.get(cid) !== report.key &&
         durable.reportHolds.settled(cid) &&
@@ -807,7 +807,7 @@ export async function buildInstance(options: InstanceOptions) {
               nodes.pendingCount(child) === 0 &&
               durable.shells(child).active_count === 0,
           );
-      if (reportsToOperator && replied) {
+      if (reportsToUser && replied) {
         const viewedAt = conversations.viewedAt(cid);
         const unread =
           !notifications.hasViewer(cid) &&

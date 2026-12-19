@@ -1,4 +1,4 @@
-// Operator failure sentences strip JSON/absolute paths, cap at 200 code points.
+// Owner failure sentences strip JSON/absolute paths, cap at 200 code points.
 // Caller provider/model wins over scraped IDs; bare unconfigured words never
 // count as IDs. Known faults map to actionable sentences; raw text stays in
 // details/logs. No exception prefixes or unavailable Pi-CLI advice.
@@ -285,14 +285,14 @@ function flatten(lowered: string): string {
   return lowered.replaceAll("_", " ").replaceAll("-", " ");
 }
 
-/** Use only the operator's existing bounded tooltip, never the original response. */
+/** Use only the owner's existing bounded tooltip, never the original response. */
 export function threadFailure(
   sentence: string,
   detail: string,
-  operator: boolean,
+  owner: boolean,
 ): string {
   const status = HTTP_STATUS_RE.exec(detail);
-  if (!operator) return describeTurnFailure(status?.[0]);
+  if (!owner) return describeTurnFailure(status?.[0]);
   if (sentence !== "The turn failed." && !/^\d{3}:?$/.test(sentence))
     return sentence;
   if (status && API_ERROR_RE.test(detail))
@@ -474,7 +474,7 @@ export function retriedNotice(raw: unknown): string {
 }
 
 /**
- * One operator sentence for a failed send's row. The full raw text stays in
+ * One owner sentence for a failed send's row. The full raw text stays in
  * the logged `direct_send_failed` event and on the row's `error_detail`.
  */
 export function describeSendFailure(raw: unknown): string {
@@ -485,9 +485,9 @@ export function describeSendFailure(raw: unknown): string {
   );
 }
 
-// One operator sentence for a failed turn's visible reason. `provider` and
+// One owner sentence for a failed turn's visible reason. `provider` and
 // `model` are what ran the turn and win over anything scraped from the text;
-// `knownModels` lets a bare scraped word still count when the operator
+// `knownModels` lets a bare scraped word still count when the owner
 // configured it. The raw text stays in the Pi session file.
 export function describeTurnFailure(
   raw: unknown,

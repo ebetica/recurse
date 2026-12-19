@@ -1,5 +1,5 @@
 // Upload image gates, captions and loading feedback. Authored local paths use
-// the separate operator-only image route; web references require a click.
+// the separate owner-only image route; web references require a click.
 // Server owns admission; no tree gates. Scoped raw bytes are inert downloads.
 
 import { responseFilename } from "../download.js";
@@ -111,7 +111,7 @@ export function isAllowedInlineImageSrc(
   return !!src && isFlatAttachmentUrl(src);
 }
 
-// Download anchors for operator uploads in flat or conversation-scoped form.
+// Download anchors for user uploads in flat or conversation-scoped form.
 // Shares the image gate's same-origin refusal; the scoped shape additionally
 // pins every segment to the server's id contracts.
 export function isAllowedAttachmentHref(

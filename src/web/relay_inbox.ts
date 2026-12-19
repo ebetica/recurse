@@ -2,7 +2,7 @@
 // name: polls and callbacks are presence; claims expire after 10s; sends
 // settle within 90s, and with a queue idle pollers sleep and unclaimed sends
 // queue. A plain label shared by homes is refused, listing each one's address.
-import { authMethod, isOperator } from "./request_auth";
+import { authMethod, isOwner } from "./request_auth";
 import { validBackendKeyName } from "../auth/backend_keys";
 import type { HomeCallbacks, KeyInfo } from "../backends/home_callbacks";
 import { keyedLabel } from "../shared/backend_label";
@@ -301,7 +301,7 @@ export class RelayInbox {
   register(router: Router): void {
     const caller = (ex: Exchange) => {
       const method = String(authMethod(ex));
-      if (!isOperator(ex, { allowBackendKey: true }))
+      if (!isOwner(ex, { allowBackendKey: true }))
         throw new HttpError(403, "connected home required");
       const homeId = ex.request.headers.get("x-recurse-home");
       const homeName = ex.request.headers.get("x-recurse-home-name");

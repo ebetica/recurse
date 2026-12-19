@@ -206,7 +206,7 @@ function messages(entry: SessionEntry): Message[] {
   return convertToLlm(sessionEntryToContextMessages(entry));
 }
 
-// Store Pi's own orphan results explicitly; they have no operator-visible row.
+// Store Pi's own orphan results explicitly; they have no user-visible row.
 function orphanResults(
   source: SessionEntry[],
   model: Model<Api>,

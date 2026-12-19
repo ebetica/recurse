@@ -66,7 +66,7 @@ export async function toolDetails(
   host: DurableHost,
   cid: string,
   artifactId: string,
-  includeOperatorFailure = false,
+  includeOwnerFailure = false,
 ): Promise<Rec | null> {
   const { harness, conversation } = await host.open(cid);
   const { toolDetails } = await import("../tool_details.ts");
@@ -76,7 +76,7 @@ export async function toolDetails(
     await host.live(cid),
     artifactId,
     context,
-    includeOperatorFailure,
+    includeOwnerFailure,
   );
   return artifact === null
     ? null

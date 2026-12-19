@@ -13,8 +13,8 @@ import type { DurableHostDeps } from "../../src/agents/durable/host";
 import { appWorld, PASSWORD } from "./web_app_support";
 import { fauxHost, held, until } from "./fixtures/durable_host/host";
 
-// Regression: #2841 Local agent markers cannot reach operator settings or sign-in routes.
-test("local agents cannot change operator settings or authentication", async () => {
+// Regression: #2841 Local agent markers cannot reach owner settings or sign-in routes.
+test("local agents cannot change owner settings or authentication", async () => {
   const world = appWorld({ password: true });
   const app = await buildApp({
     env: world.env,
@@ -28,7 +28,7 @@ test("local agents cannot change operator settings or authentication", async () 
   const request = (path: string, init: RequestInit = {}) =>
     fetch(server.url + path, { redirect: "manual", ...init });
   let sessionCookie = "";
-  const operator = (path: string, init: RequestInit = {}) =>
+  const owner = (path: string, init: RequestInit = {}) =>
     request(path, {
       ...init,
       headers: {
@@ -45,7 +45,7 @@ test("local agents cannot change operator settings or authentication", async () 
         "/api/pi/auth",
         "/api/pi/gemini-auth",
       ].map(async (path) => {
-        const response = await operator(path);
+        const response = await owner(path);
         expect(response.status).toBe(200);
         return response.text();
       }),
@@ -138,7 +138,7 @@ test("local agents cannot change operator settings or authentication", async () 
     }
     expect(
       (
-        await operator("/api/settings/theme", {
+        await owner("/api/settings/theme", {
           method: "POST",
           body: JSON.stringify({ appearance: "light" }),
         })
@@ -146,7 +146,7 @@ test("local agents cannot change operator settings or authentication", async () 
     ).toBe(200);
     expect(
       (
-        await operator("/api/settings/mcp-servers", {
+        await owner("/api/settings/mcp-servers", {
           method: "PUT",
           body: JSON.stringify({ text: '{"mcpServers":{}}' }),
         })
@@ -154,17 +154,17 @@ test("local agents cannot change operator settings or authentication", async () 
     ).toBe(200);
     expect(
       (
-        await operator("/api/pi/auth/api-key", {
+        await owner("/api/pi/auth/api-key", {
           method: "POST",
-          body: JSON.stringify({ key: "sk-test-operator" }),
+          body: JSON.stringify({ key: "sk-test-owner" }),
         })
       ).status,
     ).toBe(200);
-    expect(await (await operator("/api/pi/auth")).json()).toMatchObject({
+    expect(await (await owner("/api/pi/auth")).json()).toMatchObject({
       configured: true,
     });
     expect(
-      (await operator("/api/pi/auth/logout", { method: "POST" })).status,
+      (await owner("/api/pi/auth/logout", { method: "POST" })).status,
     ).toBe(200);
     const login = await request("/login", {
       method: "POST",
@@ -182,7 +182,7 @@ test("local agents cannot change operator settings or authentication", async () 
     ).toBe(200);
     expect(
       (
-        await operator("/api/password", {
+        await owner("/api/password", {
           method: "POST",
           body: JSON.stringify({
             current: PASSWORD,
@@ -207,7 +207,7 @@ test("local agents cannot change operator settings or authentication", async () 
   }
 });
 
-// Regression: #2805 #3390 remote agent reads preserve operator-only reviewer captures.
+// Regression: #2805 #3390 remote agent reads preserve owner-only reviewer captures.
 test("agent CLI creates and manages a connected remote agent", async () => {
   const worlds = [appWorld(), appWorld({ password: true })];
   const apps = await Promise.all(
@@ -377,13 +377,13 @@ test("agent CLI creates and manages a connected remote agent", async () => {
     expect(incompatible.stderr).toContain(
       "--remote cannot be combined with --taken-over",
     );
-    fixture.faux.setResponses([fauxAssistantMessage("Operator-only reply")]);
+    fixture.faux.setResponses([fauxAssistantMessage("Owner-only reply")]);
     const takenOver = await cli(
       "create",
       "--taken-over",
       "--title",
-      "Operator worker",
-      "Answer the operator",
+      "Owner worker",
+      "Answer the owner",
     );
     expect(takenOver).toMatchObject({ code: 0, stderr: "" });
     expect(takenOver.stdout).toContain("its replies are not reported to you");
@@ -406,11 +406,11 @@ test("agent CLI creates and manages a connected remote agent", async () => {
         )?.after ?? -1) >= 0,
     );
     expect(JSON.stringify(await home.durable.view(heldId))).toContain(
-      "Operator-only reply",
+      "Owner-only reply",
     );
     expect(home.nodes.node(caller).inboxMessages()).toEqual([]);
     expect(JSON.stringify(await home.durable.view(caller))).not.toContain(
-      "Operator-only reply",
+      "Owner-only reply",
     );
     expect(JSON.stringify(await home.durable.view(caller))).not.toContain(
       "User has taken control",
@@ -485,8 +485,8 @@ test("agent CLI creates and manages a connected remote agent", async () => {
       "--sibling",
       "--taken-over",
       "--title",
-      "Operator sibling",
-      "Answer the operator",
+      "Owner sibling",
+      "Answer the owner",
     );
     expect(sibling.code).toBe(1);
     expect(sibling.stderr).toContain("Only a subagent can be taken over");
@@ -682,11 +682,9 @@ test("agent CLI creates and manages a connected remote agent", async () => {
       ),
     );
     const promptPath = `conversations/${cid}/prompt`;
-    const operatorPrompt = await fetch(
-      `${homeUrl}/api/backends/B/${promptPath}`,
-    );
-    expect(operatorPrompt.status).toBe(200);
-    const fullPrompt = (await operatorPrompt.json()) as {
+    const ownerPrompt = await fetch(`${homeUrl}/api/backends/B/${promptPath}`);
+    expect(ownerPrompt.status).toBe(200);
+    const fullPrompt = (await ownerPrompt.json()) as {
       request: unknown;
       safety_review: { context: unknown; reply: { content: unknown } };
     };
@@ -784,7 +782,7 @@ test("agent CLI creates and manages a connected remote agent", async () => {
     );
     const child = await remote.create.create({
       parent: cid,
-      title: "Operator child",
+      title: "Owner child",
     });
     await remote.create.setTakenOver(String(child.id), true);
     expect((await cli("rm", target!)).code).not.toBe(0);
@@ -809,9 +807,9 @@ test("agent CLI creates and manages a connected remote agent", async () => {
       body: JSON.stringify({ label: "Open", url: homeUrl }),
     });
     expect(keyless.status).toBe(200);
-    const operatorOpen = await fetch(homeUrl + "/api/backends/Open/status");
-    expect(operatorOpen.status).toBe(200);
-    await operatorOpen.body?.cancel();
+    const ownerOpen = await fetch(homeUrl + "/api/backends/Open/status");
+    expect(ownerOpen.status).toBe(200);
+    await ownerOpen.body?.cancel();
     const open = await fetch(homeUrl + "/api/backends/Open/tree", {
       headers: {
         "x-loopback-token": callerToken,

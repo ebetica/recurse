@@ -104,7 +104,7 @@ modal-handoff-no-grace       WebHandoff      NoLateCommitOverlap      Bug="no-gr
 modal-handoff-no-fence       WebHandoff      NoTwoWriters             Bug="no-fence"
 permissions                  Permissions     exhaust
 permissions-tree-parent      Permissions     NarrowOnly               Bug="tree-parent" INVARIANTS=TypeOK,NarrowOnly
-permissions-live-definition  Permissions     OnlyOperatorWidens       Bug="live-definition" INVARIANTS=TypeOK,OnlyOperatorWidens
+permissions-live-definition  Permissions     OnlyUserWidens       Bug="live-definition" INVARIANTS=TypeOK,OnlyUserWidens
 permissions-revive-uncapped  Permissions     NarrowOnly               Bug="revive-uncapped" INVARIANTS=TypeOK,NarrowOnly
 permissions-move-family      Permissions     MoversAllowed            Bug="move-family" INVARIANTS=TypeOK,MoversAllowed
 permissions-move-message     Permissions     MessagesAllowed          Bug="move-family" INVARIANTS=TypeOK,MessagesAllowed

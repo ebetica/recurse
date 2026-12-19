@@ -27,7 +27,7 @@ export interface ActivityBoundary {
   // Completed totals belong only to the last boundary slicing a steered turn.
   usageTurns: Turn[];
   usagePartial: boolean;
-  operatorAnchored: boolean;
+  userAnchored: boolean;
   leadingAgentMessage: MessageEntry | null;
   failOpen: boolean;
   // Compaction-range disclosure keys; resolved by the disclosure module.
@@ -55,15 +55,15 @@ function isBoundaryHeaderMessage(entry: MessageEntry): boolean {
 function boundaryKey(
   turn: Turn,
   segmentIndex: number,
-  operator: MessageEntry | undefined,
+  userInput: MessageEntry | undefined,
 ): string {
-  return operator
-    ? `operator:${entryIdentity(operator)}`
+  return userInput
+    ? `user:${entryIdentity(userInput)}`
     : `activity:${turn.turn_id}:${segmentIndex}`;
 }
 
 // Generation-scoped boundary identity survives streaming and settle. Only a new
-// operator input or activity turn starts folded.
+// user input or activity turn starts folded.
 export function boundaryDisclosureKey(
   conversationId: string,
   generation: number,
@@ -88,16 +88,16 @@ function activityBlocks(
 
   for (const turn of turns) {
     // Invariant: Agent/platform wakes are separate responses even when they
-    // arrive after an operator response. Keep mixed turns (which contain an
-    // operator segment) on the existing operator path; Pi treats those as one
+    // arrive after a user response. Keep mixed turns (which contain a
+    // user segment) on the existing user path; Pi treats those as one
     // turn.
-    const turnHasOperatorInput = turn.segments.some((segment) =>
+    const turnHasUserInput = turn.segments.some((segment) =>
       segment.user.some((entry) => !isAgentActivityMessage(entry)),
     );
     const turnHasWakeInput = turn.segments.some((segment) =>
       segment.user.some(isBoundaryHeaderMessage),
     );
-    if (turnHasWakeInput && !turnHasOperatorInput) closeBoundary();
+    if (turnHasWakeInput && !turnHasUserInput) closeBoundary();
     if (turn.system) {
       if (!boundary) {
         boundary = {
@@ -107,7 +107,7 @@ function activityBlocks(
           slices: [],
           usageTurns: [],
           usagePartial: false,
-          operatorAnchored: false,
+          userAnchored: false,
           leadingAgentMessage: null,
           failOpen: false,
         };
@@ -125,20 +125,20 @@ function activityBlocks(
       segmentIndex += 1
     ) {
       const segment = turn.segments[segmentIndex];
-      const operator = segment.user.find(
+      const userInput = segment.user.find(
         (entry) => !isAgentActivityMessage(entry),
       );
       const activityInput = segment.user.some(isAgentActivityMessage);
-      if (operator) {
+      if (userInput) {
         closeBoundary();
         boundary = {
           kind: "boundary",
-          key: boundaryKey(turn, segmentIndex, operator),
+          key: boundaryKey(turn, segmentIndex, userInput),
           items: [],
           slices: [],
           usageTurns: [],
           usagePartial: false,
-          operatorAnchored: true,
+          userAnchored: true,
           leadingAgentMessage: null,
           failOpen: turn.partial,
         };
@@ -150,11 +150,11 @@ function activityBlocks(
           slices: [],
           usageTurns: [],
           usagePartial: false,
-          operatorAnchored: false,
+          userAnchored: false,
           leadingAgentMessage: null,
           // Invariant: With neither a trusted trigger nor preceding loaded
           // context, retain prose because pagination may have cut off its
-          // operator input.
+          // user input.
           failOpen: turn.partial || !activityInput,
         };
       }
@@ -198,7 +198,7 @@ function activityBlocks(
   }
   for (const block of blocks) {
     block.usagePartial =
-      !block.operatorAnchored ||
+      !block.userAnchored ||
       block.failOpen ||
       block.slices.some((slice) => slice.turn.open);
   }
@@ -247,7 +247,7 @@ function splitCompactionBoundary(boundary: ActivityBoundary): ActivityBlock[] {
   const finish = (key: string): void => {
     if (!items.length) return;
     const turnIds = new Set(slices.map((slice) => slice.turn.turn_id));
-    const operatorAnchored = !afterPoint && boundary.operatorAnchored;
+    const userAnchored = !afterPoint && boundary.userAnchored;
     const failOpen = !afterPoint && boundary.failOpen;
     pieces.push({
       ...boundary,
@@ -258,10 +258,8 @@ function splitCompactionBoundary(boundary: ActivityBoundary): ActivityBlock[] {
         turnIds.has(turn.turn_id),
       ),
       usagePartial:
-        !operatorAnchored ||
-        failOpen ||
-        slices.some((slice) => slice.turn.open),
-      operatorAnchored,
+        !userAnchored || failOpen || slices.some((slice) => slice.turn.open),
+      userAnchored,
       leadingAgentMessage:
         slices
           .flatMap((slice) => slice.segment.user)
@@ -344,7 +342,7 @@ export function boundaryDisplayedReply(
 
 export function boundaryOutcomeLabel(boundary: ActivityBoundary): string {
   const tail = boundary.slices.at(-1)?.turn;
-  // Invariant: A turn split by an operator steer belongs to its final boundary.
+  // Invariant: A turn split by a user steer belongs to its final boundary.
   // An open automatic continuation is a recovery attempt, not a settled
   // failure.
   return tail && boundary.usageTurns.includes(tail)

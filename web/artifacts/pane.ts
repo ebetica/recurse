@@ -1171,7 +1171,7 @@ registerPane({
     if (!ctx.agentId || ctx.agentId === DRAFT) return null;
     const cache = entry(ctx.agentId);
     // Invariant: Never default-open a loading or failed list. The normal pane
-    // availability still exposes those states when the operator opens Artifacts
+    // availability still exposes those states when the user opens Artifacts
     // explicitly.
     if (!cache.loaded || cache.error) return undefined;
     return artifactGeneration(cache.list);

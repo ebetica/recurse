@@ -19,7 +19,7 @@ const REAP_SINGLE =
 
 describe("internal notice filter", () => {
   // test-check-allow: T9 Recorded screenshot reminder/reap envelopes.
-  test("strips marker lines but keeps operator prose in mixed rows", () => {
+  test("strips marker lines but keeps user prose in mixed rows", () => {
     expect(stripInternalNoticeLines(`please continue\n${REMINDER}`)).toBe(
       "please continue",
     );

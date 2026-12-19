@@ -48,7 +48,7 @@ export async function runAction(
     pending.set(id, [...(pending.get(id) ?? []), change]);
   }
   changed();
-  // Invariant: Requests reach the server in the order the operator acted, so
+  // Invariant: Requests reach the server in the order the user acted, so
   // a later action is never overwritten by an earlier one still being sent.
   const turn = sending.then(() => send(action, ids, set, changes));
   sending = turn.catch(() => {});

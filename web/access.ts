@@ -1,4 +1,4 @@
-// Who uses this page: the operator or a share-link guest. The server inlines
+// Who uses this page: the owner or a share-link guest. The server inlines
 // GET /api/access in the shell (src/web/static.ts), so the app knows before
 // its first request. Modules call can() where they render or bind, and never
 // create a control a guest can't use.
@@ -22,13 +22,13 @@ function read(): Access | null {
 
 const access = read();
 
-/** The share-link guest using this page, or null for the operator. */
+/** The share-link guest using this page, or null for the owner. */
 export const guest: Guest | null = access?.role === "guest" ? access : null;
 
 export const sharedArtifact = guest?.link.artifact;
 
 /**
- * `operate`: operator-only work (Settings, agents, models, remotes, timing).
+ * `operate`: owner-only work (Settings, agents, models, remotes, timing).
  * `message`: sending, uploads and edits, also on a guest's messaging link.
  */
 export function can(feature: "operate" | "message"): boolean {

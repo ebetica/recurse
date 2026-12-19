@@ -159,7 +159,7 @@ test("test_resolve_repo_arg", async () => {
 
 test("test_non_repo_target_runs_in_place_without_git", async () => {
   const plain = temp("recurse-repoarg-plain-");
-  writeFileSync(join(plain, "notes.md"), "operator data");
+  writeFileSync(join(plain, "notes.md"), "user data");
   mkdirSync(join(plain, ".recurse-data-x"));
   const repoDir = join(temp("recurse-repoarg-plain-repo-"), "repo");
   const wg = workdirGit(plain, repoDir);
@@ -607,7 +607,7 @@ test("cleanup retains initializing locks even with missing backpointers", async 
       "lock",
       checkout,
       "--reason",
-      name === "manual" ? "operator" : "initializing",
+      name === "manual" ? "user" : "initializing",
     );
     if (name !== "recent") utimesSync(lock, old, old);
     if (name !== "live") rmSync(checkout, { recursive: true });

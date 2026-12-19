@@ -1,4 +1,4 @@
-// One bounded, off-thread file service for the operator's Explorer.
+// One bounded, off-thread file service for the owner's Explorer.
 // Cursors and downloads belong to conversations; shutdown drains the Worker.
 // Abandoned replies release handles; admission bounds pending calls.
 // Saved text passes through in memory only; nothing here logs it.
@@ -11,7 +11,7 @@ import type {
 export const EXPLORER_PAGE_SIZE = 48;
 export const EXPLORER_CHUNK_BYTES = 16 * 1024;
 export const EXPLORER_DOWNLOAD_BYTES = 512 * 1024 * 1024;
-/** The largest text file the operator can edit or save. */
+/** The largest text file the owner can edit or save. */
 export const EXPLORER_EDIT_BYTES = 256 * 1024;
 
 export interface ExplorerScope {

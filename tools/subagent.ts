@@ -5,7 +5,7 @@
  *     task. Its final message comes back to you automatically. Creation can be
  *     slow; don't repeat a pending create. --sibling: under your parent.
  *     --worktree: a managed checkout from cwd or --worktree-source (--commit
- *     defaults to HEAD). --taken-over: the operator controls it; its replies
+ *     defaults to HEAD). --taken-over: the user controls it; its replies
  *     aren't reported to you. --remote: top-level on a connected backend;
  *     returns id@label and sends no report back.
  * send <id|id@label> [--interrupt] "<message>"
@@ -104,7 +104,7 @@ function apiHeaders(): Record<string, string> {
   return headers;
 }
 
-/** An agent's own token (auth/agent_token.ts), else the operator's server.json token. */
+/** An agent's own token (auth/agent_token.ts), else the user's server.json token. */
 function credential(published: unknown): string {
   const agentId = process.env.RECURSE_AGENT_ID;
   if (!agentId) return String(published);
@@ -534,7 +534,7 @@ async function cmdCreate(parsed: Parsed): Promise<string> {
     (workdir !== null ? ` in ${workdir}` : "") +
     (typeof environment === "string" ? ` on ${environment}` : "");
   if (takenOver && outcome?.status !== "rejected")
-    return `${stdout}Spawn ${outcome ? "accepted" : "queued"}: taken-over agent ${cid}${picked}${wtnote}; the operator controls it; its replies are not reported to you.\n`;
+    return `${stdout}Spawn ${outcome ? "accepted" : "queued"}: taken-over agent ${cid}${picked}${wtnote}; the user controls it; its replies are not reported to you.\n`;
   if (outcome === null)
     return `${stdout}Spawn queued: subagent ${cid}${wtnote}. Please wait for the agent to spawn.\n`;
   if (outcome.status === "rejected") {
@@ -1131,7 +1131,7 @@ async function cmdRm(parsed: Parsed): Promise<string> {
           ? `${candidate} ("${title}")`
           : candidate;
       throw new CliFailure(
-        `Agent ${label} is taken over by the operator; only the operator can delete it.\n`,
+        `Agent ${label} is taken over by the user; only the user can delete it.\n`,
       );
     }
   }
