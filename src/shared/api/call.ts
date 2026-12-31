@@ -2,69 +2,84 @@
 // its arguments into a request path and init. Both sides import these.
 import type { ApiRoutes } from "./routes";
 
-export type ApiKey = keyof ApiRoutes;
+export type ApiKey<R = ApiRoutes> = keyof R & string;
 
 type PathOf<K> = K extends `${string} ${infer P}` ? P : never;
 type ParamNames<P> = P extends `${string}{${infer N}}${infer Rest}`
   ? (N extends `${infer M}:path` ? M : N) | ParamNames<Rest>
   : never;
 
-type ApiParams<K extends ApiKey> = {
+type ApiParams<K> = {
   [N in ParamNames<PathOf<K>>]: string;
 };
-type ApiQuery<K extends ApiKey> = ApiRoutes[K] extends {
+type ApiQuery<K extends ApiKey<R>, R = ApiRoutes> = R[K] extends {
   query: infer Q;
 }
   ? Partial<Q>
   : never;
-export type ApiBody<K extends ApiKey> = ApiRoutes[K] extends { body: infer B }
+export type ApiBody<K extends ApiKey<R>, R = ApiRoutes> = R[K] extends {
+  body: infer B;
+}
   ? B
   : never;
-export type ApiReply<K extends ApiKey> = ApiRoutes[K] extends {
-  reply: infer R;
+export type ApiReply<K extends ApiKey<R>, R = ApiRoutes> = R[K] extends {
+  reply: infer Reply;
 }
-  ? R
+  ? Reply
   : never;
 
-export type ApiFields<K extends ApiKey> = {
-  readonly [N in keyof ApiBody<K>]?: unknown;
+export type ApiFields<K extends ApiKey<R>, R = ApiRoutes> = {
+  readonly [N in keyof ApiBody<K, R>]?: unknown;
 };
 
-export type ApiArgs<K extends ApiKey> = ([ParamNames<PathOf<K>>] extends [never]
+export type ApiArgs<K extends ApiKey<R>, R = ApiRoutes> = ([
+  ParamNames<PathOf<K>>,
+] extends [never]
   ? { params?: never }
   : { params: ApiParams<K> }) &
-  ([ApiBody<K>] extends [never] ? { body?: never } : { body: ApiBody<K> }) & {
-    query?: ApiQuery<K>;
+  ([ApiBody<K, R>] extends [never]
+    ? { body?: never }
+    : { body: ApiBody<K, R> }) & {
+    query?: ApiQuery<K, R>;
     init?: RequestInit;
   };
 
-export interface ApiResponse<K extends ApiKey> extends Response {
-  json(): Promise<ApiReply<K>>;
+export interface ApiResponse<
+  K extends ApiKey<R>,
+  R = ApiRoutes,
+> extends Response {
+  json(): Promise<ApiReply<K, R>>;
 }
 
 /** The method and path of a key, split once. */
-export function apiRoute(key: ApiKey): { method: string; path: string } {
+export function apiRoute(key: string): { method: string; path: string } {
   const space = key.indexOf(" ");
   return { method: key.slice(0, space), path: key.slice(space + 1) };
 }
 
+export function encodePathValue(value: string): string {
+  if (/(?:^|[\\/]|%2f|%5c)(?:\.|%2e){1,2}(?=$|[\\/]|%2f|%5c)/i.test(value))
+    throw new Error("Invalid path segment");
+  return encodeURIComponent(value);
+}
+
 /** The path and query of a listed route, for a link, image or stream. */
-export function apiPath<K extends ApiKey>(
+export function apiPath<K extends ApiKey<R>, R = ApiRoutes>(
   key: K,
-  args: Omit<ApiArgs<K>, "body" | "init">,
+  args: Omit<ApiArgs<K, R>, "body" | "init">,
 ): string {
-  return apiRequest(key, args as ApiArgs<K>).path;
+  return apiRequest<K, R>(key, args as ApiArgs<K, R>).path;
 }
 
 /** The path, method, headers and JSON body for one call. */
-export function apiRequest<K extends ApiKey>(
+export function apiRequest<K extends ApiKey<R>, R = ApiRoutes>(
   key: K,
-  args: ApiArgs<K>,
+  args: ApiArgs<K, R>,
 ): { path: string; init: RequestInit } {
   const { method, path } = apiRoute(key);
   const params = (args.params ?? {}) as Record<string, string>;
   let url = path.replace(/\{(\w+)(?::path)?\}/g, (_match, name: string) =>
-    encodeURIComponent(params[name]!),
+    encodePathValue(params[name]!),
   );
   const query = Object.entries(args.query ?? {}).filter(
     ([, value]) => value !== undefined && value !== null,

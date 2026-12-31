@@ -2,8 +2,9 @@
 const CONTROLS = `button, a[href], summary, select, input,
   label:has(:is([type="checkbox"], [type="radio"])), [role="button"],
   [role="tab"], [role="option"], [role="treeitem"], [role="menuitem"],
-  .dv-tab, .commentable > .diff-num, .files-thumb, .artifact-markdown img,
+  .dv-tab, .commentable > .diff-num, .files-thumb,
   img[data-path-image], #messages img:is([src$="/preview"], [src$="/thumbnail"])`;
+const DOCUMENT_IMAGE = ".artifact-markdown img, mark.report-cbox";
 const DISABLED = ':disabled, [aria-disabled="true"]';
 
 export function installTouchPressFeedback(): void {
@@ -19,7 +20,11 @@ export function installTouchPressFeedback(): void {
     (event) => {
       if (!coarse.matches || !event.isPrimary || event.button !== 0) return;
       clear();
-      if (!(event.target instanceof Element)) return;
+      if (
+        !(event.target instanceof Element) ||
+        event.target.closest(DOCUMENT_IMAGE)
+      )
+        return;
       const control = event.target.closest(CONTROLS);
       if (!control || control.closest(DISABLED)) return;
       if (

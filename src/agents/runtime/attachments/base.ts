@@ -7,10 +7,10 @@ import { guessType } from "../../../media_types";
 export type Manifest = Record<string, string | number | boolean | null>;
 
 export const VERSION = 1;
-/** Largest stored file and upload; large uploads stream to disk. */
-export const MAX_FILE_BYTES = 1024 * 1024 * 1024;
-/** Largest upload request body: one maximal file plus 1 MiB of slack. */
-export const MAX_UPLOAD_BODY_BYTES = MAX_FILE_BYTES + 1024 * 1024;
+/** Largest stored file and upload; large uploads arrive in parts. */
+export const MAX_FILE_BYTES = 10 * 1024 * 1024 * 1024;
+/** Largest upload request body: 1 GiB in one request plus 1 MiB of slack. */
+export const MAX_UPLOAD_BODY_BYTES = 1025 * 1024 * 1024;
 const MAX_NAME_CHARS = 180;
 export const MAX_MANIFEST_BYTES = 8192;
 export const SOURCE_UPLOAD = "upload";
@@ -95,16 +95,10 @@ export class AttachmentUnavailable extends AttachmentError {
 
 export interface OwnerLimits {
   readonly maxFileBytes: number;
-  /** Publications admitted per conversation in any 60 seconds. */
-  readonly publishesPerMinute?: number;
 }
 
 export const UPLOAD_LIMITS: OwnerLimits = Object.freeze({
   maxFileBytes: MAX_FILE_BYTES,
-});
-export const PUBLICATION_LIMITS: OwnerLimits = Object.freeze({
-  maxFileBytes: MAX_FILE_BYTES,
-  publishesPerMinute: 120,
 });
 
 /**

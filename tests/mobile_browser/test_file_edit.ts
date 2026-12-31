@@ -4,6 +4,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rmdir,
   rm,
   stat,
   symlink,
@@ -12,18 +13,18 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import {
   closeImageTab,
   filesSurface,
   openListedFile,
   showFilesList,
 } from "./files_support";
-import type { Browser, Locator, Request } from "playwright";
+import type { Browser, Locator, Request, Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import { waitForPaneTransition } from "./pane_layout";
 import { drainedServerLog, postFixture, type BrowserTest } from "./harness";
-import { waitForLayout } from "./app_page";
+import { reselect, waitForLayout } from "./app_page";
 import { dispatchArtifactSelection } from "./artifact_support";
 import { codeEditing } from "./code_editing";
 import { GREEN_WEBM, navigationPng, rectanglePdf } from "./server/media";
@@ -124,11 +125,15 @@ async function assertSavedFileTabLayouts(
   });
   const repo = String(artifact.repo_path);
   const artifactFiles = ["notes-a.txt", "notes-b.txt"];
+  const allFiles = [
+    ...artifactFiles,
+    ...Array.from({ length: 7 }, (_, i) => `part-${i}.txt`),
+  ];
   await writeFile(
     join(repo, "index.md"),
-    artifactFiles.map((name) => `[${name}](${name})`).join("\n\n"),
+    allFiles.map((name) => `[${name}](${name})`).join("\n\n"),
   );
-  for (const name of artifactFiles) await writeFile(join(repo, name), content);
+  for (const name of allFiles) await writeFile(join(repo, name), content);
   await artifacts.publish(store, agent, String(artifact.id));
 
   for (const [source, pane, names] of [
@@ -166,7 +171,8 @@ async function assertSavedFileTabLayouts(
       await organizer.locator(".dv-default-tab-action").click();
       const saved = await page.waitForFunction(
         ({ agent, source }) => {
-          const changes: Array<{ slot: string; raw: string }> = [];
+          const changes: Array<{ slot: string; raw: string; kept: string }> =
+            [];
           for (const slot of Object.keys(localStorage)) {
             if (!slot.startsWith("recurse.conversationUiState.local.v1.slot."))
               continue;
@@ -176,6 +182,7 @@ async function assertSavedFileTabLayouts(
               record.panes?.["window-layout"]?.value ||
               (record.key === "window-layout" ? record.value : null);
             const panels = Object.values(layout?.panels ?? {}) as Array<{
+              id: string;
               params?: { file: { source: string; key: string } };
             }>;
             const tabs = panels.filter((p) => p.params?.file.source === source);
@@ -186,7 +193,11 @@ async function assertSavedFileTabLayouts(
             else if (source === "files") parts[1] += ".txt";
             else parts[2] = "A" + parts[2]!.slice(1);
             file.key = JSON.stringify(parts);
-            changes.push({ slot, raw: JSON.stringify(record) });
+            changes.push({
+              slot,
+              raw: JSON.stringify(record),
+              kept: tabs[1]!.id,
+            });
           }
           return changes.length ? changes : null;
         },
@@ -217,19 +228,53 @@ async function assertSavedFileTabLayouts(
                   const layout =
                     record?.panes?.["window-layout"]?.value ||
                     (record?.key === "window-layout" ? record.value : null);
-                  return Object.keys(layout?.panels ?? {});
+                  return Object.keys(layout?.panels ?? {}).sort();
                 }),
               corrupted.map(({ slot }) => slot),
             ),
           {
-            message: `${source}: replace the invalid saved layout with the default Chat-only layout`,
+            message: `${source}: remove only the invalid tab from the saved layout`,
           },
         )
-        .toEqual(corrupted.map(() => ["chat"]));
-      await browserExpect(dock.getByRole("tab")).toHaveCount(1);
+        .toEqual(corrupted.map(({ kept }) => ["chat", kept]));
+      await browserExpect(dock.getByRole("tab")).toHaveCount(2);
+      const kept = corrupted[0]!.kept;
+      await dock.locator(`.dv-tab[data-dock-panel="${kept}"]`).click();
       await browserExpect(
-        dock.getByRole("tab", { name: "Chat", exact: true }),
-      ).toHaveAttribute("aria-selected", "true");
+        dock.locator(`.file-tab[data-pane="${kept}"]`),
+      ).toContainText(content.trim());
+      if (source === "artifact") {
+        await page.goto(`${base}#agent=${agent}&artifact=${artifact.id}`);
+        for (const name of allFiles.slice(0, 8)) {
+          await organizer.click();
+          await page.getByRole("link", { name, exact: true }).click();
+          await dock.getByRole("tab", { name, exact: true }).waitFor();
+        }
+        await organizer.click();
+        const chat = dock.getByRole("tab", { name: "Chat", exact: true });
+        await chat.hover();
+        await chat.locator(".dv-default-tab-action").click();
+        await browserExpect(chat).toHaveCount(0);
+        const ninth = page.getByRole("link", {
+          name: allFiles[8],
+          exact: true,
+        });
+        await ninth.evaluate((link) => {
+          link.addEventListener(
+            "click",
+            (event) => (link.dataset.handled = String(event.defaultPrevented)),
+            { once: true },
+          );
+        });
+        await ninth.click();
+        await browserExpect(
+          page.getByText(
+            "File not opened. Close a file tab or finish the current comments first.",
+          ),
+        ).toBeInViewport();
+        await browserExpect(ninth).toHaveAttribute("data-handled", "true");
+        expect(page.context().pages()).toHaveLength(1);
+      }
     } finally {
       await page.close();
     }
@@ -327,19 +372,19 @@ export const tests: BrowserTest[] = [
         route.fulfill({ contentType: "application/javascript", body }),
       );
       await page.goto(base);
+      await page.locator('.rail-btn[data-pane="explorer"]').waitFor();
       const restored = await page.evaluate(
         async (candidates) => {
           const url = document.querySelector<HTMLScriptElement>(
             'script[type="module"][src]',
           )!.src;
-          const { FileTabs } = (await import(
+          const { tabs } = (await import(
             url
           )) as typeof import("./file_tab_key_entry.js");
           return candidates.filter(([source, key]) =>
-            new FileTabs(new Set(), () => false).restore(
-              `file:${crypto.randomUUID()}`,
-              { file: { source, key } },
-            ),
+            tabs.restore(`file:${crypto.randomUUID()}`, {
+              file: { source, key },
+            }),
           );
         },
         [...valid, ...rejected],
@@ -364,9 +409,18 @@ export const tests: BrowserTest[] = [
       agent: "explorer-discard",
       workdir,
     });
+    const other = await postFixture(base, "seed-file-edit", {
+      agent: "explorer-other",
+      workdir,
+    });
+    const longFile = join(workdir, "long.txt");
+    const whole = "First line\n" + "Middle line\n".repeat(1800) + "Last line";
+    await writeFile(longFile, whole);
+    const files = Array.from({ length: 6 }, (_, index) => `part-${index}.txt`);
+    for (const name of files) await writeFile(join(workdir, name), original);
     const observed: Record<string, unknown> = {};
     const expected: Record<string, unknown> = {};
-    for (const path of ["desktop close", "phone Back", "phone close"]) {
+    for (const path of ["phone Back", "phone close", "desktop close"]) {
       const mobile = path !== "desktop close";
       const context = await browser.newContext({
         viewport: { width: mobile ? 390 : 1280, height: 844 },
@@ -386,7 +440,7 @@ export const tests: BrowserTest[] = [
           await browserExpect.poll(() => edgesHit(control)).toBe(true);
           await control.tap();
         };
-        const open = async () => {
+        const open = async (text = original) => {
           if (mobile) {
             await tap(page.getByRole("button", { name: "More actions" }));
             await tap(page.getByRole("menuitem", { name: "Explorer" }));
@@ -399,7 +453,7 @@ export const tests: BrowserTest[] = [
           if (mobile) await tap(row);
           else await row.click();
           await browserExpect(viewer.locator(".explorer-source")).toHaveText(
-            original,
+            text,
           );
         };
         const close = async () => {
@@ -434,6 +488,73 @@ export const tests: BrowserTest[] = [
         await open();
         if (mobile) await editor.tap();
         await editor.fill(draft);
+        const setFiles = async (on: boolean) => {
+          const changed = page.evaluate(
+            () =>
+              new Promise<void>((resolve) => {
+                window.addEventListener(
+                  "recurse:plugins-changed",
+                  () => resolve(),
+                  { once: true },
+                );
+              }),
+          );
+          const result = await page.request.post(
+            `${base}api/settings/plugins`,
+            { data: { name: "files", on } },
+          );
+          expect(result.ok()).toBe(true);
+          await changed;
+        };
+        if (path !== "phone Back") {
+          if (mobile) {
+            await reselect(page, other.agent);
+            await viewer.waitFor({ state: "detached" });
+            await setFiles(false);
+            await reselect(page, fixture.agent);
+            await open(draft);
+          } else {
+            const removing = Promise.withResolvers<Route>();
+            await page.route(
+              `${base}api/conversations/${fixture.agent}`,
+              (route) =>
+                route.request().method() === "DELETE"
+                  ? removing.resolve(route)
+                  : route.fallback(),
+            );
+            const row = page.locator(`.agent[data-id="${fixture.agent}"]`);
+            await page.locator("#trash-btn").click();
+            await page.locator("#trash-btn.armed").click();
+            const request = await removing.promise;
+            await row.waitFor({ state: "detached" });
+            const tree = `${base}api/tree`;
+            const rows = await (await page.request.get(tree)).json();
+            rows.find(
+              (item: { id: string }) => item.id === fixture.agent,
+            ).status = "deleting";
+            await page.route(tree, (route) => route.fulfill({ json: rows }));
+            const deleting = page.waitForResponse(tree);
+            await request.fulfill({ status: 202, json: {} });
+            await page.locator('.agent[aria-current="page"]').waitFor();
+            await deleting;
+            await setFiles(false);
+            await page.unroute(tree);
+            await row.click();
+            await open(draft);
+          }
+          await browserExpect(editor).toHaveText(draft);
+          await page.route(
+            `${base}api/version`,
+            (route) =>
+              route.fulfill({ status: 401, json: { detail: "Not signed in" } }),
+            { times: 1 },
+          );
+          await page.evaluate("dispatchEvent(new Event('focus'))");
+          await page
+            .locator('[data-state="auth-expired"]')
+            .waitFor({ state: "attached" });
+          await browserExpect(editor).toHaveText(draft);
+        }
         if (!mobile) {
           await page.route(`${base}api/version`, (route) =>
             route.fulfill({
@@ -455,6 +576,11 @@ export const tests: BrowserTest[] = [
         await close();
         await answer("Discard");
         await viewer.waitFor({ state: "detached" });
+        if (path !== "phone Back") {
+          await page.locator("#attach").waitFor({ state: "detached" });
+          await setFiles(true);
+          await page.locator("#attach").waitFor({ state: "attached" });
+        }
         if (mobile)
           await page.waitForFunction(
             "history.state?.phoneScreen === 'conversation' && !history.state.phonePane",
@@ -462,9 +588,123 @@ export const tests: BrowserTest[] = [
         await open();
         observed[path] = { prompts, afterCancel };
         expected[path] = {
-          prompts: ["Keep editing", "Discard"],
+          prompts: mobile
+            ? ["Keep editing", "Discard"]
+            : ["Keep editing", "Discard", "Discard"],
           afterCancel: draft,
         };
+        if (!mobile) {
+          await editor.fill(draft);
+          const held = Promise.withResolvers<Route>();
+          await page.route("**/tree/file?*", held.resolve, { times: 1 });
+          const save = viewer.getByRole("button", {
+            name: "Save",
+            exact: true,
+          });
+          await save.click();
+          const pending = await held.promise;
+          expect(pending.request().method()).toBe("PUT");
+          const editFiles = async (agent: string) => {
+            for (const name of files) {
+              await explorer
+                .locator(`.explorer-row[data-path="${name}"]`)
+                .click();
+              await page.getByRole("tab", { name, exact: true }).waitFor();
+              await editor.fill(`${agent} ${name}`);
+            }
+          };
+          await editFiles(fixture.agent);
+          await page.locator(`.agent[data-id="${other.agent}"]`).click();
+          await page.locator('.rail-btn[data-pane="explorer"]').click();
+          expect(
+            await page.evaluate(
+              () =>
+                !window.dispatchEvent(
+                  new Event("beforeunload", { cancelable: true }),
+                ),
+            ),
+          ).toBe(true);
+          await editFiles(other.agent);
+          await setFiles(false);
+          const target = join(workdir, file);
+          await unlink(target);
+          await mkdir(target);
+          await page.locator(`.agent[data-id="${fixture.agent}"]`).click();
+          await page.getByRole("tab", { name: file, exact: true }).click();
+          await browserExpect(editor).toHaveText(draft);
+          await viewer
+            .getByRole("button", { name: "Cancel", exact: true })
+            .click();
+          await answer("Discard");
+          await browserExpect(editor).toHaveText(original);
+          await editor.fill("New edit");
+          await rmdir(target);
+          await writeFile(target, "Updated elsewhere");
+          await save.click();
+          await viewer
+            .getByText("The file changed on disk since you opened it.")
+            .waitFor();
+          expect(await readFile(target, "utf8")).toBe("Updated elsewhere");
+          await viewer.getByRole("button", { name: "Overwrite" }).click();
+          await viewer.getByText("Saved.", { exact: true }).waitFor();
+          await pending.continue();
+          expect((await pending.request().response())?.status()).toBe(409);
+          expect(await readFile(target, "utf8")).toBe("New edit");
+          await writeFile(target, original);
+          const parent = `${base}api/conversations/${other.agent}`;
+          const move = await page.request.post(
+            `${base}api/conversations/${fixture.agent}/reparent`,
+            { data: { parent: other.agent } },
+          );
+          expect(move.ok()).toBe(true);
+          const tree = `${base}api/tree`;
+          const rows = await (await page.request.get(tree)).json();
+          rows.find((item: { id: string }) => item.id === other.agent).status =
+            "deleting";
+          await page.route(tree, (route) => route.fulfill({ json: rows }));
+          await page
+            .locator(`.agent[data-id="${fixture.agent}"]`)
+            .waitFor({ state: "detached" });
+          await page.evaluate(
+            () =>
+              new Promise<void>((resolve) =>
+                window.addEventListener(
+                  "recurse:tree-authoritative",
+                  () => resolve(),
+                  { once: true },
+                ),
+              ),
+          );
+          await browserExpect(page.locator("#attach")).toBeAttached();
+          expect((await page.request.delete(parent)).ok()).toBe(true);
+          await page.unroute(tree);
+          await page.locator("#attach").waitFor({ state: "detached" });
+          await setFiles(true);
+        } else if (path === "phone close") {
+          await tap(viewer.getByRole("button", { name: "Back to files" }));
+          await tap(
+            explorer.getByRole("button", { name: "long.txt", exact: true }),
+          );
+          await browserExpect(editor).toBeEditable();
+          await editor.press("Control+End");
+          await page.keyboard.type(" inline");
+          await page.setViewportSize({ width: 1920, height: 900 });
+          await page
+            .locator("#input:enabled")
+            .fill(`Reply only Open ${longFile}`);
+          await page.locator("#send").click();
+          await page
+            .locator(`.msg.assistant a[data-file-path="${longFile}"]`)
+            .click();
+          const tab = page.locator(".pane-col.file-tab");
+          await tab
+            .getByRole("textbox", { name: "File text" })
+            .press("Control+End");
+          await page.keyboard.type(" tab");
+          await tab.getByRole("button", { name: "Save", exact: true }).click();
+          await tab.getByText("Saved.", { exact: true }).waitFor();
+          expect(await readFile(longFile, "utf8")).toBe(whole + " tab");
+        }
       } finally {
         await context.close();
       }
@@ -775,7 +1015,16 @@ export async function loadConfiguration(path: string): Promise<string> {
           await reply.locator('a[data-file-path="config.txt"]').count(),
         ).toBe(0);
         await page.screenshot({ path: join(shots, `${width}-reply.png`) });
-        await link.click();
+        if (width === 1280) {
+          const start = Promise.withResolvers<Route>();
+          await page.route("**/static/plugins/files/*/web.js", start.resolve, {
+            times: 1,
+          });
+          await page.reload({ waitUntil: "domcontentloaded" });
+          const plugin = await start.promise;
+          await link.click();
+          await plugin.continue();
+        } else await link.click();
         const view = page.locator(".pane-col.file-tab .explorer").last();
         await view.getByText("This file doesn’t exist yet.").waitFor();
         await page.screenshot({ path: join(shots, `${width}-missing.png`) });

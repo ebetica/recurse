@@ -10,9 +10,9 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
+import { setSafetyReviewOff } from "../../src/safety/durable";
 import { buildApp, WebLogSink } from "../../src/web/app";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import { retire, sweep } from "../../src/utils/trash";
 import { until } from "./fixtures/durable_host/host";
 import { seedPiModelList } from "./pi_model_list_fixture";
@@ -54,6 +54,9 @@ test("the server answers requests while an Artifact's Markdown is checked, with 
     await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
     let refusal = "";
     faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("tool_search", { query: "artifact" }), {
+        stopReason: "toolUse",
+      }),
       fauxAssistantMessage(
         fauxToolCall("artifact", {
           action: "create",

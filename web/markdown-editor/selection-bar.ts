@@ -81,7 +81,7 @@ export function selectionBar(
     const area = root.getBoundingClientRect();
     const bounds = pane.getBoundingClientRect();
     const header = pane
-      .querySelector(".explorer-filebar")
+      .querySelector("[data-document-header]")
       ?.getBoundingClientRect();
     const top = Math.max(0, bounds.top, header?.bottom ?? 0) + 4;
     const limit = Math.min(edge, bounds.bottom) - 4;
@@ -159,7 +159,7 @@ export function selectionBar(
   function up(event: PointerEvent) {
     if (!dragging) return;
     dragging = false;
-    reveal = event.type === "pointerup";
+    if (event.type === "pointercancel") reveal = false;
     queue();
   }
   document.addEventListener("pointerup", up, { signal, capture: true });

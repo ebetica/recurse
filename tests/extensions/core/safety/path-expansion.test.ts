@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { effectiveEnv } from "../../../../src/extensions/core/safety/path-expansion.ts";
+import { effectiveEnv } from "../../../../src/permissions/path-expansion.ts";
 
 const roots: string[] = [];
 const original = {

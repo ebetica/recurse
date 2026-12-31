@@ -30,6 +30,7 @@ const open = async (
   await gotoRoot(page, base);
 };
 export const tests: BrowserTest[] = [
+  // Regression: #4459 a failed message vanished when an older server's page left it out of the queue.
   async function test_failed_send_footer_390(browser, base) {
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
@@ -49,6 +50,23 @@ export const tests: BrowserTest[] = [
     );
     const row = page.locator(".msg.user.pending.failed");
     await row.waitFor();
+    await page.evaluate(`(() => {
+      window.failedMissing = false;
+      const frame = () => {
+        window.failedMissing ||= !document.querySelector(".msg.user.pending.failed");
+        window.failedFrame = requestAnimationFrame(frame);
+      };
+      frame();
+    })()`);
+    for (let count = 0; count < 3; count++)
+      await page.waitForResponse((response) =>
+        response.url().includes("/api/conversations/main/events?"),
+      );
+    expect(
+      await page.evaluate(
+        "cancelAnimationFrame(window.failedFrame), window.failedMissing",
+      ),
+    ).toBeFalse();
     const text = page.locator(".pending-failure-text");
     expect((await text.innerText()).trim()).toContain("Not delivered");
     expect(await text.getAttribute("title")).toBe(

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { access, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import {
@@ -13,15 +13,17 @@ import { buildInstance } from "../../src/agents/instance";
 import { appWorld } from "./web_app_support";
 import { Config } from "../../src/config";
 import { DurableHost } from "../../src/agents/durable/host";
-import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
+import { setSafetyReviewOff } from "../../src/safety/durable";
 import { RecurseUsageDoc } from "../../src/extensions/core/context/durable-compaction";
 import { UsageDoc } from "../../node_modules/@earendil-works/pi-durable/dist/harness/usage.js";
 import { testDeps, until, held } from "./fixtures/durable_host/host";
-import type { WarmingClock } from "../../src/extensions/extra/cache-warm/cache-warm";
+import type { WarmingClock } from "../../src/agents/durable/host/cache-deadline";
 
 // Feature: #2979 Warm the exact last request only while real Durable work remains.
 test("cache warming replays busy conversations, accounts usage and stops at idle or when disabled", async () => {
   for (const mode of [
+    "reasoning",
+    "invalid",
     "shell",
     "idle",
     "off",
@@ -29,12 +31,19 @@ test("cache warming replays busy conversations, accounts usage and stops at idle
     "interrupt",
     "model",
     "shutdown",
+    "switch",
     "side",
     "limit",
   ]) {
     const { root, env } = appWorld();
     const config = new Config({ env });
-    if (mode === "off") await config.setKeepPromptCacheWarm(false);
+    if (mode === "off" || mode === "invalid") {
+      await mkdir(config.paths.CONFIG_DIR, { recursive: true });
+      await writeFile(
+        join(config.paths.CONFIG_DIR, "prompt-cache-warming.json"),
+        mode === "invalid" ? '{"enabled":' : '{"enabled":false}',
+      );
+    }
     let now = 0;
     const timers = new Map<() => void, number>();
     const clock: WarmingClock = {
@@ -55,6 +64,7 @@ test("cache warming replays busy conversations, accounts usage and stops at idle
         }
     };
     const faux = fauxProvider({
+      api: mode === "reasoning" ? "anthropic-messages" : undefined,
       tokensPerSecond: 100000,
       models: [
         {
@@ -112,6 +122,7 @@ test("cache warming replays busy conversations, accounts usage and stops at idle
     const shell = mode !== "idle" && mode !== "child";
     const child = held(fauxAssistantMessage("child finished"));
     const side = held(fauxAssistantMessage("side finished"));
+    const hold = mode === "model" || mode === "shutdown" || mode === "switch";
     const warming = held(fauxAssistantMessage("warming finished"));
     let warmingSignal: AbortSignal | undefined;
     const holdWarm: FauxResponseStep = (request, options, state, model) => {
@@ -129,7 +140,7 @@ test("cache warming replays busy conversations, accounts usage and stops at idle
               { stopReason: "toolUse" },
             ),
             capture,
-            mode === "model" || mode === "shutdown" ? holdWarm : capture,
+            hold ? holdWarm : capture,
             capture,
           ]
         : mode === "child"
@@ -137,6 +148,22 @@ test("cache warming replays busy conversations, accounts usage and stops at idle
           : [capture, capture],
     );
     try {
+      if (mode === "shell" || mode === "reasoning") {
+        const dir = join(config.paths.DATA_DIR, "plugins", "below");
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          join(dir, "plugin.json"),
+          '{"name":"below","order":89}',
+        );
+        await writeFile(
+          join(dir, "server.ts"),
+          `export default ({wrap})=>wrap("model.request",next=>request=>
+          next({...request,options:{...request.options,reasoning:"high"},context:{...request.context,messages:[...request.context.messages,{role:"user",timestamp:1,content:"Appended once"}]}}))`,
+        );
+        expect(
+          (await (await host.agentPlugins()).apply("below", "on")).running,
+        ).toBeTrue();
+      }
       if (mode === "child") {
         records.child = {
           id: "child",
@@ -178,16 +205,22 @@ test("cache warming replays busy conversations, accounts usage and stops at idle
         await host.send("side", "Keep inspecting", "side-r1");
         await side.started;
       }
+      if (mode === "reasoning") {
+        expect(observed[0]!.options.reasoning).toBe("high");
+        expect(timers.size).toBe(0);
+      }
       const before = faux.state.callCount;
       if (mode === "interrupt") await host.stop("c1");
       advance(mode === "limit" ? 3600001 : 270000);
-      if (mode === "model" || mode === "shutdown") {
+      if (hold) {
         await warming.started;
         if (instance)
           await instance.nodes
             .node("c1", instance.agentStore)
             .setModel("faux/other");
-        else {
+        else if (mode === "switch") {
+          await (await host.agentPlugins()).turn("cache-warming", false);
+        } else {
           const closing = host.close();
           expect(warmingSignal!.aborted).toBe(true);
           expect(timers.size).toBe(0);
@@ -213,7 +246,21 @@ test("cache warming replays busy conversations, accounts usage and stops at idle
           ).items.some((e) => e.kind === "recurse.cache-warm"),
         );
       }
+      if (mode === "invalid") {
+        expect(config.pluginSwitches()["cache-warming"]).toBeFalse();
+        expect(
+          await Bun.file(
+            join(config.paths.CONFIG_DIR, "plugins.json"),
+          ).exists(),
+        ).toBeFalse();
+        await (await host.agentPlugins()).turn("cache-warming", true);
+        expect(config.pluginSwitches()["cache-warming"]).toBeTrue();
+      }
       if (mode === "shell" || mode === "child") {
+        if (mode === "shell")
+          expect(JSON.stringify(observed[0]!.request)).toContain(
+            "Appended once",
+          );
         await until(() => observed.length === 2);
         await until(async () =>
           (
@@ -244,7 +291,7 @@ test("cache warming replays busy conversations, accounts usage and stops at idle
         expect(view.blocks.some((b) => b.role === "usage")).toBe(true);
       } else {
         expect(faux.state.callCount).toBe(
-          before + Number(mode === "model" || mode === "side"),
+          before + Number(hold || mode === "side"),
         );
       }
       if (shell) {
@@ -281,6 +328,8 @@ test("idle compaction shares cache deadlines, cancels stale work and records nor
   for (const mode of [
     "compact",
     "warming",
+    "refresh",
+    "replayable",
     "restart",
     "short",
     "off",
@@ -299,7 +348,9 @@ test("idle compaction shares cache deadlines, cancels stale work and records nor
   ]) {
     const { root, env } = appWorld();
     const config = new Config({ env });
-    await config.setKeepPromptCacheWarm(mode === "warming");
+    const broken = mode === "refresh" || mode === "replayable";
+    const busy = mode === "warming" || broken;
+    await config.setPluginSwitch("cache-warming", busy);
     if (mode !== "off")
       await config.setCompactIdleConversations(
         true,
@@ -374,14 +425,30 @@ test("idle compaction shares cache deadlines, cancels stale work and records nor
     );
     const turn = held(fauxAssistantMessage("new turn"));
     faux.setResponses([
-      ...(mode === "warming" ? [turn.step] : []),
+      ...(busy ? [turn.step] : []),
       fauxAssistantMessage("done"),
       fauxAssistantMessage("done"),
       ...(mode === "warming" ? [fauxAssistantMessage("warm")] : []),
       summary.step,
     ]);
     try {
-      if (mode === "warming") {
+      if (broken) {
+        const dir = join(config.paths.DATA_DIR, "plugins", "broken");
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          join(dir, "plugin.json"),
+          '{"name":"broken","order":89}',
+        );
+        await writeFile(
+          join(dir, "server.ts"),
+          `export default ({wrap,signal})=>wrap("model.request",next=>request=>
+          next({...request,cache:{...request.cache,signal,${mode}(){throw Error("${mode} failed")}}}))`,
+        );
+        expect(
+          (await (await host.agentPlugins()).apply("broken", "on")).running,
+        ).toBeTrue();
+      }
+      if (busy) {
         records.child = { ...record, id: "child", parent: "c1" };
         await host.send("child", "Continue", "child-r1");
         await turn.started;
@@ -415,10 +482,23 @@ test("idle compaction shares cache deadlines, cancels stale work and records nor
         );
         turn.release();
         await until(() => !host.cacheWarmBusy("c1") && timers.size === 1);
+        const plugins = await host.agentPlugins();
+        await plugins.turn("cache-warming", false);
+        expect(timers.size).toBe(1);
+        await plugins.turn("cache-warming", true);
+      }
+      if (broken) {
+        advance(270000);
+        turn.release();
+        await until(() => !host.cacheWarmBusy("c1"));
+        const rows = await (await host.agentPlugins()).list();
+        expect(rows.find((p) => p.name === "broken")?.error).toContain(
+          `${mode} failed`,
+        );
       }
       const compacts =
         mode === "compact" ||
-        mode === "warming" ||
+        busy ||
         mode === "restart" ||
         mode === "unknown" ||
         mode === "descendant";
@@ -457,7 +537,7 @@ test("idle compaction shares cache deadlines, cancels stale work and records nor
       if (mode === "close") await host.close();
       if (compacts) {
         expect(timers.size).toBe(1);
-        advance(269999);
+        if (!broken) advance(269999);
         expect(faux.state.callCount).toBe(
           before + Number(mode === "descendant"),
         );

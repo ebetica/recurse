@@ -3,9 +3,11 @@
 // Activity counts use closed labels, never paths, commands or raw arguments.
 // Pane selection defaults to session privacy; local ids must be non-sensitive.
 
+import type { PermissionSet } from "../src/shared/api/index.js";
 import type { TurnPrompt } from "../src/shared/inspector_types.js";
 import type { ModelResponse } from "../src/shared/conversation_view.js";
 import type { ConversationRead } from "../src/shared/conversation_read.js";
+import type { SendFile } from "./attachment-flow.js";
 
 type AgentStatus =
   | "idle"
@@ -40,6 +42,7 @@ export interface TreeNode {
   updated: number;
   // Opaque owner Artifact mutation stamp, independent of turn state.
   artifacts_revision?: string | null;
+  revisions?: Record<string, string | null>;
   // Opaque stamp of the saved linked pull requests; absent without any.
   prs_revision?: string;
   operator_message_at?: number | null;
@@ -47,6 +50,8 @@ export interface TreeNode {
   children: number;
   // messages waiting to be delivered
   queued: number;
+  /** It has an open question for the user. */
+  question?: boolean;
   preview: string;
   // automatic reports to the parent are suppressed
   muted: boolean;
@@ -65,11 +70,17 @@ export interface TreeNode {
   // Deletion can remain pending even when the last turn says interrupted.
   reap_deferred?: boolean;
   // The permission set copied at creation; absent means permissive.
-  permissions?: { name: string; narrowed: string[] | boolean };
+  permissions?: {
+    name: string;
+    narrowed: string[] | boolean;
+    /** Absent for visitors and on older backends. */
+    set?: PermissionSet;
+  };
   // Desired review-off state, applies next turn.
   safety_off?: boolean;
   // Effective launched review-off state for the in-flight turn.
   safety_off_active?: boolean;
+  safety_plugin_off?: boolean;
   // Revision of the newest safety request; a larger one is newer.
   safety_rev?: number | null;
   // Opaque instance/workdir/config partition for persisted skills.
@@ -499,6 +510,8 @@ export interface DraftCreator {
   failed?: boolean;
   // Uploads added after first send await the saved owner.
   convIdReady?: Promise<string>;
+  // Set while the first message waits for uploads: nothing may follow it yet.
+  files?: unknown;
 }
 
 export interface Draft {
@@ -509,6 +522,8 @@ export interface Draft {
   // A named permission set; absent means the default.
   permissions?: string;
   backendLabel?: string;
+  // The agent an earlier try, before a reload, may have created, and with what.
+  earlier?: { agentId: string; settings: string };
   // ephemeral browser-only owner for this one live draft
   uiStateId?: string;
   model?: string | null;
@@ -518,9 +533,11 @@ export interface Draft {
   // snapshot the browser preference once
   muted?: boolean;
   // First messages sent while creation is still in flight.
-  pending?: Message[];
+  pending?: (Message & { files?: SendFile[] })[];
   // the send job minting this agent (set on first send)
   creator?: DraftCreator;
+  // Why the server refused to create the agent, until the next send.
+  refusal?: string;
   // Server lease shared by this draft's staged uploads.
   attachmentDraft?: string;
   // One lazy creation shared by concurrent uploads.
@@ -604,6 +621,12 @@ interface PaneFinderItem {
 }
 
 export interface PaneDef {
+  tabSource?: string;
+  tab?(key: string, id: string): PaneDef | null;
+  /** Lifetime of the plugin build that draws this pane. */
+  plugin?: AbortSignal;
+  notifyOnly?: boolean;
+  order?: number;
   id: string;
   title?: string;
   icon?: string;

@@ -29,6 +29,7 @@ export function compare() {
     "Measure \\(x\\) and **\\(y\\)**.",
     "Measure $x$ and **$y$**.\n\n$$x+y$$",
   ].join("\n\n");
+  const soft = common.replace("Coast  \n", "Coast\n");
   const source = common + "\n\nNote.[^site]\n\n[^site]: Offshore";
   function editorHtml(text: string) {
     const content = lexDoc(text)!
@@ -61,19 +62,21 @@ export function compare() {
     formatted: html(
       renderMarkdown("line<br>H<sub>2</sub>O <kbd>Tab</kbd>", lexDoc).fragment,
     ),
-    chat: [common, complex].map((text) =>
-      html(renderMarkdown(text, lexMessageMarkdown).fragment),
+    chat: [common.replace("Coast  \n> ", "Coast<br>"), soft, complex].map(
+      (text) => html(renderMarkdown(text, lexMessageMarkdown).fragment),
     ),
     shared: editorHtml(common),
     plain: [
       html(staticMarkdown(source, document, { lex: lexDoc })!),
       html(fragment),
       html(staticMarkdown(complex, document, { lex: lexDoc })!),
+      html(staticMarkdown(soft, document, { lex: lexDoc })!),
     ],
     editor: [
       editorHtml(source),
       html(serializer.serializeFragment(raw.content.append(pasted.content))),
       parseDocumentMarkdown(complex),
+      editorHtml(soft),
     ],
   };
 }

@@ -26,7 +26,11 @@ import {
   stopConversationShells,
 } from "../../../../src/extensions/core/shells/shells.ts";
 import { REMINDERS } from "../../../../src/reminder_text.ts";
-import { openShellHarness, userTexts } from "./fixtures/durable_harness.ts";
+import {
+  openShellHarness,
+  text,
+  userTexts,
+} from "./fixtures/durable_harness.ts";
 import {
   openWorkerSqliteStorage,
   SqliteWorker,
@@ -767,7 +771,7 @@ test("a run abort keeps background shells; stop processes then stops them withou
   const foreground = await conversation.submit(
     {
       type: "input",
-      content: `RUN ${JSON.stringify({ command: "echo $$ > fg.pid; exec sleep 30" })}`,
+      content: `RUN ${JSON.stringify({ command: "setsid sh -c 'echo $$ > own.pid; exec sleep 30' & while [ ! -s own.pid ]; do sleep 0.01; done; echo $$ > fg.pid; exec sleep 30" })}`,
       requestId: "fg",
     },
     context,
@@ -784,6 +788,11 @@ test("a run abort keeps background shells; stop processes then stops them withou
   await until(
     () => groupMembers(fgPid).length === 0,
     "the foreground group to stop",
+  );
+  const own = Number(readFileSync(join(root, "own.pid"), "utf8"));
+  await until(
+    () => groupMembers(own).length === 0,
+    "the program in its own session to stop",
   );
   expect(groupMembers(background).length).toBeGreaterThan(0);
   expect(await shellTasks(harness)).toHaveLength(1);
@@ -824,37 +833,6 @@ test("a reap-style abort stops background shells", async () => {
   await conversation.abort(context, { background: true });
   expect(groupMembers(pgid)).toEqual([]);
   expect(await shellTasks(harness)).toHaveLength(0);
-  await harness.close(context);
-  await shells.shutdown();
-});
-
-test("a background shell's `cmd &` child dies when its main process exits, and its completion still notifies", async () => {
-  const { harness, conversation, shells } = await openShellHarness(
-    new MemoryStorage(),
-    { cwd: root, config: config() },
-  );
-  const childFile = join(root, "group-rule-child.pid");
-  const started = await run(
-    conversation,
-    {
-      command: `sleep 30 & echo $! > ${childFile}; sleep 0.2; echo main-done`,
-      background: true,
-    },
-    "group-rule",
-  );
-  const id = /shell `([^`]+)`/.exec(started)![1];
-  const notice = await until(
-    async () =>
-      (await userTexts(conversation)).find((text) =>
-        text.includes(`Shell \`${id}\``),
-      ),
-    "the completion notice",
-  );
-  expect(notice).toContain("exited 0");
-  expect(notice).toContain("main-done");
-  const child = Number(readFileSync(childFile, "utf8"));
-  expect(groupMembers(child)).toEqual([]);
-  expect(() => process.kill(child, 0)).toThrow();
   await harness.close(context);
   await shells.shutdown();
 });
@@ -1136,6 +1114,118 @@ test("shell reminders repeat only after 30k tokens or when they name a new shell
   expect(await launch("sleep 30", "bg-d")).not.toContain(status);
   expect(await launch("sleep 30", "bg-e")).toContain(status);
   await stopConversationShells(harness, conversation.id, context);
+  await harness.close(context);
+  await shells.shutdown();
+});
+
+test("programs a command leaves running are kept as a background shell until they end or are stopped", async () => {
+  const cwd = mkdtempSync(join(root, "left-"));
+  const { harness, conversation, shells } = await openShellHarness(
+    new MemoryStorage(),
+    {
+      cwd,
+      config: { ...config(), foregroundWaitMs: 10_000, maxLiveShells: 2 },
+    },
+  );
+  const send = (command: string, more: object = {}) =>
+    run(conversation, { command, ...more }, command);
+  const left = async () =>
+    (await shellTasks(harness)).map(
+      ({ record }) =>
+        (record.state.checkpoint as { left?: string }).left ?? "running",
+    );
+  const idOf = (result: string) =>
+    /now background shell `([^`]+)`/.exec(result)![1]!;
+  const notices = async (id: string) =>
+    (await userTexts(conversation)).filter((text) =>
+      text.includes(`hell \`${id}\``),
+    );
+  expect(await Bun.spawn(["mkfifo", "own", "quiet"], { cwd }).exited).toBe(0);
+
+  expect(await send("true & echo nothing-left")).toBe("nothing-left\n");
+  expect(await left()).toEqual([]);
+
+  const own = await send("nohup cat own & echo started; exit 3");
+  expect(own).toMatch(/^Command exited 3\.\n(nohup: .*\n)?started\n/);
+  expect(own).toMatch(
+    /Still running: cat \(pid \d+\) — now background shell `\w+`\. You will be notified when it ends\. Stop it: `kill -- -\d+`\. Log: \S+$/m,
+  );
+  const quiet = await send(
+    "setsid sh -c 'echo > up; exec cat quiet' >/dev/null 2>&1 & while [ ! -f up ]; do sleep 0.01; done; echo daemon",
+  );
+  expect(quiet).toMatch(
+    /You will not be notified when it ends\. Stop it: `kill -- -\d+`\. Log: \S+$/m,
+  );
+  await send("sleep 60 & echo second");
+  await send("sleep 60 & echo third");
+  expect((await left()).toSorted()).toEqual([
+    "notify",
+    "notify",
+    "notify",
+    "quiet",
+  ]);
+  expect(await send("sleep 60", { background: true })).toContain(
+    "limit reached (3/2)",
+  );
+  const waited = await conversation.submit(
+    { type: "input", content: "WAIT", requestId: "wait-left" },
+    context,
+  );
+  expect((await waited.wait(context)).status).toBe("done");
+  expect(
+    text(
+      (await conversation.context(context)).messages.findLast(
+        (message) => message.role === "toolResult",
+      )?.content,
+    ),
+  ).toBe("No backgrounded shells to wait for.");
+
+  writeFileSync(join(cwd, "quiet"), "");
+  await until(async () => !(await left()).includes("quiet"), "the quiet end");
+  writeFileSync(join(cwd, "own"), "last words\n");
+  const ended = await until(
+    async () => (await notices(idOf(own)))[0],
+    "the notice of the end",
+  );
+  expect(ended).toContain("left running has ended after");
+  expect(ended).toContain("last words");
+  expect(await notices(idOf(quiet))).toEqual([]);
+
+  const escaped = Number(
+    /\(pid (\d+)\)/.exec(
+      await send(
+        "setsid sh -c 'echo > up2; exec sleep 60' >/dev/null 2>&1 & while [ ! -f up2 ]; do sleep 0.01; done; echo own-session",
+      ),
+    )![1],
+  );
+  expect(groupMembers(escaped)).toEqual([escaped]);
+  expect(
+    await stopConversationShells(harness, conversation.id, context),
+  ).toEqual({ stopped: 3, pending: [] });
+  expect(groupMembers(escaped)).toEqual([]);
+
+  expect(
+    await send(
+      "setsid sh -c 'echo $$ > up3; exec sleep 60' & while [ ! -s up3 ]; do sleep 0.01; done; kill -9 0",
+    ),
+  ).toContain("killed by signal");
+  expect(groupMembers(Number(readFileSync(join(cwd, "up3"), "utf8")))).toEqual(
+    [],
+  );
+  expect(await left()).toEqual([]);
+
+  const background = await send("sleep 60 & echo ready", { background: true });
+  const exit = await until(
+    async () =>
+      (await notices(/shell `([^`]+)`/.exec(background)![1]!)).find((notice) =>
+        notice.includes("Still running: sleep"),
+      ),
+    "the command's exit",
+  );
+  expect(exit).toContain("exited 0");
+  expect(groupMembers(pgidOf(background)).length).toBeGreaterThan(1);
+  await stopConversationShells(harness, conversation.id, context);
+  expect(groupMembers(pgidOf(background))).toEqual([]);
   await harness.close(context);
   await shells.shutdown();
 });

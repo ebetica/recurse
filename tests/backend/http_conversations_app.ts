@@ -1,6 +1,7 @@
 import type { MoveResult } from "../../src/agents/agent_tree";
 import { tmpdir } from "node:os";
 import { PermissionSets } from "../../src/permissions";
+import type { Config } from "../../src/config";
 import { ConfigFiles } from "../../src/config_files";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -15,7 +16,11 @@ import {
 import { ServiceAuth } from "../../src/auth/service";
 import { OwnerAuth } from "../../src/auth/session";
 import { logger } from "../../src/observability/runtime_logging";
-import { composeApp, startServer, type RunningServer } from "../../src/server";
+import {
+  composeApp,
+  startServer,
+  type RunningServer,
+} from "../../src/http_server";
 import {
   registerConversationChangesRoutes,
   type ConversationChangesRoutesDeps,
@@ -454,6 +459,7 @@ export async function buildConversationsApp(
       });
     },
     configActions: {
+      applyPendingModelAtAdmission: async () => false,
       async requestModelChange(cid, model, effort, level) {
         world.log("request_model_change", cid, model, effort, level);
         if (model === "unknown") return null;
@@ -493,6 +499,9 @@ export async function buildConversationsApp(
       },
     },
     config: {
+      paths: { DATA_DIR: join(tmpdir(), "recurse-no-data") } as Config["paths"],
+      env: {},
+      pluginSwitches: () => ({}),
       permissions: new PermissionSets(
         new ConfigFiles(
           0,

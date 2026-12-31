@@ -8,6 +8,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -630,6 +633,7 @@ describe("clear", () => {
     }
   });
 
+  // Regression: #4626 Retrying a held send acknowledged input missing from disk.
   test("a clear and the input it holds survive a restart", async () => {
     const w = world();
     const first = heldAnswer("one");
@@ -637,9 +641,19 @@ describe("clear", () => {
     await a.host.send("c1", "first", "r1");
     await until(() => a.host.runningCount() === 1);
     await a.host.clear("c1");
-    await a.host.send("c1", "after clear", "r2");
-    await a.host.close();
-    first.release();
+    const file = join(w.dataDir, "conversations", "c1", "clear.json");
+    try {
+      renameSync(file, file + ".saved");
+      mkdirSync(file);
+      await expect(a.host.send("c1", "after clear", "r2")).rejects.toThrow();
+      rmdirSync(file);
+      renameSync(file + ".saved", file);
+      await a.host.send("c1", "after clear", "r2");
+      expect(JSON.parse(readFileSync(file, "utf8")).held).toHaveLength(1);
+    } finally {
+      await a.host.close();
+      first.release();
+    }
     const b = hostOn(w, [
       fauxAssistantMessage("one, resumed"),
       fauxAssistantMessage("fresh"),
@@ -677,21 +691,95 @@ describe("clear", () => {
     }
   });
 
+  // Feature: #4630 Delete interrupts an open; shutdown leaves held input ready to resume.
+  test.each(["delete", "shutdown"])(
+    "%s during the replacement open with held messages",
+    async (request) => {
+      const w = world();
+      const first = heldAnswer("old");
+      const { host, faux } = hostOn(w, [first.step]);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      try {
+        await host.send("c1", "before", "r1");
+        await first.started;
+        await host.clear("c1");
+        await host.send("c1", "held", "r2");
+        host.deps.admitFiles = async () => {
+          entered.resolve();
+          await release.promise;
+        };
+        first.release();
+        await entered.promise;
+        const file = join(w.dataDir, "conversations", "c1", "clear.json");
+        if (request === "delete") {
+          const opening = host.open("c1").then(() => "opened", String);
+          w.records.c1!.reap_deferred = true;
+          const deleted = host.retire("c1");
+          release.resolve();
+          expect(await opening).toContain("being deleted");
+          expect(await deleted).toBe(true);
+          expect(existsSync(file)).toBe(false);
+        } else {
+          const closed = host.close();
+          release.resolve();
+          await closed;
+          expect(
+            existsSync(join(host.storagePath("c1"), "..", "activity")),
+          ).toBe(true);
+        }
+        expect(faux.state.callCount).toBe(1);
+      } finally {
+        first.release();
+        release.resolve();
+        await host.close();
+      }
+      if (request === "shutdown") {
+        const next = hostOn(w, [fauxAssistantMessage("fresh")]);
+        try {
+          await next.host.openLive();
+          await until(
+            () => next.faux.state.callCount === 1 && idle(next.host)(),
+          );
+          expect(await userTexts(next.host)).toEqual(["held"]);
+          expect(await assistantTexts(next.host)).toEqual(["fresh"]);
+        } finally {
+          await next.host.close();
+        }
+      }
+    },
+  );
+
   test("concurrent rotation checks replace the storage once", async () => {
     const w = world();
-    const { host } = hostOn(w, [fauxAssistantMessage("fresh")]);
-    type Internals = {
-      clears: Map<string, unknown>;
-      maybeRotate(cid: string): Promise<void>;
-    };
-    const internals = host as unknown as Internals;
+    const first = heldAnswer("old");
+    const { host } = hostOn(w, [first.step, fauxAssistantMessage("fresh")]);
     try {
-      await host.open("c1");
-      internals.clears.set("c1", {
-        held: [{ requestId: "r1", content: "held", note: false }],
-        rotated: false,
-      });
-      await Promise.all([1, 2, 3].map(() => internals.maybeRotate("c1")));
+      await host.send("c1", "before", "before");
+      await first.started;
+      await host.clear("c1");
+      await host.send("c1", "held", "r1");
+      const { harness } = await host.open("c1");
+      const inspect = harness.inspect.bind(harness);
+      const gate = Promise.withResolvers<void>();
+      let inspecting = 0;
+      harness.inspect = async (ctx) => {
+        const tasks = await inspect(ctx);
+        inspecting++;
+        await gate.promise;
+        return tasks;
+      };
+      try {
+        first.release();
+        await until(() => !host.isRunning("c1") && inspecting > 0);
+        const checks = [1, 2, 3].map(() => host.owner("c1").tryClear());
+        await until(() => inspecting >= 4);
+        gate.resolve();
+        await Promise.all(checks);
+      } finally {
+        gate.resolve();
+        harness.inspect = inspect;
+      }
       await until(async () => (await assistantTexts(host)).includes("fresh"));
       expect(await userTexts(host)).toEqual(["held"]);
       expect(readdirSync(join(w.dataDir, "trash")).length).toBe(1);

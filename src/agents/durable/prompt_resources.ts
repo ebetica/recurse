@@ -12,10 +12,7 @@ import { open, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
-import {
-  BUILTIN_SKILLS,
-  skillPathsForWorkdir,
-} from "../../coding_backend/skills";
+import { skillPathsForWorkdir } from "../../coding_backend/skills";
 import { slowSpan } from "../../observability/slow-span";
 
 export interface PromptResources {
@@ -112,11 +109,7 @@ export async function loadPromptResources(
     skills: loadSkills({
       cwd,
       agentDir,
-      skillPaths: [
-        ...BUILTIN_SKILLS,
-        ...(await skillPathsForWorkdir(cwd, home)),
-        ...skillPaths,
-      ],
+      skillPaths: [...(await skillPathsForWorkdir(cwd, home)), ...skillPaths],
       includeDefaults: true,
     }).skills,
   };

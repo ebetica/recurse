@@ -405,6 +405,7 @@ export function createTargetChooser(actions: TargetChooserActions) {
             params: { cid: parseConversationId(agentId).cid },
             query: { base: value },
           },
+          { idleMs: 120_000 },
         );
         if (!preview.ok) {
           showBaseError(ed, await baseErrorText(preview, value));
@@ -423,6 +424,7 @@ export function createTargetChooser(actions: TargetChooserActions) {
           params: { cid: parseConversationId(agentId).cid },
           body: { base: value || null },
         },
+        { timeoutMs: 30_000 },
       );
       if (!r.ok) {
         showBaseError(ed, await baseErrorText(r, value));

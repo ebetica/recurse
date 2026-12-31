@@ -9,8 +9,10 @@ const TRANSFER_HELP = `usage: recurse export [--out FILE] [--name NAME]
 
 export  write this instance's agents, memories, uploads, agent hooks and
         Artifacts to one tar file (default recurse-export.tar). The server
-        must be stopped; agents in the deleted bin are left out. Sign-ins,
-        keys and mcp.json are never included. --name sets the source name
+        must be stopped; agents in the deleted bin are left out, but their
+        Artifacts are included. An older version of Recurse imports the
+        archive without those Artifacts and doesn't say so. Sign-ins, keys
+        and mcp.json are never included. --name sets the source name
         imported agents are tagged with (default: the app name).
 import  read an archive into this instance. The server must be stopped.
         Without --apply it only prints what would happen. Imported trees
@@ -77,6 +79,7 @@ export async function runTransfer(
         dataDir,
         out: path(file),
         name,
+        log: (line) => out(`${line}\n`),
       });
       out(
         `Wrote ${path(file)}: ${Object.entries(manifest.counts)

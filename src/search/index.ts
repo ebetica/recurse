@@ -6,7 +6,7 @@ export {
   SearchUnavailableError,
 } from "./errors";
 export type { SearchOptions, SearchTarget, SyncStats } from "./types";
-export { backfillMessageSearch } from "./backfill";
-export { SEARCH_FILE, searchFile } from "./transcript";
+export { backfillMessageSearch, StartupReader } from "./backfill";
+export { SEARCH_FILE, searchFile, STATE_FILE } from "./transcript";
 export { SearchScopeError, selectSearchTargets } from "./targets";
 export type { SearchSelection } from "./targets";

@@ -14,7 +14,6 @@ import { state } from "./state.js";
 import { $, listEl, inputEl } from "./dom.js";
 import { guest } from "./access.js";
 import { NEW_ICON } from "./icons.js";
-import { onEnvironmentsChange } from "./environments.js";
 import {
   clearDeleteArm,
   disarmDelete,
@@ -224,7 +223,6 @@ export function renderSidebar(): void {
 window.addEventListener("recurse:stop-pending", () => renderSidebar());
 window.addEventListener(SIDEBAR_CHANGE, () => renderSidebar());
 setInterval(() => renderSidebar(), 30_000);
-onEnvironmentsChange(() => renderSidebar());
 
 /** Reopens the agent open before the current one; `g a` alternates them. */
 export function openLastAgent(): void {
@@ -316,7 +314,16 @@ menuBtn.onclick = () => {
 
 if (guest) {
   const line = $("#brand-name")!;
-  line.textContent = `Shared link · ${guest.name}`;
+  line.textContent = "Shared link · ";
+  if (guest.link.can_message) {
+    const change = document.createElement("a");
+    change.textContent = guest.name;
+    change.ariaLabel = `${guest.name}, change your name`;
+    change.title = "Change your name";
+    change.href = "/name";
+    change.onclick = () => (change.href = `/name${location.hash}`);
+    line.append(change);
+  } else line.append(guest.name);
   line.hidden = false;
 }
 

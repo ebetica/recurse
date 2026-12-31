@@ -8,17 +8,13 @@ export function settingsSyncControl(label: string): {
 } {
   const panel = document.createElement("div");
   panel.className = "remote-sync";
-  const description = document.createElement("p");
-  description.className = "remotes-description";
-  description.textContent =
-    "Only effort levels, default efforts, context window and theme are copied. Passwords and sign-ins are not copied.";
   const button = document.createElement("button");
   button.type = "button";
   button.className = "settings-row";
   button.textContent = "Sync settings from home";
   const content = document.createElement("div");
   content.setAttribute("role", "status");
-  panel.append(description, content);
+  panel.append(content);
   const params = { label };
   const check = async <T>(response: Response & { json(): Promise<T> }) => {
     const data = await response.json();

@@ -2,16 +2,46 @@ import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import {
   captureErrors,
+  postFixture,
   rootAgentId,
   runBrowserTests,
   type BrowserTest,
 } from "./harness";
-import { dispatchArtifactSelection } from "./artifact_support";
+import {
+  commentHighlights,
+  dispatchArtifactSelection,
+  resolveArtifactComment,
+  submitArtifactComments,
+} from "./artifact_support";
 
 export const tests: BrowserTest[] = [
+  // Regression: #4563 Closing a Doc opened at its address reopened it on the first phone tap.
+  async function test_close_linked_doc_once(browser, base) {
+    const { agent, id } = await postFixture(base, "seed-artifact-sections", {
+      markdown: "# Survey results",
+    });
+    const page = await browser.newPage({
+      viewport: { width: 412, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const conversation = `${base}#agent=${agent}`;
+    await page.goto(`${conversation}&artifact=${id}`);
+    const doc = page.getByRole("heading", { name: "Survey results" });
+    await doc.waitFor();
+    await page.getByRole("button", { name: "Close Artifacts" }).tap();
+    await browserExpect(page).toHaveURL(conversation);
+    await browserExpect(doc).toBeHidden();
+    await browserExpect(
+      page.getByRole("button", { name: "More actions", exact: true }),
+    ).toBeFocused();
+    await page.goBack();
+    await browserExpect(page.locator("html")).toHaveClass(/\bphone-list\b/);
+    await page.close();
+  },
   // Feature: #3434 linked Artifacts retain their own Back trail and reading positions.
   async function test_linked_artifact_history(browser, base, data) {
     const store = {
@@ -117,22 +147,19 @@ export const tests: BrowserTest[] = [
         .locator("textarea")
         .fill("Keep this linked-document comment");
       await popover.locator(".report-comment-popover-submit").click();
+      await submitArtifactComments(page, phone ? "touch" : "mouse");
       const middleUrl = page.url();
       await page.goBack();
       await start.waitFor();
-      await browserExpect(pane.locator(".report-comment")).toHaveCount(0);
+      await browserExpect(pane.locator(".comment-thread")).toHaveCount(0);
+      await browserExpect.poll(() => commentHighlights(page)).toEqual([]);
       await page.goForward();
       await page.waitForURL(middleUrl);
-      await pane
-        .getByRole("button", { name: "Edit comment: Middle section" })
-        .waitFor();
       await browserExpect
-        .poll(() =>
-          pane.locator(".report-comment .report-comment-text").textContent(),
-        )
-        .toBe("Keep this linked-document comment");
-      await pane.locator(".report-comment-del").click();
-      await browserExpect(pane.locator(".report-comment")).toHaveCount(0);
+        .poll(() => commentHighlights(page))
+        .toEqual(["Middle section"]);
+      await resolveArtifactComment(page, "Middle section");
+      await browserExpect.poll(() => commentHighlights(page)).toEqual([]);
       await writeFile(
         join(String(a!.repo_path), "index.md"),
         sources[0]!.replace("# Trail start", "# Updated trail start"),

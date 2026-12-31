@@ -1,16 +1,31 @@
 // Authentication settings own provider sign-in and credential-store requests.
 // Provider actions and usage open in a sub-page on desktop, a sheet on phones.
+import { pasteSignInForm } from "../paste-sign-in.js";
 import { copyText } from "../tool_details.js";
 import type {
   ApiResponse,
   OpenAIStatus,
   ProviderStatus,
 } from "../../src/shared/api/index.js";
-import { settingsClient } from "./target.js";
+import { settingsClient, settingsLabel } from "./target.js";
 import { settingsDetail, settingsRow } from "./layout.js";
-import { showUsageLimits } from "./usage-limits.js";
 import { subscriptionLogin } from "./subscription-login.js";
 
+function authClient() {
+  const detail = settingsLabel();
+  const authChanged = () =>
+    window.dispatchEvent(new CustomEvent("recurse-auth-changed", { detail }));
+  return { call: settingsClient().call, authChanged };
+}
+
+function providerStatus(
+  body: HTMLElement,
+  detail: ProviderStatus | OpenAIStatus,
+) {
+  body.dispatchEvent(
+    new CustomEvent("recurse-provider-status", { bubbles: true, detail }),
+  );
+}
 type AuthStatus = ProviderStatus;
 async function errDetail(r: Response, fallback: string): Promise<string> {
   try {
@@ -21,16 +36,16 @@ async function errDetail(r: Response, fallback: string): Promise<string> {
 }
 const statuses = new WeakMap<HTMLElement, { text: string; refresh(): void }>();
 function providerDetail(body: HTMLElement, name: string): void {
-  const section = body.closest(".settings-section")!;
-  const state = { text: "Checking…", refresh: () => {} };
+  const state = { text: "", refresh: () => {} };
   const detail = settingsDetail(body, name, () => state.text);
   state.refresh = detail.refresh;
   statuses.set(body, state);
-  const tile = section.querySelector(".provider-tile")?.cloneNode(true);
-  if (tile instanceof HTMLElement) {
-    tile.setAttribute("aria-hidden", "true");
-    body.querySelector(":scope > .settings-row")?.prepend(tile);
-  }
+  body.dataset.provider = name.toLowerCase();
+  const tile = document.createElement("span");
+  tile.className = "provider-tile";
+  tile.textContent = name[0]!;
+  tile.setAttribute("aria-hidden", "true");
+  body.querySelector(".settings-row")!.prepend(tile);
   body.classList.add("auth-detail");
   body.dataset.themeProtected = "provider-sign-in";
 }
@@ -60,7 +75,7 @@ function markAuthError(body: HTMLElement): void {
 }
 
 export function buildClaudeSection(body: HTMLElement): void {
-  const { call } = settingsClient();
+  const { call, authChanged } = authClient();
   body.innerHTML = `<div class="federation" hidden>
       <strong>Signed in with workload identity federation</strong>
       <p class="hint">The server environment manages this sign-in. You can’t log out from Settings.</p>
@@ -95,15 +110,17 @@ export function buildClaudeSection(body: HTMLElement): void {
     msg.textContent = text;
   };
   providerDetail(body, "Claude");
-  const applyStatus = (state: AuthStatus) => {
+  let updated = false;
+  const applyStatus = (state: AuthStatus, changed = true) => {
+    if (changed) updated = true;
     const on = !!state?.configured;
     markAuth(body, on, state?.label, state?.type);
-    showUsageLimits(body, state);
+    providerStatus(body, state);
     const federated = state.type === "federation";
     q(".federation").hidden = !federated;
     q(".identity").textContent = federated ? (state.label ?? "") : "";
     signout.hidden = !on || state.type === "ambient" || federated;
-    window.dispatchEvent(new Event("recurse-auth-changed"));
+    if (changed) authChanged();
   };
   const login = subscriptionLogin(body, {
     name: "Claude",
@@ -120,8 +137,12 @@ export function buildClaudeSection(body: HTMLElement): void {
   };
   call("GET /api/pi/auth")
     .then((r) => r.json())
-    .then(applyStatus)
-    .catch(() => markAuthError(body));
+    .then((state) => {
+      if (!updated) applyStatus(state, false);
+    })
+    .catch(() => {
+      if (!updated) markAuthError(body);
+    });
   async function start() {
     show("", "");
     hidePanels();
@@ -177,11 +198,11 @@ export function buildClaudeSection(body: HTMLElement): void {
 }
 
 export function buildOpenAISection(body: HTMLElement): void {
-  const { call } = settingsClient();
+  const { call, authChanged } = authClient();
   body.innerHTML = `
     <section class="openai-subscription">
       <h3>ChatGPT subscription</h3>
-      <p class="hint credential-status" role="status">Checking…</p>
+      <p class="hint credential-status" role="status"></p>
       <div class="row credential-actions">
         <button type="button" class="secondary signin" disabled>Sign in</button>
         <button type="button" class="ghost remove-sub" hidden>Remove subscription</button>
@@ -202,7 +223,7 @@ export function buildOpenAISection(body: HTMLElement): void {
     </section>
     <section class="openai-api-key">
       <h3>API key</h3>
-      <p class="hint credential-status" role="status">Checking…</p>
+      <p class="hint credential-status" role="status"></p>
       <div class="row credential-actions">
         <button type="button" class="secondary editkey" disabled>Add API key</button>
         <button type="button" class="ghost remove-key" hidden>Remove API key</button>
@@ -235,11 +256,8 @@ export function buildOpenAISection(body: HTMLElement): void {
   providerDetail(body, "OpenAI");
   const status = statuses.get(body)!;
   let usingCodexCli = false;
-  const applyStatus = ({
-    subscription,
-    api_key: key,
-    usage_limits,
-  }: OpenAIStatus) => {
+  const applyStatus = (state: OpenAIStatus, changed = true) => {
+    const { subscription, api_key: key } = state;
     usingCodexCli = subscription === "codex_cli";
     q(".openai-subscription .credential-status").textContent =
       subscription === "signed_in"
@@ -266,11 +284,8 @@ export function buildOpenAISection(body: HTMLElement): void {
             ? "API key · available"
             : "Not signed in";
     status.refresh();
-    showUsageLimits(sub, {
-      configured: subscription === "signed_in",
-      usage_limits,
-    });
-    window.dispatchEvent(new Event("recurse-auth-changed"));
+    providerStatus(sub, state);
+    if (changed) authChanged();
   };
   const setBusy = (busy: boolean) => {
     for (const button of [signin, edit, removeSub, removeKey, save])
@@ -290,7 +305,7 @@ export function buildOpenAISection(body: HTMLElement): void {
       if (!r.ok) throw new Error();
       return r.json();
     })
-    .then(applyStatus)
+    .then((state) => applyStatus(state, false))
     .catch(() => {
       markAuthError(body);
       for (const state of body.querySelectorAll(".credential-status"))
@@ -384,20 +399,7 @@ export function buildOpenAISection(body: HTMLElement): void {
   };
 }
 
-// Muse subscription stays hidden until its login flow is verified end-to-end.
-export const SHOW_MUSE_SUBSCRIPTION = false;
-// One method: a Muse subscription via Meta device sign-in. Sign in shows
-// the Meta URL and a code to enter there, then polls until Meta approves
-// and mints the subscription key. This is separate billing from the Meta
-// pay-as-you-go API key; saving one never touches the other.
-export function buildMuseSubscriptionSection(body: HTMLElement): void {
-  const { call } = settingsClient();
-  body.innerHTML = `
-    <div class="row"><span class="authbtns">
-        <button type="button" class="primary signin">Sign in</button>
-      </span>
-      <button type="button" class="ghost signout" hidden>Log out</button></div>
-    <div class="device" hidden>
+const deviceForm = `    <div class="device" hidden>
       <p class="hint">Open the Meta page and enter the code below. Then wait —
         this page checks with Meta every few seconds until you approve.</p>
       <p><a class="link" target="_blank" rel="noopener">Open Meta to authorize →</a></p>
@@ -406,6 +408,21 @@ export function buildMuseSubscriptionSection(body: HTMLElement): void {
         <button type="button" class="secondary copycode">Copy code</button></div></div>
       <p class="hint polling">Waiting for approval…</p>
     </div>
+`;
+// Muse subscription stays hidden until its login flow is verified end-to-end.
+export const SHOW_MUSE_SUBSCRIPTION = false;
+// One method: a Muse subscription via Meta device sign-in. Sign in shows
+// the Meta URL and a code to enter there, then polls until Meta approves
+// and mints the subscription key. This is separate billing from the Meta
+// pay-as-you-go API key; saving one never touches the other.
+export function buildMuseSubscriptionSection(body: HTMLElement): void {
+  const { call, authChanged } = authClient();
+  body.innerHTML = `
+    <div class="row"><span class="authbtns">
+        <button type="button" class="primary signin">Sign in</button>
+      </span>
+      <button type="button" class="ghost signout" hidden>Log out</button></div>
+    ${deviceForm}
     <p class="msg"></p>`;
   const q = <T extends HTMLElement = HTMLElement>(s: string): T =>
     body.querySelector<T>(s)!;
@@ -427,16 +444,16 @@ export function buildMuseSubscriptionSection(body: HTMLElement): void {
     msg.className = "msg " + cls;
     msg.textContent = text;
   };
-  const applyStatus = (s: AuthStatus) => {
+  const applyStatus = (s: AuthStatus, changed = true) => {
     const on = !!(s && s.configured);
     markAuth(body, on, s?.label);
     signout.hidden = !on;
-    window.dispatchEvent(new Event("recurse-auth-changed"));
+    if (changed) authChanged();
   };
   const refresh = () =>
     call("GET /api/pi/muse-auth")
       .then((r) => r.json())
-      .then(applyStatus)
+      .then((state) => applyStatus(state, false))
       .catch(() => markAuthError(body));
   refresh();
 
@@ -538,7 +555,7 @@ export function buildProviderApiKeySection(
   body: HTMLElement,
   provider: "Gemini" | "OpenRouter",
 ): void {
-  const { call } = settingsClient();
+  const { call, authChanged } = authClient();
   const auth = provider === "Gemini" ? "gemini-auth" : "openrouter-auth";
   body.innerHTML = `
     <div class="row auth-actions"><button type="button" class="settings-row apikey">API key</button>
@@ -563,18 +580,18 @@ export function buildProviderApiKeySection(
     q(".keypanel").hidden = false;
     key.focus();
   };
-  const applyStatus = (s: AuthStatus) => {
+  const applyStatus = (s: AuthStatus, changed = true) => {
     const on = !!(s && s.configured);
     markAuth(body, on, s?.label, "api_key");
     signout.hidden = !on;
-    window.dispatchEvent(new Event("recurse-auth-changed"));
+    if (changed) authChanged();
   };
   call(`GET /api/pi/${auth}`)
     .then((r) => {
       if (!r.ok) throw new Error("Couldn't load sign-in status.");
       return r.json();
     })
-    .then(applyStatus)
+    .then((state) => applyStatus(state, false))
     .catch(() => markAuthError(body));
   save.addEventListener("click", async () => {
     const value = key.value.trim();
@@ -616,23 +633,207 @@ export function buildProviderApiKeySection(
     }
   });
 }
+function providerLink(
+  editor: HTMLElement,
+  name: string,
+  plugin: string,
+  configured: boolean,
+  signedIn: boolean,
+  refresh: () => void,
+  { call, authChanged }: ReturnType<typeof authClient>,
+) {
+  const params = { name: "custom:" + name };
+  const endpoint = "POST /api/v1/providers/{name}/sign-in";
+  editor.classList.add("auth-detail");
+  editor.innerHTML = `
+    <div class="row">
+      <button type="button" class="primary signin">Sign in</button>
+      <button type="button" class="secondary cancel" hidden>Cancel</button>
+    </div>
+    <div class="oauth" hidden></div>
+    ${deviceForm}
+    <p class="msg" role="status"></p>`;
+  const step = editor.querySelector<HTMLElement>(".oauth")!;
+  const device = editor.querySelector<HTMLElement>(".device")!;
+  const start = editor.querySelector<HTMLButtonElement>(".signin")!;
+  const cancel = editor.querySelector<HTMLButtonElement>(".cancel")!;
+  const msg = editor.querySelector(".msg")!;
+  const logout = settingsRow("Log out", "", () => void end(true));
+  logout.classList.add("danger");
+  editor.append(logout);
+  const detail = settingsDetail(editor, name, () =>
+    signedIn ? "Signed in" : configured ? "Key saved" : "Not signed in",
+  );
+  const sheet = start.closest("dialog")!;
+  let work: AbortController | undefined;
+  let attempt: string | undefined;
+  function reset() {
+    work?.abort();
+    work = undefined;
+    attempt = undefined;
+    step.replaceChildren();
+    step.hidden = device.hidden = cancel.hidden = true;
+    start.hidden = signedIn;
+    start.disabled = logout.disabled = false;
+    logout.hidden = !signedIn;
+    device.querySelector("code")!.textContent = "";
+    detail.refresh();
+  }
+  async function end(signOut = false) {
+    const id = attempt;
+    reset();
+    msg.textContent = "";
+    if (!signOut && !id) return;
+    start.disabled = logout.disabled = true;
+    try {
+      const response = signOut
+        ? await call("DELETE /api/v1/providers/{name}/sign-in", {
+            params,
+            query: { plugin },
+          })
+        : await call(endpoint, {
+            params,
+            query: { plugin },
+            body: { cancel: id },
+          });
+      if (response.status === 409 || response.status === 404) {
+        detail.close();
+        refresh();
+        return;
+      }
+      if (!response.ok) throw new Error();
+      if (signOut) {
+        const result = await response.json();
+        configured = "signed_in" in result && result.signed_in;
+        signedIn = false;
+        authChanged();
+      }
+    } catch {
+      msg.textContent = signOut
+        ? "Couldn’t log out. Try again."
+        : "Couldn’t cancel. Try again.";
+    } finally {
+      reset();
+    }
+  }
+  async function submit(body: { code?: string; poll?: true }) {
+    const { signal } = (work ??= new AbortController());
+    cancel.hidden = false;
+    start.hidden = true;
+    const finish = step.querySelector("button");
+    if (finish) finish.disabled = true;
+    msg.textContent = body.poll ? "" : "Signing in…";
+    try {
+      const response = await call(
+        endpoint,
+        { params, query: { plugin, attempt }, body, init: { signal } },
+        { timeoutMs: 0 },
+      );
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (signal.aborted) return;
+      if ("url" in result) {
+        if (
+          !result.attempt ||
+          !["https:", "http:"].includes(new URL(result.url).protocol)
+        )
+          throw new Error();
+        attempt = result.attempt;
+        msg.textContent = "";
+        if (result.user_code) {
+          device.querySelector(".hint")!.textContent =
+            `Open the ${name} page and enter the code below. Then wait for approval.`;
+          const link = device.querySelector("a")!;
+          link.href = result.url;
+          link.textContent = `Open ${name} to authorize →`;
+          device.querySelector("label")!.textContent =
+            `Code to enter on the ${name} page`;
+          device.querySelector("code")!.textContent = result.user_code;
+          device.hidden = false;
+          await submit({ poll: true });
+          return;
+        }
+        step.replaceChildren(
+          pasteSignInForm({
+            name,
+            url: result.url,
+            redirectUrl: "",
+            onSubmit: (code) => void submit({ code }),
+          }),
+        );
+        step.hidden = false;
+        step.querySelector("a")!.focus();
+        return;
+      }
+      if (!("signed_in" in result) || !result.signed_in) throw new Error();
+      signedIn = true;
+      reset();
+      authChanged();
+      msg.textContent = "Signed in.";
+    } catch {
+      if (signal.aborted) return;
+      await end();
+      msg.textContent = "Couldn’t sign in. Try again.";
+    }
+  }
+  device.querySelector<HTMLButtonElement>(".copycode")!.onclick = async () => {
+    msg.textContent = (await copyText(
+      device.querySelector("code")!.textContent!,
+    ))
+      ? `Code copied. Enter it on the ${name} page.`
+      : "Couldn't copy — select the code and copy it manually.";
+  };
+  start.onclick = () => void submit({});
+  cancel.onclick = () => void end();
+  sheet.addEventListener("close", () => {
+    if (work && !sheet.open) void end();
+  });
+  reset();
+}
+
 /** Custom endpoint keys; the section stays hidden while none is configured. */
 export function buildCustomKeysSection(body: HTMLElement): void {
   body.dataset.themeProtected = "provider-sign-in";
-  const { call } = settingsClient();
+  const { call, authChanged } = authClient();
   body.innerHTML =
-    '<div class="customkeys group" aria-busy="true"></div><p class="msg"></p>';
+    '<div class="sec-head"><h3>Custom model keys</h3></div><div class="customkeys group" aria-busy="true"></div><p class="msg err"></p>';
   const list = body.querySelector<HTMLElement>(".customkeys")!;
-  const section = body.parentElement!;
-  section.hidden = true;
-  type Status = Record<string, { configured?: boolean }>;
+  body.hidden = true;
+  type Status = Record<
+    string,
+    {
+      configured?: boolean;
+      link?: boolean;
+      plugin?: string;
+      signed_in?: boolean;
+    }
+  >;
   const render = (state: Status) => {
     const refreshers: (() => void)[] = [];
     list.replaceChildren();
     const names = Object.keys(state);
-    section.hidden = !names.length;
+    body.hidden = !names.length;
+    body.querySelector("h3")!.textContent = names.some(
+      (name) => state[name]?.link,
+    )
+      ? "Custom providers"
+      : "Custom model keys";
     for (const name of names) {
       const editor = document.createElement("div");
+      const plugin = state[name]?.plugin ?? "";
+      if (state[name]?.link && plugin) {
+        list.append(editor);
+        providerLink(
+          editor,
+          name,
+          plugin,
+          !!state[name]?.configured,
+          !!state[name]?.signed_in,
+          reload,
+          { call, authChanged },
+        );
+        continue;
+      }
       editor.innerHTML = `<label class="field">API key
         <input type="password" autocomplete="off"></label>
         <div class="actions"><button type="button" class="primary">Save key</button></div>
@@ -672,8 +873,13 @@ export function buildCustomKeysSection(body: HTMLElement): void {
         try {
           const r = await call(
             "POST /api/pi/custom-provider-auth/{name}/api-key",
-            { params: { name }, body: { key } },
+            { params: { name }, query: { plugin }, body: { key } },
           );
+          if (r.status === 409 || r.status === 404) {
+            detail.close();
+            reload();
+            return;
+          }
           if (!r.ok) {
             show("err", await errDetail(r, "Couldn't save the API key."));
             return;
@@ -682,7 +888,7 @@ export function buildCustomKeysSection(body: HTMLElement): void {
           input.value = "";
           for (const refresh of refreshers) refresh();
           show("ok", `API key saved for ${name}.`);
-          window.dispatchEvent(new Event("recurse-auth-changed"));
+          authChanged();
         } catch {
           show("err", "Network error. Try again.");
         } finally {
@@ -694,8 +900,13 @@ export function buildCustomKeysSection(body: HTMLElement): void {
         try {
           const r = await call(
             "POST /api/pi/custom-provider-auth/{name}/logout",
-            { params: { name } },
+            { params: { name }, query: { plugin } },
           );
+          if (r.status === 409 || r.status === 404) {
+            detail.close();
+            reload();
+            return;
+          }
           if (!r.ok) {
             show("err", await errDetail(r, "Couldn't log out."));
             return;
@@ -708,7 +919,7 @@ export function buildCustomKeysSection(body: HTMLElement): void {
               ? `${name} still has a key from the server environment.`
               : `Logged out of ${name}.`,
           );
-          window.dispatchEvent(new Event("recurse-auth-changed"));
+          authChanged();
         } catch {
           show("err", "Network error. Try again.");
         } finally {
@@ -718,16 +929,19 @@ export function buildCustomKeysSection(body: HTMLElement): void {
     }
     list.setAttribute("aria-busy", "false");
   };
-  call("GET /api/pi/custom-provider-auth")
-    .then((r) => {
-      if (!r.ok) throw new Error("Couldn't load custom model keys.");
-      return r.json();
-    })
-    .then(render)
-    .catch(() => {
-      section.hidden = false;
-      body.querySelector(".msg")!.textContent =
-        "Couldn't load custom model keys.";
-      list.setAttribute("aria-busy", "false");
-    });
+  function reload() {
+    void call("GET /api/pi/custom-provider-auth")
+      .then((r) => {
+        if (!r.ok) throw new Error("Couldn't load custom model keys.");
+        return r.json();
+      })
+      .then(render)
+      .catch(() => {
+        body.hidden = false;
+        body.querySelector(".msg")!.textContent =
+          "Couldn't load custom model keys.";
+        list.setAttribute("aria-busy", "false");
+      });
+  }
+  reload();
 }

@@ -1,6 +1,8 @@
 // Ordinary HTML previews are separate documents, never mounted in the app DOM.
 import { Parser, type DefaultTreeAdapterMap, type Token } from "parse5";
-import { ARTIFACT_APP_FRAME_CSP } from "../src/shared/artifacts/index.js";
+
+import { offlineSources } from "../src/shared/preview.js";
+const PREVIEW_CSP = `default-src 'none'; ${offlineSources}`;
 
 const hints = new Set([
   "dns-prefetch",
@@ -61,7 +63,7 @@ class HintFilter extends Parser<DefaultTreeAdapterMap> {
 /** Embed an ordinary HTML file in a frame sandboxed with only allow-scripts. */
 export function htmlAppPreviewUrl(source: string): string {
   const markup =
-    `<!doctype html><meta http-equiv="Content-Security-Policy" content="${ARTIFACT_APP_FRAME_CSP}">` +
+    `<!doctype html><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">` +
     `<meta name="referrer" content="no-referrer">` +
     source.replace(/^\uFEFF?\s*<!doctype\s+html\s*>/i, "");
   // Invariant: Drop static hints before Chromium's speculative loader can see

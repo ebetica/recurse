@@ -275,9 +275,9 @@ async function run(): Promise<void> {
         (reply) => reply.trim() === "PROJECT_ALPHA",
       );
       await turn(
-        "S1-native-tools",
-        "Inspect your native tool schemas. Reply exactly NATIVE_TOOLS_PRESENT if artifact and recurse_settings are available, otherwise NATIVE_TOOLS_MISSING.",
-        (reply) => reply.trim() === "NATIVE_TOOLS_PRESENT",
+        "S1-on-demand-tools",
+        "Load the artifact and recurse_settings tools with tool_search. Then reply exactly TOOLS_LOADED if you can call both, otherwise TOOLS_MISSING.",
+        (reply) => reply.trim() === "TOOLS_LOADED",
       );
       await turn(
         "S2-chdir",

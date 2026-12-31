@@ -620,10 +620,14 @@ class Web:
         # Bun gets up to 18 seconds to exit, so the early commit ends 18 before the deadline.
         early, early_seconds = await _commit(min(loop.time() + 5, deadline - 18))
         signalled = loop.time()
+        crashed = child.poll() is not None
+        if crashed:
+            print(f"[web] server had exited by itself with code {child.returncode}", flush=True)
         clean = await asyncio.to_thread(_stop_web, child)
         exit_seconds = round(loop.time() - signalled, 1)
         commit, commit_seconds = "skipped", 0.0
-        if clean and child.returncode == 0:
+        # Also after a crash: its process group is gone, and SQLite recovers from its write-ahead log.
+        if clean and (crashed or child.returncode == 0):
             commit, commit_seconds = await _commit(deadline)
         token = self.sleep_token
         record = {"token": token, "container": os.environ.get("MODAL_TASK_ID"), "exit_code": child.returncode,
@@ -677,9 +681,8 @@ def _pending_intents(agents: Path) -> str | None:
                 pass
     return None
 
-def _running_shell(state: Path) -> str | None:
+def _running_shell(state: Path, now: float) -> str | None:
     """Find a fresh running-shell record, skipping invalid or unsafe files."""
-    now = time.time()
     checked = 0
     try:
         if state.is_symlink():
@@ -730,9 +733,8 @@ def _running_shell(state: Path) -> str | None:
                 return f"detached shell running: {record}"
     return None
 
-def _durable_work(conversations: Path) -> str | None:
+def _durable_work(conversations: Path, now: float) -> str | None:
     """Find fresh Durable work markers or live shell records."""
-    now = time.time()
     try:
         if conversations.is_symlink():
             return None
@@ -755,27 +757,30 @@ def _durable_work(conversations: Path) -> str | None:
             except OSError:
                 pass
             shells = durable / "shells"
-            if not shells.is_symlink() and (reason := _running_shell(shells)):
+            if not shells.is_symlink() and (reason := _running_shell(shells, now)):
                 return reason
     except OSError:
         return None
     return None
 
-def warm_reason_for(data_dir: str | Path) -> str | None:
-    """Return why this data directory needs a warm container, or None."""
+def warm_reason_for(data_dir: str | Path, stopped_at: float | None = None) -> str | None:
+    """Return why this data directory needs a warm container, or None. After a clean stop
+    nothing refreshes markers, so `stopped_at` judges their age as of that stop: work it
+    left unfinished stays a reason, however long Modal takes, until another server starts."""
     root = Path(data_dir)
+    now = time.time() if stopped_at is None else stopped_at
     for probe in (
-        _durable_work(root / "conversations"),
+        _durable_work(root / "conversations", now),
         _pending_intents(root / "agents"),
-        _running_shell(Path(os.environ.get("PI_BG_SHELL_STATE_DIR", str(root / "pi_bg_shell_state")))),
+        _running_shell(Path(os.environ.get("PI_BG_SHELL_STATE_DIR", str(root / "pi_bg_shell_state"))), now),
     ):
         if probe is not None:
             return probe
     return None
 
-def _warm_reason() -> str | None:
+def _warm_reason(stopped_at: float | None = None) -> str | None:
     """The live decision: `warm_reason_for` over the Volume's data dir."""
-    return warm_reason_for(DATA_DIR)
+    return warm_reason_for(DATA_DIR, stopped_at)
 
 @app.function(
     image=image,
@@ -791,15 +796,19 @@ def _warm_reason() -> str | None:
 )
 def keepalive() -> str | None:
     """Keep the web container warm with HTTP requests while work remains."""
+    stopped_at = None
     # Dict entries expire after seven days without reads or writes.
     try:
         if writer := sleep_dict.get("writer"):
             sleep_dict.get(f"stopped:{writer}")
             sleep_dict.get(f"alive:{writer}")
+            last = sleep_dict.get("last_stop")
+            if isinstance(last, dict) and last.get("token") == writer:
+                stopped_at = last["stopped_at"]
     except Exception as exc:
         print(f"[keepalive] cannot refresh writer state: {exc!r}", flush=True)
     volume.reload()
-    reason = _warm_reason()
+    reason = _warm_reason(stopped_at)
     if not reason:
         return None
     try:

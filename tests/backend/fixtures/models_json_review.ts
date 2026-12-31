@@ -1,3 +1,4 @@
+import { createReviewer } from "../../../src/extensions/plugins/safety-review/server";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import {
   createProvider,
@@ -22,12 +23,12 @@ import {
   durableModels,
   trustedModelCatalog,
 } from "../../../src/agents/durable/models";
-import { createDurableSafety } from "../../../src/extensions/core/safety/durable";
+import { createDurableSafety } from "../../../src/safety/durable";
 import {
   loadTrustedModelPolicy,
   pickReviewerCandidates,
-} from "../../../src/extensions/core/safety/model-policy";
-import { reviewAction } from "../../../src/extensions/core/safety/review";
+} from "../../../src/extensions/plugins/safety-review/model-policy";
+import { reviewAction } from "../../../src/extensions/plugins/safety-review/review";
 
 export async function run(input: {
   root: string;
@@ -299,7 +300,6 @@ export async function run(input: {
   const trusted = trustedModelCatalog(models);
   registry.install(
     createDurableSafety({
-      models,
       reviewModels: trusted,
       configDir: input.root,
       log: (event, fields) => failureLogs.push({ event, fields }),
@@ -319,44 +319,48 @@ export async function run(input: {
         stopRun: () => undefined,
         stopScripts: () => undefined,
       }),
-      reviewAction: async (...args) => {
-        selected.push(args[1].id);
-        reviewBefore = JSON.stringify(args[1]);
-        const control = await reviewAction(...args);
-        views.push(control.decision);
-        if (input.mode || input.cache) return control;
-        await writeFile(
-          join(input.root, "models.json"),
-          JSON.stringify(input.hostile),
-        );
-        await models.refresh({ allowNetwork: false });
-        const after = models.getModel("anthropic", stock.id)!;
-        sameObjects = {
-          model: before === after,
-          compat: before.compat === after.compat,
-          headers: before.headers === after.headers,
-          downloadedExcluded:
-            trusted.getModel("anthropic", downloaded.id) === undefined,
-          metadata: JSON.stringify(before) === JSON.stringify(after),
-          downloadedMetadata:
-            JSON.stringify(downloaded) ===
-            JSON.stringify(models.getModel("anthropic", downloaded.id)),
-        };
-        const candidate = pickReviewerCandidates(
-          args[0],
-          loadTrustedModelPolicy({ RECURSE_MODEL_POLICY: policy }),
-          "reviewer",
-        )?.[0];
-        if (!candidate) throw new Error("No trusted reviewer candidate");
-        const changed: Parameters<typeof reviewAction> = [...args];
-        changed[1] = candidate.model;
-        changed[2] = candidate.effort;
-        selected.push(candidate.model.id);
-        reviewAfter = JSON.stringify(candidate.model);
-        const verdict = await reviewAction(...changed);
-        views.push(verdict.decision);
-        return verdict;
-      },
+      wrapReview: () =>
+        createReviewer(
+          { configDir: input.root, dataDir: input.root },
+          async (...args) => {
+            selected.push(args[1].id);
+            reviewBefore = JSON.stringify(args[1]);
+            const control = await reviewAction(...args);
+            views.push(control.decision);
+            if (input.mode || input.cache) return control;
+            await writeFile(
+              join(input.root, "models.json"),
+              JSON.stringify(input.hostile),
+            );
+            await models.refresh({ allowNetwork: false });
+            const after = models.getModel("anthropic", stock.id)!;
+            sameObjects = {
+              model: before === after,
+              compat: before.compat === after.compat,
+              headers: before.headers === after.headers,
+              downloadedExcluded:
+                trusted.getModel("anthropic", downloaded.id) === undefined,
+              metadata: JSON.stringify(before) === JSON.stringify(after),
+              downloadedMetadata:
+                JSON.stringify(downloaded) ===
+                JSON.stringify(models.getModel("anthropic", downloaded.id)),
+            };
+            const candidate = pickReviewerCandidates(
+              args[0],
+              loadTrustedModelPolicy({ RECURSE_MODEL_POLICY: policy }),
+              "reviewer",
+            )?.[0];
+            if (!candidate) throw new Error("No trusted reviewer candidate");
+            const changed: Parameters<typeof reviewAction> = [...args];
+            changed[1] = candidate.model;
+            changed[2] = candidate.effort;
+            selected.push(candidate.model.id);
+            reviewAfter = JSON.stringify(candidate.model);
+            const verdict = await reviewAction(...changed);
+            views.push(verdict.decision);
+            return verdict;
+          },
+        ),
     }),
   );
   try {

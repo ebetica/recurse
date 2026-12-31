@@ -16,12 +16,14 @@ test("a sweep run by a server carrying the launch id kills its setsid child but 
   const stdout = await new Response(proc.stdout).text();
   const status = await proc.exited;
   const [report, parent] = stdout.trim().split("\n");
-  const { child, pending } = JSON.parse(report!) as {
-    child: number;
+  const { orphan, spared, pending } = JSON.parse(report!) as {
+    orphan: number;
+    spared: boolean;
     pending: number[];
   };
   expect(pending).toEqual([]);
-  expect(existsSync(`/proc/${child}`)).toBe(false);
+  expect(existsSync(`/proc/${orphan}`)).toBe(false);
+  expect(spared).toBe(true);
   expect(parent).toBe("parent-alive");
   expect(status).toBe(0);
 });

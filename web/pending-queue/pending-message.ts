@@ -110,6 +110,8 @@ export interface OptimisticEntry {
   echoed: boolean;
   // Echoed identities survive TTL until committed rows retire them.
   confirmed?: boolean;
+  // A later history page no longer lists it as queued (readRowThread).
+  placed?: boolean;
 }
 
 interface CommittedCandidate {
@@ -180,7 +182,7 @@ export function pruneOptimisticEntries(
       });
       continue;
     }
-    kept.push({ ...entry, echoed: false });
+    if (!entry.placed) kept.push({ ...entry, echoed: false });
   }
   return kept;
 }

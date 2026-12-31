@@ -148,6 +148,7 @@ test("deletion pauses on a damaged task page but retries temporary storage failu
     reap_retry_attempt: 1,
   });
   expect(instance.deferredReaps.contains(cid)).toBe(true);
+  expect(await instance.durable.retire(cid)).toBe(false);
   rmdirSync(path);
   writeFileSync(path, damaged);
   expect(await retry()).toMatchObject({

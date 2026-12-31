@@ -2,7 +2,7 @@
 // status. POST /api/settings/update/check checks now instead of waiting until due;
 // POST /api/settings/update installs. Closing the footer cancels its requests
 // and polling, not background work.
-import { call } from "../api.js";
+import { call, PAGE_READ } from "../api.js";
 import type { UpdateStatus } from "../../src/shared/api/index.js";
 import { settingsClient, settingsLabel } from "./target.js";
 
@@ -152,9 +152,13 @@ function followUpdates(
     if (status.checking || updating) void follow();
   };
   const read = async () => {
-    const response = await call("GET /api/settings/update", {
-      init: { signal },
-    });
+    const response = await call(
+      "GET /api/settings/update",
+      {
+        init: { signal },
+      },
+      PAGE_READ,
+    );
     if (!response.ok) throw new Error(String(response.status));
     return response.json();
   };

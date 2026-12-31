@@ -1,7 +1,7 @@
 // Which agent history and links open: navigation's history step, Back/Forward
 // and hash replay, boot links and Up. web/browser-history.ts does the writing.
-import { guest, sharedArtifact } from "./access.js";
-import { openArtifactLink } from "./artifacts/index.js";
+import { can, guest, sharedArtifact } from "./access.js";
+import { messageLink } from "./message-link.js";
 import {
   readArtifactLink,
   readHistoryView,
@@ -28,6 +28,7 @@ import {
   refreshSidebarTree,
   visibleRows,
 } from "./sidebar/index.js";
+import { parseConversationId } from "./backends/conversation-id/index.js";
 import { DRAFT, embedded, state, visibleAgent } from "./state.js";
 import { requestUiStatus } from "./ui-events.js";
 
@@ -93,10 +94,27 @@ function reportAgentUnavailable(): void {
   requestUiStatus("That agent link is not available");
 }
 
+function openLinkedView() {
+  messageLink({ action: "history", href: location.hash }, () => {});
+}
+
 export function finishBootLink(unavailable = false): void {
+  const missing = unavailable && !agentForArtifact(bootAgentLink().id);
   canonicalizeAgentUrl();
-  if (unavailable) reportAgentUnavailable();
-  else openArtifactLink();
+  if (missing) reportAgentUnavailable();
+  else openLinkedView();
+}
+
+/** Where a linked Artifact opens when its agent isn't listed: a conversation on the same Recurse, the current one first. */
+export function agentForArtifact(linked: string | null): string | null {
+  if (!linked || !can("operate") || !readArtifactLink(location.hash))
+    return null;
+  const { label } = parseConversationId(linked);
+  return (
+    [state.selectedId, ...visibleRows().map((row) => row.id)].find(
+      (id) => visibleAgent(id) && parseConversationId(id).label === label,
+    ) ?? null
+  );
 }
 let lastHandledEntry = "";
 const LINK_WAIT_MS = 5000;
@@ -121,10 +139,12 @@ function openHistoryEntry(listed = false): void {
   const entry = readHistoryView(history.state, location.hash);
   const current = currentHistoryView();
   if (entry.draft && current.draft && entry.agent === current.agent) return;
-  if (!readAgentLink(location.hash).present)
-    entry.agent = state.selectedId || fallback;
+  const link = readAgentLink(location.hash);
+  if (!link.present) entry.agent = state.selectedId || fallback;
+  else if ((!embedded || listed) && !visibleAgent(entry.agent))
+    entry.agent = agentForArtifact(entry.agent) ?? entry.agent;
   const known = visibleAgent(entry.agent);
-  if (embedded && !known && !listed && readAgentLink(location.hash).present)
+  if (embedded && !known && !listed && link.present)
     return openWhenListed(entry.agent);
   const target = known ? entry.agent : fallback;
   // Invariant: Deduplicate navigation by full input and unchanged outgoing
@@ -147,18 +167,18 @@ function openHistoryEntry(listed = false): void {
       keepEntryAddressing(entry);
       reportAgentUnavailable();
     }
-    openArtifactLink();
+    openLinkedView();
     return;
   }
   navigate({ kind: "traverse", agent: target });
-  if (known) openArtifactLink();
+  if (known) openLinkedView();
   if (!known) {
     keepEntryAddressing(entry);
     reportAgentUnavailable();
   }
 }
 
-export function openSharedArtifact(): void {
+export function openSharedArtifact() {
   const link = guest!.link;
   const panes = document.getElementById("panes")!;
   const notice = document.createElement("p");
@@ -180,10 +200,11 @@ export function openSharedArtifact(): void {
         .every((value) => value === link.version);
     panes.style.display = allowed ? "" : "none";
     notice.hidden = allowed;
-    if (allowed) openArtifactLink();
+    if (allowed) openLinkedView();
   };
   addEventListener("hashchange", show);
   show();
+  return show;
 }
 
 if (!sharedArtifact) {

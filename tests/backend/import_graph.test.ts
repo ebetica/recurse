@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { checkFiles as checkBoundary } from "../checks/shared_boundary_check";
 import { retire } from "../../src/utils/trash";
 
 async function fixture() {
@@ -140,7 +141,6 @@ test("import graph CLI rejects new or enlarged cycles and commits no stale debt"
     await write("src/nested/index.ts", "export const b = 1;");
     const removable = await snapshot();
     for (const flag of [
-      "--dynamic",
       "--modules",
       "--dot",
       "--dirs",
@@ -163,10 +163,26 @@ test("import graph CLI rejects new or enlarged cycles and commits no stale debt"
       "src/nested/index.ts",
       'export const b = () => import("../a.js");',
     );
-    expect((await run()).code).toBe(0);
-    const lazy = await run("--dynamic");
+    const lazy = await run();
     expect(lazy.code).toBe(1);
     expect(lazy.error).toContain("src/a.ts → src/nested/index.ts → src/a.ts");
+    await write(
+      "tsconfig.json",
+      JSON.stringify({ compilerOptions: { moduleResolution: "bundler" } }),
+    );
+    await write(
+      "package.json",
+      JSON.stringify({ name: "recurse", exports: { "./*": "./src/*.ts" } }),
+    );
+    await write(
+      "src/nested/index.ts",
+      'import "recurse/a"; export const b = 1;',
+    );
+    const selfImport = await run();
+    expect(selfImport.code).toBe(1);
+    expect(selfImport.error).toContain(
+      "src/a.ts → src/nested/index.ts → src/a.ts",
+    );
     await write(
       "src/nested/index.ts",
       'import "./index.js"; export const b = 1;',
@@ -201,6 +217,58 @@ test("import graph CLI rejects new or enlarged cycles and commits no stale debt"
     await write("src/nested/c.ts", 'import "./d.js";');
     expect((await run()).code).toBe(0);
     expect(JSON.parse(await read("baseline.json"))).toEqual(halves);
+    const plugin = "src/extensions/plugins/fixtures";
+    await write(
+      "package.json",
+      JSON.stringify({
+        name: "recurse",
+        exports: {
+          "./*": "./src/extensions/plugins/*/contract.ts",
+          "./plugin": "./src/extensions/plugins/shared/plugin.ts",
+        },
+      }),
+    );
+    await write(plugin + "/plugin.json", '{"name":"fixtures"}');
+    await write(plugin + "/package.json", '{"name":"independent"}');
+    await write(plugin + "/contract.ts", 'import "./web";');
+    await write(
+      plugin + "/web.ts",
+      'export const load = () => import("recurse/fixtures");',
+    );
+    expect((await run()).error).toContain(
+      `${plugin}/contract.ts → ${plugin}/web.ts → ${plugin}/contract.ts`,
+    );
+    await write(
+      "src/extensions/plugins/shared/plugin.ts",
+      'export type { T } from "../../../types";',
+    );
+    await write(plugin + "/web.ts", 'import type { T } from "recurse/plugin";');
+    expect((await run()).code).toBe(0);
+    await write(
+      "src/core.ts",
+      'import type { T } from "recurse/plugin"; import type { U } from "recurse/fixtures";',
+    );
+    await write("src/global.d.ts", 'type U = import("recurse/fixtures").U;');
+    await write(
+      "tools/command.ts",
+      'import("../src/extensions/plugins/fixtures/contract"); import(`../src/extensions/plugins/fixtures/${part}.ts`); own.turn("fixtures", false);',
+    );
+    await write(
+      plugin + "/web.ts",
+      'import type { T } from "../shared/plugin";',
+    );
+    const crossing = await run();
+    expect(crossing.error).toContain("src/core.ts → recurse/plugin");
+    expect(crossing.error).toContain("src/core.ts → recurse/fixtures");
+    expect(crossing.error).toContain(
+      "tools/command.ts → ../src/extensions/plugins/fixtures/contract",
+    );
+    expect(crossing.error).toContain("src/global.d.ts → recurse/fixtures");
+    expect(crossing.error).toContain(
+      "tools/command.ts → ../src/extensions/plugins/fixtures/…",
+    );
+    expect(crossing.error).toContain('tools/command.ts → turn("fixtures")');
+    expect(crossing.error).toContain(`${plugin}/web.ts → ../shared/plugin`);
   } finally {
     dispose();
   }
@@ -208,6 +276,16 @@ test("import graph CLI rejects new or enlarged cycles and commits no stale debt"
 
 // Feature: #3416 enforce folder entries, module-cycle debt and module height through the CLI.
 test("import graph CLI ratchets module boundaries and reports height", async () => {
+  const errors = checkBoundary([
+    {
+      file: "web/page.ts",
+      text: 'import type { Address } from "recurse/requests";',
+    },
+  ]);
+  expect(errors).toContainEqual(
+    expect.stringContaining('web/page.ts:1: imports "recurse/requests"'),
+  );
+  expect(errors).toHaveLength(1);
   const { write, baseline, run, read, reject, dispose } = await fixture();
   try {
     await write("src/a.ts", 'export { b } from "./nested/index.js";');

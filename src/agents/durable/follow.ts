@@ -13,6 +13,7 @@ import {
   type EntryId,
   type Harness,
   type LiveState,
+  type TaskId,
   type ToolTaskInput,
 } from "@earendil-works/pi-durable";
 import { assistantContextUsage } from "../runtime/context_usage.ts";
@@ -37,7 +38,8 @@ import {
   safetyOffRevision,
   safetyReviewOff,
   safetyReviewUnavailable,
-} from "../../extensions/core/safety/durable.ts";
+} from "../../safety";
+import type { questionTasks } from "./host/plugin_tasks";
 import { WARNING } from "../../observability/runtime_logging";
 import { modelStep } from "../../utils";
 
@@ -53,12 +55,15 @@ export type RunEnd = {
 };
 
 interface ShellInput {
+  silent?: boolean;
   pid: number;
   identity: string;
   shellId: string;
   command: string;
   mode: "background" | "monitor";
   startedAt: number;
+  /** Its command ended; processes that left running keep it. */
+  left?: "notify" | "quiet";
 }
 
 /** A live shell or backgrounded-script task as the shell list shows it; a
@@ -69,7 +74,10 @@ export function listedShell(
   state: { status: string; checkpoint?: unknown },
 ): ShellInput | undefined {
   if (state.status === "completing" || state.status === "terminal") return;
-  if (kind === SHELL_TASK) return input as ShellInput;
+  if (kind === SHELL_TASK) {
+    const { left } = (state.checkpoint ?? {}) as Pick<ShellInput, "left">;
+    return { ...(input as ShellInput), ...(left ? { left } : {}) };
+  }
   if (kind !== SCRIPT_TASK || !scriptBackgrounded(state.checkpoint)) return;
   const script = input as ScriptInput;
   return {
@@ -85,6 +93,7 @@ export function listedShell(
 export interface LiveRow {
   contextUsage?: Rec | null;
   runId?: string;
+  runTaskId?: TaskId;
   runFirstEntry?: number;
   /** InboxDoc items, set synchronously from commits. */
   queued?: number;
@@ -94,12 +103,14 @@ export interface LiveRow {
   safetyOffRev?: number;
   safetyUnavailable?: string;
   shells: Map<unknown, ShellInput>;
+  questions?: ReturnType<typeof questionTasks>;
   modelError?: string;
   /** Model-step trace of this storage generation, while steps are recorded. */
   trace?: string;
 }
 
 interface FollowInput {
+  events?: import("../../events").RecurseEvents;
   cid: string;
   harness: Harness;
   conversation: Conversation;
@@ -134,6 +145,8 @@ interface FollowInput {
     current: () => boolean,
     requests: string[],
   ): void;
+  sideReply?(key: string): Promise<void>;
+  questionAsked?(question: string): void;
   /** A run ended, however. */
   runEnded?(end: RunEnd): void;
   /** Trace file name for model steps; set only while they are recorded. */
@@ -376,13 +389,23 @@ export async function followConversation(input: FollowInput): Promise<{
       tracking = false;
     }
   };
-  const run = (await harness.snapshot(LiveDoc, conversation.id, context))?.run;
-  row.runId = run && String(run.taskId);
-  let runStart = run && String(run.inputs[0] ?? `entry ${run.first}`);
-  row.runFirstEntry = run?.first === undefined ? undefined : Number(run.first);
-  row.queued = (
-    await harness.snapshot(InboxDoc, conversation.id, context)
-  )?.items.length;
+  // Stop names the input across handovers, but aborts the current generation.
+  const updateRun = (run: LiveState["run"]) => {
+    const start =
+      run && String(run.inputs[0] ?? `entry ${run.first ?? run.taskId}`);
+    row.runId = run && `${generation}-${run.inputs[0] ?? `task-${run.taskId}`}`;
+    row.runTaskId = run?.taskId;
+    row.runFirstEntry =
+      run?.first === undefined ? undefined : Number(run.first);
+    return start;
+  };
+  let runStart = updateRun(
+    (await harness.snapshot(LiveDoc, conversation.id, context))?.run,
+  );
+  const queued = (await harness.snapshot(InboxDoc, conversation.id, context))
+    ?.items;
+  row.queued = queued?.length;
+  const waiting = new Set(queued?.map((item) => String(item.id)));
   const live = await conversation.watch(context);
   live.start(async (call) => {
     if (call.kind === "value" && input.current()) input.viewChanged?.();
@@ -391,8 +414,6 @@ export async function followConversation(input: FollowInput): Promise<{
   const traced =
     input.traceInstance && `${input.traceInstance}-${String(generation)}`;
   if (traced) row.trace = traced;
-  const admitted = new Set<string>();
-  const waiting = new Set<string>();
   const committed = (all: CommitPublication) => {
     input.committed?.(all);
     const publication = forConversation(all, conversation.id, input.root);
@@ -419,16 +440,16 @@ export async function followConversation(input: FollowInput): Promise<{
     // a queued input that ends unanswered was withdrawn (cancel or edit).
     // Agent inputs count too: they share the user admission path.
     const placed: string[] = [];
-    for (const change of traced ? publication.changes : [])
+    for (const change of publication.changes)
       if (change.type === "submission" && change.value.type === "input") {
         const id = String(change.value.id);
-        if (change.value.status === "placed") {
-          placed.push(id);
-          waiting.delete(id);
+        if (traced && change.value.status === "placed") placed.push(id);
+        if (waiting.has(id)) {
+          if (change.value.status !== "queued") waiting.delete(id);
+          if (traced && change.value.status === "unanswered")
+            modelStep("ConversationRun", "Withdraw", traced, { params: [id] });
+          continue;
         }
-        if (change.value.status === "unanswered" && waiting.delete(id))
-          modelStep("ConversationRun", "Withdraw", traced!, { params: [id] });
-        if (admitted.has(id)) continue;
         if (
           change.value.status === "queued" ||
           (change.value.status === "placed" &&
@@ -440,9 +461,10 @@ export async function followConversation(input: FollowInput): Promise<{
             liveRun(publication, conversation.id)?.inputs[0] ===
               change.value.id)
         ) {
-          admitted.add(id);
+          input.events?.publish({ type: "message.arrived", agent: cid });
           if (change.value.status === "queued") waiting.add(id);
-          modelStep("ConversationRun", "Admit", traced!, { params: [id] });
+          if (traced)
+            modelStep("ConversationRun", "Admit", traced, { params: [id] });
         }
       }
     let moved = false;
@@ -457,13 +479,10 @@ export async function followConversation(input: FollowInput): Promise<{
           change.kind === "change"
             ? (change.value as LiveState).run
             : undefined;
-        const before = row.runId;
-        row.runId = run && String(run.taskId);
-        row.runFirstEntry =
-          run?.first === undefined ? undefined : Number(run.first);
-        moved ||= row.runId !== before;
+        const before = row.runTaskId;
         const startedBy = runStart;
-        runStart = run && String(run.inputs[0] ?? `entry ${run.first}`);
+        runStart = updateRun(run);
+        moved ||= row.runTaskId !== before;
         // A run ends when it goes, or when input queued behind it starts the
         // next run in the same commit; a run keeps its first input while its
         // generations hand over.
@@ -473,20 +492,30 @@ export async function followConversation(input: FollowInput): Promise<{
               ? (change.value as LiveState).runFailure
               : undefined;
           const aborted =
-            failure?.reason === "aborted" && String(failure.taskId) === before;
+            failure?.reason === "aborted" && failure.taskId === before;
           if (traced && !startedBy?.startsWith("entry ")) {
             if (aborted) modelStep("ConversationRun", "Stop", traced);
             else modelStep("ConversationRun", "Complete", traced);
           }
+          const end = {
+            type: "agent.finished" as const,
+            agent: cid,
+            aborted,
+            conversation: String(conversation.id),
+            run: startedBy,
+          };
+          input.events?.publish(end);
           queueMicrotask(() => {
-            if (input.current())
-              input.runEnded?.({
-                aborted,
-                conversation: String(conversation.id),
-                run: startedBy,
-              });
+            if (input.current()) input.runEnded?.(end);
           });
         }
+        if (runStart !== undefined && runStart !== startedBy)
+          input.events?.publish({
+            type: "agent.started",
+            agent: cid,
+            conversation: String(conversation.id),
+            run: runStart,
+          });
         if (traced && runStart !== startedBy && run?.inputs[0] !== undefined) {
           startedNow = String(run.inputs[0]);
           modelStep("ConversationRun", "Promote", traced, {
@@ -510,12 +539,24 @@ export async function followConversation(input: FollowInput): Promise<{
         change.value.conversationId === conversation.id
       ) {
         const { id, state, input, kind } = change.value;
-        const before = row.shells.size;
+        const before = row.shells.get(id);
         const shell = listedShell(kind, input, state);
         if (shell) row.shells.set(id, shell);
         else row.shells.delete(id);
-        moved ||= row.shells.size !== before;
+        moved ||= !shell !== !before || shell?.left !== before?.left;
       }
+    for (const change of publication.changes) {
+      if (
+        change.type !== "task" ||
+        change.value.conversationId !== conversation.id
+      )
+        continue;
+      const known = row.questions?.listed.has(change.value.id);
+      const question = row.questions?.update(change.value);
+      if (question && !known)
+        queueMicrotask(() => input.questionAsked?.(question.question));
+      moved ||= !!known !== !!question;
+    }
     if (traced && placed.some((id) => id !== startedNow))
       modelStep("ConversationRun", "Boundary", traced, {
         placed: placed.filter((id) => id !== startedNow),
@@ -590,13 +631,16 @@ export async function followConversation(input: FollowInput): Promise<{
           if (urls.length) input.prsCreated?.(urls, since);
         })
         .catch(report("created_pr_read_failed"));
-    if (input.replyFinished) {
+    if (input.replyFinished || input.sideReply) {
       const [answer, requests = []] = finalAnswer(publication) ?? [];
       if (
         answer !== undefined &&
         (latestAnswer === undefined || answer > latestAnswer)
       ) {
         latestAnswer = answer;
+        input
+          .sideReply?.(`${generation}-${answer}`)
+          .catch(report("side_reply_stamp_failed"));
         const entry = publication.changes.find(
           (change) =>
             change.type === "entry" &&
@@ -609,7 +653,7 @@ export async function followConversation(input: FollowInput): Promise<{
             : undefined;
         const text = imageReplyText(message?.content);
         if (text?.includes("![") && !blocked())
-          input.replyFinished(
+          input.replyFinished?.(
             `${generation}-${answer}`,
             text,
             () => latestAnswer === answer && input.current() && !blocked(),
@@ -630,6 +674,17 @@ export async function followConversation(input: FollowInput): Promise<{
     retrack,
     stop() {
       observation.detach();
+      // A deleted fork detaches before its parent's Harness stops the run.
+      if (!input.root && runStart !== undefined && input.state().deleting) {
+        input.events?.publish({
+          type: "agent.finished",
+          agent: cid,
+          conversation: String(conversation.id),
+          run: runStart,
+          aborted: true,
+        });
+        runStart = undefined;
+      }
       void live.stop();
     },
   };

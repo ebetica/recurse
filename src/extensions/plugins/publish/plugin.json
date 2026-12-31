@@ -1,0 +1,8 @@
+{
+  "name": "publish",
+  "title": "Publish files",
+  "description": "Agents can show files and images in their replies and the Files pane.",
+  "icon": "files",
+  "order": 30,
+  "default": true
+}

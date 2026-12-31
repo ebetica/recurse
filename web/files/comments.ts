@@ -1,4 +1,4 @@
-// Files and Explorer bind selection drafts, marks and cards to the visible reading view.
+// Bind selection drafts, marks and cards to the file in the visible reading view.
 import {
   claimComments,
   commentKey,
@@ -7,15 +7,16 @@ import {
   reanchor,
   syncSelectionDraft,
   type CommentPane,
-} from "../artifacts/index.js";
+} from "../comments/index.js";
 import { commentMount } from "../comments/selection-draft/index.js";
 import { highlightSource } from "../source-preview.js";
 import { cachedEntry } from "./collection.js";
 import { diffPending } from "./diff-preview.js";
 import type { SessionFile } from "./model.js";
+import type { FilePreviewElement } from "./preview.js";
 
 export interface FileCommentElement extends HTMLElement {
-  _rs?: CommentPane["_rs"];
+  _notes?: CommentPane["_notes"];
 }
 
 let diffReady: (element: FileCommentElement, cid: string) => void;
@@ -45,6 +46,22 @@ export function configureFileComments(
 }
 
 function fileDoc(file: SessionFile) {
+  if (!file.id && file.storage === "published" && file.image_url) {
+    const url = new URL(file.image_url, location.href);
+    const artifact =
+      /^\/api\/(?:backends\/[^/]+\/)?artifacts\/([^/]+)\/file$/.exec(
+        url.pathname,
+      )?.[1];
+    const version = url.searchParams.get("version");
+    const path = url.searchParams.get("path");
+    if (url.origin === location.origin && artifact && version && path)
+      return {
+        noun: "file" as const,
+        id: `${artifact}/${version}/${path}`,
+        title: file.name,
+        version,
+      };
+  }
   const id =
     file.storage === "path" ? file.path && "explorer:" + file.path : file.id;
   return id
@@ -66,7 +83,7 @@ export function syncComments(
   file: SessionFile | null,
   gallery?: {
     files: SessionFile[];
-    open(file: SessionFile): HTMLElement | null;
+    open(file: SessionFile): FilePreviewElement | null;
   },
 ) {
   const pending = file && diffPending(cachedEntry(cid)?.previews.get(file.key));
@@ -81,22 +98,33 @@ export function syncComments(
     contentInfo,
     gallery?.files.flatMap((item) => {
       const info = fileDoc(item);
-      return info ? [{ ...info, open: () => gallery.open(item) }] : [];
+      if (!info) return [];
+      const open = async () => {
+        const target = gallery.open(item);
+        const preview = target?._preview;
+        // The tab exists before the viewer has mounted its marks and cards.
+        await preview?.mounted;
+        if (!target?.isConnected || !preview?.ready || preview.ready.aborted)
+          return null;
+        const pane = target as CommentPane;
+        return pane._notes?.selId === info.id ? pane : null;
+      };
+      return [{ ...info, open }];
     }),
   );
 }
 
 /** Bind only after the visible document has its final text for this paint. */
-export function bindFileComments(
+function bindFileComments(
   element: FileCommentElement,
   cid: string,
-  contentInfo: CommentPane["_rs"]["contentInfo"],
-  galleryDocs?: CommentPane["_rs"]["galleryDocs"],
+  contentInfo: CommentPane["_notes"]["contentInfo"],
+  galleryDocs?: CommentPane["_notes"]["galleryDocs"],
 ) {
   const id = contentInfo?.id ?? null;
   // Invariant: an in-flight send clears flags on the object it started with.
-  element._rs ??= createCommentState(cid);
-  Object.assign(element._rs, {
+  element._notes ??= createCommentState(cid);
+  Object.assign(element._notes, {
     agentId: cid,
     selId: id,
     contentInfo,

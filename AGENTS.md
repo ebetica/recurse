@@ -1,5 +1,7 @@
 # Agent guide
 
+Most changes to Recurse should be a plugin instead of an edit to its source. Read `src/extensions/plugins/own/skills/recurse-plugins/SKILL.md` first.
+
 Every agent's context includes this contract. Read task-specific guidance as
 needed; don't copy it here.
 
@@ -68,8 +70,9 @@ Agents form a tree. The user and agents can message any agent.
   asynchronous work. Log how long a wait took and who held it. Loading the
   conversation the user has open is the critical path; best-effort warming and
   caching must never delay it.
-- Key uploads, published files, tool payloads, Artifacts, processes, and
-  worktree holders to conversations for quotas and cleanup. Ownership is
+- Key uploads, published files, tool payloads, processes, and worktree holders
+  to conversations for quotas and cleanup. Artifacts record the agent that made
+  them but outlive it; only an explicit delete removes one. Ownership is
   bookkeeping, not permission or cwd boundaries: one user owns the instance;
   never gate inter-agent reads or messages on tree relationships.
 - Name observable behaviour, not mechanisms, in settings, APIs, flags, keys,

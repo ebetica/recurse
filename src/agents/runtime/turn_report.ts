@@ -12,6 +12,8 @@ const LEGACY_TRIGGER_MAP = new Map([
 const VALID_TRIGGERS = new Set([
   ...LEGACY_TRIGGER_MAP.values(),
   ...LEGACY_TRIGGER_MAP.keys(),
+  "(turn started by an App message)",
+  "(turn started by a plugin message)",
 ]);
 const PYTHON_WHITESPACE =
   "\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
@@ -24,6 +26,8 @@ interface TurnReport {
   /** Messages received besides the trigger, by sender. */
   readonly user?: number;
   readonly agent?: number;
+  readonly app?: number;
+  readonly plugin?: number;
   readonly fromParent?: number;
   /** Earlier settled turns this report replaces. */
   readonly earlier?: number;
@@ -53,11 +57,20 @@ function cleanTrigger(value: unknown): string {
 // "(turn started by your message; received 2 from the user, 1 agent)".
 function headline(report: TurnReport): string {
   const trigger = cleanTrigger(report.trigger);
-  const { user = 0, fromParent = 0, agent = 0, earlier = 0 } = report;
+  const {
+    user = 0,
+    fromParent = 0,
+    agent = 0,
+    app = 0,
+    plugin = 0,
+    earlier = 0,
+  } = report;
   const received = [
     `${user} from the user`,
     `${fromParent} from you`,
     `${agent} agent`,
+    `${app} App`,
+    `${plugin} plugin`,
   ].filter((part) => !part.startsWith("0 "));
   const notes = [
     received.length ? `received ${received.join(", ")}` : "",

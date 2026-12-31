@@ -5,10 +5,7 @@ import { retire } from "../../../../src/utils/trash";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type Fixture, type Routes } from "../fixture";
 
-const SERVE = resolve(
-  import.meta.dir,
-  "../../../../src/environments/serve/cli.ts",
-);
+const SERVE = resolve(import.meta.dir, "../../../../src/plugin_command.ts");
 
 const demoLauncher = (state: string) => `
 const state = ${JSON.stringify(state)};
@@ -17,7 +14,7 @@ export async function start(input) {
   const port = listener.port;
   listener.stop(true);
   const serve = Bun.spawn(
-    [process.execPath, ${JSON.stringify(SERVE)}, "--plain", "--port", String(port), "--data", state + "/" + input.name],
+    [process.execPath, ${JSON.stringify(SERVE)},"serve", "--plain", "--port", String(port), "--data", state + "/" + input.name],
     { env: { ...process.env, RECURSE_ENVIRONMENT_TOKEN: input.token, RECURSE_ENVIRONMENT_TOKEN_ONCE: "1" }, detached: true, stdio: ["ignore", "ignore", "ignore"] },
   );
   serve.unref();
@@ -54,6 +51,43 @@ export function routes(fx: Fixture): Routes {
     ]);
   };
   return {
+    "environment-picture": async ({ label, move }) => {
+      const cid = "picture-move";
+      const show = () =>
+        sayDurable(cid, "Show the picture", "![plot](picture.svg)");
+      if (move) {
+        await sayDurable(cid, "Move here", "Moved", [
+          fauxAssistantMessage(
+            [fauxToolCall("chdir", { directory: ".", environment: "local" })],
+            { stopReason: "toolUse" },
+          ),
+        ]);
+      } else if (label) {
+        await instance.create.create({
+          cid,
+          title: "Pictures",
+          environment: String(label),
+        });
+        const picture = (environment: string, width: number) =>
+          fauxToolCall("write", {
+            environment,
+            path: "picture.svg",
+            content: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="20"/>`,
+          });
+        await sayDurable(cid, "Publish the picture", "Published", [
+          fauxAssistantMessage(
+            [picture(String(label), 20), picture("local", 40)],
+            { stopReason: "toolUse" },
+          ),
+          fauxAssistantMessage(
+            [fauxToolCall("publish", { paths: ["picture.svg"] })],
+            { stopReason: "toolUse" },
+          ),
+        ]);
+        await show();
+      } else await show();
+      return { cid };
+    },
     "seed-launched": async () => {
       state = await mkdtemp(join(tmpdir(), "browser-launched-"));
       const dir = join(process.env.PI_CODING_AGENT_DIR!, "launchers");

@@ -14,13 +14,16 @@ import {
   fauxProvider,
 } from "@earendil-works/pi-ai";
 import { buildApp, WebLogSink } from "../../src/web/app";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import { exportInstance, importInstance } from "../../src/transfer";
 import { probeServerLock, run } from "../../src/transfer/files";
+import { retirePath } from "../../src/utils/trash-sweep";
 import { held, until } from "./fixtures/durable_host/host";
 import { seedPiModelList } from "./pi_model_list_fixture";
 import { appWorld } from "./web_app_support";
 
 const SECRET = "sk-ant-api03-EXPORTLEAKCHECK";
+const deletedAgent = "0123456789ab";
 
 async function world() {
   const { root, env } = appWorld();
@@ -80,15 +83,27 @@ test("export and import refuse a live server, then move agents, memories and Art
       join(source.data, "hooks", "agents", lead, "audit.ts"),
       "export default {};",
     );
-    const repo = join(source.data, "artifact_repos", lead, "Plan-abc123");
-    await mkdir(repo, { recursive: true });
-    await run(["git", "init", "-q", repo]);
-    await run(["git", "-C", repo, "config", "user.name", "recurse-artifacts"]);
-    await run(["git", "-C", repo, "config", "user.email", "a@localhost"]);
-    await run(["git", "-C", repo, "config", "recurse.title", "The plan"]);
-    await writeFile(join(repo, "index.md"), "# Plan body");
-    await run(["git", "-C", repo, "add", "index.md"]);
-    await run(["git", "-C", repo, "commit", "-q", "-m", "plan"]);
+    for (const [owner, id] of [
+      [lead, "Plan-abc123"],
+      [deletedAgent, "Notes-def456"],
+    ] as const) {
+      const repo = join(source.data, "artifact_repos", owner, id);
+      await mkdir(repo, { recursive: true });
+      await run(["git", "init", "-q", repo]);
+      await run([
+        "git",
+        "-C",
+        repo,
+        "config",
+        "user.name",
+        "recurse-artifacts",
+      ]);
+      await run(["git", "-C", repo, "config", "user.email", "a@localhost"]);
+      await run(["git", "-C", repo, "config", "recurse.title", "The plan"]);
+      await writeFile(join(repo, "index.md"), "# Plan body");
+      await run(["git", "-C", repo, "add", "index.md"]);
+      await run(["git", "-C", repo, "commit", "-q", "-m", "plan"]);
+    }
     await writeFile(
       join(source.data, "auth.json"),
       JSON.stringify({ anthropic: { key: SECRET } }),
@@ -123,7 +138,7 @@ test("export and import refuse a live server, then move agents, memories and Art
     expect(manifest.agents.find((a) => a.id === child)?.parent).toBe(lead);
     expect(manifest.counts).toMatchObject({
       conversations: 2,
-      artifacts: 1,
+      artifacts: 2,
       uploads: 2,
       hooks: 1,
     });
@@ -199,6 +214,82 @@ test("export and import refuse a live server, then move agents, memories and Art
       ),
     ).toBe("original");
 
+    const orphan = join(
+      targetData,
+      "artifact_repos",
+      deletedAgent,
+      "Notes-def456",
+    );
+    await retirePath(orphan, join(targetData, "trash"));
+    await run(["git", "init", "-q", orphan]);
+    await writeFile(join(orphan, "index.md"), "Unpublished draft");
+    await importInstance({ ...options, apply: true });
+    expect(await readFile(join(orphan, "index.md"), "utf8")).toBe(
+      "Unpublished draft",
+    );
+    await retirePath(orphan, join(targetData, "trash"));
+    await importInstance({ ...options, apply: true });
+    expect(await readFile(join(orphan, "index.md"), "utf8")).toBe(
+      "# Plan body",
+    );
+
+    const later = await buildApp({
+      env: { ...appWorld().env, CHAT_DATA_DIR: source.data },
+      sink: new WebLogSink(() => {}),
+    });
+    let added: string;
+    try {
+      await later.instance.start();
+      await until(
+        () => later.instance.lifecycle.readinessSnapshot().ready,
+        30_000,
+      );
+      await later.instance.reap.requestReap(lead);
+      await until(
+        () =>
+          later.instance.conversations.agentExists(lead) === false &&
+          later.instance.conversations.agentExists(child) === false,
+      );
+      added = String(
+        (await later.instance.create.create({ title: "Added" })).id,
+      );
+    } finally {
+      await later.instance.shutdown();
+    }
+    const damage = async (owner: string) => {
+      const damaged = join(source.data, "artifact_repos", owner, "Torn-aa11");
+      await mkdir(join(damaged, ".git"), { recursive: true });
+      return damaged;
+    };
+    const next = { dataDir: source.data, out: archive, name: "Laptop" };
+    const torn = await damage(added);
+    await expect(exportInstance(next)).rejects.toThrow(`${added}/Torn-aa11`);
+    await retirePath(torn, join(source.data, "trash"));
+    await damage(deletedAgent);
+    const lines: string[] = [];
+    const log = (line: string) => lines.push(line);
+    const second = await exportInstance({ ...next, log });
+    expect(second.agents.map((agent) => agent.id)).toEqual([added]);
+    expect(second.counts.artifacts).toBe(2);
+    expect(lines).toEqual([
+      expect.stringContaining(`left out Artifact ${deletedAgent}/Torn-aa11`),
+    ]);
+    await artifacts.deleteArtifact(
+      {
+        artifactsDir: join(targetData, "artifact_repos"),
+        trashDir: join(targetData, "trash"),
+      },
+      deletedAgent,
+      "Notes-def456",
+      "",
+    );
+    const merged = await importInstance({ ...options, apply: true, log });
+    expect(merged.applied).toBe(true);
+    expect(lines).toContain(
+      `Skipped Artifact ${deletedAgent}/Notes-def456: it was deleted here, so it stays deleted.`,
+    );
+    expect(await Bun.file(join(orphan, "index.md")).exists()).toBe(false);
+
     const settingsOnly = join(target.root, "settings-only");
     await mkdir(join(settingsOnly, "settings"), { recursive: true });
     await writeFile(
@@ -254,6 +345,12 @@ test("export and import refuse a live server, then move agents, memories and Art
         apply: true,
       }),
     ).rejects.toThrow("link or device");
+    await writeFile(join(crafted, "memories", "note.md"), "note");
+    const dotted = join(target.root, "dotted.tar");
+    await run(["tar", "-cf", dotted, "-C", crafted, "memories/./note.md"]);
+    await expect(
+      importInstance({ ...options, archive: dotted, apply: true }),
+    ).rejects.toThrow("Unexpected archive member");
 
     const reopened = await buildApp({
       env: { ...appWorld().env, CHAT_DATA_DIR: targetData },
@@ -290,6 +387,7 @@ test("export and import refuse a live server, then move agents, memories and Art
       expect(await readFile(join(imported, "index.md"), "utf8")).toBe(
         "# Plan body",
       );
+      expect(reopened.instance.conversations.agentExists(added)).toBe(true);
       expect(
         (await run(["git", "-C", imported, "config", "recurse.title"])).trim(),
       ).toBe("The plan");

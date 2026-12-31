@@ -1,0 +1,7 @@
+{
+  "name": "rtk",
+  "title": "RTK",
+  "description": "Shortens the output agents get from common shell commands.",
+  "icon": "document",
+  "default": true
+}

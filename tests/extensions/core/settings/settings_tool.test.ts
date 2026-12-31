@@ -6,7 +6,9 @@ import {
   type FauxResponseStep,
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { RECURSE_SETTINGS_SKILL } from "../../../../src/coding_backend/skills";
+import { actions as permitted } from "../../../../src/permissions";
+import { actions } from "../../../../src/extensions/plugins/settings/contract";
+import { SETTINGS_SKILL } from "../../../../src/extensions/plugins/settings/server";
 import {
   buildFaux,
   ready,
@@ -18,7 +20,8 @@ import {
 afterEach(closeInstances);
 
 // Feature: #2892 settings and Artifacts remain discoverable and callable through Pi codemode.
-test("settings and Artifacts have native schemas and remain discoverable and callable from scripts", async () => {
+test("settings and Artifacts are absent until an agent loads them, and callable from scripts at once", async () => {
+  expect(Object.entries(actions)).toEqual(Object.entries(permitted));
   const { env } = world();
   const { instance, faux } = await buildFaux(env);
   await ready(instance);
@@ -43,7 +46,7 @@ test("settings and Artifacts have native schemas and remain discoverable and cal
       discovered = JSON.stringify(request.messages.at(-1));
       return fauxAssistantMessage(
         fauxToolCall("codemode", {
-          code: `text(await tools.read({path:${JSON.stringify(RECURSE_SETTINGS_SKILL)}})); text(await describeTool("recurse_settings")); text(await describeTool("artifact"));`,
+          code: `text(await tools.read({path:${JSON.stringify(SETTINGS_SKILL)}})); text(await describeTool("recurse_settings")); text(await describeTool("artifact"));`,
         }),
         { stopReason: "toolUse" },
       );
@@ -52,7 +55,7 @@ test("settings and Artifacts have native schemas and remain discoverable and cal
       described = JSON.stringify(request.messages.at(-1));
       return fauxAssistantMessage(
         fauxToolCall("codemode", {
-          code: 'text(await tools.recurse_settings({action:"levels"})); text(await tools.recurse_settings({action:"select_theme",name:"system"})); text(await tools.artifact({action:"list"}));',
+          code: 'text(await tools.recurse_settings({action:"levels"})); text(await tools.recurse_settings({action:"select_theme",name:"system"})); text(await tools.artifact({action:"list"})); for(const label of ["..",""]) { try { text(await tools.recurse_settings({action:"remove_environment",label})); } catch(error) { text(String(error)); } }',
         }),
         { stopReason: "toolUse" },
       );
@@ -73,16 +76,20 @@ test("settings and Artifacts have native schemas and remain discoverable and cal
   );
   await opened.conversation.waitForIdle(BACKGROUND_CONTEXT);
   expect(initial).toContain("api(");
-  expect(initial).toContain("<name>recurse-settings</name>");
-  expect(initial).toContain(RECURSE_SETTINGS_SKILL);
-  expect((await instance.agentTools.skillsFor(cid))?.[0]).toContainEqual(
-    expect.objectContaining({ name: "recurse-settings" }),
+  expect(initial).not.toContain("<name>recurse-settings</name>");
+  expect(initial).toContain("- recurse_settings: view or change Recurse");
+  expect((await instance.agentTools.skillsFor(cid))?.[0]).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: "recurse-settings" }),
+      expect.objectContaining({ name: "slides" }),
+    ]),
   );
-  expect(initial).toContain('"name":"recurse_settings"');
+  expect(initial).toContain('"name":"tool_search"');
+  expect(initial).not.toContain('"name":"recurse_settings"');
   expect(initial).not.toContain("### `recurse_settings`");
-  expect(initial).toContain('"name":"artifact"');
+  expect(initial).not.toContain('"name":"artifact"');
   expect(initial).not.toContain("### `artifact`");
-  expect(initial).toContain("Ghostty palette file");
+  expect(initial).not.toContain("Ghostty palette file");
   expect(discovered).toContain("recurse_settings");
   expect(discovered).toContain("artifact");
   expect(described).toContain("Ghostty palette file");
@@ -97,6 +104,39 @@ test("settings and Artifacts have native schemas and remain discoverable and cal
   expect(result).toContain("No Artifacts.");
   expect(result).toContain("default_level");
   expect(result).toContain("system");
+  expect(result).toContain("environment .. is not configured");
+  expect(result).toContain("environment  is not configured");
+  const parts = async () => {
+    const { context } = (await instance.durable.prompt(cid)).request as {
+      context: {
+        messages: { role: string; toolsAdded?: { name: string }[] }[];
+      };
+    };
+    return context.messages;
+  };
+  const before = await parts();
+  faux.setResponses([
+    fauxAssistantMessage(
+      fauxToolCall("tool_search", { query: "slide deck Artifacts", limit: 1 }),
+      { stopReason: "toolUse" },
+    ),
+    fauxAssistantMessage(fauxToolCall("artifact", { action: "list" }), {
+      stopReason: "toolUse",
+    }),
+    fauxAssistantMessage("Listed."),
+  ]);
+  await instance.delivery.deliver(cid, "List my Artifacts", {
+    origin: "operator",
+    messageId: "artifact-load",
+  });
+  await opened.conversation.waitForIdle(BACKGROUND_CONTEXT);
+  const after = await parts();
+  expect(after.slice(0, before.length)).toEqual(before);
+  const added = after.slice(before.length);
+  expect(added.flatMap((message) => message.toolsAdded ?? [])).toEqual([
+    expect.objectContaining({ name: "artifact" }),
+  ]);
+  expect(JSON.stringify(added.at(-1))).toContain("No Artifacts.");
   const capture = await instance.durable.prompt(cid);
   expect(JSON.stringify(capture.request)).toContain("api(");
 });

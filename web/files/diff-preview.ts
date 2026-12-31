@@ -1,4 +1,5 @@
 // Published patches share Changes' bounded per-hunk renderer and tokens.
+import "../preview-styles.js";
 import { html, type TemplateResult } from "lit";
 import { until } from "lit/directives/until.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
@@ -43,13 +44,6 @@ export function diffPreview(preview: FilePreviewState): unknown {
 }
 
 async function renderDiff(text: string): Promise<TemplateResult> {
-  if (!document.getElementById("diff-pane-css")) {
-    const link = document.createElement("link");
-    link.id = "diff-pane-css";
-    link.rel = "stylesheet";
-    link.href = "/static/diff.css";
-    document.head.appendChild(link);
-  }
   const lines = text.slice(0, 128_000).split("\n");
   const bounded = lines.slice(0, MAX_RENDER_ROWS).join("\n");
   const parts: string[] = [];

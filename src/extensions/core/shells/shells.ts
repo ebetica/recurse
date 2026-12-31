@@ -4,12 +4,20 @@
 // background abort/Stop processes stop tasks. ShellHandoff steps.
 
 import { Type } from "typebox";
+import { point } from "../../../shared/extension_points";
+import { commands } from "./commands.ts";
 import { randomUUID } from "node:crypto";
-import { readdir, rmdir, stat } from "node:fs/promises";
-import type { Context } from "@earendil-works/chord/context";
+import { appendFile, mkdir, readdir, rmdir, stat } from "node:fs/promises";
+import {
+  BACKGROUND_CONTEXT,
+  type Context,
+  withAbortSignal,
+} from "@earendil-works/chord/context";
 import type { Connection } from "@earendil-works/pi-env";
+import type { BackgroundJob } from "../../../plugin";
 import {} from "@earendil-works/pi-ai";
 import {
+  type Conversation,
   type ConversationId,
   defineExtension,
   defineTask,
@@ -43,20 +51,31 @@ import {
   ShellRegistry,
 } from "./registry.ts";
 import { TOOL_CALL_ID_ENV } from "./launch.ts";
+import { LAUNCH_ENV, sweepLocalLaunches } from "./launch_sweep.ts";
+import { RegistryStore, type ShellRecord } from "./persist.ts";
 import {
-  LAUNCH_ENV,
-  type LaunchSweep,
-  sweepLocalLaunches,
-} from "./launch_sweep.ts";
-import { RegistryStore } from "./persist.ts";
-import { maskedStream, modelStep } from "../../../utils";
-import { LOG_ENVIRONMENT, logRef, middleElide } from "./status.ts";
+  abortable,
+  AbortScope,
+  maskedStream,
+  modelStep,
+  withTimeout,
+} from "../../../utils";
+import {
+  exitDescription,
+  LOG_ENVIRONMENT,
+  logRef,
+  middleElide,
+} from "./status.ts";
 import {
   createScripts,
   SCRIPT_TASK,
   type ScriptInput,
   scriptLabel,
 } from "./scripts.ts";
+
+const runCommand = point("command.run", (command) => command, {
+  schema: Type.String({ minLength: 1 }),
+});
 
 export const SHELL_TASK = "recurse.shell";
 /** The tool-task memo holding a bash call's launch id. */
@@ -94,6 +113,7 @@ type DurableShellScope = {
 };
 
 export type ShellsOptions = {
+  baseEnv?: Record<string, string>;
   scope(
     api: { conversationId: ConversationId } & DocumentReader,
     context: Context,
@@ -108,10 +128,19 @@ export type ShellsOptions = {
     label: string | undefined,
     context: Context,
   ): Promise<{ environment: ShellEnvironment; cwd: string } | undefined>;
-  /** Kills setsid descendants by launch id; the local process table by default. */
-  sweepLaunches?: LaunchSweep;
   /** Stop a group left on `environment`; false keeps the record for a retry. */
-  stopRemote?(environment: string, pgid: number): Promise<boolean>;
+  stopRemote?(
+    environment: string,
+    pgid: number,
+    pairing?: string,
+  ): Promise<boolean>;
+  recoverRemote?(id: string, work: () => Promise<boolean>): Promise<void>;
+  /** Keeps a command on the server's computer in the agent's folders. */
+  limits?(
+    scope: DurableShellScope,
+    api: DocumentReader,
+    context: Context,
+  ): Promise<CommandLimits | undefined>;
   monitor?: Partial<MonitorWakeConfig>;
   report?(error: unknown): void;
   /** The codemode tool background scripts run. */
@@ -119,6 +148,15 @@ export type ShellsOptions = {
   /** A wait of at least LONG_WAIT_SECONDS started (true) or ended (false). */
   longWait?(waiting: boolean): void;
 };
+
+interface CommandLimits {
+  /** Goes before the whole command. */
+  argv: readonly string[];
+  /** What `argv` starts with, in place of the scope's variables. */
+  env: Record<string, string>;
+  /** Added to a failed command's output if that looks refused. */
+  refusal(output: string): string | undefined;
+}
 
 type Ownership = {
   shellId: string;
@@ -132,6 +170,7 @@ type Ownership = {
 };
 
 type ShellInput = Ownership & {
+  silent?: boolean;
   key: string;
   mode: "background" | "monitor";
   /** First still-running notice; null for monitors, which get none. */
@@ -140,6 +179,7 @@ type ShellInput = Ownership & {
   inactivityMs: number;
   /** The bash call's launch id; absent in tasks of earlier versions. */
   launch?: string;
+  left?: Shell["left"];
 };
 
 type ShellCheckpoint =
@@ -150,8 +190,14 @@ type ShellCheckpoint =
       quietSince: number;
       reminders: number;
       batches: number;
+      /** The command ended; what it left running keeps the shell. */
+      left?: Shell["left"];
     }
-  | { phase: "notify"; message: string }
+  | {
+      phase: "notify";
+      /** Null: quiet leftovers ended. */
+      message: string | null;
+    }
   | { phase: "stop" };
 
 type ShellResult = { event: "exit" | "lost" | "stopped"; gone: boolean };
@@ -160,6 +206,8 @@ type Watch = {
   registry: ShellRegistry;
   shell: Shell;
   exit?: string;
+  /** The exit notice of a command that left processes running. */
+  left?: string;
   monitor?: MonitorWakeCoalescer;
   batches: { id: string; message: string; chatty: boolean }[];
   wake?: () => void;
@@ -209,6 +257,15 @@ function userInputWaitText(count: number): string {
 }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** Set again right before a command, because the /bin/sh around it can change them. */
+const SHELL_NAMES = [
+  "SHLVL",
+  "_",
+  "OLDPWD",
+  "SHELLOPTS",
+  "BASHOPTS",
+  "POSIXLY_CORRECT",
+];
 
 function ownershipOf(shell: Shell & { pid: number }): Ownership {
   return {
@@ -324,7 +381,12 @@ export function createShells(host: ShellsOptions) {
     return { answers, others };
   }
   // Invariant: registry.run spawns synchronously with these launch/call ids.
-  let launching: { launch: string; callId: string } | undefined;
+  let launching:
+    | { launch: string; callId: string; limits: CommandLimits | undefined }
+    | undefined;
+  const limited = new WeakMap<Shell, CommandLimits>();
+  const refusal = (shell: Shell, output: string) =>
+    shell.exitCode === 0 ? undefined : limited.get(shell)?.refusal(output);
   let closing = false;
   const report = (error: unknown) => {
     try {
@@ -344,8 +406,14 @@ export function createShells(host: ShellsOptions) {
         });
         const watch = watches.get(id);
         if (!watch) return;
-        watch.exit = text;
+        const refused = refusal(watch.shell, text);
+        watch.exit = refused ? `${text}\n${refused}` : text;
         watch.monitor?.dispose();
+        watch.wake?.();
+      } else if (opts.left) {
+        const watch = watches.get(opts.left);
+        if (!watch) return;
+        watch.left = text;
         watch.wake?.();
       } else if (opts.monitor) {
         watches
@@ -372,28 +440,34 @@ export function createShells(host: ShellsOptions) {
           agentTempDir: scope.env.RECURSE_AGENT_TMPDIR,
           ...scope.config,
           shell: "/usr/bin/env",
-          // On an environment: only the agent's remote environment over the
-          // environment's own HOME and PATH, never the server's variables.
-          shellArgs: (command, env, remote) => [
-            ...(remote ? [] : ["-i"]),
-            ...Object.entries({
-              ...(remote ? {} : envs.get(key)),
-              ...callEnvironment(launching),
-              ...(remote ? env : {}),
-            })
-              .filter(
-                ([name, value]) => ENV_NAME.test(name) && value !== undefined,
-              )
-              .map(([name, value]) => `${name}=${value}`),
-            "bash",
-            "-c",
-            command,
-          ],
+          // Invariant: Others can read a command line, so of the agent's
+          // variables only SHELL_NAMES go here; the process gets the rest.
+          shellArgs: (command, env, remote) => {
+            const own = remote ? env : envs.get(key)!;
+            const set = { ...callEnvironment(launching) };
+            const unset: string[] = [];
+            for (const name of SHELL_NAMES)
+              if (own[name] !== undefined) set[name] = own[name];
+              else if (!remote) unset.push("-u", name);
+            return [
+              ...unset,
+              ...Object.entries(set).map(([name, value]) => `${name}=${value}`),
+              "bash",
+              "-c",
+              command,
+            ];
+          },
         },
         new RegistryStore(host.stateDir, key, { keepTerminated: 0 }),
         {
           ownerId: key,
-          environment: () => envs.get(key) ?? {},
+          interrupted: (store, record) => recoverRecord(host, store, record),
+          environment: () =>
+            Object.fromEntries(
+              Object.entries(
+                launching?.limits?.env ?? envs.get(key) ?? {},
+              ).filter(([name]) => ENV_NAME.test(name)),
+            ),
           scripts: () => scripts.running(key).length,
           connection: host.connection?.(),
         },
@@ -438,6 +512,7 @@ export function createShells(host: ShellsOptions) {
     content: string,
     context: Context,
   ) {
+    if (input.silent) return;
     // Spec: Still-running/inactivity notices do not end a wait.
     await notice(
       runtime,
@@ -467,7 +542,11 @@ export function createShells(host: ShellsOptions) {
     const entry = noticesOf(key);
     // Spec: shellNotice marks stored text through pi-messages; provider
     // adapters rebuild text without that mark.
-    const part = { type: "text" as const, text: content, shellNotice: true };
+    const part = {
+      type: "text" as const,
+      text: content,
+      shellNotice: true,
+    };
     const posting = conversation
       .submit(
         { type: "input", content: [part], whenBusy: "steer", requestId },
@@ -506,6 +585,7 @@ export function createShells(host: ShellsOptions) {
         quietSince: input.backgroundedAt,
         reminders: 0,
         batches: 0,
+        ...(input.left ? { left: input.left } : {}),
       };
     },
     phases: {
@@ -515,7 +595,8 @@ export function createShells(host: ShellsOptions) {
         if (!entry) {
           // Invariant: A shell unknown to this process ran in a departed
           // host's daemon, which killed its group when it exited.
-          await post(runtime, input, "lost", lostText(input), context);
+          if (task.state.checkpoint.left !== "quiet")
+            await post(runtime, input, "lost", lostText(input), context);
           await runtime.commit(() => {
             modelStep("ShellHandoff", "Lost", input.shellId);
             return done("lost", true);
@@ -524,6 +605,7 @@ export function createShells(host: ShellsOptions) {
         }
         const { registry, shell } = entry;
         const withReminder = async (text: string, chatty = false) => {
+          if (input.silent) return text;
           registry.reminders.advance(
             await conversationTokens(runtime, runtime.conversationId, context),
           );
@@ -542,8 +624,16 @@ export function createShells(host: ShellsOptions) {
           );
         };
         for (;;) {
+          if (entry.left !== undefined) {
+            const message = await withReminder(entry.left);
+            entry.left = undefined;
+            await post(runtime, input, "command", message, context);
+            await advance({ ...state, left: shell.left, noticeAt: null });
+            continue;
+          }
           if (entry.exit !== undefined) {
-            const message = await withReminder(entry.exit);
+            const message =
+              state.left === "quiet" ? null : await withReminder(entry.exit);
             await runtime.commit(() => {
               modelStep("ShellHandoff", "Checkpoint", input.shellId);
               return {
@@ -598,7 +688,7 @@ export function createShells(host: ShellsOptions) {
             continue;
           }
           const quietUntil =
-            input.inactivityMs > 0
+            input.inactivityMs > 0 && !state.left
               ? state.quietSince + input.inactivityMs
               : undefined;
           if (quietUntil !== undefined && now >= quietUntil) {
@@ -640,7 +730,8 @@ export function createShells(host: ShellsOptions) {
       },
       notify: async (task, runtime, context) => {
         const state = task.state.checkpoint;
-        await post(runtime, task.input, "exit", state.message, context);
+        if (state.message !== null)
+          await post(runtime, task.input, "exit", state.message, context);
         unwatch(task.input.shellId);
         await runtime.commit(() => {
           modelStep("ShellHandoff", "FinishTask", task.input.shellId);
@@ -662,8 +753,7 @@ export function createShells(host: ShellsOptions) {
       const { launch } = task.input;
       const gone =
         launch === undefined ||
-        (await (host.sweepLaunches ?? sweepLocalLaunches)(new Set([launch])))
-          .length === 0;
+        (await sweepLocalLaunches(new Set([launch]))).length === 0;
       await runtime.commit(() => {
         modelStep("ShellHandoff", "Abort", task.input.shellId);
         return {
@@ -677,6 +767,89 @@ export function createShells(host: ShellsOptions) {
       }, context);
     },
   });
+
+  /** Record a running shell as a task, which outlives the call. */
+  async function handOff(
+    registry: ShellRegistry,
+    shell: Shell,
+    key: string,
+    api: ToolExecutionApi | Conversation,
+    context: Context,
+    options: Pick<ShellInput, "inactivityMs" | "launch" | "left">,
+  ): Promise<void> {
+    await registry.flushPersistence(shell);
+    const { backgroundedAt } = shell;
+    const monitor = shell.mode === "monitor";
+    const input: ShellInput = {
+      ...ownershipOf(shell as Shell & { pid: number }),
+      key,
+      mode: monitor ? "monitor" : "background",
+      noticeAt:
+        monitor || options.left
+          ? null
+          : backgroundedAt + delayMsForStep(0, registry.cfg.scheduleSeconds),
+      backgroundedAt,
+      ...options,
+    };
+    if (!("createTask" in api)) {
+      await api.commit(
+        (tx) =>
+          tx.createTask(
+            ShellTask,
+            { ...input, silent: true, noticeAt: null },
+            { ownership: { kind: "conversation" }, background: true },
+          ),
+        context,
+      );
+      return;
+    }
+    await api.createTask(
+      ShellTask,
+      input,
+      { ownership: { kind: "conversation" }, background: true },
+      context,
+    );
+  }
+
+  async function start(
+    registry: ShellRegistry,
+    scope: DurableShellScope,
+    api: DocumentReader,
+    context: Context,
+    remote: Awaited<ReturnType<NonNullable<ShellsOptions["environmentFor"]>>>,
+    launch: string,
+    callId: string,
+    command: string,
+    mode: Shell["mode"],
+    limit?: number,
+    silent = false,
+  ) {
+    const cwd = remote?.cwd ?? scope.cwd;
+    // Invariant: Tasks own inactivity reminders; keep the registry timer off.
+    const limits = remote
+      ? undefined
+      : await host.limits?.(scope, api, context);
+    // A command may have deleted its private scratch folder, with the logs.
+    await mkdir(registry.cfg.logDir, { recursive: true, mode: 0o700 });
+    context.abortSignal?.throwIfAborted();
+    launching = { launch, callId, limits };
+    const shell = registry.run(
+      command,
+      mode,
+      cwd,
+      limit,
+      callId,
+      remote?.environment,
+      undefined,
+      limits?.argv,
+      silent,
+    );
+    launching = undefined;
+    shell.launch = launch;
+    if (limits) limited.set(shell, limits);
+
+    return shell;
+  }
 
   const bash = defineTool({
     name: "bash",
@@ -705,8 +878,7 @@ export function createShells(host: ShellsOptions) {
           },
         },
       });
-      const command = args.command;
-      if (typeof command !== "string" || command.trim() === "") {
+      if (typeof args.command !== "string" || args.command.trim() === "") {
         return result("Error: `command` must be a non-empty string.");
       }
       const scope = await host.scope(api, context);
@@ -718,6 +890,16 @@ export function createShells(host: ShellsOptions) {
         context,
       );
       const cwd = remote?.cwd ?? scope.cwd;
+      const text = runCommand(args.command, {
+        agent: scope.key,
+        environment: remote?.environment.label ?? "local",
+        cwd,
+        env: { ...(remote?.environment.env ?? scope.env) },
+        baseEnv: remote ? {} : { ...host.baseEnv },
+      });
+      const command = await (context.abortSignal
+        ? abortable(Promise.resolve(text), context.abortSignal)
+        : text);
       registry.reminders.advance(
         await conversationTokens(api, api.conversationId, context),
       );
@@ -735,18 +917,19 @@ export function createShells(host: ShellsOptions) {
         randomUUID(),
         context,
       );
-      // Invariant: Tasks own inactivity reminders; keep the registry timer off.
-      launching = { launch, callId: api.callId };
-      const shell = registry.run(
+      const shell = await start(
+        registry,
+        scope,
+        api,
+        context,
+        remote,
+        launch,
+        api.callId,
         command,
         mode,
-        cwd,
         args.limit,
-        api.callId,
-        remote?.environment,
       );
       using _output = registry.retainOutput(shell);
-      launching = undefined;
       const quietMs = inactivityMs(
         args.inactivityReminderSeconds,
         registry.cfg.inactivityReminderMs,
@@ -757,9 +940,11 @@ export function createShells(host: ShellsOptions) {
       if (note) advisories.push(note);
       await registry.waitForLaunch(shell, context.abortSignal);
       const failure = (text: string) =>
-        shell.launchErrorMessage
-          ? `Failed to start command in ${cwd}: ${shell.launchErrorMessage}`
-          : text;
+        shell.launchError === "unconfirmed"
+          ? shell.launchErrorMessage!
+          : shell.launchErrorMessage
+            ? `Failed to start command in ${cwd}: ${shell.launchErrorMessage}`
+            : text;
       if (shell.status === "error") {
         unwatch(shell.id);
         return result(
@@ -768,7 +953,6 @@ export function createShells(host: ShellsOptions) {
             : failure(`Failed to start command: ${command}`),
         );
       }
-      const owner = ownershipOf(shell as Shell & { pid: number });
       const details: JsonObject = {
         shellId: shell.id,
         mode,
@@ -780,29 +964,15 @@ export function createShells(host: ShellsOptions) {
         await registry.discardUnowned(shell);
         return result(`${prefix}; command stopped.`);
       };
-      const detach = async (): Promise<boolean> => {
-        await registry.flushPersistence(shell);
-        const backgroundedAt = shell.backgroundedAt;
-        const input: ShellInput = {
-          ...owner,
-          key: scope.key,
-          mode: shell.mode === "monitor" ? "monitor" : "background",
-          noticeAt:
-            shell.mode === "monitor"
-              ? null
-              : backgroundedAt +
-                delayMsForStep(0, registry.cfg.scheduleSeconds),
-          backgroundedAt,
-          inactivityMs: quietMs,
-          ...(remote ? {} : { launch }),
-        };
+      // `left`: only once this call returned the command's exit; otherwise the
+      // task has yet to post it.
+      const detach = async (left?: Shell["left"]): Promise<boolean> => {
         try {
-          await api.createTask(
-            ShellTask,
-            input,
-            { ownership: { kind: "conversation" }, background: true },
-            context,
-          );
+          await handOff(registry, shell, scope.key, api, context, {
+            inactivityMs: quietMs,
+            ...(remote ? {} : { launch }),
+            ...(left ? { left } : {}),
+          });
           return true;
         } catch (error) {
           report(error);
@@ -877,18 +1047,29 @@ export function createShells(host: ShellsOptions) {
         await stream();
         signal?.removeEventListener("abort", abortForeground);
       }
-      if (shell.completed) waited = "exited";
+      if (shell.completed || shell.left) waited = "exited";
       const seconds = Math.round(registry.cfg.foregroundWaitMs / 1000);
       if (waited === "exited") {
+        const left = shell.completed ? undefined : shell.left;
+        // Invariant: Watch before the first await, so their end isn't missed.
+        if (left) watch(registry, shell);
+        else modelStep("ShellHandoff", "Return", shell.id);
         await registry.flushPersistence(shell);
         const out = await registry.trimmedOutput(shell);
-        if (shell.status !== "killed" && shell.exitCode === 0)
-          return result(out);
-        const status =
-          shell.status === "killed"
-            ? "killed by signal"
-            : `exited ${shell.exitCode}`;
-        return result(`Command ${status}.\n${out}`);
+        const refused = refusal(shell, out);
+        if (refused) advisories.push(refused);
+        if (left && (await detach(left))) advisories.push(shell.leftText!);
+        else if (left) {
+          unwatch(shell.id);
+          await registry.discardUnowned(shell);
+          advisories.push(
+            "What it left running was stopped: its shell task could not be recorded.",
+          );
+        }
+        const kept = left ? { ...details, mode: "background" } : {};
+        if (!shell.signal && shell.exitCode === 0) return result(out, kept);
+        const status = exitDescription(shell, shell.signal && "signal");
+        return result(`Command ${status}.\n${out}`, kept);
       }
       const capFull = async () => {
         const recovery = registry.liveShellCapMessage();
@@ -940,7 +1121,7 @@ export function createShells(host: ShellsOptions) {
           context,
         );
         const running = [
-          ...registry.runningDetached(),
+          ...[...registry.runningDetached()].filter((shell) => !shell.left),
           ...scripts.running(scope.key),
         ];
         if (answers > 0)
@@ -1032,6 +1213,41 @@ export function createShells(host: ShellsOptions) {
   return {
     extension,
     task: ShellTask,
+    ...commands(
+      registries,
+      async (api, command, launch) => {
+        const ctx = BACKGROUND_CONTEXT;
+        const scope = await host.scope(api, ctx);
+        const registry = registryFor(scope);
+        const remote = await host.environmentFor?.(api, undefined, ctx);
+        const shell = await start(
+          registry,
+          scope,
+          api,
+          ctx,
+          remote,
+          launch,
+          launch,
+          command,
+          "background",
+          undefined,
+          true,
+        );
+
+        watch(registry, shell);
+        return {
+          registry,
+          shell,
+          attach: (conversation) =>
+            handOff(registry, shell, scope.key, conversation, ctx, {
+              inactivityMs: 0,
+              ...(remote ? {} : { launch }),
+            }),
+        };
+      },
+      unwatch,
+    ),
+    hasActiveScripts: scripts.active,
     // Run the model's codemode call; long scripts continue in the background.
     async codemode(
       code: string,
@@ -1049,10 +1265,112 @@ export function createShells(host: ShellsOptions) {
         context,
       );
     },
+    // A nested tool holds only the script, which backgrounds itself.
+    async background(
+      job: BackgroundJob,
+      api: ToolExecutionApi,
+      context: Context,
+    ): Promise<ToolExecutionResult> {
+      const scope = await host.scope(api, context);
+      const registry = registryFor(scope);
+      const startedAt = Date.now();
+      const waitMs = registry.cfg.foregroundWaitMs;
+      const late = (outcome: string): ToolExecutionResult => ({
+        output: [
+          {
+            type: "text",
+            text: `${job.name} still running after ${Math.round(waitMs / 1000)}s${outcome}`,
+          },
+        ],
+      });
+      const stop = new AbortScope(context.abortSignal);
+      let settled = false;
+      // Invariant: The call's own context is aborted when the call returns.
+      const result = job
+        .run(withAbortSignal(stop.signal, BACKGROUND_CONTEXT))
+        .finally(() => (settled = true));
+      let shell: Shell | undefined;
+      try {
+        await withTimeout(() => result, waitMs).catch(() => {});
+        if (settled) return await result;
+        const call = await api.getTask(api.taskId, context);
+        if ((call!.input as { kind?: string }).kind === "nested")
+          return await result;
+        const process = await job.process(result);
+        // The job runs on this server, whatever environment is current.
+        const remote = await host
+          .environmentFor?.(api, undefined, context)
+          .catch(() => true);
+        if (settled) return await result;
+        if (!registry.hasDetachedSlot()) {
+          stop.abort();
+          return late(
+            `, but the live background-shell limit is full; it was not backgrounded. ${job.cancelled}\n${registry.liveShellCapMessage()}`,
+          );
+        }
+        stop.dispose();
+        const end = async (text: string, code: number) => {
+          await appendFile(shell!.logPath, text);
+          return code;
+        };
+        shell = registry.run(
+          job.label,
+          "background",
+          "/",
+          undefined,
+          api.callId,
+          undefined,
+          async () => ({
+            pid: process.pid,
+            close: () => stop.abort(),
+            exited: result.then(
+              ({ output = [] }) =>
+                end(
+                  output
+                    .map((part) => ("text" in part ? part.text : ""))
+                    .join("\n"),
+                  0,
+                ),
+              (error: unknown) =>
+                process.ended ? process.exited : end(String(error), 1),
+            ),
+          }),
+        );
+        // Show the tool as called, not as a rewritten command.
+        Object.assign(shell, { command: job.label, startedAt });
+        watch(registry, shell);
+        await registry.waitForLaunch(shell);
+        if (shell.status === "error") throw new Error(shell.launchErrorMessage);
+        await handOff(registry, shell, scope.key, api, context, {
+          inactivityMs: registry.cfg.inactivityReminderMs,
+        });
+        return late(
+          ` — backgrounded as shell \`${shell.id}\` (pid ${shell.pid}, pgid ${shell.pgid}). End your message; you will be notified with its result.\n${job.stop}${remote ? ', with environment: "local"' : ""}: \`kill -- -${shell.pgid}\``,
+        );
+      } catch (error) {
+        stop.abort();
+        if (shell) {
+          unwatch(shell.id);
+          await registry.discardUnowned(shell);
+        }
+        throw error;
+      } finally {
+        stop.dispose();
+      }
+    },
     /** Keep scripts started so far, in every conversation these shells
      * serve, from backgrounding; stop those that did. */
     holdScripts(): void {
       scripts.hold();
+    },
+    /** Launch ids of commands that ended but left processes running, or whose
+     * leftovers are still being looked for. */
+    endedLaunches(): Set<string> {
+      return new Set(
+        [...registries.values()].flatMap((registry) => [
+          ...registry.endedLaunches(),
+        ]),
+      );
     },
     // Refuse commands and stop all owned groups, independently of Harness join.
     async shutdown(): Promise<void> {
@@ -1088,13 +1406,16 @@ export async function stopConversationShells(
   conversationId: ConversationId,
   context: Context,
   inspection?: HarnessInspection,
+  shellId?: string,
 ): Promise<{ stopped: number; pending: string[] }> {
   const tasks = (inspection ?? (await harness.inspect(context))).tasks
     .map((task) => task.record)
     .filter(
       (record) =>
         (record.kind === SHELL_TASK || record.kind === SCRIPT_TASK) &&
-        record.conversationId === conversationId,
+        record.conversationId === conversationId &&
+        (shellId === undefined ||
+          (record.input as ShellInput).shellId === shellId),
     );
   await Promise.all(tasks.map((task) => harness.abortTask(task.id, context)));
   let stopped = 0;
@@ -1117,14 +1438,41 @@ export async function stopConversationShells(
   return { stopped, pending };
 }
 
+async function recoverRecord(
+  {
+    stopRemote,
+    recoverRemote,
+  }: Pick<ShellsOptions, "stopRemote" | "recoverRemote">,
+  store: RegistryStore,
+  record: ShellRecord,
+) {
+  // Invariant: A remote pgid is that environment's; it is never signalled here.
+  const recover = async () => {
+    if (
+      record.machine !== undefined &&
+      record.pgid !== undefined &&
+      record.status === "running" &&
+      !(await stopRemote?.(record.machine, record.pgid, record.pairing))
+    )
+      return false;
+    const removed = store.remove(record.id);
+    modelStep("ShellHandoff", "Recover", record.id);
+    await removed;
+    return true;
+  };
+  if (record.machine && recoverRemote) await recoverRemote(record.id, recover);
+  else await recover();
+}
+
 // Before resume, kill what carries the launch ids of interrupted bash calls and
 // shell tasks (setsid descendants; their groups died with the old daemon), then
-// drop the shell records. One that also clears that environment escapes.
-// Returns pids not proven gone.
+// drop the shell records. One that clears that environment escapes; shutdown
+// leaves `spared` ones to the next start. Returns pids not proven gone.
 export async function recoverInterruptedCommands(
   harness: Harness,
-  host: Pick<ShellsOptions, "stateDir" | "sweepLaunches" | "stopRemote">,
+  host: Pick<ShellsOptions, "stateDir" | "stopRemote" | "recoverRemote">,
   context: Context,
+  spared: ReadonlySet<string> = new Set(),
 ): Promise<number[]> {
   const launches = new Set<string>();
   for (const { record } of (await harness.inspect(context)).tasks) {
@@ -1134,26 +1482,15 @@ export async function recoverInterruptedCommands(
         : record.kind === SHELL_TASK
           ? (record.input as Partial<ShellInput>).launch
           : undefined;
-    if (typeof launch === "string") launches.add(launch);
+    if (typeof launch === "string" && !spared.has(launch)) launches.add(launch);
   }
-  const pending = await (host.sweepLaunches ?? sweepLocalLaunches)(launches);
+  const pending = await sweepLocalLaunches(launches);
   if (pending.length) return pending;
   // Invariant: Detached handoff settles accepted ownership snapshots.
   for (const key of await readdir(host.stateDir).catch(() => [] as string[])) {
     const store = new RegistryStore(host.stateDir, key);
-    for (const record of await store.readAll()) {
-      // Invariant: A remote pgid is that environment's; it is never signalled here.
-      if (
-        record.machine !== undefined &&
-        record.pgid !== undefined &&
-        record.status === "running" &&
-        !(await host.stopRemote?.(record.machine, record.pgid))
-      )
-        continue;
-      const removed = store.remove(record.id);
-      modelStep("ShellHandoff", "Recover", record.id);
-      await removed;
-    }
+    for (const record of await store.readAll())
+      await recoverRecord(host, store, record);
     await store.removeStaleTemps();
     await rmdir(store.dir).catch(() => undefined);
   }

@@ -6,6 +6,8 @@ import { homeBackend } from "./backends/backend.js";
 import { replaceAddress } from "./browser-history.js";
 import { embeddedFrameHidden } from "./state.js";
 import { call, connectionHealth } from "./api.js";
+import { VIEWING_HEADER } from "../src/shared/presence.js";
+import { showPeopleHere, viewingNow } from "./people-here.js";
 import { refreshTheme } from "./live-theme/index.js";
 import {
   HealthProbe,
@@ -110,20 +112,34 @@ export function startConnectionMonitoring(
 
   const checkGeneration = async (signal: AbortSignal): Promise<boolean> => {
     try {
+      const viewing = viewingNow();
       const response = await call(
         "GET /api/version",
-        { init: { cache: "no-store", signal } },
+        {
+          init: {
+            cache: "no-store",
+            signal,
+            headers: viewing ? { [VIEWING_HEADER]: viewing } : {},
+          },
+        },
         { availability: "core", timeoutMs: 8_000 },
       );
-      if (!response.ok) return false;
+      if (!response.ok) {
+        showPeopleHere([]);
+        return false;
+      }
       const data = await response.json();
       homeBackend.apiVersion = data.api ?? null;
+      homeBackend.createTakesId = data.create_takes_id === true;
       void refreshTheme(data.theme, signal).catch(() => {});
       const current = data.version || "";
       // Invariant: Recovery wiring starts at boot, but stale-shell navigation
       // waits for current tree/thread completion. Failed initial reads leave
       // the usable shell and explicit connection recovery available.
-      if (!generationEnabled) return true;
+      if (!generationEnabled) {
+        showPeopleHere(data.people ?? []);
+        return true;
+      }
       const decision = generationDecision(
         loadedVersion,
         current,
@@ -146,8 +162,11 @@ export function startConnectionMonitoring(
           showUpdateStatus("The app update did not finish.", current);
         else attemptUpdate(current, true);
       }
+      // Checks stop while an update waits, so the list would go stale.
+      showPeopleHere(updateTarget ? [] : (data.people ?? []));
       return true;
     } catch {
+      if (!signal.aborted) showPeopleHere([]);
       return false;
     }
   };
@@ -230,6 +249,8 @@ export function startConnectionMonitoring(
     manualRetry = true;
     announcement.textContent = "Retrying the connection to Recurse.";
     paint(connectionHealth.snapshot());
+    // A check already running may hang on a dead connection: start a new one.
+    probe.cancel();
     const pending = requestProbe(true, false);
     const finished = (ok: boolean) => {
       manualRetry = false;

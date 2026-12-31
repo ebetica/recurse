@@ -9,14 +9,21 @@ import {
   type Context,
 } from "@earendil-works/chord/context";
 import { RemoteExecutionEnv } from "@earendil-works/pi-env";
-import type { BinaryReader, DirReader } from "@earendil-works/pi-durable/env";
-import { asConnection, type EnvironmentClient } from "../environments";
+import type {
+  BinaryReader,
+  DirReader,
+  FileInfo,
+  ExecutionEnv,
+} from "@earendil-works/pi-durable/env";
+import type { Place } from "../agents/durable/host/places";
 import { HOME_AGENT } from "../agents/durable/host";
+import { anyAbortSignal } from "../utils";
 import {
   EXPLORER_CHUNK_BYTES,
   EXPLORER_DOWNLOAD_BYTES,
   EXPLORER_PAGE_SIZE,
   type ExplorerScope,
+  type ExplorerRequests,
 } from "./explorer_io";
 import type {
   ExplorerListing,
@@ -34,6 +41,13 @@ const SEARCH_BYTES = 2 * 1024 * 1024;
 const SEARCH_RESULTS = 50;
 const CHANGED = "The file destination changed; reopen it before saving.";
 
+interface Listing {
+  reader: DirReader;
+  root: string;
+  path: string;
+  next?: FileInfo;
+}
+
 interface Held<T> {
   owner: string;
   value: T;
@@ -46,29 +60,29 @@ interface Held<T> {
 export class RemoteExplorer {
   #files: RemoteExecutionEnv | null = null;
   #welcome: object | null = null;
-  #cursors = new Map<
-    string,
-    Held<{ reader: DirReader; root: string; path: string }>
-  >();
+  #cursors = new Map<string, Held<Listing>>();
   #downloads = new Map<string, Held<BinaryReader>>();
   #saving: Promise<unknown> = Promise.resolve();
 
   constructor(
     readonly label: string,
-    readonly client: EnvironmentClient,
+    readonly place: Place,
   ) {}
 
   #env(): RemoteExecutionEnv {
-    const state = this.client.state;
-    if (state.state !== "connected")
+    const state = this.place.state();
+    if (!state.connected)
       throw new HttpError(503, `environment ${this.label} is not connected`);
-    if (this.#files === null || this.#welcome !== state.welcome) {
+    if (
+      this.#files === null ||
+      this.#welcome !== (state.session ?? this.place)
+    ) {
       this.close();
-      this.#welcome = state.welcome;
+      this.#welcome = state.session ?? this.place;
       this.#files = new RemoteExecutionEnv({
-        connection: asConnection(this.client.connection(HOME_AGENT)),
+        connection: this.place.connection(HOME_AGENT),
         id: `pi-env:machine:${this.label}`,
-        cwd: state.welcome.data ?? "/",
+        cwd: state.data ?? "/",
       });
     }
     return this.#files;
@@ -177,11 +191,9 @@ export class RemoteExplorer {
     return real;
   }
 
-  async list(
-    scope: ExplorerScope & { cursor?: string },
-  ): Promise<ExplorerListing> {
+  async list(scope: ExplorerRequests["list"]): Promise<ExplorerListing> {
     const files = this.#env();
-    let open: { reader: DirReader; root: string; path: string };
+    let open: Listing;
     if (scope.cursor) {
       open = this.#take(this.#cursors, scope.owner, scope.cursor);
     } else {
@@ -194,8 +206,9 @@ export class RemoteExplorer {
         );
       open = { reader: opened.value, root: scope.root, path: scope.path };
     }
+    const limit = scope.limit ?? EXPLORER_PAGE_SIZE;
     const page = await this.#within((c) =>
-      open.reader.next(EXPLORER_PAGE_SIZE, c),
+      open.reader.next(open.next ? limit : limit + 1, c),
     ).catch((error: unknown) => {
       this.#shut(open.reader);
       throw error;
@@ -204,16 +217,17 @@ export class RemoteExplorer {
       this.#shut(open.reader);
       throw new HttpError(503, brief(page.error.message));
     }
-    const entries = page.value.entries
-      .slice(0, EXPLORER_PAGE_SIZE)
-      .map((entry) => ({
-        name: entry.name,
-        type: entry.kind,
-        size: entry.size,
-        ignored: false,
-      }));
+    const batch = page.value.entries;
+    if (open.next) batch.unshift(open.next);
+    open.next = batch[limit];
+    const entries = batch.slice(0, limit).map((entry) => ({
+      name: entry.name,
+      type: entry.kind,
+      size: entry.size,
+      ignored: false,
+    }));
     let cursor: string | null = null;
-    if (page.value.done) this.#shut(open.reader);
+    if (!open.next && page.value.done) this.#shut(open.reader);
     else
       cursor = this.#hold(this.#cursors, scope.owner, open, (held) =>
         this.#shut(held.reader),
@@ -222,11 +236,18 @@ export class RemoteExplorer {
   }
 
   async #open(
-    scope: ExplorerScope,
+    path: string,
+    signal?: AbortSignal,
   ): Promise<{ reader: BinaryReader; size: number; mtimeMs: number }> {
     const files = this.#env();
-    const opened = await this.#within((c) =>
-      files.openBinaryReader(join(scope.root, scope.path), undefined, c),
+    const opened = await this.#within(
+      async (c) => {
+        const result = await files.openBinaryReader(path, undefined, c);
+        if (result.ok && c.abortSignal?.aborted) this.#shut(result.value);
+        return result;
+      },
+      undefined,
+      signal,
     );
     if (!opened.ok)
       throw new HttpError(
@@ -234,12 +255,14 @@ export class RemoteExplorer {
         brief(opened.error.message),
       );
     const reader = opened.value;
-    const info = await this.#within((c) => reader.info(c)).catch(
-      (error: unknown) => {
-        this.#shut(reader);
-        throw error;
-      },
-    );
+    const info = await this.#within(
+      (c) => reader.info(c),
+      undefined,
+      signal,
+    ).catch((error: unknown) => {
+      this.#shut(reader);
+      throw error;
+    });
     if (!info.ok || info.value.kind !== "file") {
       this.#shut(reader);
       throw new HttpError(422, "not a file");
@@ -251,10 +274,49 @@ export class RemoteExplorer {
     };
   }
 
+  /** Read a pinned file up to the cap, returning its size instead if larger. */
+  async snapshot(path: string, limit: number, signal: AbortSignal) {
+    const { reader, size, mtimeMs } = await this.#open(path, signal);
+    try {
+      if (!Number.isSafeInteger(size) || size < 0)
+        throw new HttpError(503, "invalid file size");
+      if (size > limit) return size;
+      const data = new Uint8Array(size);
+      for (let at = 0; at < size; ) {
+        const length = Math.min(size - at, 1024 * 1024);
+        const part = await this.#within(
+          (c) => reader.read(at, length, c),
+          undefined,
+          signal,
+        );
+        if (!part.ok || !part.value.length || part.value.length > length)
+          throw new HttpError(503, "the environment did not return the file");
+        data.set(part.value, at);
+        at += part.value.length;
+      }
+      const after = await this.#within(
+        (c) => reader.info(c),
+        undefined,
+        signal,
+      );
+      if (
+        !after.ok ||
+        after.value.size !== size ||
+        after.value.mtimeMs !== mtimeMs
+      )
+        throw new HttpError(404, "image changed while reading; retry");
+      return data;
+    } finally {
+      this.#shut(reader);
+    }
+  }
+
   async preview(
     scope: ExplorerScope & { offset: number },
   ): Promise<ExplorerPreview> {
-    const { reader, size, mtimeMs } = await this.#open(scope);
+    const { reader, size, mtimeMs } = await this.#open(
+      join(scope.root, scope.path),
+    );
     try {
       const length = Math.max(
         0,
@@ -288,7 +350,7 @@ export class RemoteExplorer {
   async download(
     scope: ExplorerScope,
   ): Promise<{ token: string; name: string; size: number }> {
-    const { reader, size } = await this.#open(scope);
+    const { reader, size } = await this.#open(join(scope.root, scope.path));
     if (size > EXPLORER_DOWNLOAD_BYTES) {
       this.#shut(reader);
       throw new HttpError(413, "the file is too large to download here");
@@ -340,8 +402,11 @@ export class RemoteExplorer {
   async #within<T>(
     work: (context: Context) => Promise<T>,
     pending: Promise<unknown>[] = [],
+    request?: AbortSignal,
   ): Promise<T> {
-    const signal = AbortSignal.timeout(CALL_MS);
+    if (request?.aborted) throw new HttpError(499, "request cancelled");
+    const deadline = AbortSignal.timeout(CALL_MS);
+    const signal = request ? anyAbortSignal([request, deadline]) : deadline;
     let release = () => {};
     try {
       const call = work(withAbortSignal(signal, context));
@@ -350,10 +415,12 @@ export class RemoteExplorer {
         call,
         new Promise<null>((resolve) => {
           const done = () => resolve(null);
-          signal.addEventListener("abort", done, { once: true });
+          if (signal.aborted) done();
+          else signal.addEventListener("abort", done, { once: true });
           release = () => signal.removeEventListener("abort", done);
         }),
       ]);
+      if (request?.aborted) throw new HttpError(499, "request cancelled");
       if (result === null)
         throw new HttpError(503, `environment ${this.label} did not answer`);
       return result;
@@ -415,6 +482,20 @@ export class RemoteExplorer {
           "The file changed on disk since you opened it.",
         );
     };
+    // The page sends a save again when its answer was lost.
+    const now = await this.#within((c) => files.fileInfo(target, c), pending);
+    if (
+      now.ok &&
+      now.value.kind === "file" &&
+      now.value.size === Buffer.byteLength(scope.text)
+    ) {
+      const text = await this.#within(
+        (c) => files.readTextFile(target, c),
+        pending,
+      );
+      if (text.ok && text.value === scope.text)
+        return this.preview({ ...scope, offset: 0 });
+    }
     await current();
     const slash = target.lastIndexOf("/");
     const temp = `${target.slice(0, slash + 1)}.${target.slice(slash + 1, slash + 201)}.${randomUUID().slice(0, 8)}.tmp`;
@@ -443,79 +524,87 @@ export class RemoteExplorer {
     return this.preview({ ...scope, offset: 0 });
   }
 
-  /** Up to SEARCH_RESULTS file names under `root` matching `query` in order,
-   * via a fixed `find` (no shell, .git/node_modules pruned), capped at
-   * SEARCH_BYTES of output and the deadline; `signal` stops it. */
-  async search(
-    root: string,
-    query: string,
-    signal: AbortSignal,
-  ): Promise<string[]> {
-    const files = this.#env();
-    const stop = new AbortController();
-    if (signal.aborted) stop.abort();
-    signal.addEventListener("abort", () => stop.abort(), { once: true });
-    const kept: string[] = [];
-    let size = 0;
-    let partial = "";
-    const ran = await this.#within((c) =>
-      files.exec(
-        [
-          "find",
-          root,
-          "-xdev",
-          "(",
-          "-name",
-          ".git",
-          "-o",
-          "-name",
-          "node_modules",
-          ")",
-          "-prune",
-          "-o",
-          "-type",
-          "f",
-          "-print",
-        ],
-        {
-          cwd: root,
-          env: {},
-          timeout: CALL_MS / 1000,
-          onOutput: (text, _context, info) => {
-            if (info.stream !== "stdout" || stop.signal.aborted) return;
-            size += Buffer.byteLength(text);
-            const lines = (partial + text).split("\n");
-            partial = lines.pop() ?? "";
-            kept.push(...lines);
-            if (size > SEARCH_BYTES) stop.abort();
-          },
-        },
-        withAbortSignal(stop.signal, c),
-      ),
-    ).catch((error: unknown) => {
-      if (error instanceof HttpError && !stop.signal.aborted) throw error;
-      return null;
-    });
-    if (ran && !ran.ok && !stop.signal.aborted)
-      throw new HttpError(503, brief(ran.error.message));
-    const prefix = root.endsWith("/") ? root : `${root}/`;
-    const wanted = query.toLowerCase();
-    const matches = (path: string) => {
-      let at = 0;
-      for (const char of path.toLowerCase()) if (char === wanted[at]) at += 1;
-      return at === wanted.length;
-    };
-    return kept
-      .filter((line) => line.startsWith(prefix))
-      .map((line) => line.slice(prefix.length))
-      .filter(matches)
-      .sort(
-        (a, b) =>
-          Number(!basename(a).includes(wanted)) -
-            Number(!basename(b).includes(wanted)) || a.length - b.length,
-      )
-      .slice(0, SEARCH_RESULTS);
+  search(root: string, query: string, signal: AbortSignal) {
+    return plainNames(this.#env(), root, query, signal, (work) =>
+      this.#within(work),
+    );
   }
+}
+
+/** Up to SEARCH_RESULTS file names under `root` matching `query` in order,
+ * via a fixed `find` (no shell, .git/node_modules pruned), capped at
+ * SEARCH_BYTES of output and the deadline; `signal` stops it. */
+export async function plainNames(
+  files: ExecutionEnv,
+  root: string,
+  query: string,
+  signal: AbortSignal,
+  within: <T>(work: (c: Context) => Promise<T>) => Promise<T> = (work) =>
+    work(context),
+): Promise<string[]> {
+  const stop = new AbortController();
+  if (signal.aborted) stop.abort();
+  signal.addEventListener("abort", () => stop.abort(), { once: true });
+  const kept: string[] = [];
+  let size = 0;
+  let partial = "";
+  const ran = await within((c) =>
+    files.exec(
+      [
+        "find",
+        root,
+        "-xdev",
+        "(",
+        "-name",
+        ".git",
+        "-o",
+        "-name",
+        "node_modules",
+        ")",
+        "-prune",
+        "-o",
+        "-type",
+        "f",
+        "-print",
+      ],
+      {
+        cwd: root,
+        env: {},
+        timeout: CALL_MS / 1000,
+        onOutput: (text, _context, info) => {
+          if (info.stream !== "stdout" || stop.signal.aborted) return;
+          size += Buffer.byteLength(text);
+          const lines = (partial + text).split("\n");
+          partial = lines.pop() ?? "";
+          kept.push(...lines);
+          if (size > SEARCH_BYTES) stop.abort();
+        },
+      },
+      withAbortSignal(stop.signal, c),
+    ),
+  ).catch((error: unknown) => {
+    if (error instanceof HttpError && !stop.signal.aborted) throw error;
+    return null;
+  });
+  if (ran && !ran.ok && !stop.signal.aborted)
+    throw new HttpError(503, brief(ran.error.message));
+  const prefix = root.endsWith("/") ? root : `${root}/`;
+  const wanted = query.toLowerCase();
+  const matches = (path: string) => {
+    let at = 0;
+    for (const char of path.toLowerCase()) if (char === wanted[at]) at += 1;
+    return at === wanted.length;
+  };
+  return kept
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => line.slice(prefix.length))
+    .filter(matches)
+    .sort(
+      (a, b) =>
+        Number(!basename(a).includes(wanted)) -
+          Number(!basename(b).includes(wanted)) || a.length - b.length,
+    )
+    .slice(0, SEARCH_RESULTS);
 }
 
 /** An environment's error text, cut to a bounded length for the reply. */

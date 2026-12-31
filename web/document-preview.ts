@@ -25,7 +25,6 @@ export interface DocumentPreview {
 }
 
 const MAX_BYTES = 8 * 1024 * 1024;
-const views = new Map<HTMLElement, AbortController>();
 
 function note(text: string): HTMLElement {
   const element = document.createElement("p");
@@ -308,13 +307,9 @@ export function mountDocument(
   container: HTMLElement,
   url: string,
   name: string,
+  signal: AbortSignal,
   size?: number,
 ): void {
-  if (container.dataset.documentShown === url && views.has(container)) return;
-  views.get(container)?.abort();
-  const controller = new AbortController();
-  views.set(container, controller);
-  container.dataset.documentShown = url;
   const htmlFile = isHtmlFile(name);
   if (!htmlFile && size !== undefined && size > MAX_BYTES) {
     container.replaceChildren(
@@ -325,40 +320,30 @@ export function mountDocument(
     return;
   }
   container.replaceChildren(note("Loading document…"));
-  void bytes(url, controller.signal, htmlFile)
+  void bytes(url, signal, htmlFile)
     .then(async ({ data, truncated }) => {
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
       if (htmlFile) {
         return displayHtml(
           container,
           new TextDecoder().decode(data),
           name,
           truncated,
-          controller.signal,
+          signal,
         );
       }
       const result = await documentWork<DocumentPreview>(
         { bytes: data, name },
-        controller.signal,
+        signal,
       );
-      if (!controller.signal.aborted) display(container, result, name);
+      if (!signal.aborted) display(container, result, name);
     })
     .catch((error: unknown) => {
-      if (!controller.signal.aborted)
+      if (!signal.aborted)
         container.replaceChildren(
           note(
             `${error instanceof Error ? error.message : "Couldn’t show this document."} Download it to open it.`,
           ),
         );
     });
-}
-
-/** Cancel disconnected document views or all views inside a disposed pane. */
-export function releaseDocuments(root?: Element): void {
-  for (const [container, controller] of views) {
-    if (container.isConnected && !root?.contains(container)) continue;
-    controller.abort();
-    views.delete(container);
-    delete container.dataset.documentShown;
-  }
 }

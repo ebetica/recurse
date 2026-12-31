@@ -108,10 +108,14 @@ function loadPatch(
   };
   m.set(path, st);
   void backendFor(source.owner)
-    .call("GET /api/conversations/{cid}/diff/files", {
-      params: { cid: parseConversationId(source.owner).cid },
-      query: { path, ...source.query },
-    })
+    .call(
+      "GET /api/conversations/{cid}/diff/files",
+      {
+        params: { cid: parseConversationId(source.owner).cid },
+        query: { path, ...source.query },
+      },
+      { idleMs: 120_000 },
+    )
     .then(async (r) => {
       if (!r.ok) {
         st.status = "error";

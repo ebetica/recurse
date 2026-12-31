@@ -4,6 +4,7 @@ import { renderMarkdown } from "./markdown-fragment.js";
 import { lexDoc } from "./document-lexer.js";
 import {
   htmlPreviewSrcdoc,
+  IMAGE_FAILED_EVENT,
   imagePlaceholder,
   revealArtifactImage,
   nextArtifactFrameDescriptionId,
@@ -15,6 +16,7 @@ import {
   lexDocumentMarkdown,
   MATH_PLACEHOLDER_ATTR,
 } from "../src/shared/markdown/index.js";
+import { followSection } from "./message-link.js";
 import { readAgentLink, readArtifactLink } from "./deep-link.js";
 import { diffKeys } from "./document-diff.js";
 import {
@@ -79,6 +81,7 @@ function removeUrlSurfaces(root: ParentNode): void {
           "data-path-image",
           "data-image-path",
           "data-box-image",
+          "data-image-source",
         ].includes(name)
       ) {
         element.removeAttributeNode(attribute);
@@ -98,6 +101,7 @@ export interface DocumentMarkdownOptions {
   title: string;
   agentId: string;
   documentPath?: string;
+  machine?: string;
   artifactId?: string;
   doubleClickImages?: boolean;
   referenced?: Map<string, import("marked").Token>;
@@ -150,6 +154,7 @@ function markdownFragment(
       source,
       options.artifactId ? null : options.agentId,
       options.documentPath,
+      options.machine,
     );
     const resolved =
       (isRelative(source)
@@ -159,6 +164,7 @@ function markdownFragment(
       if (!(image.alt || "").trim()) image.alt = "Image without a description";
       image.classList.add("artifact-image");
       const frame = imagePlaceholder(image);
+      frame.dataset.imageSource = source ?? "";
       image.replaceWith(frame);
       frame.appendChild(image);
       const reveal = async () => {
@@ -189,8 +195,13 @@ function markdownFragment(
           if (original) image.dataset.pathImage = original;
           return original ? null : used;
         }
-        if (!options.signal.aborted && frame.parentNode)
-          frame.replaceWith(imageFailure(source || ""));
+        if (!options.signal.aborted && frame.parentNode) {
+          const failure = imageFailure(source || "");
+          frame.replaceWith(failure);
+          failure.dispatchEvent(
+            new Event(IMAGE_FAILED_EVENT, { bubbles: true }),
+          );
+        }
         return null;
       };
       const loadedSource = reveal();
@@ -410,10 +421,11 @@ export function renderVerbatimBlock(
         readAgentLink(href).present
       )
         return;
-      event.preventDefault();
-      scrollDocumentFragment(
-        body.closest<HTMLElement>(".ProseMirror") ?? body,
-        href,
+      followSection(link!, event, () =>
+        scrollDocumentFragment(
+          body.closest<HTMLElement>(".ProseMirror") ?? body,
+          href,
+        ),
       );
     },
     { signal: options.signal },

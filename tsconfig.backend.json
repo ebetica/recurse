@@ -17,6 +17,11 @@
     "allowImportingTsExtensions": true,
     "isolatedModules": true
   },
+  "exclude": [
+    "src/extensions/plugins/*/web.ts",
+    "src/extensions/plugins/*/web/**/*.ts",
+    "src/extensions/plugins/*/web-*.ts"
+  ],
   "include": [
     "src/**/*.ts",
     "tests/extensions/**/*.ts",

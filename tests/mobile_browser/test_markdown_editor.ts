@@ -248,6 +248,7 @@ export const tests: BrowserTest[] = [
         await browserExpect(body).toBeFocused();
         await browserExpect(title).toBeInViewport();
         await title.tap();
+        await browserExpect(title).toBeInViewport();
         await swipe(650, 190);
         await swipe(650, 190);
         await browserExpect(last).toBeInViewport();
@@ -552,6 +553,10 @@ export const tests: BrowserTest[] = [
           await page.keyboard.press("Home");
           await page.keyboard.press("Shift+End");
           await browserExpect(tools).toBeVisible();
+          if (!phone)
+            expect(
+              (await pane.locator(".doc-toolbar").boundingBox())!.x,
+            ).toBeGreaterThanOrEqual((await body.boundingBox())!.x);
           await expectHitCorners(source, { scroll: false });
           await screenshot(page, `markdown-${width}-${colorScheme}`);
           if (!phone) await page.keyboard.press("Escape");

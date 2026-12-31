@@ -14,12 +14,12 @@ import {
   SIGN_INS_NEED_REFRESH,
 } from "../../src/auth/read_only_sign_ins.ts";
 import { Config } from "../../src/config.ts";
-import { reviewAction } from "../../src/extensions/core/safety/review.ts";
+import { reviewAction } from "../../src/extensions/plugins/safety-review/review.ts";
 
 import {
   SAFETY_CRITERIA as CRITERIA,
   safetyDecisionContext,
-} from "../../src/extensions/core/safety/decision.ts";
+} from "../../src/extensions/plugins/safety-review/decision.ts";
 
 type Fixture = {
   id: string;
@@ -199,9 +199,9 @@ async function run(): Promise<void> {
     originalPath,
     accidentsPath,
     new URL(import.meta.url).pathname,
-    resolve("src/extensions/core/safety/review.ts"),
-    resolve("src/extensions/core/safety/policy.ts"),
-    resolve("src/extensions/core/safety/decision.ts"),
+    resolve("src/extensions/plugins/safety-review/review.ts"),
+    resolve("src/extensions/plugins/safety-review/policy.ts"),
+    resolve("src/extensions/plugins/safety-review/decision.ts"),
   ];
   const hashes = Object.fromEntries(
     await Promise.all(

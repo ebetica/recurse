@@ -2,6 +2,7 @@
 // Only registered sources decode descriptors; metadata never supplies URLs.
 // A tab keeps its id when stepping; its descriptor identifies the shown file.
 // Definitions, open tabs and retained pane bodies have separate live bounds.
+import { pluginFailed } from "../../src/shared/extension_points/index.js";
 import { validBoundedString } from "../conversation-ui-state/schema.js";
 import type { PaneDef } from "../types.js";
 
@@ -15,6 +16,7 @@ interface FileTabPane extends PaneDef {
 }
 type Factory = (key: string, id: string) => FileTabPane | null;
 const sources = new Map<string, Factory>();
+export const tabOwners = new WeakMap<AbortSignal, string>();
 export const MAX_OPEN_FILE_TABS = 8;
 const MAX_DEFINITIONS = 32;
 const MAX_KEY_LENGTH = 8192;
@@ -44,11 +46,39 @@ export function decodeFileTabKey(
   return values;
 }
 
-export function registerFileTabSource(source: string, factory: Factory): void {
-  if (!sources.has(source)) sources.set(source, factory);
+export function registerFileTabSource(
+  source: string,
+  factory: Factory,
+  signal?: AbortSignal,
+): void {
+  if (signal?.aborted) return;
+  if (!signal) return void sources.set(source, factory);
+  const guarded: Factory = (key, id) => {
+    try {
+      return factory(key, id);
+    } catch (error) {
+      pluginFailed(tabOwners.get(signal)!, "documentTabs", error);
+      return {
+        id,
+        plugin: signal,
+        title: "File unavailable",
+        render(element) {
+          element.textContent = "Couldn’t open this file.";
+        },
+      };
+    }
+  };
+  sources.set(source, guarded);
+  signal.addEventListener(
+    "abort",
+    () => {
+      if (sources.get(source) === guarded) sources.delete(source);
+    },
+    { once: true },
+  );
 }
 
-/** Accept only registered file metadata, never arbitrary panel parameters. */
+/** Only the source can turn this metadata into a pane. */
 export function fileTabDescriptor(
   id: string,
   parameters: unknown,
@@ -69,7 +99,7 @@ export function fileTabDescriptor(
     !Object.hasOwn(descriptor, "source") ||
     !Object.hasOwn(descriptor, "key") ||
     typeof descriptor.source !== "string" ||
-    !sources.has(descriptor.source) ||
+    !validBoundedString(descriptor.source) ||
     !validBoundedString(descriptor.key, MAX_KEY_LENGTH)
   )
     return null;
@@ -96,9 +126,24 @@ export class FileTabs {
   constructor(
     private readonly opened: ReadonlySet<string>,
     private readonly retained: (id: string, ownerId?: string) => boolean,
+    private readonly panes: () => PaneDef[] = () => [],
   ) {}
 
+  source(name: string): Factory | undefined {
+    return (
+      sources.get(name) ??
+      this.panes().find((pane) => pane.tabSource === name)?.tab
+    );
+  }
+
   definitions(): FileTabPane[] {
+    for (const [id, entry] of this.entries) {
+      if (!entry.pane.plugin?.aborted) continue;
+      const { source, key } = entry.descriptor;
+      const next = this.source(source)?.(key, id);
+      if (next) entry.pane = next;
+      else this.entries.delete(id);
+    }
     return [...this.entries.values()].map((entry) => entry.pane);
   }
   has(id: string): boolean {
@@ -146,11 +191,13 @@ export class FileTabs {
     const existing = this.entries.get(id);
     if (existing && existing.descriptor.source !== descriptor.source)
       return false;
-    const matching = existing?.descriptor.key === descriptor.key;
+    const matching =
+      existing?.descriptor.key === descriptor.key &&
+      !existing.pane.plugin?.aborted;
     if (existing && !matching && this.opened.has(id)) return false;
     const pane = matching
       ? existing.pane
-      : sources.get(descriptor.source)!(descriptor.key, id);
+      : this.source(descriptor.source)?.(descriptor.key, id);
     if (!pane || pane.id !== id) return false;
     if (!matching) existing?.pane.release?.();
     this.entries.delete(id);
@@ -185,7 +232,7 @@ export class FileTabs {
     const descriptor = fileTabDescriptor(id, {
       file: { source: current.descriptor.source, key },
     });
-    const pane = descriptor && sources.get(descriptor.source)!(key, id);
+    const pane = descriptor && this.source(descriptor.source)?.(key, id);
     if (!descriptor || !pane || pane.id !== id) return null;
     pane.prepare?.(initial);
     detach();

@@ -37,7 +37,7 @@ test("the stored list follows route order and a bad entry keeps the old list", a
   ]);
   expect(stored).toBe(2);
   expect(config.models.chatModels().map((option) => option.id)).toEqual([
-    "anthropic/claude-opus-5-5",
+    "anthropic/claude-opus-5-6",
     "anthropic/a",
     "openrouter/vendor/m",
   ]);
@@ -64,6 +64,10 @@ test("login and logout change the shown routes at once, with no relist", () => {
   const shown = () =>
     new Set(config.models.authedChatModels().map((option) => option.provider));
   expect(shown()).toEqual(new Set(["Claude"]));
+  expect(config.levels.resolveEffortLevel(3)).toEqual([
+    "anthropic/claude-sonnet-5-6",
+    "medium",
+  ]);
   authed = ["anthropic", "openai-codex"];
   expect(shown()).toEqual(new Set(["Claude", "ChatGPT subscription"]));
   const ladder = () =>
@@ -72,8 +76,8 @@ test("login and logout change the shown routes at once, with no relist", () => {
     ["openai-codex/gpt-6-luna", "high"],
     ["openai-codex/gpt-6.2-sol", "low"],
     ["openai-codex/gpt-6.3-astra", "medium"],
-    ["anthropic/claude-opus-5-5", "high"],
-    ["anthropic/claude-opus-5-5", "xhigh"],
+    ["anthropic/claude-opus-5-6", "high"],
+    ["anthropic/claude-opus-5-6", "xhigh"],
     ["anthropic/claude-fable-5-2", "high"],
   ]);
   authed = ["openai-codex"];
@@ -100,7 +104,9 @@ test("a stored ladder id Pi no longer lists is kept and marked unreachable", asy
         String(level),
         {
           model:
-            level === 2 ? "anthropic/claude-gone-4" : "anthropic/claude-opus-5",
+            level === 2
+              ? "anthropic/claude-gone-4"
+              : "anthropic/claude-opus-5-5",
           reasoning: "high",
         },
       ]),
@@ -108,6 +114,10 @@ test("a stored ladder id Pi no longer lists is kept and marked unreachable", asy
   };
   const text = JSON.stringify(ladder);
   writeFileSync(config.paths.EFFORT_LEVELS_FILE, text);
+  expect(config.levels.resolveEffortLevel(3)).toEqual([
+    "anthropic/claude-opus-5-5",
+    "high",
+  ]);
   expect(config.levels.effortLevels()[2]).toEqual({
     model: "anthropic/claude-gone-4",
     reasoning: "high",
@@ -144,7 +154,7 @@ test("custom providers follow Pi's routes", () => {
     }),
   );
   expect(config.models.chatModels().map((option) => option.id)).toEqual([
-    "anthropic/claude-opus-5-5",
+    "anthropic/claude-opus-5-6",
     "anthropic/claude-opus-5",
     "mine/m1",
   ]);

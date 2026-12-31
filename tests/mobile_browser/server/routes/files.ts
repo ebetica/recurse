@@ -367,13 +367,14 @@ export function routes(fx: Fixture): Routes {
       const call = copiedPublish([join(cwd, "quadrants.png")]);
       await reviewOff(cid);
       const faux = script(cid);
-      const reply: FauxResponseFactory = (context) => {
+      const reply: FauxResponseFactory = async (context) => {
         faux.appendResponses([reply]);
         const user = context.messages.findLast(
           (message) => message.role === "user",
         );
         const parts = Array.isArray(user?.content) ? user.content : [];
         const text = JSON.stringify(user?.content ?? "");
+        if (text.includes("Hold this reply")) await hold(cid);
         if (
           text.includes("[recurse-origin: platform]") ||
           text.includes("Publish the quadrant image.")
@@ -389,6 +390,10 @@ export function routes(fx: Fixture): Routes {
       ]);
       await submitDurable(cid, "Publish the quadrant image.");
       return { demo: cid };
+    },
+    "release-quadrants": async (body) => {
+      await release((body as { agent: string }).agent);
+      return { ok: true };
     },
     "seed-document-previews": async () => {
       const cid = `document-previews-${hex(4)}`;

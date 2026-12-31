@@ -15,7 +15,7 @@ import {
   startPrivateServer,
   stopPrivateServer,
 } from "../dev/private_server.ts";
-import type { SafetyReviewAttempt } from "../../src/extensions/core/safety/review.ts";
+import type { SafetyReviewAttempt } from "../../src/extensions/plugins/safety-review/review.ts";
 
 const HELP = `Usage: bun tests/live/reviewer_cache.ts [provider/model]
 Checks safety-reviewer prompt-cache reuse on a private Recurse server. Pass a model to use it for both acting and safety review; it must be a shipped chat model supported by safety review. With no argument, use the configured level 1 model and keep automatic reviewer routing.

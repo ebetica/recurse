@@ -18,6 +18,11 @@ import {
   streamingRowText,
 } from "../partial-tool-args.js";
 import type { ViewBlock, ViewPage } from "./view-blocks.js";
+import {
+  MESSAGE_ORIGINS,
+  ORIGIN_STAMP,
+  SENDER_STAMP,
+} from "../../src/shared/message_origins.js";
 import { textHash } from "../../src/shared/text_hash.js";
 import {
   summarizeListedTools,
@@ -324,13 +329,18 @@ export function rowIdFromMessageId(
 }
 
 // Strips backend delivery chrome from raw user rows before display.
-const ORIGIN_TAG_HEAD =
-  /^\[recurse-origin: (?:user|operator|agent|scheduled|platform|service)\][ \t]*\r?\n/;
-const ORIGIN_TAG_LINE =
-  /^\[recurse-origin: (?:user|operator|agent|scheduled|platform|service)\]\s*$/;
-const SENDER_LINE = /^\[recurse-from: [A-Za-z0-9][A-Za-z0-9_-]{0,127}\]\s*$/;
+const ORIGIN_TAG_HEAD = new RegExp(
+  String.raw`^\[recurse-origin: (?:${ORIGIN_STAMP})\][ \t]*\r?\n`,
+);
+const ORIGIN_TAG_LINE = new RegExp(
+  String.raw`^\[recurse-origin: (?:${ORIGIN_STAMP})\]\s*$`,
+);
+const SENDER_LINE = new RegExp(
+  String.raw`^\[recurse-from: (?:${SENDER_STAMP})\]\s*$`,
+);
 const SENDER_NAME_LINE = /^\[recurse-from-name: .+\]\s*$/;
 const SIDE_QUESTION_LINE = /^\[recurse-side-question: .+\]\s*$/;
+const MESSAGE_NOTE = /^\[recurse-(?:comments|note): .+\]\s*$/;
 const DELIVERY_TRAILER = /\n?\[recurse-delivery:[A-Za-z0-9_.:-]{1,128}\]\s*$/;
 
 function stripSenderLines(lines: string[]): string[] {
@@ -339,6 +349,8 @@ function stripSenderLines(lines: string[]): string[] {
   if (rest.length && SENDER_NAME_LINE.test(rest[0]!.trim()))
     rest = rest.slice(1);
   if (rest.length && SIDE_QUESTION_LINE.test(rest[0]!.trim()))
+    rest = rest.slice(1);
+  while (rest.length && MESSAGE_NOTE.test(rest[0]!.trim()))
     rest = rest.slice(1);
   return rest;
 }
@@ -359,9 +371,7 @@ function stripRowEnvelope(text: string): string {
 // Maps structured non-user provenance to folded system input. Untagged rows
 // fail open like the turns path; stamps remain authoritative.
 function userOrigin(origin: string): string | undefined {
-  if (origin === "operator") return "operator";
-  if (origin === "agent") return "agent";
-  if (["service", "scheduled", "platform"].includes(origin)) return origin;
+  if ((MESSAGE_ORIGINS as readonly string[]).includes(origin)) return origin;
   if (origin === "system") return "service";
   return undefined;
 }
@@ -1172,7 +1182,9 @@ export function rowsToTurns(
         error && row.stop_reason === "refused"
           ? active.turn.segments
               .flatMap((segment) => segment.user)
-              .filter((user) => user.origin !== "agent")
+              .filter(
+                ({ origin }) => !/^(agent|app|plugin)$/.test(origin ?? ""),
+              )
               .map((user) => user.content)
               .join("\n\n")
           : undefined;

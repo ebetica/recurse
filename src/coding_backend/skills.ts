@@ -6,16 +6,6 @@ import { loadSkills } from "@earendil-works/pi-coding-agent";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
-export const RECURSE_SETTINGS_SKILL = fileURLToPath(
-  new URL("../../skills/recurse-settings/SKILL.md", import.meta.url),
-);
-
-export const BUILTIN_SKILLS = [
-  RECURSE_SETTINGS_SKILL,
-  fileURLToPath(new URL("../../skills/slides/SKILL.md", import.meta.url)),
-];
 
 interface SkillInfo {
   name: string;
@@ -24,7 +14,9 @@ interface SkillInfo {
 
 interface ListSkillsOptions {
   cwd: string;
-  skillPaths?: readonly string[];
+  /** Recurse's own skills. */
+  builtIn?: readonly string[];
+  plugins?: readonly string[];
   home?: string;
 }
 
@@ -54,9 +46,9 @@ export async function listSkills(
     cwd: o.cwd,
     agentDir,
     skillPaths: [
-      ...BUILTIN_SKILLS,
+      ...(o.builtIn ?? []),
       ...(await skillPathsForWorkdir(o.cwd, o.home)),
-      ...(o.skillPaths ?? []),
+      ...(o.plugins ?? []),
     ],
     includeDefaults: true,
   })

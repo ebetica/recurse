@@ -3,8 +3,10 @@
 // Historical Context/length guards bound summaries; reminders reset on compact.
 // Server items replace summaries; unreadable ones become a transcript notice.
 
+import { createHash } from "node:crypto";
 import {
-  serverCompactionSource,
+  wrappedMarker,
+  SUMMARY_PREFIX,
   serverCompactionSummary,
 } from "./server-compaction";
 import type { Context } from "@earendil-works/chord/context";
@@ -27,6 +29,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   type Agent,
+  AgentDoc,
+  ProviderDoc,
   CompactionEntry,
   CompactionTask,
   type Conversation,
@@ -34,6 +38,7 @@ import {
   defineExtension,
   defineTool,
   type Extension,
+  GenerationTask,
   hook,
   type HookApi,
   InboxDoc,
@@ -44,13 +49,16 @@ import {
   type ToolExecutionResult,
   type Tx,
 } from "@earendil-works/pi-durable";
+import type { Points } from "../../../plugin";
+import { abortable, anyAbortSignal } from "../../../utils";
+import { accountId, CODEX_PROVIDER } from "../../../auth";
 import { withCurrentToolNames } from "../../../permissions";
 const RECURSE_COMPACTION_ADDITIONS = [
   "Start `## Goal` with the unfinished task being worked on and the corrections accepted for it; a later question or status request does not replace it. List finished or answered requests only under Done.",
   "Add a section `## Important files` separate from Critical Context. List only active files needed to continue (at most 12 entries; a directory is one entry) and use exact paths.",
-  "User requests carry `[recurse-origin: user]` (formerly `[recurse-origin: operator]`). User-role messages with `[recurse-origin: agent]` are reports from other agents, not user requests. A `-quoted` header (for example `[recurse-origin-quoted: agent]`) is quoted content inside a message body, not a real header.",
+  "User requests carry `[recurse-origin: user]` (formerly `[recurse-origin: operator]`). User-role messages with `[recurse-origin: agent]` are reports from other agents, and with `[recurse-origin: app]` are sent by an Artifact App, and with `[recurse-origin: plugin]` by a plugin; none are user requests. A `-quoted` header (for example `[recurse-origin-quoted: agent]`) is quoted content inside a message body, not a real header.",
   "Add a section `## Latest user exchanges`: the last 2 messages from the user and the assistant reply to each, one short sentence per exchange. Do not carry older exchanges forward unless needed to understand the current next step.",
-  "Add a section `## Latest agent messages`: the last 2 messages from other agents (user-role messages with a `[recurse-origin: agent]` or `[recurse-from: ...]` header), with the decision in one short sentence each. Do not carry older agent messages forward.",
+  "Add a section `## Latest agent messages`: the last 2 messages from other agents, Apps or plugins (user-role messages with a `[recurse-origin: agent]` or `[recurse-from: ...]` header), with the decision in one short sentence each. Do not carry older agent messages forward.",
   "Add a concise `## Historical Context` section near the top: summarize the historical thread in at most 5 short lines. Condense earlier history rather than copying it verbatim. When updating a previous summary, preserve `## Key Decisions`, `## Constraints`, `## Next Steps`, and `## Critical Context` exactly; trim other sections to fit the whole-summary budget.",
 ].join("\n");
 
@@ -452,18 +460,15 @@ function addUsage(total: unknown, usage: unknown): JsonObject {
   return sum as JsonObject;
 }
 
+function messageText({ content }: Message) {
+  return typeof content === "string"
+    ? content
+    : content.map((part) => (part.type === "text" ? part.text : "")).join("");
+}
+
 /** A compaction message's summary, without Durable's wrapper. */
 function messageSummary(message: Message | undefined): string | undefined {
-  const content = (message as { content?: unknown } | undefined)?.content;
-  const text = Array.isArray(content)
-    ? content
-        .map((part: { type?: string; text?: string }) =>
-          part.type === "text" ? (part.text ?? "") : "",
-        )
-        .join("")
-    : typeof content === "string"
-      ? content
-      : "";
+  const text = message ? messageText(message) : "";
   const open = text.indexOf("<summary>\n");
   const close = text.lastIndexOf("\n</summary>");
   return open >= 0 && close > open
@@ -474,6 +479,7 @@ function messageSummary(message: Message | undefined): string | undefined {
 export interface DurableCompactionHost {
   /** The shared Models, outside the conversation's request capture. */
   models: Models;
+  summary(id: Conversation["id"]): Models["streamSimple"];
   conversation(context: Context, id: Conversation["id"]): Promise<Conversation>;
   /** The conversation's context window, capped as on the Pi path. */
   contextWindow(context: Context): Promise<number | undefined>;
@@ -489,10 +495,11 @@ export interface DurableCompactionHost {
     agent: Agent,
     api: HookApi,
     context: Context,
+    onUsage: (usage: Usage) => void,
   ): Promise<ProviderCompaction | undefined>;
 }
 
-export interface ProviderCompaction {
+interface ProviderCompaction {
   usage: Usage;
   model: Model<never>;
   save(
@@ -504,6 +511,7 @@ export interface ProviderCompaction {
 
 async function summarizeCompaction(
   models: Models,
+  send: Models["streamSimple"],
   compaction: {
     messages: readonly Message[];
     instructions?: string;
@@ -547,7 +555,7 @@ async function summarizeCompaction(
     ctx: never,
     options: Record<string, unknown> = {},
   ) => {
-    const response = models.streamSimple(
+    const response = send(
       m,
       ctx,
       Object.fromEntries(
@@ -581,6 +589,23 @@ async function summarizeCompaction(
   };
 }
 
+type Checkpoint = {
+  summaryHash: string;
+  model: string;
+  account: string;
+  item: { type: "compaction"; encrypted_content: string; id: string };
+};
+
+/** The last two items by summary hash; an unplaced compaction keeps one. */
+export const CodexCheckpointDoc = defineDoc<{ saved: Checkpoint[] }>({
+  kind: "recurse.codex-checkpoint",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "current",
+  initial: () => ({ saved: [] }),
+  checkpointWhen: () => false,
+});
 /** Readable summaries of server boundaries from older releases; read only. */
 const ReadableCompactionDoc = defineDoc<{
   saved: { source: string; summary: string }[];
@@ -609,47 +634,370 @@ function serverCompactionNotice(
   ].join("\n");
 }
 
-/** Replace an unreadable server-only head by its saved summary or a notice. */
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+async function accountKey(models: Models) {
+  const auth = await models.getAuth(CODEX_PROVIDER).catch(() => undefined);
+  const id = accountId(auth?.auth.apiKey);
+  return id ? hash(id) : undefined;
+}
+
+type Replay = {
+  source: string;
+  summary: string;
+  timestamp: number;
+  item?: Checkpoint | undefined;
+};
+const heads = new WeakMap<Message, Replay>();
+const rejected = new WeakMap<Message, string>();
+
+export function serverCheckpoints(host: {
+  transcript(): string | undefined;
+  conversation(id: Conversation["id"]): Promise<Conversation>;
+  report(event: string, error: unknown): void;
+}) {
+  return defineExtension({
+    name: "recurse-server-compaction",
+    hooks: [
+      hook(GenerationTask, {
+        beforeRequest: async ({ messages }, api, context) => ({
+          messages: await readableCompactionMessages(
+            api,
+            api.conversationId,
+            messages,
+            context,
+            {
+              transcript: host.transcript(),
+              eligible: async (doc) => {
+                const ref = (
+                  await api.snapshot(AgentDoc, api.conversationId, context)
+                )?.model;
+                return (
+                  ref?.provider === CODEX_PROVIDER &&
+                  doc.model === ref.modelId &&
+                  doc.account === (await accountKey(api.models))
+                );
+              },
+            },
+          ),
+        }),
+        afterResponse: async (message, api, context) => {
+          const id = rejected.get(message);
+          if (!id || message.stopReason !== "error") return;
+          const conversation = await host.conversation(api.conversationId);
+          const dropped = await conversation.commit(async (tx) => {
+            const doc = await tx.doc(CodexCheckpointDoc, conversation.id);
+            const kept = doc.saved.filter((entry) => entry.item.id !== id);
+            if (kept.length === doc.saved.length) return false;
+            doc.saved = kept;
+            return true;
+          }, context);
+          if (dropped)
+            host.report(
+              "durable_codex_checkpoint_rejected",
+              message.errorMessage,
+            );
+        },
+      }),
+    ],
+  });
+}
+
+/** A hook can prepend user messages or split a marker between text blocks. */
+function* serverHeads(messages: Message[]) {
+  for (const [at, head] of messages.entries()) {
+    if (head.role !== "user" && head.role !== "system") continue;
+    const text = messageText(head);
+    if (!text.includes("<summary>")) continue;
+    const matches = [...text.matchAll(wrappedMarker)];
+    const source = matches[0]?.[1];
+    if (!source) continue;
+    const isHead = text.startsWith(SUMMARY_PREFIX + source);
+    const readable = (summary: string): Message => {
+      const replace = (s: string) =>
+        s.replace(wrappedMarker, () => `<summary>\n${summary}\n</summary>`);
+      if (typeof head.content === "string")
+        return { ...head, content: replace(text) };
+      const content = [];
+      let start = 0,
+        end = 0;
+      for (const part of head.content) {
+        if (part.type !== "text") {
+          content.push(part);
+          continue;
+        }
+        end += part.text.length;
+        if (matches.some((m) => m.index < end && end < m.index + m[0].length))
+          continue;
+        content.push({ ...part, text: replace(text.slice(start, end)) });
+        start = end;
+      }
+      return { ...head, content } as Message;
+    };
+    yield { at, head, source, isHead, readable };
+  }
+}
+
+/** Read the fallback before synchronous request wrappers; give only the final model the item. */
 export async function readableCompactionMessages(
-  conversation: Conversation,
+  read: Pick<HookApi, "snapshot">,
+  id: Conversation["id"],
   stored: readonly Message[],
   context: Context,
-  notice: { model?: string | undefined; transcript?: string | undefined } = {},
+  notice: {
+    transcript?: string | undefined;
+    eligible?: (doc: Checkpoint) => Promise<boolean>;
+  },
 ): Promise<Message[]> {
   const messages = stored.map(withCurrentToolNames);
-  const at = messages.findIndex((message) => message.role === "user");
-  const head = messages[at];
-  const previous = messageSummary(head);
-  if (previous === undefined || serverCompactionSource(previous) === undefined)
-    return [...messages];
-  const summary = await conversation.commit(async (tx) => {
-    const { saved } = await tx.doc(ReadableCompactionDoc, conversation.id);
-    return (
-      saved.find((entry) => entry.source === previous)?.summary ??
-      serverCompactionNotice(
-        notice.model,
-        notice.transcript,
-        saved.at(-1)?.summary,
-      )
-    );
-  }, context);
-  const content = (
-    head as { content: string | { type: string; text?: string }[] }
-  ).content;
-  const replace = (text: string) => text.replace(previous, () => summary);
-  const next = [...messages];
-  next[at] = {
-    ...head,
-    content:
-      typeof content === "string"
-        ? replace(content)
-        : content.map((part) =>
-            part.type === "text"
-              ? { ...part, text: replace(part.text ?? "") }
-              : part,
-          ),
-  } as Message;
-  return next;
+  for (const { at, head, source, isHead, readable } of serverHeads(messages)) {
+    const summaryHash = hash(source);
+    const doc =
+      notice.eligible &&
+      (await read.snapshot(CodexCheckpointDoc, id, context))?.saved.find(
+        (entry) => entry.summaryHash === summaryHash,
+      );
+    const model = doc && `openai-codex/${doc.model}`;
+    const saved = (await read.snapshot(ReadableCompactionDoc, id, context))
+      ?.saved;
+    const summary =
+      saved?.find((entry) => entry.source === source)?.summary ??
+      serverCompactionNotice(model, notice.transcript, saved?.at(-1)?.summary);
+    if (!notice.eligible || !isHead || head.role !== "user") {
+      messages[at] = readable(summary);
+      continue;
+    }
+    const eligible = doc && (await notice.eligible(doc));
+    const marked = { ...head };
+    heads.set(marked, {
+      source,
+      summary,
+      timestamp: head.timestamp,
+      item: eligible ? doc : undefined,
+    });
+    messages[at] = marked;
+    break;
+  }
+  return messages;
+}
+
+/** Wrappers may clone the request, change its model or remove the head. */
+export function compactionReplay(
+  original: Message[],
+  transcript: string | undefined,
+) {
+  const marked = original.find((m) => heads.has(m));
+  const saved = marked && heads.get(marked);
+  const checkpoint = saved?.item;
+  return {
+    checkpoint: checkpoint && {
+      item: checkpoint.item,
+      reject: (message: Message) => {
+        rejected.set(message, checkpoint.item.id);
+      },
+    },
+    apply: (
+      messages: Message[],
+      model: { provider: string; id: string },
+      models: Models,
+      options: Parameters<Models["streamSimple"]>[2],
+      block?: string,
+    ) => {
+      const next = [...messages];
+      let found = false;
+      let fallback: { marker: string; text: string } | undefined;
+      for (const entry of serverHeads(messages)) {
+        const { at, head, source, isHead, readable } = entry;
+        const match = saved?.source === source ? saved : undefined;
+        if (match) found = true;
+        if (
+          fallback !== undefined ||
+          !isHead ||
+          head.role !== "user" ||
+          !block ||
+          model.provider !== CODEX_PROVIDER ||
+          match?.item?.model !== model.id ||
+          head.timestamp !== match.timestamp
+        ) {
+          next[at] = readable(
+            match?.summary ??
+              serverCompactionNotice(undefined, transcript, undefined),
+          );
+          continue;
+        }
+        fallback = {
+          marker: messageText(head),
+          text: messageText(readable(match.summary)),
+        };
+        const content =
+          typeof head.content === "string"
+            ? [{ type: "text" as const, text: head.content }]
+            : head.content;
+        next[at] = {
+          ...head,
+          content: [...content, { type: "text", text: block }],
+        };
+      }
+      if (saved && !found) {
+        const first = next.findIndex((m) => m.role !== "system");
+        next.splice(first < 0 ? next.length : first, 0, {
+          role: "user",
+          timestamp: saved.timestamp,
+          content: saved.summary,
+        });
+      }
+      if (fallback && block && checkpoint) {
+        // Wrappers can drop the conversion or append more blocks. This also runs on refresh.
+        const { marker, text } = fallback;
+        const restore = (value: string) => value.replaceAll(block, () => text);
+        const replace = (payload: unknown) => {
+          const body = payload as {
+            input?: { content?: string | { text?: string }[] }[];
+          };
+          if (!Array.isArray(body?.input)) return;
+          for (const row of body.input) {
+            const { content } = row;
+            if (typeof content === "string") row.content = restore(content);
+            else if (
+              Array.isArray(content) &&
+              content.some((part) => part.text?.includes(block))
+            ) {
+              row.content = content.filter((part) => part.text !== marker);
+              for (const part of row.content)
+                if (part.text) part.text = restore(part.text);
+            }
+          }
+        };
+        const prior = options?.onPayload;
+        options = {
+          ...options,
+          onPayload: async (payload, actual) => {
+            if (checkpoint.account !== (await accountKey(models)))
+              replace(payload);
+            const body = (await prior?.(payload, actual)) ?? payload;
+            replace(body);
+            return body;
+          },
+        };
+      }
+      return { messages: next, options };
+    },
+  };
+}
+
+/** A plugin can send once, but it never handles the account, document or billing. */
+export async function requestProviderCompaction(
+  compact: Points["model.compact"],
+  models: Models,
+  stream: Models["streamSimple"],
+  messages: readonly Message[],
+  agent: Agent,
+  api: HookApi,
+  context: Context,
+  transcript: string | undefined,
+  onUsage: (usage: Usage) => void,
+): Promise<ProviderCompaction | undefined> {
+  const ref = agent.model;
+  if (ref?.provider !== CODEX_PROVIDER) return;
+  const model = models.getModel(ref.provider, ref.modelId);
+  const account = await accountKey(models);
+  if (!model || !account) return;
+  const controller = new AbortController();
+  const signal = context.abortSignal
+    ? anyAbortSignal([context.abortSignal, controller.signal])
+    : controller.signal;
+  let sent = false;
+  let usage: Usage | undefined;
+  let received: Checkpoint["item"] | undefined;
+  let failure: unknown;
+  try {
+    const send: Parameters<Points["model.compact"]>[0]["send"] = async (
+      options,
+    ) => {
+      if (sent) throw Error("Compaction already requested");
+      sent = true;
+      const active = options.signal
+        ? anyAbortSignal([signal, options.signal])
+        : signal;
+      active.throwIfAborted();
+      const provider = await api.snapshot(
+        ProviderDoc,
+        api.conversationId,
+        context,
+      );
+      const history = await readableCompactionMessages(
+        api,
+        api.conversationId,
+        messages,
+        context,
+        {
+          transcript,
+          eligible: async (doc) =>
+            doc.model === ref.modelId && doc.account === account,
+        },
+      );
+      active.throwIfAborted();
+      const message = await stream(model, { messages: history }, {
+        transport: options.transport,
+        headers: options.headers,
+        onPayload: options.onPayload,
+        onProviderStreamEvent: (data, actual) => {
+          const event = data as { type?: string; item?: Checkpoint["item"] };
+          if (
+            event?.type === "response.output_item.done" &&
+            event.item?.type === "compaction"
+          )
+            received = { ...event.item };
+          return options.onProviderStreamEvent?.(data, actual);
+        },
+        signal: active,
+        ...(provider ? { sessionId: provider.sessionId } : {}),
+        ...(agent.thinkingLevel === "off"
+          ? {}
+          : { reasoning: agent.thinkingLevel }),
+      } as Parameters<Models["streamSimple"]>[2]).result();
+      active.throwIfAborted();
+      if (message.stopReason !== "stop")
+        throw Error(message.errorMessage ?? `Compaction ${message.stopReason}`);
+      usage = message.usage;
+      onUsage(usage);
+    };
+    const work = compact({
+      model,
+      signal,
+      send: (options) =>
+        send(options).catch((error: unknown) => {
+          failure = error;
+          throw error;
+        }),
+    });
+    const item = await abortable(work, signal);
+    signal.throwIfAborted();
+    if (!item && !sent) return;
+    if (failure) throw failure;
+    if (
+      !item ||
+      !usage ||
+      received?.id !== item.id ||
+      received.encrypted_content !== item.encrypted_content ||
+      account !== (await accountKey(models))
+    )
+      throw Error("No usable server compaction response");
+    signal.throwIfAborted();
+    return {
+      usage,
+      model: model as Model<never>,
+      save: async (tx, conversationId, summary) => {
+        const doc = await tx.doc(CodexCheckpointDoc, conversationId);
+        const summaryHash = hash(summary);
+        doc.saved = [
+          ...doc.saved.filter((entry) => entry.summaryHash !== summaryHash),
+          { summaryHash, model: ref.modelId, account, item },
+        ].slice(-2);
+      },
+    };
+  } finally {
+    controller.abort();
+  }
 }
 
 export function createDurableCompaction(
@@ -759,12 +1107,17 @@ export function createDurableCompaction(
               api.conversationId,
             );
             const agent = await conversation.agent(context);
+            let spent: Usage | undefined;
             const checkpoint = await host
               .providerCompaction?.(
                 compaction.messages.map(withCurrentToolNames),
                 agent,
                 api,
                 context,
+                (usage) => {
+                  spent = usage;
+                  onUsage(usage);
+                },
               )
               .catch((error: unknown) => {
                 host.report("durable_provider_compaction_fallback", error);
@@ -784,10 +1137,12 @@ export function createDurableCompaction(
                 }
               : await summarizeCompaction(
                   host.models,
+                  host.summary(api.conversationId),
                   {
                     ...compaction,
                     messages: await readableCompactionMessages(
-                      conversation,
+                      api,
+                      api.conversationId,
                       compaction.messages,
                       context,
                       { transcript: host.transcript?.(api.conversationId) },
@@ -797,10 +1152,11 @@ export function createDurableCompaction(
                   context,
                   onUsage,
                 );
-            if (checkpoint) onUsage(checkpoint.usage);
             await conversation.commit(async (tx) => {
               const doc = await tx.doc(RecurseUsageDoc, conversation.id);
               const key = `${summary.model.provider}/${summary.model.id}`;
+              if (!checkpoint && spent)
+                doc.models[key] = addUsage(doc.models[key], spent);
               doc.models[key] = addUsage(doc.models[key], summary.usage);
               await checkpoint?.save(tx, conversation.id, summary.text);
             }, context);

@@ -1,3 +1,4 @@
+import { createReviewer } from "../../src/extensions/plugins/safety-review/server";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ import {
 import {
   createDurableSafety,
   DeniedReviewDoc,
-} from "../../src/extensions/core/safety/durable.ts";
+} from "../../src/safety/durable.ts";
 import { liveModel } from "../live_e2e_helpers.ts";
 
 const source = process.env.PI_CODING_AGENT_DIR;
@@ -152,7 +153,7 @@ try {
   const registry = createRegistry();
   registry.install(
     defineExtension({
-      name: "stub-bash",
+      name: "recurse-shells",
       tools: [
         defineTool({
           name: "bash",
@@ -163,6 +164,13 @@ try {
             return { content: [{ type: "text", text: "(not run: stub)" }] };
           },
         }),
+      ],
+    }),
+  );
+  registry.install(
+    defineExtension({
+      name: "recurse-file-tools",
+      tools: [
         defineTool({
           name: "write",
           description: "Write a file",
@@ -211,9 +219,10 @@ try {
     }),
   };
   let harness!: Harness;
+  const reviewerPlugin = createReviewer({ configDir: root });
   registry.install(
     createDurableSafety({
-      models,
+      wrapReview: () => reviewerPlugin,
       reviewModels: models,
       configDir: root,
       trusted: () => ({

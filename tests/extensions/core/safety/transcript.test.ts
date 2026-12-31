@@ -3,7 +3,7 @@ import {
   buildReviewTranscript,
   formatPathOnlyProposedAction,
   formatProposedAction,
-} from "../../../../src/extensions/core/safety/transcript.ts";
+} from "../../../../src/extensions/plugins/safety-review/transcript.ts";
 
 type Origin = "user" | "operator" | "agent" | "scheduled" | "platform";
 const frame = (origin: Origin, content: string) =>

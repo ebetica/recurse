@@ -3,7 +3,7 @@ import { openPhonePane } from "./pane_layout";
 import { expect as browserExpect } from "playwright/test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import { assertDocumentLinks } from "./document_links";
 import {
   postFixture,
@@ -13,7 +13,11 @@ import {
   screenshot,
 } from "./harness";
 import { gotoRoot, MERMAID_DIAGRAM } from "./app_page";
-import { dispatchArtifactSelection } from "./artifact_support";
+import {
+  dispatchArtifactSelection,
+  resolveArtifactComment,
+  submitArtifactComments,
+} from "./artifact_support";
 import {
   filesSurface,
   showFilesList,
@@ -323,6 +327,7 @@ export const tests: BrowserTest[] = [
       await section.waitFor();
       const replyHeadings = await page
         .locator(".msg.assistant .content")
+        .first()
         .evaluate(headingScale);
       await section.click();
       const report = page.locator('.pane-col[data-pane="report"]');
@@ -389,10 +394,12 @@ export const tests: BrowserTest[] = [
       await closeImageTab(page);
       await viewer.waitFor({ state: "detached" });
       if (width === 1280) {
-        expect(await report.locator(".report-comment-text").textContent()).toBe(
-          "Preserve the picture selection",
-        );
-        await report.locator(".report-comment-del").click();
+        await browserExpect(
+          report.locator(".comment-thread .report-comment-body"),
+        ).toHaveText("Preserve the picture selection");
+        await submitArtifactComments(page);
+        await resolveArtifactComment(page);
+        await browserExpect(report.locator(".comment-thread")).toHaveCount(0);
       }
       await report
         .getByRole("button", {

@@ -30,7 +30,11 @@
     },
     {
       "files": ["src/extensions/**"],
-      "excludeFiles": ["src/extensions/extra/fff/fff_worker.ts"],
+      "excludeFiles": [
+        "src/extensions/plugins/search/fff_worker.ts",
+        "src/extensions/plugins/artifacts/artifacts/check.ts",
+        "src/extensions/plugins/artifacts/artifacts/page/build.ts"
+      ],
       "rules": {
         "no-restricted-properties": [
           "error",

@@ -99,7 +99,7 @@ export async function contextUsage(
     const message = entry.model?.[0] as Rec | undefined;
     const usage = message?.usage as Rec | undefined;
     const { promptTokens, estimateRequestTokens, assistantContextUsage } =
-      await import("../../runtime/context_usage.ts");
+      await import("../../runtime");
     const used = promptTokens(usage);
     const capture = await captures.latest(cid);
     return {
@@ -174,7 +174,7 @@ export async function turnPrompt(
             .map((part: Rec) => String(part.text ?? ""))
             .join("")
         : "";
-  const { providerUsage } = await import("../../../tool_projection/__init__");
+  const { providerUsage } = await import("../../../tool_projection");
   return {
     driving: message.role === "user" ? text : "",
     message: text,

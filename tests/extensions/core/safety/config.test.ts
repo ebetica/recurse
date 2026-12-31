@@ -5,7 +5,7 @@ import { join } from "node:path";
 import {
   loadSafetyConfig,
   parseSafetyConfig,
-} from "../../../../src/extensions/core/safety/config.ts";
+} from "../../../../src/safety/config.ts";
 
 describe("pi-safety config", () => {
   // test-check-allow: T9 Additive operator rules reject malformed configuration.

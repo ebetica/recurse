@@ -7,10 +7,12 @@ import {
   resolveContentLink,
 } from "../backends/backend.js";
 import { state } from "../state.js";
+import { imageVersion } from "../working-folder-url.js";
 import { replyFragment } from "./reply-fragment.js";
 import { renderMathPlaceholders } from "../math.js";
 import { renderReferenceImages } from "../image-preview/inline.js";
 import { linkPrReferences } from "../pr-references.js";
+import { showLinks } from "../message-link.js";
 import { linkFilePaths } from "../file-path-links.js";
 import { COPY_ICON, PANE_EXPAND_ICON as EXPAND_ICON } from "../icons.js";
 
@@ -19,6 +21,10 @@ const MAX_RENDERED_HTML = 1024;
 const MAX_RENDERED_HTML_CHARACTERS = 8 * 1024 * 1024;
 const MAX_RENDERED_HTML_ENTRY_CHARACTERS = MAX_RENDERED_HTML_CHARACTERS / 4;
 let renderedHtmlCharacters = 0;
+export function clearReplyHtml() {
+  renderedHtml.clear();
+  renderedHtmlCharacters = 0;
+}
 const renderingBackend = () =>
   state.currentConv ? backendFor(state.currentConv.id) : homeBackend;
 // Display names for common fence languages; other fences show as written.
@@ -54,6 +60,8 @@ const LANGUAGE_NAMES: Record<string, string> = {
   yml: "YAML",
   zsh: "Zsh",
 };
+const expandButton = (kind: "code" | "table") =>
+  `<button class="icon-btn block-expand-btn" type="button" aria-label="Expand ${kind}" title="Expand ${kind}">${EXPAND_ICON}</button>`;
 // Code header bar; the language comes from a serialized attribute, so escape <>.
 const codeHead = (lang: string | undefined) =>
   `<div class="code-head"><span class="code-lang">${
@@ -65,7 +73,8 @@ const codeHead = (lang: string | undefined) =>
       .replace(/>/g, "&gt;") ?? "Text"
   }</span>` +
   `<button class="icon-btn copy-btn" type="button" aria-label="Copy code" title="Copy code">${COPY_ICON}</button>` +
-  `<button class="icon-btn code-expand-btn" type="button" aria-label="Expand code" title="Expand code">${EXPAND_ICON}</button></div>`;
+  expandButton("code") +
+  "</div>";
 
 // Classifies sanitized images in an inert template before any can fetch.
 // Local paths use authenticated previews; web images need an explicit click.
@@ -119,6 +128,7 @@ function applyImagePolicy(
     }
   }
   if (base !== undefined) linkPrReferences(tpl.content, base);
+  showLinks(tpl.content);
   renderMathPlaceholders(tpl.content);
   if (footer) footerTail(tpl.content);
   return tpl.innerHTML;
@@ -131,6 +141,7 @@ export function safeMarkdown(
 ): string {
   const key = JSON.stringify([
     state.currentConv?.id ?? null,
+    state.currentConv && imageVersion(state.currentConv.id),
     renderingBackend().label,
     base === undefined ? false : base,
     footer,
@@ -167,6 +178,10 @@ export function enrich(
   footer = false,
 ): string {
   return safeMarkdown(text, base, footer)
+    .replaceAll(
+      '<div class="table-scroll">',
+      `<div class="code-head table-head"><span>Table</span>${expandButton("table")}</div><div class="table-scroll">`,
+    )
     .replace(
       /<pre>(?=(?:<code class="(?:[^"]*\s)?language-([^"\s]+))?)/g,
       (_, lang: string | undefined) =>

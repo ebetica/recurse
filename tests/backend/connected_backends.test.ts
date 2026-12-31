@@ -18,7 +18,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { DurableHostDeps } from "../../src/agents/durable/host";
-import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
+import { setSafetyReviewOff } from "../../src/safety/durable";
 import { Config } from "../../src/config";
 import { BackendKeys } from "../../src/auth/backend_keys";
 import { publishLoopbackToken } from "../../src/web/request_auth";
@@ -26,8 +26,10 @@ import { tmpdir } from "node:os";
 import { ConnectedBackends } from "../../src/backends/connected";
 import { registerBackendRoutes } from "../../src/web/backends";
 import { registerBackendProxy } from "../../src/web/backend_proxy";
-import { jsonResponse } from "../../src/web/router";
-import { conditionalJson } from "../../src/web/caching";
+import { Router, jsonResponse } from "../../src/web/router";
+import { registerAccount } from "../../src/web/api_v1/account";
+import { inProcess } from "../../src/web/api_v1";
+import { conditionalJson } from "../../src/http_caching";
 import { API_MAJOR, API_REVISION } from "../../src/shared/api_v1_schema";
 import { buildAuthApp, PASSWORD } from "./http_auth_app";
 import { until } from "./fixtures/durable_host/host";
@@ -171,7 +173,28 @@ test("home connects to password and open backends without exposing credentials",
   const deps = (instance.durable as unknown as { deps: DurableHostDeps }).deps;
   deps.models = models;
   deps.settings = () => ["faux/faux-1", "off"];
-  instance.durable.remoteSettings = store;
+  const backends = (router: Router) =>
+    registerBackendRoutes(router, store, {
+      title: (id) =>
+        instance.conversations.metadataSnapshot(id)
+          ? "Backend requester"
+          : undefined,
+      deliverPlatformNote: instance.deliverPlatformNote,
+    });
+  const account = (router: Router) => {
+    backends(router);
+    registerAccount(router, {
+      requireMessagesAll() {
+        throw new Error("Not available");
+      },
+      revokeConnection: async () => false,
+    });
+  };
+  deps.pluginApi = () => {
+    const router = new Router();
+    account(router);
+    return inProcess(router);
+  };
   await instance.start();
   while (!instance.lifecycle.readinessSnapshot().ready) await Bun.sleep(20);
   const cid = String(
@@ -184,13 +207,7 @@ test("home connects to password and open backends without exposing credentials",
         instance.conversations.convRowExists(id),
       ),
     extraRoutes: (router) => {
-      registerBackendRoutes(router, store, {
-        title: (id) =>
-          instance.conversations.metadataSnapshot(id)
-            ? "Backend requester"
-            : undefined,
-        deliverPlatformNote: instance.deliverPlatformNote,
-      });
+      account(router);
       status(router);
       registerBackendProxy(router, store);
     },
@@ -316,7 +333,7 @@ test("home connects to password and open backends without exposing credentials",
       expect(
         await settings({ action: "add_remote", label: "dismiss", url }),
       ).toContain(
-        `Backend dismiss (${url}) needs sign-in: ask the user to enter its password in Settings → Remotes.`,
+        `Backend dismiss (${url}) needs sign-in: ask the user to enter its password in Settings → Access → Remotes.`,
       );
       const listed = await settings({ action: "list_remotes" });
       expect(listed).toContain("pending");
@@ -410,7 +427,7 @@ test("home connects to password and open backends without exposing credentials",
       ]);
       expect(
         (
-          await call("/api/backends/requested/sign-in", "POST", {
+          await call("/api/v1/remotes/requested/sign-in", "POST", {
             url: remoteUrl,
             password: PASSWORD,
           })

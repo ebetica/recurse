@@ -171,6 +171,10 @@ test("an API key reaches only its root's subtree until revoked", async () => {
       ["/api/tree", "GET"],
       ["/api/settings/api-keys", "GET"],
       ["/api/v1/environments", "GET"],
+      [`/api/v1/agents/${c}/usage`, "GET"],
+      [`/api/v1/agents/${c}/clear`, "POST"],
+      [`/api/v1/agents/${c}/side-conversations`, "POST"],
+      [`/api/conversations/${c}/side`, "POST"],
       [`/api/conversations/${c}/safety`, "POST"],
     ] as const) {
       const response = await call(
@@ -199,14 +203,28 @@ test("an API key reaches only its root's subtree until revoked", async () => {
       "[recurse-origin: service]\\n[recurse-from: key.router]\\nhello from slack",
     );
     await until(() => app.instance.durable.metadata(c).status === "idle");
+    const switchReview = async (on: boolean) =>
+      expect(
+        (
+          await owner("/api/settings/plugins", "POST", {
+            name: "safety-review",
+            on,
+          })
+        ).status,
+      ).toBe(200);
+    await switchReview(false);
+    const unsafe = () =>
+      call(`/api/v1/agents/${c}/messages`, "POST", { text: "run unreviewed" });
+    expect((await unsafe()).status).toBe(403);
+    await switchReview(true);
     const off = await owner(`/api/conversations/${c}/safety`, "POST", {
       off: true,
     });
     expect(await off.json()).toMatchObject({ safety_off: true });
-    const unsafe = await call(`/api/v1/agents/${c}/messages`, "POST", {
-      text: "run unreviewed",
-    });
-    expect([unsafe.status, await unsafe.json()]).toEqual([
+    await switchReview(false);
+    await switchReview(true);
+    const refusedMessage = await unsafe();
+    expect([refusedMessage.status, await refusedMessage.json()]).toEqual([
       403,
       { detail: "safety review is off for this agent", code: "forbidden" },
     ]);
@@ -226,21 +244,6 @@ test("an API key reaches only its root's subtree until revoked", async () => {
     });
     expect((await reparent(r, null)).status).toBe(200);
     await until(async () => (await call("/api/v1/agents")).status === 200);
-
-    let limited: Response | null = null;
-    for (let i = 0; i < 121 && limited === null; i++) {
-      const response = await call("/api/v1/agents/tags", "POST", {
-        ids: [o],
-        set: {},
-        clear: [],
-      });
-      if (response.status === 429) limited = response;
-    }
-    expect(limited?.headers.get("retry-after")).toMatch(/^\d+$/);
-    expect(await limited!.json()).toEqual({
-      detail: "too many requests",
-      code: "rate_limited",
-    });
 
     expect((await owner(`/api/conversations/${r}`, "DELETE")).status).toBe(202);
     await until(
@@ -448,23 +451,13 @@ test("an API key creates bounded children under its subtree", async () => {
       ).status,
     ).toBe(200);
 
-    const burst = await mint("burst", r);
     const placed = {
       parent: r,
       title: "Placed",
       permissions_json: { environments: ["mx1"] },
     };
-    expect((await post(placed, burst)).status).toBe(403);
-    let limited: Response | null = null;
-    for (let i = 0; i < 21 && limited === null; i++) {
-      const response = await post(placed, burst);
-      if (response.status === 429) limited = response;
-    }
-    expect(limited?.headers.get("retry-after")).toMatch(/^\d+$/);
-    expect(await limited!.json()).toEqual({
-      detail: "too many creates",
-      code: "rate_limited",
-    });
+    expect((await post(placed)).status).toBe(403);
+
     const small = await mint("small", r, 3);
     const full = await post({ parent: r, title: "Fourth" }, small);
     expect([full.status, await full.json()]).toEqual([

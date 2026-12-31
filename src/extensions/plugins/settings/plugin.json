@@ -1,0 +1,9 @@
+{
+  "name": "settings",
+  "title": "Recurse settings",
+  "description": "Agents can change Recurse for you, such as its theme, effort levels and sidebar.",
+  "icon": "settings",
+  "skills": "on-demand",
+  "order": 70,
+  "default": true
+}

@@ -1,7 +1,7 @@
 // Owns lazy thinking disclosures and the status bar. Tool and reply projections
 // use the original thinking row's identity, so a new offset or series index
-// does not close an open disclosure. The bar keeps its expansion choice for
-// the run and fetches enough to know whether there is readable prose to open.
+// does not close an open disclosure.
+import { PAGE_READ } from "../api.js";
 import { html, nothing, type TemplateResult } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor } from "../backends/backend.js";
@@ -110,6 +110,7 @@ class ThinkingStore {
   syncStatusBar(
     conv: Conversation,
     row: LiveActivityRow | undefined,
+    expanded: boolean,
     formatBody: (text: string) => string,
   ) {
     const entry: MessageEntry | null = row?.thinking_title?.trim()
@@ -125,7 +126,6 @@ class ThinkingStore {
         }
       : null;
     const previous = this.statusBarFor(conv);
-    const expanded = previous?.expanded ?? false;
     const key = entry && this.key(conv, entry);
     if (this.statusBar?.key && this.statusBar.key !== key)
       this.cancelRefresh(this.statusBar.key);
@@ -150,21 +150,13 @@ class ThinkingStore {
     };
     if (!entry || !key) return null;
     this.scheduleRefresh(conv.id, entry, key);
-    return { key, text, expanded };
+    return text;
   }
-  toggleStatusBar(key: string): void {
-    const conv = state.currentConv;
-    const statusBar = this.statusBar;
-    if (statusBar?.key !== key || conv?.id !== statusBar.conversation) return;
-    statusBar.expanded = !statusBar.expanded;
-    if (statusBar.expanded) {
-      const current = this.ensure(key);
-      this.remember("open", key);
-      current.open = true;
-    } else if (!this.wantsRefresh(conv.id, key)) {
-      this.cancelRefresh(key);
-    }
-    paint(conv);
+  openCurrentThought(): void {
+    const key = this.statusBar?.key;
+    if (!key) return;
+    this.remember("open", key);
+    this.ensure(key).open = true;
   }
   private wantsRefresh(cid: string, key: string): boolean {
     const current = this.get(key);
@@ -215,15 +207,19 @@ class ThinkingStore {
     current.source = offset;
     current.loading = true;
     void backendFor(cid)
-      .call("GET /api/conversations/{cid}/thinking", {
-        params: { cid: parseConversationId(cid).cid },
-        query: {
-          offset,
-          ...(offset < 0 && entry.thinking_key
-            ? { live_row: entry.thinking_key }
-            : {}),
+      .call(
+        "GET /api/conversations/{cid}/thinking",
+        {
+          params: { cid: parseConversationId(cid).cid },
+          query: {
+            offset,
+            ...(offset < 0 && entry.thinking_key
+              ? { live_row: entry.thinking_key }
+              : {}),
+          },
         },
-      })
+        PAGE_READ,
+      )
       .then(async (response) => {
         if (response.status >= 500 || response.status === 429) return null;
         if (!response.ok) return { text: null, live: false };

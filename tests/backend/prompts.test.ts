@@ -11,10 +11,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  captureMemorySnapshot,
-  renderMemoryPrompt,
-} from "../../src/agents/runtime/memory_snapshot";
-import {
   Prompts,
   type Conv,
   type PromptsDeps,
@@ -73,9 +69,7 @@ function harness(
       );
     },
     effectiveWorkdir: (conv) => (conv.workdir as string) || "/default/workdir",
-    chatSettings: (model) => [model || "anthropic/claude-opus-5-5", "high"],
-    memoryPrompt: async (cid) =>
-      renderMemoryPrompt(await captureMemorySnapshot(cid, dataDir), dataDir),
+    chatSettings: (model) => [model || "test/model", "high"],
     boundSessionFile: async (sid) =>
       sid === SESSION ? options.session! : null,
     now: () => NOW,

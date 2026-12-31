@@ -10,6 +10,8 @@ const OPEN_DESCRIPTORS =
 // Publish ownership call id; never inherited when a shell has no call id.
 export const TOOL_CALL_ID_ENV = "RECURSE_TOOL_CALL_ID";
 const TOOL_CALL_ID = /^[\x21-\x7e]{1,256}$/;
+/** Holds checked `export` lines, whose values must not stand on a command line. */
+const EXPORTS_ENV = "RECURSE_CHECKED_EXPORTS";
 
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
@@ -39,7 +41,7 @@ export function bashLaunch(
   // Invariant: Strip runner-owned descriptor names; undeclared fds would be
   // stale capabilities in tools and descendant processes.
   for (const name of Object.keys(env)) {
-    if (name.endsWith("_FD")) delete env[name];
+    if (/^RECURSE_.*_FD$/.test(name)) delete env[name];
   }
   delete env[TOOL_CALL_ID_ENV];
   if (toolCallId && TOOL_CALL_ID.test(toolCallId))
@@ -55,6 +57,8 @@ export function bashLaunch(
   // Invariant: Run only the hook lines safety review kept for this call; a
   // call checked with none gets none. env.sh follows, so the agent's wins.
   const hooks = takeCheckedEnvironment(HOOK_ENVIRONMENT_KEY, toolCallId);
+  const exports = [hooks, checked].filter(Boolean).join("\n");
+  if (exports) env[EXPORTS_ENV] = exports;
   return args(
     [
       `for _recurse_fd_path in ${OPEN_DESCRIPTORS}/*; do`,
@@ -62,16 +66,14 @@ export function bashLaunch(
       '  case $_recurse_fd in 0|1|2) ;; *) eval "exec ${_recurse_fd}>&-" 2>/dev/null || : ;; esac',
       "done",
       "unset _recurse_fd _recurse_fd_path",
-      ...(hooks ? [hooks] : []),
+      ...(exports ? [`eval "$${EXPORTS_ENV}"; unset ${EXPORTS_ENV}`] : []),
       // Invariant: Source only private per-agent scratch. This isolates
       // siblings, not this agent's own same-uid reviewed Bash injection.
-      ...(checked !== undefined
-        ? [checked]
-        : environmentFile
-          ? [
-              `if [ -r ${shellQuote(environmentFile)} ]; then . ${shellQuote(environmentFile)}; fi`,
-            ]
-          : []),
+      ...(checked === undefined && environmentFile
+        ? [
+            `if [ -r ${shellQuote(environmentFile)} ]; then . ${shellQuote(environmentFile)}; fi`,
+          ]
+        : []),
       command,
     ].join("\n"),
     env,

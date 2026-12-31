@@ -24,6 +24,8 @@ import {
   type MentionNode,
 } from "../agent-finder.js";
 import {
+  composerIsComposing,
+  trackComposition,
   hideComposerAutocomplete,
   showComposerAutocomplete,
   updateComposerAutocomplete,
@@ -69,7 +71,7 @@ const slices = new Map<string, { backend?: Backend; nodes: TreeNode[] }>();
 let mode: AgentFinderMode | null = null;
 let matches: AgentMentionResult[] = [];
 let active = 0;
-let composing = false;
+const queryIsComposing = trackComposition(queryEl);
 let menuPointerDown = false;
 let focusOrigin: HTMLElement | null = null;
 // Revive mode retains completed rows until a newer response replaces them.
@@ -111,15 +113,20 @@ function currentQuery(): string | null {
       inputEl.value,
       inputEl.selectionStart,
       inputEl.selectionEnd,
-      composing,
+      composerIsComposing(),
     )?.query ?? null
   );
 }
 
 function ownsKey(key: string, shiftKey: boolean): boolean {
   return (
-    agentFinderKeyAction(mode, !!matches.length, key, shiftKey, composing) !==
-    null
+    agentFinderKeyAction(
+      mode,
+      !!matches.length,
+      key,
+      shiftKey,
+      composerIsComposing(),
+    ) !== null
   );
 }
 
@@ -191,7 +198,7 @@ function choose(result: AgentMentionResult): void {
       inputEl.value,
       inputEl.selectionStart,
       inputEl.selectionEnd,
-      composing,
+      composerIsComposing(),
     );
     if (!token) {
       closeAgentFinder();
@@ -321,7 +328,7 @@ async function revive(row: ArchivedAgentRow): Promise<void> {
     const response = await jpost(
       "/api/agent-archive/revive",
       { target: row.archive_id, parent: null },
-      { availability: "core", timeoutMs: 0 },
+      { availability: "core", timeoutMs: 60_000 },
     );
     const body = (await response.json().catch(() => null)) as
       | (RevivedAgent & { detail?: unknown })
@@ -427,7 +434,7 @@ function refreshAgentAutocomplete(): void {
     inputEl.value,
     inputEl.selectionStart,
     inputEl.selectionEnd,
-    composing,
+    composerIsComposing(),
   );
   if (!token || !cache.index()) {
     if (mode === "mention") closeAgentFinder(false);
@@ -484,7 +491,11 @@ function handleFinderKey(event: KeyboardEvent): void {
     !!matches.length,
     event.key,
     event.shiftKey,
-    event.isComposing || event.keyCode === 229 || composing,
+    event.isComposing ||
+      event.keyCode === 229 ||
+      (event.currentTarget === inputEl
+        ? composerIsComposing()
+        : queryIsComposing()),
   );
   if (!action) return;
   event.preventDefault();
@@ -540,17 +551,11 @@ queryEl.addEventListener("blur", () =>
       closeAgentFinder(false);
   }, 0),
 );
-for (const element of [inputEl, queryEl]) {
-  element.addEventListener("compositionstart", () => {
-    composing = true;
-    if (mode === "mention") closeAgentFinder(false);
-  });
-  element.addEventListener("compositionend", () => {
-    composing = false;
-    if (element === inputEl) refreshAgentAutocomplete();
-    else refreshResults();
-  });
-}
+inputEl.addEventListener("compositionstart", () => {
+  if (mode === "mention") closeAgentFinder(false);
+});
+inputEl.addEventListener("compositionend", refreshAgentAutocomplete);
+queryEl.addEventListener("compositionend", () => refreshResults());
 inputEl.addEventListener("input", refreshAgentAutocomplete);
 inputEl.addEventListener("focus", refreshAgentAutocomplete);
 inputEl.addEventListener("click", refreshAgentAutocomplete);

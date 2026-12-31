@@ -1,7 +1,6 @@
-// On-the-fly mermaid rendering. `mermaid` is a large dependency, so it loads
-// through a dynamic import — the main bundle never pays for it, and the
-// diagram module is only fetched when a ```mermaid fence first appears.
-// Connected staging stays outside the app's flex layout and is always removed.
+// Render Mermaid fences on demand, loading only the diagram types in use.
+import DOMPurify from "dompurify";
+import type { MathResolver } from "pele/lazy";
 import { CLOSE_ICON } from "./icons.js";
 import { installFrameZoom } from "./image-preview/index.js";
 import { viewerHistoryDismiss } from "./browser-history.js";
@@ -18,18 +17,6 @@ export const isMermaidLang = (className: string | undefined): boolean => {
   return LANG_RE.test(lang || "");
 };
 
-type Mermaid = (typeof import("mermaid"))["default"];
-
-let library: Promise<Mermaid> | null = null;
-
-function loadMermaid(): Promise<Mermaid> {
-  library ??= import("mermaid").then((mod) => mod.default);
-  return library;
-}
-
-// Serializes Mermaid renders to protect shared IDs and DOM measurements.
-let queue: Promise<unknown> = Promise.resolve();
-
 // Short one-line summary of a mermaid render failure for the error note.
 function mermaidErrorMessage(err: unknown): string {
   const first = String((err as Error)?.message || err)
@@ -38,81 +25,58 @@ function mermaidErrorMessage(err: unknown): string {
   return first.length > 160 ? first.slice(0, 157) + "\u2026" : first;
 }
 
-function renderOne(host: HTMLElement, code: string): Promise<void> {
-  const id = "mmd-" + Math.random().toString(36).slice(2);
-  host.dataset.renderId = id;
-  const chain = queue
-    .then(() => loadMermaid())
-    .then(async (m) => {
-      const style = getComputedStyle(document.documentElement);
-      const token = (name: string) =>
-        style.getPropertyValue(`--${name}`).trim();
-      m.initialize({
-        startOnLoad: false,
-        securityLevel: "strict",
-        // Invariant: Parse failures must not append broken SVGs to body.
-        suppressErrorRendering: true,
-        theme: "base",
-        themeVariables: {
-          darkMode: style.colorScheme === "dark",
-          background: token("bg"),
-          primaryColor: token("panel-2"),
-          primaryTextColor: token("text"),
-          primaryBorderColor: token("border-strong"),
-          secondaryColor: token("user-bubble"),
-          tertiaryColor: token("panel"),
-          lineColor: token("muted"),
-          textColor: token("text"),
-        },
+let diagramId = 0;
+
+async function renderOne(host: HTMLElement, code: string): Promise<void> {
+  const drawing = host.querySelector(".mermaid-render")!;
+  try {
+    const { detectType, load, parse, renderAsync } = await import("pele/lazy");
+    if (detectType(code) === "packet" && (await load("packet"))) {
+      const packet = parse(code);
+      if (
+        packet.type === "packet" &&
+        (packet.rows.length > 256 ||
+          packet.rows.length * packet.bitsPerRow > 8192)
+      )
+        throw Error("Packet bit range exceeds the preview limit.");
+    }
+    const draw = async (math?: MathResolver) => {
+      const { svg } = await renderAsync(code, {
+        idPrefix: `mmd-${++diagramId}-`,
+        autoDirection: false,
+        images: false,
+        maxEdges: 500,
+        maxWidth: host.clientWidth || document.documentElement.clientWidth,
+        math,
       });
-      const staging = document.createElement("div");
-      staging.inert = true;
-      staging.style.cssText =
-        "position:fixed;left:0;top:0;visibility:hidden;pointer-events:none";
-      staging.style.width = `${host.clientWidth || document.documentElement.clientWidth}px`;
-      document.body.append(staging);
-      try {
-        return await m.render(id, code, staging);
-      } finally {
-        staging.remove();
+      const fragment = DOMPurify.sanitize(svg, {
+        USE_PROFILES: { svg: true },
+        RETURN_DOM_FRAGMENT: true,
+      });
+      for (const link of fragment.querySelectorAll(
+        'a[href]:not([href^="#"])',
+      )) {
+        link.setAttribute("target", "_blank");
+        link.setAttribute("rel", "noopener noreferrer");
       }
-    });
-  queue = chain.catch(() => {});
-  return chain
-    .then(({ svg }) => {
-      if (host.dataset.renderId !== id) return;
-      host.querySelector(".mermaid-render")!.innerHTML = svg;
-      host.classList.remove("mermaid-error");
-      host.classList.add("mermaid-done");
-    })
-    .catch((err) => {
-      if (host.dataset.renderId !== id) return;
-      host.classList.remove("mermaid-done");
-      host.classList.add("mermaid-error");
-      const note = document.createElement("code");
-      note.textContent = mermaidErrorMessage(err);
-      // Invariant: Keep the diagram source readable inside the host so the
-      // content survives a syntax error (textContent keeps it injection-safe).
-      const pre = document.createElement("pre");
-      const src = document.createElement("code");
-      src.textContent = code;
-      pre.appendChild(src);
-      host.querySelector(".mermaid-render")!.replaceChildren(note, pre);
-    });
-}
-
-function repaintDiagrams(): void {
-  for (const host of document.querySelectorAll<HTMLElement>(
-    ".mermaid-host[data-mermaid-source]",
-  ))
-    void renderOne(host, host.dataset.mermaidSource!);
-}
-
-if (typeof window !== "undefined") {
-  window.addEventListener("recurse:theme-changed", repaintDiagrams);
-  window
-    .matchMedia("(prefers-color-scheme: dark)")
-    .addEventListener("change", repaintDiagrams);
+      return fragment;
+    };
+    drawing.replaceChildren(
+      /\$\$[\s\S]+?\$\$/.test(code)
+        ? await (await import("./diagram-math.js")).renderWithMath(draw)
+        : await draw(),
+    );
+    host.classList.add("mermaid-done");
+  } catch (err) {
+    host.classList.add("mermaid-error");
+    const note = document.createElement("code");
+    note.textContent = mermaidErrorMessage(err);
+    const pre = document.createElement("pre");
+    const src = document.createElement("code");
+    src.textContent = code;
+    pre.appendChild(src);
+    drawing.replaceChildren(note, pre);
+  }
 }
 
 function openDiagram(svg: SVGSVGElement, opener: HTMLButtonElement): void {

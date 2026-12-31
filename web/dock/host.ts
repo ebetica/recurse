@@ -39,6 +39,7 @@ type GridNode =
 
 export interface DockCallbacks {
   element(id: string): HTMLElement | null;
+  hasTabs(id: string): boolean;
   action(id: string): HTMLElement | null;
   closed(id: string, restoreFocus?: boolean): boolean;
   focus(id: string): void;
@@ -451,6 +452,8 @@ export function createDockHost(
     const group = api.groups.find((group) => group.element.contains(target));
     return group?.activePanel;
   };
+  const textField =
+    'input, textarea, [contenteditable]:not([contenteditable="false"])';
   const gestures = new AbortController();
   let selectionScope: Element | null = null;
   let selectionEvents: AbortController | null = null;
@@ -498,12 +501,7 @@ export function createDockHost(
       if (event.button !== 0 || !event.isPrimary) return;
       finishSelection();
       const target = event.target as Element;
-      if (
-        target.closest(
-          'input, textarea, [contenteditable]:not([contenteditable="false"])',
-        )
-      )
-        return;
+      if (target.closest(textField)) return;
       selectionScope = target.closest(".dock-panel, #sidebar");
       if (!selectionScope) return;
       selectionScope.classList.add("dock-selection-scope");
@@ -644,13 +642,19 @@ export function createDockHost(
     const target = event.target as Element;
     if (
       target.closest(
-        'button, input, textarea, select, summary, a, [contenteditable]:not([contenteditable="false"]), [role=button], [role=menuitem], [role=menuitemradio]',
+        `button, ${textField}, select, summary, a, [role=button], [role=menuitem], [role=menuitemradio]`,
       )
     )
       return;
     const panel = panelAt(target);
     if (panel) {
       panel.api.setActive();
+      const focused = document.activeElement;
+      if (
+        focused?.matches(textField) &&
+        target.closest(".dock-panel")?.contains(focused)
+      )
+        return;
       callbacks.focus(panel.id);
     }
   });
@@ -660,7 +664,7 @@ export function createDockHost(
   });
   const eligible = (panel: IDockviewPanel): boolean =>
     !panel.group.panels.some(
-      (tab) => tab.id === "chat" || tab.id === "explorer",
+      (tab) => tab.id === "chat" || callbacks.hasTabs(tab.id),
     );
   const fileTarget = (chat: IDockviewPanel): IDockviewPanel | undefined => {
     const readingWidth = 480;
@@ -860,10 +864,10 @@ export function createDockHost(
       )
         active.focus({ preventScroll: true });
     },
-    updateFile(id: string, title: string, file: FileTabDescriptor): void {
+    updatePanel(id: string, title: string, file?: FileTabDescriptor): void {
       const panel = api.getPanel(id);
       if (!panel) return;
-      panel.api.updateParameters({ file });
+      if (file) panel.api.updateParameters({ file });
       panel.api.setTitle(title);
       label(panel);
     },

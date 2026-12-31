@@ -1,6 +1,7 @@
 // Every image opens in one image tab: a dock tab on desktop, a pane on phones.
 // The tab is the full viewer (zoom, gallery, box comments, drawing, download);
 // stepping replaces the tab's image, so a gallery never opens more tabs.
+import type { PluginWeb } from "../../src/shared/plugin.js";
 import { html, nothing, render } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import {
@@ -11,13 +12,19 @@ import {
   PREVIOUS_ICON,
 } from "../icons.js";
 import { scrollToLatest } from "../conversation/index.js";
+import { conversationUiState } from "../conversation-ui-state/index.js";
 import { state } from "../state.js";
 import { backendFor } from "../backends/index.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
 import { isTextEditorTarget } from "../../src/shared/keyboard_target.js";
 import { apiPath } from "../../src/shared/api/index.js";
 import { installBoxComments } from "../comments/box/index.js";
-import { handleCommentShortcut } from "../artifacts/index.js";
+import {
+  docImageComments,
+  showDocImageComments,
+  handleCommentShortcut,
+  guardUnsentComment,
+} from "../comments/index.js";
 import {
   closeFocusedPaneFromKeyboard,
   hasCoveredFullscreenPane,
@@ -55,6 +62,8 @@ import {
   knownAspect,
   localImageRoute,
   previewTemplate,
+  previewPending,
+  releaseViewers,
   syncDrawButton,
   thumbnailHref,
 } from "./preview.js";
@@ -70,7 +79,20 @@ export function configureImageViewer(options: ImageViewerHooks): void {
   hooks = options;
   installReferenceImageViewer(
     () => state.selectedId,
-    (cid, file) => openImage(cid, file),
+    (cid, image, file) => {
+      const doc = docImageComments(image);
+      if (doc) {
+        file.key = JSON.stringify([
+          doc.selId,
+          doc.selectedPage,
+          doc.contentInfo?.version,
+          doc.docImage!.index,
+          file.key,
+        ]);
+        file.path = undefined;
+      }
+      openImage(cid, file, null, true, undefined, doc);
+    },
     enlargeFileImage,
   );
 }
@@ -80,7 +102,8 @@ interface Shown {
   file: SessionFile;
   /** Null steps through the conversation's images. */
   gallery: SessionFile[] | null;
-  opener?: "chat" | "files" | { folder: string };
+  opener?: "chat" | "files" | ((file: SessionFile) => HTMLElement | null);
+  doc?: ReturnType<typeof docImageComments>;
   stepped?: boolean;
 }
 
@@ -99,8 +122,17 @@ let tab: ImageTabElement | null = null;
 function tabKey(cid: string, file: SessionFile): string {
   if (file.id && file.storage !== "path")
     return JSON.stringify([cid, "file", file.id]);
-  if (file.path?.startsWith("/"))
-    return JSON.stringify([cid, "path", file.path]);
+  if (file.path?.startsWith("/")) {
+    const machine =
+      file.machine ??
+      localImageRoute(file.image_url ?? null)?.searchParams.get("machine");
+    return JSON.stringify([
+      cid,
+      "path",
+      file.path,
+      ...(machine == null ? [] : [machine]),
+    ]);
+  }
   let token = tokens.get(file.key);
   if (!token)
     tokens.set(
@@ -116,7 +148,7 @@ function tabKey(cid: string, file: SessionFile): string {
 const tokens = new Map<string, string>();
 
 let pathOpen = 0;
-function pathFile(cid: string, path: string): SessionFile {
+function pathFile(cid: string, path: string, machine?: string): SessionFile {
   return {
     key: path,
     storage: "path",
@@ -129,11 +161,51 @@ function pathFile(cid: string, path: string): SessionFile {
     image_url: backendFor(cid).url(
       apiPath("GET /api/conversations/{cid}/path-image", {
         params: { cid: parseConversationId(cid).cid },
-        query: { path, v: `open-${++pathOpen}` },
+        query: { path, machine, v: `open-${++pathOpen}` },
       }),
     ),
   };
 }
+
+export const openPageImage: PluginWeb["openImage"] = (cid, image, options) => {
+  const convert = (item: typeof image): SessionFile => ({
+    key: item.path ?? item.url,
+    storage: "path",
+    path: item.path,
+    name: item.name,
+    image_url: item.url,
+    media_type: "application/octet-stream",
+    preview: "image",
+    references: 1,
+    sources: [],
+  });
+  const gallery = options?.gallery;
+  const opener = options?.opener;
+  const published =
+    !gallery &&
+    image.path &&
+    allFiles(entry(cid)).find(
+      (file) =>
+        file.storage === "path" &&
+        file.path === image.path &&
+        imageHref(cid, file),
+    );
+  openImage(
+    cid,
+    published ? { ...published, image_url: image.url } : convert(image),
+    gallery?.map(convert) ?? null,
+    true,
+    opener
+      ? (file) =>
+          opener(
+            gallery?.find((item) => (item.path ?? item.url) === file.key) ??
+              image,
+          )
+      : published
+        ? "chat"
+        : undefined,
+  );
+};
 
 /** Open an image; `gallery` replaces the conversation's images for stepping. */
 export function openImage(
@@ -142,8 +214,9 @@ export function openImage(
   gallery: SessionFile[] | null = null,
   userInitiated = true,
   opener?: Shown["opener"],
+  doc?: Shown["doc"],
 ): void {
-  const seed: Shown = { cid, file, gallery, opener };
+  const seed: Shown = { cid, file, gallery, opener, doc };
   const options = {
     userInitiated,
     fullscreen: userInitiated,
@@ -229,7 +302,7 @@ function stepImage(
     const focused = [".image-previous", ".image-next"].find(
       (selector) => body.querySelector(selector) === document.activeElement,
     );
-    const seed = { ...shown, file: next, stepped: true };
+    const seed = { ...shown, file: next, stepped: true, doc: undefined };
     const replaced = replaceFileTab(body, tabKey(shown.cid, next), seed);
     if (replaced && focused)
       replaced.querySelector<HTMLElement>(focused)?.focus();
@@ -287,12 +360,7 @@ function followInOpener({ cid, file, opener }: Shown): void {
         CSS.escape(file.key) +
         '"] .files-open',
     );
-  } else {
-    const path = CSS.escape(opener.folder + file.name);
-    target = document.querySelector<HTMLElement>(
-      `.pane-body[data-pane="explorer"] :is(.explorer-row,.explorer-result)[data-path="${path}"]`,
-    );
-  }
+  } else target = opener(file);
   if (!target?.getClientRects().length) return;
   target.scrollIntoView({ block: "nearest" });
   target.focus({ preventScroll: true });
@@ -321,7 +389,11 @@ function mount(body: ImageTabElement): void {
   // would skip Chat when the image opened above another phone pane.
   body.addEventListener("comments-submitting", () => {
     if (body._image) body._image.stepped = false;
-    if (!phoneNavigation()) closeTab(body);
+    if (!phoneNavigation()) {
+      closeTab(body);
+      // Another tab can restore the pending send before the delayed layout write.
+      conversationUiState.flush(state.selectedId);
+    }
     scrollToLatest();
   });
 }
@@ -409,7 +481,8 @@ function paint(body: ImageTabElement): void {
         data-file-key=${file.key}
         aria-label=${file.name}
       >
-        ${previewTemplate(cid, file, true, body)} ${phone ? nothing : arrows}
+        ${previewTemplate(cid, file, body, () => paint(body))}
+        ${phone ? nothing : arrows}
       </article>
       <aside class="image-comment-sidebar" aria-label="Image comments">
         <h2 class="image-comment-heading">Comments</h2>
@@ -418,31 +491,45 @@ function paint(body: ImageTabElement): void {
       </aside>`,
     body,
   );
-  syncComments(body, cid, file, {
-    // A reply can open an older version of a grouped publication.
-    files: groups.flat().filter((item) => item.preview === "image"),
-    open: (item) =>
-      replaceFileTab(body, tabKey(cid, item), {
-        ...shown,
-        file: item,
-        stepped: true,
-      }),
-  });
+  if (previewPending(body)) return;
+  if (shown.doc) showDocImageComments(body, shown.doc);
+  else
+    syncComments(body, cid, file, {
+      // A reply can open an older version of a grouped publication.
+      files: groups.flat().filter((item) => item.preview === "image"),
+      open: (item) =>
+        replaceFileTab(body, tabKey(cid, item), {
+          ...shown,
+          doc: undefined,
+          file: item,
+          stepped: true,
+        }),
+    });
   syncDrawButton(body, body);
   preloadNeighbours(shown);
 }
 
 registerFileTabSource("image", (key, id) => {
-  const parts = decodeFileTabKey(key, 3);
+  const parts = decodeFileTabKey(key, 3) ?? decodeFileTabKey(key, 4);
   if (!parts) return null;
-  const [cid, kind, value] = parts as [string, string, string];
+  const [cid, kind, value, machine] = parts as [
+    string,
+    string,
+    string,
+    string?,
+  ];
+  if (
+    machine !== undefined &&
+    (kind !== "path" || !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(machine))
+  )
+    return null;
   if (
     kind === "path" ? !value.startsWith("/") : kind !== "file" && kind !== "url"
   )
     return null;
   let shown: Shown | null | undefined =
     kind === "path"
-      ? { cid, file: pathFile(cid, value), gallery: null }
+      ? { cid, file: pathFile(cid, value, machine), gallery: null }
       : undefined;
   let lookup: { cancelled: boolean } | undefined;
   const release = () => {
@@ -463,7 +550,8 @@ registerFileTabSource("image", (key, id) => {
       return true;
     },
     // An open drawing closes first, asking before it drops marks.
-    guardClose: () => !closeDrawingFromKeyboard(),
+    guardClose: (body: HTMLElement, retry: () => void) =>
+      !closeDrawingFromKeyboard() && guardUnsentComment(body, retry),
     prepare(seed: unknown) {
       const value = seed as Shown;
       if (value?.cid !== cid || tabKey(cid, value.file) !== key) return;
@@ -496,6 +584,7 @@ registerFileTabSource("image", (key, id) => {
       // Let the pane restore its opener before following the last image.
       if (last?.stepped)
         queueMicrotask(() => requestAnimationFrame(() => followInOpener(last)));
+      releaseViewers(body);
       body._closeLayout?.();
       body._closeLayout = undefined;
     },
@@ -552,16 +641,21 @@ export async function openPathImage(
     : allFiles(entry(cid)).find(published);
   // The user switched conversations while the lookup ran.
   if (cid !== state.selectedId) return;
-  const live = pathFile(cid, path);
-  if (file && published(file))
+  const original = published(file);
+  if (file && original)
     return openImage(
       cid,
-      { ...file, image_url: live.image_url },
+      {
+        ...file,
+        image_url:
+          file.image_url ?? pathFile(cid, path, file.machine).image_url,
+        thumbnail_url: thumbnailHref(original) ?? undefined,
+      },
       null,
       true,
       "chat",
     );
-  openImage(cid, live);
+  openImage(cid, pathFile(cid, path, file?.machine));
 }
 
 async function downloadImage(cid: string, file: SessionFile): Promise<void> {

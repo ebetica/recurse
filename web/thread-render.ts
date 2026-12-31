@@ -2,6 +2,7 @@
 // and message bubbles.
 import { enrich } from "./thread-render/reply-html.js";
 import { html, nothing, type TemplateResult } from "lit";
+import { point } from "../src/shared/extension_points/index.js";
 import { SERVER_COMPACTION_MARKER } from "../src/shared/server_compaction_marker.js";
 import { keyed } from "lit/directives/keyed.js";
 import { resendText } from "./composer/index.js";
@@ -23,6 +24,10 @@ import {
 import {
   anchoredPaint,
   paint,
+  namedBubble,
+  revealChunk,
+  forPlugins,
+  personMessage,
   userBubble,
   userBubbleParts,
 } from "./thread-render/index.js";
@@ -125,7 +130,7 @@ import {
 const disclosureCaret = html`<span class="disclosure-caret" aria-hidden="true"
   >${unsafeHTML(DISCLOSURE_ICON)}</span
 >`;
-function enrichedFor(m: Message): string {
+function enrichedFor(m: Pick<Message, "content">): string {
   return enrich(m.content, state.currentConv?.github_repo_url ?? null, true);
 }
 
@@ -364,14 +369,17 @@ function userEntryT(
   entry: MessageEntry,
 ): TemplateResult | typeof nothing {
   if (isAgentActivityMessage(entry)) return activityMessageT(conv, entry);
-  const bubble = userBubble(userBodyText(entry));
+  const bubble = personMessage(
+    { id: entry.id, content: userBodyText(entry) },
+    conv.id,
+  );
   return html`<div
     class="msg user"
     data-theme="user-message"
     data-message-offset=${entry.offset}
     data-row-id=${entry.id ?? nothing}
   >
-    <div class="bubble">${bubble}</div>
+    ${namedBubble(entry.from_name, bubble)}
   </div>`;
 }
 
@@ -425,7 +433,9 @@ export function activityMessageT(
             : html`<span>${sender.senderName}</span>`}
           ${sender.relationship === "removed agent"
             ? html`<small> (removed)</small>`
-            : nothing}
+            : sender.relationship === "App"
+              ? html`<small> (App)</small>`
+              : nothing}
         </span>
         ${collapsible
           ? html`<button
@@ -653,23 +663,23 @@ function assistantT(
       data-copy-scope=${copyScope}
       data-message-offset=${entry.offset}
       data-row-id=${entry.id ?? nothing}
+      data-reply-key=${`${renderedLogGeneration}:${entry.thinking_key ?? entry.id ?? entry.offset}`}
     >
       <div class="content">
-        ${entry === liveRevealEntry
-          ? liveRevealChunks.map(
-              (chunk, index) =>
-                html`<div
-                  class=${liveRevealFast &&
-                  index === liveRevealChunks.length - 1
-                    ? "reveal-chunk fast"
-                    : "reveal-chunk"}
-                >
-                  ${unsafeHTML(
-                    enrich(chunk, conv.github_repo_url ?? null, true),
-                  )}
-                </div>`,
-            )
-          : keyed(copyScope, unsafeHTML(enrichedFor(entry)))}
+        ${point("message.reply", (message) =>
+          entry === liveRevealEntry && message.content === entry.content
+            ? liveRevealChunks.map(
+                (chunk, index) =>
+                  html`<div
+                    class=${liveRevealFast &&
+                    index === liveRevealChunks.length - 1
+                      ? "reveal-chunk fast"
+                      : "reveal-chunk"}
+                    ${revealChunk(chunk, conv.github_repo_url ?? null)}
+                  ></div>`,
+              )
+            : keyed(copyScope, unsafeHTML(enrichedFor(message))),
+        )(forPlugins(entry), conv.id)}
       </div>
       ${assistantAttachments(conv.id, attachments)}
       ${entry.refused_text !== undefined
@@ -677,7 +687,7 @@ function assistantT(
         : entry.error
           ? errorNoteT(entry, full)
           : nothing}
-      ${footer}
+      ${point("message.footer", () => footer)(forPlugins(entry), conv.id)}
     </div>
     ${entry.notices?.length ? noticesT(conv, entry, expanded) : nothing}`;
 }
@@ -926,11 +936,10 @@ ${[expansion.output, detail].filter(Boolean).join("\n")}</pre
 function toolRowsT(conv: Conversation, slice: ActivitySlice): TemplateResult {
   return html`${slice.segment.tools.map(
     (entry) =>
-      html`${thinkingT(conv, toolThinkingEntry(slice, entry))}${toolRowT(
-        conv,
-        entry,
-        entry.model_time_ms,
-      )}`,
+      html`${thinkingT(conv, toolThinkingEntry(slice, entry))}${point(
+        "message.tool",
+        (tool) => toolRowT(conv, tool as ToolEntry, entry.model_time_ms),
+      )(entry, conv.id)}`,
   )}`;
 }
 

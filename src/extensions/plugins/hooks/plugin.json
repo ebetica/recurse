@@ -1,0 +1,8 @@
+{
+  "name": "hooks",
+  "title": "Hooks",
+  "description": "Run hook files for one agent or all agents.",
+  "default": true,
+  "order": 10000,
+  "icon": "plugin"
+}

@@ -6,7 +6,7 @@ import {
   BACKGROUND_CONTEXT as context,
   withAbortSignal,
 } from "@earendil-works/chord/context";
-import { readEnvironmentOverrides } from "../../../extensions/core/safety/environment-state";
+import { readEnvironmentOverrides } from "../../../permissions/overrides";
 import type { ArchivedAgent } from "../archive.ts";
 import type { DurableHost } from "./host.ts";
 import type { PiImportOptions, PiImportResult } from "../import_pi_session";
@@ -22,7 +22,7 @@ export async function importArchive(
   host: DurableHost,
   path: string,
 ): Promise<ArchivedAgent> {
-  const { importArchive } = await import("../import_archive");
+  const { importArchive } = await import("../index");
   const [model, effort] = host.deps.settings({});
   return importArchive(path, {
     archive: host.archive,
@@ -57,7 +57,7 @@ export async function importPi(
 ): Promise<PiImportResult> {
   await host.yieldToFocus();
   const [{ importPiSession }, rt] = await Promise.all([
-    import("../import_pi_session"),
+    import("../index"),
     runtime(),
   ]);
   const overrides = await readEnvironmentOverrides(

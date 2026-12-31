@@ -1011,12 +1011,13 @@ export const tests: BrowserTest[] = [
       await context.close();
     }
   },
-  // Regression: #2937 another tab cannot discard crops while a send is active.
+  // Regression: #2937 another tab shows the active send instead of reopening the submitted image.
   async function test_other_tab_waits_for_active_send(browser, base) {
     const context = await browser.newContext({
       viewport: { width: 1200, height: 844 },
     });
     const page = await context.newPage();
+    await page.clock.install();
     let releaseUpload!: () => void;
     let uploadStarted!: () => void;
     const started = new Promise<void>((resolve) => {
@@ -1043,6 +1044,7 @@ export const tests: BrowserTest[] = [
       const pane = page.locator(".image-view");
       const image = pane.locator(".files-detail img");
       await image.evaluate((element: any) => element.decode());
+      await image.hover({ trial: true });
       const box = (await image.boundingBox())!;
       await page.keyboard.down("Control");
       await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
@@ -1060,10 +1062,13 @@ export const tests: BrowserTest[] = [
         await route.continue();
       });
       await input.press("Control+Enter");
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
       await page.keyboard.press("Control+Enter");
       await started;
       const other = await context.newPage();
       await other.goto(`${base}#agent=${demo}`);
+      await other.getByRole("tab", { name: "Chat", exact: true }).waitFor();
+      await page.clock.resume();
       const pending = other.locator("[data-comment-send]");
       await pending.getByRole("status").waitFor();
       expect(await pending.getByRole("button").count()).toBe(0);

@@ -2,7 +2,7 @@ import { expect, test, spyOn } from "bun:test";
 import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Harness } from "@earendil-works/pi-durable";
-import { FffWorker } from "../../../../src/extensions/extra/fff/fff_worker.ts";
+import { FffWorker } from "../../../../src/extensions/plugins/search/fff_worker.ts";
 import { tmpdir } from "node:os";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
@@ -20,6 +20,7 @@ import { Config } from "../../../../src/config.ts";
 import shellTools from "../../../backend/fixtures/durable_host/shell-tools.json";
 import environmentTools from "../../../backend/fixtures/durable_host/environment-tools.json";
 import searchTools from "../../../backend/fixtures/durable_host/search-tools.json";
+import { SLIDES_SKILL } from "../../../../src/extensions/plugins/artifacts";
 import artifactTools from "../../../backend/fixtures/durable_host/artifact-tools.json";
 
 type Rec = Record<string, any>;
@@ -154,9 +155,13 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
   records.child = { id: "child", parent: "c1" };
   records.other = { id: "other" };
   records.side = { id: "side", side_of: "child" };
+  const loadArgs = { query: "artifact recurse_settings" };
   faux.setResponses([
     fauxAssistantMessage(
-      fauxToolCall("env_vars", environmentArgs, { id: "env-set" }),
+      [
+        fauxToolCall("env_vars", environmentArgs, { id: "env-set" }),
+        fauxToolCall("tool_search", loadArgs, { id: "load" }),
+      ],
       { stopReason: "toolUse" },
     ),
     fauxAssistantMessage(
@@ -168,7 +173,8 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
     (request) => {
       observed = request.messages.filter(
         (message) =>
-          message.role === "toolResult" && message.toolCallId !== "env-set",
+          message.role === "toolResult" &&
+          !["env-set", "load"].includes(message.toolCallId),
       ) as Rec[];
       return fauxAssistantMessage(
         laterCalls.map(([name, args, id]) => fauxToolCall(name, args, { id })),
@@ -185,10 +191,7 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
   try {
     const opened = await host.open("c1");
     const safety = await import(
-      new URL(
-        "../../../../src/extensions/core/safety/durable.ts",
-        import.meta.url,
-      ).href
+      new URL("../../../../src/safety/durable.ts", import.meta.url).href
     );
     records.c1!.safety_off = true;
     records.c1!.safety_rev = 1;
@@ -236,14 +239,17 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
       "env_vars",
       "chdir",
       "publish",
-      "artifact",
-      "recurse_settings",
       "grep",
       "find",
       "codemode",
+      "tool_search",
+      "recurse_settings",
+      "artifact",
     ]);
     const capture = await opened.captures.latest("c1");
-    const request = JSON.parse(capture!.json);
+    const request = JSON.parse(
+      capture!.json.replaceAll(SLIDES_SKILL, "SLIDES_SKILL"),
+    );
     expect(
       request.context.messages
         .flatMap((message: Rec) => message.toolsAdded ?? [])
@@ -296,7 +302,7 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
     ).toBe(
       `Published fixture.txt from ${join(work, "target", "fixture.txt")}.`,
     );
-    expect(tools).toHaveLength(1 + calls.length + laterCalls.length);
+    expect(tools).toHaveLength(2 + calls.length + laterCalls.length);
     const shared = followup.find(
       (result) => result.toolCallId === "share-link",
     )!;
@@ -361,7 +367,12 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
           : "finished",
       );
       expect((detail!.input as Rec).payload.value).toEqual(
-        [["env_vars", environmentArgs], ...calls, ...laterCalls][index]![1],
+        [
+          ["env_vars", environmentArgs],
+          ["tool_search", loadArgs],
+          ...calls,
+          ...laterCalls,
+        ][index]![1],
       );
       expect((detail!.result as Rec).payload.value.content).toBeDefined();
     }
@@ -434,6 +445,35 @@ test("host tools match Pi results; later calls and restart use committed cwd/env
       expect(resumedLegacy.files.map((file: Rec) => file.name)).toEqual([
         "legacy.txt",
       ]);
+      await writeFile(join(work, "fixture.txt"), "other publication");
+      resumed.faux.setResponses([
+        fauxAssistantMessage(fauxToolCall("chdir", { directory: ".." }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage(
+          [
+            fauxToolCall(
+              "publish",
+              { paths: ["fixture.txt"] },
+              { id: "publish" },
+            ),
+            fauxToolCall("publish", { paths: ["", "target/fixture.txt"] }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        (request) => {
+          resumedOutput = JSON.stringify(request.messages.slice(-2));
+          return fauxAssistantMessage("Published.");
+        },
+      ]);
+      await resumed.host.send("c1", "publish the other file", "other");
+      await (await resumed.host.open("c1")).conversation.waitForIdle(context);
+      expect(resumedOutput).toContain(
+        `Published fixture.txt from ${join(work, "fixture.txt")}.`,
+      );
+      expect(resumedOutput).toContain(
+        `publish: : attachment path is required\\nPublished fixture.txt from ${join(target, "fixture.txt")}.`,
+      );
     } finally {
       await resumed.host.close();
     }
@@ -477,10 +517,7 @@ test("clear salts tool details; a failed fresh open drains its search connection
     ]);
     const opened = await host.open("c1");
     const safety = await import(
-      new URL(
-        "../../../../src/extensions/core/safety/durable.ts",
-        import.meta.url,
-      ).href
+      new URL("../../../../src/safety/durable.ts", import.meta.url).href
     );
     await safety.setSafetyReviewOff(opened.conversation, true, context);
     await host.send("c1", "publish", "publish");
@@ -581,10 +618,7 @@ test("a publish_attachment row recorded before the tool was retired keeps its fi
   try {
     const opened = await host.open("c1");
     const safety = await import(
-      new URL(
-        "../../../../src/extensions/core/safety/durable.ts",
-        import.meta.url,
-      ).href
+      new URL("../../../../src/safety/durable.ts", import.meta.url).href
     );
     await safety.setSafetyReviewOff(opened.conversation, true, context);
     await host.send("c1", "publish", "publish");

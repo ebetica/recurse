@@ -9,6 +9,7 @@ import {
   allowsEnvironment,
   placementRefusal,
   loggedSet,
+  realFolders,
   PERMISSIONS_TRACE,
   type PermissionRecord,
 } from "../../permissions";
@@ -187,7 +188,12 @@ export class SupervisorRevive {
   ): Promise<ConversationRecord> {
     // Invariant: a revived agent starts on its parent's environment, so one its
     // set leaves out is refused before the archive is touched.
-    const permissions = revivedPermissions(entry.permissions, cap);
+    const stored = storedPermissions(entry.permissions);
+    // Without the reviver's own folders.
+    const set = await realFolders({ folders: [], ...stored.set });
+    const permissions = cap
+      ? cappedPermissions({ ...stored, set }, cap)
+      : stored;
     const environment =
       parent === null ? null : this.deps.load(parent)?.machine;
     const placed = typeof environment === "string" ? environment : "local";
@@ -222,6 +228,7 @@ export class SupervisorRevive {
       parent,
       revivedFrom: entry.archive_id,
       permissions,
+      ...(cap && { requestedBy: { creator: cap.id, set } }),
       workdir: keepDir ? entry.workdir : fallbackDir,
     };
     const model: CreateOptions =
@@ -313,17 +320,15 @@ export interface Reviver {
   record: PermissionRecord;
 }
 
-/** Revive restores the stored set, capped by the reviver's when an agent revives. */
-function revivedPermissions(
-  stored: unknown,
-  cap: Reviver | null,
+/** An agent's stored set, capped by the set of the agent that revives it. */
+function cappedPermissions(
+  stored: PermissionRecord,
+  cap: Reviver,
 ): PermissionRecord {
-  const record = storedPermissions(stored);
-  if (cap === null) return record;
-  const dropped = droppedParts(record.set, cap.record.set);
+  const dropped = droppedParts(stored.set, cap.record.set);
   return {
-    name: record.name,
-    set: meet(cap.record.set, record.set),
+    name: stored.name,
+    set: meet(cap.record.set, stored.set),
     ...(dropped.length && { narrowed: dropped }),
   };
 }

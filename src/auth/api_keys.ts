@@ -4,13 +4,11 @@
 // future waiting v1 route must re-check the key on every wake.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
-import { storedPermissions } from "../permissions";
+import { currentPermissions } from "../permissions";
 import { PrivateJsonFile } from "./private_json";
 
 const MAX_KEYS = 100;
 const NAME = /^[A-Za-z0-9._-]{1,32}$/;
-const POSTS_PER_MINUTE = 120;
-const CREATES_PER_MINUTE = 20;
 const DEFAULT_MAX_AGENTS = 50;
 export const validMaxAgents = (n: unknown): n is number =>
   Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 1000;
@@ -63,7 +61,6 @@ export class ApiKeys {
   readonly path: string;
   private readonly store: PrivateJsonFile<KeyRecord[]>;
   private readonly pending = new Set<string>();
-  private readonly posts = new Map<string, number[]>();
   constructor(dataDir: string) {
     this.path = join(dataDir, "api-keys.json");
     this.store = new PrivateJsonFile(
@@ -173,20 +170,6 @@ export class ApiKeys {
       max_agents: record.max_agents ?? DEFAULT_MAX_AGENTS,
     };
   }
-
-  /** Seconds until this key may POST (or create) again; 0 records it. */
-  retryAfter(id: string, kind: "post" | "create", now = Date.now()): number {
-    const slot = `${kind}:${id}`;
-    const limit = kind === "post" ? POSTS_PER_MINUTE : CREATES_PER_MINUTE;
-    const recent = (this.posts.get(slot) ?? []).filter((t) => now - t < 60_000);
-    if (recent.length >= limit) {
-      this.posts.set(slot, recent);
-      return Math.ceil((recent[0]! + 60_000 - now) / 1000);
-    }
-    recent.push(now);
-    this.posts.set(slot, recent);
-    return 0;
-  }
 }
 
 /** The exact routes a key may call; everything else is refused before handlers. */
@@ -217,7 +200,7 @@ export function inertReason(scope: ApiKeyScope, load: Load): string | null {
     return "this key's agent was deleted";
   if (root.parent || root.side_of)
     return "this key's agent is no longer top-level";
-  const { set } = storedPermissions(root.permissions);
+  const { set } = currentPermissions(root);
   if (
     !(set.messages === "family" || set.messages === "tree") ||
     !(

@@ -1,6 +1,7 @@
 // The sidebar tree's rows and its reply envelopes; no runtime server imports.
 import type { Tags } from "./agent_metadata/tags";
 import type { Agent, AgentStatus } from "./api_v1_schema/index";
+import type { PermissionSet } from "./api/index";
 
 interface TreePullRequest {
   number: number;
@@ -28,6 +29,8 @@ export interface TreeRow {
   operator_message_at: number | null;
   children: number;
   queued: number;
+  /** It has an open question for the user. */
+  question?: true;
   preview: string;
   muted: boolean;
   taken_over: boolean;
@@ -40,10 +43,16 @@ export interface TreeRow {
   reap_deferred_reason: string | null;
   safety_off: boolean;
   safety_off_active: boolean;
+  safety_plugin_off?: boolean;
   safety_rev: number | null;
   skill_context: string | null;
   side_of?: string;
-  permissions?: { name: string; narrowed: string[] };
+  permissions?: {
+    name: string;
+    narrowed: string[];
+    /** Absent for visitors: folders are paths on the owner's computer. */
+    set?: PermissionSet;
+  };
   promoting?: true;
   promotion_error?: string;
 }
@@ -51,6 +60,7 @@ export interface TreeRow {
 export interface ServedTreeRow extends TreeRow {
   agent: Agent & { context: AgentStatus["context"] };
   artifacts_revision: string | null;
+  revisions?: Record<string, string | null>;
 }
 
 export interface TreeDelta<Row> {

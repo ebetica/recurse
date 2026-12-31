@@ -8,9 +8,13 @@ import {
   PERMISSIVE,
   placementRefusal,
   storedPermissions,
+  CUSTOM,
+  meet,
+  sameSet,
   traceCreate,
   type CreateStep,
   type PermissionRecord,
+  type Requested,
 } from "../../permissions";
 import { stat } from "node:fs/promises";
 import type { Config } from "../../config";
@@ -124,10 +128,12 @@ export interface CreateDeps {
   spawnWorkdir: SpawnWorkdir;
   /** Where top-level agents start: the default environment. */
   defaultEnvironment?: () => string;
-  placeLaunched?: (spec: string, cid: string) => Promise<string>;
+  place?: (
+    spec: string,
+    cid: string,
+    settled: Promise<void>,
+  ) => Promise<string>;
   launcherOf?: (label: string) => string | undefined;
-  environmentKnown?: (label: string) => boolean;
-  settleLaunched?: (cid: string) => void;
   drafts: {
     claimAttachmentDraft(token: unknown, cid: string): Promise<void>;
     transferAttachmentDraft(
@@ -166,6 +172,8 @@ export interface CreateDeps {
 
 export interface CreateOptions {
   cid?: string | null;
+  /** The owner's page may send a create again: return the agent `cid` names. */
+  rejoin?: boolean;
   title?: string | null;
   parent?: string | null;
   model?: string | null;
@@ -190,6 +198,8 @@ export interface CreateOptions {
   environment?: string;
   /** The set narrowed at the create route; otherwise the default set. */
   permissions?: PermissionRecord;
+  /** The creating agent, whose set may change until the child is saved. */
+  requestedBy?: Requested;
   /** How the create route was asked, for the Permissions trace. */
   permissionStep?: CreateStep;
 }
@@ -274,15 +284,24 @@ export class SupervisorCreate {
       throw new Error(
         "startup import incomplete; creates refused until it completes",
       );
-    return this.deps.lifecycle
-      .guardAsync(
-        "create",
-        cid,
-        (token) => this.createLocked(cid, options, service, token),
-        undefined,
-        { timeoutSeconds: 3 },
-      )
-      .finally(() => this.deps.settleLaunched?.(cid));
+    // Invariant: only the create that holds the lease settles; a repeat that
+    // gave up waiting for it must not free the environment the first try took.
+    return this.deps.lifecycle.guardAsync(
+      "create",
+      cid,
+      (token) => {
+        const settled = Promise.withResolvers<void>();
+        return this.createLocked(
+          cid,
+          options,
+          service,
+          token,
+          settled.promise,
+        ).finally(settled.resolve);
+      },
+      undefined,
+      { timeoutSeconds: 3 },
+    );
   }
 
   private waitForCreate(
@@ -427,11 +446,23 @@ export class SupervisorCreate {
     return [config.levels.defaultEffortLevel(), m, r];
   }
 
+  /** `granted`, or what it is after a change to its creator's set. */
+  private creatorsNow(
+    granted: PermissionRecord,
+    by: Requested | undefined,
+  ): PermissionRecord {
+    const creator = by && this.deps.conversations.load(by.creator);
+    if (!creator) return granted;
+    const set = meet(storedPermissions(creator.permissions).set, by.set);
+    return sameSet(set, granted.set) ? granted : { name: CUSTOM, set };
+  }
+
   private async createLocked(
     cid: string,
     o: CreateOptions,
     service: ServiceCreateOptions | null,
     token: LeaseToken,
+    settled: Promise<void>,
   ): Promise<ServiceCreateResult> {
     const { conversations, nodes, serviceBindings } = this.deps;
     const parent = o.parent ?? null;
@@ -488,18 +519,21 @@ export class SupervisorCreate {
     const spawnRequestId = o.spawnRequestId ?? null;
     const live = conversations.load(cid);
     if (live !== null) {
-      if (spawnRequestId !== null && live.spawn_request_id === spawnRequestId) {
+      if (
+        o.rejoin ||
+        (spawnRequestId !== null && live.spawn_request_id === spawnRequestId)
+      ) {
         nodes.node(cid);
         return { conversation: live, created: false };
       }
       throw new ValueError("conversation id already exists");
     }
     checked();
-    const granted =
-      o.permissions ??
+    const granted: PermissionRecord | undefined =
+      (o.permissions && this.creatorsNow(o.permissions, o.requestedBy)) ??
       (o.side && parentConv
         ? storedPermissions(parentConv.permissions)
-        : this.deps.config.permissions?.resolve({}));
+        : await this.deps.config.permissions?.resolve({}));
     const [level, selectedModel, selectedEffort] = this.selectCreateModel(
       o.model ?? null,
       o.effort ?? null,
@@ -537,23 +571,18 @@ export class SupervisorCreate {
       !allowsEnvironment(granted.set, placed, this.deps.launcherOf?.(placed))
     )
       throw new ValueError(placementRefusal(granted, placed));
-    if (
-      placed.startsWith("new:") ||
-      this.deps.launcherOf?.(placed) !== undefined
-    ) {
-      const spec = placed;
+    if (placed !== "local" && this.deps.place) {
       try {
-        placed = await (this.deps.placeLaunched?.(spec, cid) ??
-          Promise.reject(new Error("this server has no launchers")));
+        placed = await this.deps.place(placed, cid, settled);
       } catch (error) {
         throw new ValueError((error as Error).message);
       }
-    } else if (
-      // A box may have been retired while this create waited.
-      placed !== "local" &&
-      this.deps.environmentKnown?.(placed) === false
-    )
-      throw new ValueError(`unknown environment: ${placed}`);
+      if (
+        granted &&
+        !allowsEnvironment(granted.set, placed, this.deps.launcherOf?.(placed))
+      )
+        throw new ValueError(placementRefusal(granted, placed));
+    }
     // Invariant: Validate before creating the node or claiming its managed
     // worktree, so a refusal leaks neither.
     if (spawnRequestId !== null && !fullmatch(CID_RE, spawnRequestId))
@@ -872,6 +901,7 @@ export class SupervisorCreate {
   async setTakenOver(
     cid: string,
     takenOver: boolean,
+    token?: LeaseToken,
   ): Promise<ConversationRecord> {
     const { conversations, nodes } = this.deps;
     return this.deps.lifecycle.guard(
@@ -901,7 +931,7 @@ export class SupervisorCreate {
             return conv;
           },
         ),
-      { nonblocking: false },
+      { nonblocking: false, token },
     );
   }
 

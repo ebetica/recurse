@@ -5,7 +5,7 @@
 import ts from "typescript";
 
 const SCOPE = [
-  "src/extensions/extra/hooks/",
+  "src/extensions/plugins/hooks/",
   "src/agents/durable/host/host.ts",
   "src/agents/durable/host/registry.ts",
   "src/web/hooks_settings.ts",

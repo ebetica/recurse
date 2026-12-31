@@ -8,6 +8,7 @@ interface PaneCacheScope {
   paneId: string;
   ownerId: string;
   instanceKey: string;
+  forBack?: boolean;
 }
 
 interface Entry<T> {
@@ -15,6 +16,7 @@ interface Entry<T> {
   value: T;
   context: PaneContext;
   policy: PaneCacheDef;
+  plugin?: AbortSignal;
   generation: string | null | undefined;
 }
 
@@ -59,6 +61,7 @@ export class PaneInstanceCache<T extends HTMLElement = HTMLElement> {
     value: T,
     context: PaneContext,
     policy?: PaneCacheDef,
+    plugin?: AbortSignal,
   ): void {
     if (!validPaneCacheDef(policy) || this.maxEntries <= 0) {
       if (policy)
@@ -73,7 +76,14 @@ export class PaneInstanceCache<T extends HTMLElement = HTMLElement> {
     } catch {
       generation = undefined;
     }
-    this.entries.set(cacheKey, { scope, value, context, policy, generation });
+    this.entries.set(cacheKey, {
+      scope,
+      value,
+      context,
+      policy,
+      generation,
+      plugin,
+    });
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value as string | undefined;
       if (oldest === undefined) break;
@@ -98,6 +108,7 @@ export class PaneInstanceCache<T extends HTMLElement = HTMLElement> {
       generation = undefined;
     }
     const stale =
+      entry.plugin?.aborted ||
       entry.policy.version !== policy.version ||
       (!!policy.generation &&
         (generation === undefined ||
@@ -116,18 +127,16 @@ export class PaneInstanceCache<T extends HTMLElement = HTMLElement> {
     return entry.value;
   }
 
-  invalidate(paneId?: string, instanceKey?: string): void {
-    for (const [cacheKey, entry] of this.entries) {
+  discardStopped(): void {
+    for (const [key, entry] of this.entries)
       if (
-        (!paneId || entry.scope.paneId === paneId) &&
-        (!instanceKey || entry.scope.instanceKey === instanceKey)
+        entry.plugin &&
+        (entry.plugin.aborted ||
+          (entry.policy.keepConnected &&
+            !entry.scope.forBack &&
+            entry.policy.key(entry.context) !== entry.scope.instanceKey))
       )
-        this.remove(cacheKey, entry);
-    }
-  }
-
-  clear(): void {
-    this.invalidate();
+        this.remove(key, entry);
   }
 
   retains(paneId: string, ownerId?: string): boolean {
@@ -136,9 +145,5 @@ export class PaneInstanceCache<T extends HTMLElement = HTMLElement> {
         entry.scope.paneId === paneId &&
         (ownerId === undefined || entry.scope.ownerId === ownerId),
     );
-  }
-
-  get size(): number {
-    return this.entries.size;
   }
 }

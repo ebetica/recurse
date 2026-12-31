@@ -62,17 +62,19 @@ function findProgressEnd(text: string, from: number): number {
   return end;
 }
 
+function paragraphEnd(text: string, from: number, limit = text.length): number {
+  const blank = BLANK_LINE.exec(text.slice(from, limit));
+  if (!blank) return -1;
+  return from + blank.index + (blank[0].startsWith("\r\n") ? 2 : 1);
+}
+
 // End (exclusive) of one chunk starting at `from`, or -1 when the tail should
 // stay buffered: nothing complete yet (short of a blank line and the cap).
 function findChunkEnd(text: string, from: number): number {
   const start = skipBlankLines(text, from);
   if (start >= text.length) return -1;
-  const window = text.slice(start, start + STREAM_REVEAL_MAX_CHARS + 1);
-  const blank = BLANK_LINE.exec(window);
-  if (blank && blank.index <= STREAM_REVEAL_MAX_CHARS) {
-    const firstBreak = blank[0].startsWith("\r\n") ? 2 : 1;
-    return start + blank.index + firstBreak;
-  }
+  const end = paragraphEnd(text, start, start + STREAM_REVEAL_MAX_CHARS + 1);
+  if (end >= 0) return end;
   if (text.length - start <= STREAM_REVEAL_MAX_CHARS) return -1;
   const cap = text.slice(start, start + STREAM_REVEAL_MAX_CHARS);
   const newline = cap.lastIndexOf("\n");
@@ -211,14 +213,14 @@ export function pendingRevealChars(state: StreamRevealState): number {
   return Math.max(0, state.received.length - state.shown.length);
 }
 
-// Split shown text into its chunk pieces for one animated element each. The
-// final partial tail always forms its own chunk so completion can mark it.
+// Each element renders Markdown independently. The reveal cap controls timing,
+// not where a paragraph ends.
 export function splitRevealChunks(display: string, live = false): string[] {
   const chunks: string[] = [];
   let line = 0;
   let from = skipBlankLines(display, 0);
   while (from < display.length) {
-    let end = findChunkEnd(display, from);
+    let end = paragraphEnd(display, from);
     // A disclosure spans paragraphs. Don't flash its tags as literal text.
     if (startsToggle(display.slice(from))) {
       // A chunk can start on a blank-line boundary inside a fenced example.

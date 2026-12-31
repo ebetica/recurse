@@ -18,9 +18,10 @@ export function agentStatus(raw: unknown): Agent["status"] {
 
 export function agent(
   row: Readonly<Record<string, unknown>>,
-  shells: readonly { mode: string }[],
+  shells: readonly { mode: string; left?: string }[],
   queued: number,
 ): Agent {
+  const awaited = shells.filter((shell) => !shell.left);
   return {
     id: String(row.id),
     parent: typeof row.parent === "string" ? row.parent : null,
@@ -29,8 +30,8 @@ export function agent(
     status_reason:
       typeof row.status_reason === "string" ? row.status_reason : null,
     queued: (typeof row.queued === "number" ? row.queued : 0) + queued,
-    background_shells: shells.filter((s) => s.mode === "background").length,
-    monitor_shells: shells.filter((s) => s.mode === "monitor").length,
+    background_shells: awaited.filter((s) => s.mode === "background").length,
+    monitor_shells: awaited.filter((s) => s.mode === "monitor").length,
     taken_over: row.taken_over === true,
     ...(typeof row.side_of === "string" ? { side_of: row.side_of } : {}),
     workdir: typeof row.workdir === "string" ? row.workdir : null,

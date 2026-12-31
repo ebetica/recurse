@@ -10,12 +10,14 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { McpChecks } from "../../src/mcp_checks";
+import { McpChecks } from "../../src/extensions/plugins/mcp/mcp_checks";
 import { TaskSet } from "../../src/utils/tasks";
 import { groupSnapshot } from "../../src/utils/proc_stat";
 import { ProcessLifecycle } from "../../src/process_lifecycle";
 import { ShellRegistry } from "../../src/pi_bg_shell";
-import { registerMcpServerRoutes } from "../../src/web/settings";
+import { mcpSettings } from "./fixtures/mcp_settings";
+import { registerTestFiles } from "./http_routes_app";
+import { registerPluginRoutes } from "../../src/web/plugin_routes";
 import { buildAuthApp } from "./http_auth_app";
 import { until } from "./fixtures/durable_host/host";
 
@@ -88,11 +90,11 @@ test("Check runs once without a conversation and retains admission until its gro
   });
   const app = await buildAuthApp(join(root, "http"), {
     extraRoutes: (router) =>
-      registerMcpServerRoutes(router, {
-        piAgentDir: async () => root,
-        mutateExternalStorage: (work) => work(),
-        mcpChecks: checks,
-      }),
+      registerPluginRoutes(
+        router,
+        mcpSettings(root, checks),
+        registerTestFiles(router, root),
+      ),
   });
   const headers = {
     cookie: `chat_auth=${await app.owner.makeToken()}`,
@@ -242,11 +244,11 @@ test("an aborted HTTP request leaves a bounded hanging check owned until verifie
   });
   const app = await buildAuthApp(join(root, "http"), {
     extraRoutes: (router) =>
-      registerMcpServerRoutes(router, {
-        piAgentDir: async () => root,
-        mutateExternalStorage: (work) => work(),
-        mcpChecks: checks,
-      }),
+      registerPluginRoutes(
+        router,
+        mcpSettings(root, checks),
+        registerTestFiles(router, root),
+      ),
   });
   const headers = {
     cookie: `chat_auth=${await app.owner.makeToken()}`,

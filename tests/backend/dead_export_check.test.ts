@@ -111,6 +111,36 @@ test("dead export CLI resolves the file and binding behind each import", async (
     const passed = await run();
     expect(passed.code).toBe(0);
     expect(passed.stdout).toContain("dead exports: 0 unused");
+    await write(
+      "src/extensions/plugins/shared/item.ts",
+      'export * from "../../../../item";',
+    );
+    await write(
+      "package.json",
+      JSON.stringify({
+        name: "recurse",
+        exports: { "./item": "./src/extensions/plugins/shared/item.ts" },
+      }),
+    );
+    await write(
+      "tests/checks/shared_with_plugins.json",
+      JSON.stringify({
+        "recurse/item": ["item", "lazy", "required", "unused"],
+      }),
+    );
+    const unapproved = await run();
+    expect(unapproved.code).toBe(1);
+    expect(unapproved.stderr).toContain("user's approval");
+    expect(unapproved.stderr).toContain(
+      "Actual: Item, item, lazy, required, unused",
+    );
+    await write(
+      "tests/checks/shared_with_plugins.json",
+      JSON.stringify({
+        "recurse/item": ["Item", "item", "lazy", "required", "unused"],
+      }),
+    );
+    expect((await run()).code).toBe(0);
   } finally {
     await retire(root, join(tmpdir(), "dead-export-check-trash"));
   }

@@ -27,9 +27,7 @@ const field = (label: string, input: HTMLElement) => {
 };
 
 export function buildApiKeys(body: HTMLElement): void {
-  body.className = "api-keys";
-  const heading = document.createElement("h4");
-  heading.textContent = "API keys";
+  body.className = "api-keys settings-row-group";
   const list = document.createElement("div");
   list.className = "group";
   list.hidden = true;
@@ -37,12 +35,8 @@ export function buildApiKeys(body: HTMLElement): void {
   message.className = "msg err";
   message.setAttribute("role", "status");
   message.hidden = true;
-  const description = document.createElement("p");
-  description.className = "remotes-description";
-  description.textContent =
-    "Anyone with this key can read and message this agent and its subagents and create subagents under it.";
   const add = document.createElement("div");
-  body.append(heading, list, message, add, description);
+  body.append(list, message, add);
 
   const refresh = async () => {
     list.setAttribute("aria-busy", "true");
@@ -141,7 +135,7 @@ export function buildApiKeys(body: HTMLElement): void {
   actions.append(submit);
   fields.append(
     field("Name", name),
-    field("Agent", agent),
+    field("Agent to control, with its subagents", agent),
     field("Most agents in its tree", maxAgents),
     actions,
   );
@@ -161,7 +155,7 @@ export function buildApiKeys(body: HTMLElement): void {
   const copied = document.createElement("p");
   copied.setAttribute("role", "status");
   const once = document.createElement("p");
-  once.className = "remotes-description";
+  once.className = "hint";
   once.textContent = "Copy this key now. It won't be shown again.";
   const copyRow = document.createElement("div");
   copyRow.className = "api-key-copy";

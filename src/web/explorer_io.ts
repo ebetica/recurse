@@ -20,7 +20,7 @@ export interface ExplorerScope {
   path: string;
 }
 export interface ExplorerRequests {
-  list: ExplorerScope & { cursor?: string };
+  list: ExplorerScope & { cursor?: string; limit?: number };
   preview: ExplorerScope & { offset: number; version?: string };
   admit: ExplorerScope;
   download: ExplorerScope;

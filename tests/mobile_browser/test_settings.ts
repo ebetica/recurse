@@ -27,6 +27,31 @@ import { readRelease, releaseLabel } from "../../src/release";
 import { generateTheme, themePalettes } from "../../src/themes";
 
 export const tests: BrowserTest[] = [
+  // Regression: #4373 a history step while the Settings button was pressed dropped its focus.
+  async function test_settings_focus_survives_history_step(browser, base) {
+    const { context, page } = await openPage(browser);
+    try {
+      await gotoRoot(page, base);
+      await page.locator("#input:enabled").waitFor();
+      const settings = page.locator("#settings-btn");
+      await settings.hover();
+      await page.evaluate(() => history.pushState(history.state, ""));
+      await page.mouse.down();
+      await browserExpect(settings).toBeFocused();
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            addEventListener("popstate", () => setTimeout(resolve), {
+              once: true,
+            });
+            history.back();
+          }),
+      );
+      await browserExpect(settings).toBeFocused();
+    } finally {
+      await context.close();
+    }
+  },
   // Feature: #4267 Open Settings from the sidebar and a tip without blocking the conversation.
   async function test_settings_load_on_demand(browser, base) {
     for (const width of [1280, 412]) {
@@ -48,6 +73,8 @@ export const tests: BrowserTest[] = [
             phone ? item.tap() : item.click();
           if (phone) await openPhonePane(page, "Tips", "tap");
           else await page.locator('.rail-btn[data-pane="tips"]').click();
+          await activate(page.locator(".tips-all > summary"));
+          await activate(page.locator('[data-tip="share-links"]'));
           const tip = page.getByRole("button", {
             name: "Open Settings",
             exact: true,
@@ -89,13 +116,13 @@ export const tests: BrowserTest[] = [
             await browserExpect(error).toContainText("reload the page");
             await screenshot(page, `settings-error-${width}`);
           } else {
-            await openWarm(tip, '#settings-sections [data-cat="appearance"]');
+            await openWarm(tip, '#settings-sections [data-cat="access"]');
             await browserExpect(
               phone
                 ? modal.locator(".settings-back")
-                : modal.locator('button[data-cat="appearance"]'),
+                : modal.locator('button[data-cat="access"]'),
             ).toBeFocused();
-            await screenshot(page, `settings-appearance-${width}`);
+            await screenshot(page, `settings-access-${width}`);
           }
           await activate(close);
           await browserExpect(modal).toBeHidden();
@@ -111,11 +138,8 @@ export const tests: BrowserTest[] = [
             await activate(settings);
             await browserExpect(error).toContainText("reload the page");
           } else {
-            await openWarm(
-              settings,
-              '#settings-nav button[data-cat="providers"]',
-            );
-            const category = modal.locator('button[data-cat="providers"]');
+            await openWarm(settings, '#settings-nav button[data-cat="models"]');
+            const category = modal.locator('button[data-cat="models"]');
             await browserExpect(category).toBeFocused();
             await screenshot(page, `settings-open-${width}`);
           }
@@ -145,41 +169,29 @@ export const tests: BrowserTest[] = [
     await openSettingsPanel(page);
     await page.locator("#settings-overlay.on").waitFor();
     const nav = page.locator("#settings-nav button");
-    const labels = [
-      "Providers",
-      "Models",
-      "Agents",
-      "Appearance",
-      "Remotes",
-      "Environments",
-      "Account",
-    ];
+    const labels = ["Models", "Agents", "Plugins", "Appearance", "Access"];
     await browserExpect(nav).toHaveText(labels);
     await browserExpect(page.locator("#settings-sections")).toBeHidden();
     const version = page.locator("#settings-release .settings-version");
     await browserExpect(version).toBeVisible();
     await expectHitCorners(version);
-    await nav.getByText("Providers", { exact: true }).tap();
+    await nav.getByText("Models", { exact: true }).tap();
     const title = page.getByRole("heading", {
-      name: "Providers",
+      name: "Models",
       exact: true,
     });
     await browserExpect(title).toBeVisible();
     await browserExpect(page.locator("#settings-nav")).toBeHidden();
     await browserExpect(
-      page.locator(
-        '.provider[data-provider="claude"] > .settings-detail > button.settings-row',
-      ),
+      page.locator('[data-provider="claude"] > button.settings-row'),
     ).toBeVisible();
     const back = page.getByRole("button", { name: "Back to all settings" });
     await browserExpect(back).toBeFocused();
     await back.tap();
     await browserExpect(title).toBeHidden();
+    await browserExpect(nav.getByText("Models", { exact: true })).toBeVisible();
     await browserExpect(
-      nav.getByText("Providers", { exact: true }),
-    ).toBeVisible();
-    await browserExpect(
-      page.locator('#settings-nav [data-cat="providers"]'),
+      page.locator('#settings-nav [data-cat="models"]'),
     ).toBeFocused();
     const url = page.url();
     await nav.getByText("Models", { exact: true }).tap();
@@ -202,7 +214,7 @@ export const tests: BrowserTest[] = [
     await page.locator(".agent").first().waitFor({ state: "attached" });
     await page.evaluate(() =>
       (globalThis as any).dispatchEvent(
-        new CustomEvent("recurse:open-settings", { detail: "account" }),
+        new CustomEvent("recurse:open-settings", { detail: "access" }),
       ),
     );
     await browserExpect(
@@ -221,11 +233,11 @@ export const tests: BrowserTest[] = [
     await browserExpect(
       page.getByRole("heading", { name: "Models", exact: true }),
     ).toBeVisible();
-    await showCategory(page, "remotes");
+    await showCategory(page, "access");
     await page.reload();
     await openSettingsPanel(page);
     await browserExpect(
-      page.locator('#settings-nav button[data-cat="remotes"]'),
+      page.locator('#settings-nav button[data-cat="access"]'),
     ).toBeFocused();
     await openDetail(page, /^Add a remote/);
     await browserExpect(
@@ -245,11 +257,8 @@ export const tests: BrowserTest[] = [
       }
     });
     await page.reload();
-    const providers = page.locator(
-      '#settings-nav button[data-cat="providers"]',
-    );
     await openSettingsPanel(page);
-    await browserExpect(providers).toBeFocused();
+    await browserExpect(models).toBeFocused();
     await showCategory(page, "appearance");
     await browserExpect(
       page.getByRole("heading", {
@@ -260,7 +269,7 @@ export const tests: BrowserTest[] = [
     ).toBeVisible();
     await page.locator("#settings-close").click();
     await openSettingsPanel(page);
-    await browserExpect(providers).toBeFocused();
+    await browserExpect(models).toBeFocused();
     expect(errors).toEqual([]);
     await context.close();
   },
@@ -455,8 +464,8 @@ export const tests: BrowserTest[] = [
     );
     await browserExpect(version).toBeVisible();
     await expectHitCorners(version);
-    await browserExpect(page.locator("#settings-nav button")).toHaveCount(7);
-    await page.locator('#settings-nav button[data-cat="account"]').tap();
+    await browserExpect(page.locator("#settings-nav button")).toHaveCount(5);
+    await page.locator('#settings-nav button[data-cat="access"]').tap();
     expect(await page.locator("#settings-modal .signout").count()).toBe(0);
     expect(
       await page
@@ -478,7 +487,7 @@ export const tests: BrowserTest[] = [
     ).toBeGreaterThanOrEqual(16);
     await showCategory(page, "agents");
     const notify = page.getByRole("switch", {
-      name: "Notify me when a top-level agent finishes",
+      name: "Notify this browser when a top-level agent finishes",
     });
     const notifyRow = page.locator(".settings-section label.check:visible");
     await page.waitForFunction(
@@ -539,7 +548,7 @@ export const tests: BrowserTest[] = [
     ).toBeFalse();
     expect(
       await page
-        .getByRole("button", { name: /^Maximum context window / })
+        .getByRole("button", { name: /^Maximum context window/ })
         .isVisible(),
     ).toBeTrue();
     await page.locator("#settings-close").tap();
@@ -584,32 +593,27 @@ export const tests: BrowserTest[] = [
         await showCategory(page, category);
       };
       await gotoRoot(page, base);
-      await open();
+      await open("plugins");
       const warming = page.getByRole("switch", {
-        name: "Keep context cached while agents work",
+        name: "Cache warming",
         exact: true,
       });
       await browserExpect(warming).toBeEnabled();
       await browserExpect(warming).toBeChecked();
+      await expectHitCorners(warming.locator("xpath=.."));
+      await warming.uncheck();
+      await browserExpect(warming).toBeEnabled();
+      const legacy = `${base}api/settings/prompt-cache-warming`;
+      expect(await (await page.request.get(legacy)).json()).toEqual({
+        enabled: false,
+      });
+      await showCategory(page, "models");
       const compacting = page.getByRole("switch", {
         name: "Compact long idle conversations before their cache expires",
         exact: true,
       });
       await browserExpect(compacting).toBeEnabled();
       await browserExpect(compacting).not.toBeChecked();
-      for (const [control, hint] of [
-        [
-          warming,
-          "Before the provider's cache expires, Recurse may resend the last request so the next reply can be faster and cheaper. Resends use tokens. Only applies to models whose provider publishes a cache lifetime, such as Claude.",
-        ],
-        [
-          compacting,
-          "Older messages are summarized for the model; the thread keeps them. Models without a published cache lifetime, such as Gemini, compact after about 5 idle minutes.",
-        ],
-      ] as const) {
-        await browserExpect(control).toHaveAccessibleDescription(hint);
-        await browserExpect(control.locator("xpath=..")).toContainText(hint);
-      }
       const minimum = page.getByRole("spinbutton", {
         name: "Minimum conversation length for idle compaction (tokens)",
       });
@@ -623,11 +627,13 @@ export const tests: BrowserTest[] = [
       await minimum.fill("140000");
       await minimum.press("Tab");
       await browserExpect(minimum).toBeEnabled();
-      await warming.uncheck();
-      await browserExpect(warming).toBeEnabled();
       await page.reload({ waitUntil: "domcontentloaded" });
-      await open();
+      await open("plugins");
       await browserExpect(warming).not.toBeChecked();
+      expect(
+        (await page.request.post(legacy, { data: { enabled: true } })).ok(),
+      ).toBeTrue();
+      await showCategory(page, "models");
       await browserExpect(compacting).toBeChecked();
       await browserExpect(minimum).toHaveValue("140000");
       await minimum.fill("120000");
@@ -636,9 +642,7 @@ export const tests: BrowserTest[] = [
       await compacting.uncheck();
       await browserExpect(compacting).toBeEnabled();
       await browserExpect(minimum).not.toBeVisible();
-      await warming.check();
-      await browserExpect(warming).toBeEnabled();
-      await openDetail(page, /^Maximum context window /);
+      await openDetail(page, /^Maximum context window/);
       const maximum = page.getByRole("spinbutton", {
         name: "Maximum context window (tokens)",
       });
@@ -690,7 +694,7 @@ export const tests: BrowserTest[] = [
       const remount = async () => {
         await showCategory(page, "agents");
         await showCategory(page, "models");
-        await openDetail(page, /^Maximum context window /);
+        await openDetail(page, /^Maximum context window/);
       };
       const track = (await slider.boundingBox())!;
       const y = track.y + track.height / 2;
@@ -767,7 +771,7 @@ export const tests: BrowserTest[] = [
       ]);
       await page.reload({ waitUntil: "domcontentloaded" });
       await open();
-      await openDetail(page, /^Maximum context window /);
+      await openDetail(page, /^Maximum context window/);
       await browserExpect(maximum).toHaveValue("500123");
       expect(await slider.inputValue()).toBe("500123");
       await maximum.fill(original);
@@ -775,7 +779,7 @@ export const tests: BrowserTest[] = [
       await browserExpect.poll(stored).toBe(Number(original));
       await savedNote.waitFor();
       await showCategory(page, "agents");
-      await openDetail(page, /^Deleted agents' history /);
+      await openDetail(page, /^History/);
       const retention = page.getByRole("spinbutton", {
         name: "Keep deleted agents' history (days)",
       });
@@ -795,7 +799,7 @@ export const tests: BrowserTest[] = [
       ).toEqual({ days: 120 });
       await page.reload({ waitUntil: "domcontentloaded" });
       await open("agents");
-      await openDetail(page, /^Deleted agents' history /);
+      await openDetail(page, /^History/);
       await browserExpect(retention).toHaveValue("120");
       await retention.fill(kept);
       await history.getByRole("button", { name: "Save", exact: true }).click();
@@ -936,7 +940,7 @@ export const tests: BrowserTest[] = [
         name: "Custom model keys",
         exact: true,
       });
-      await showCategory(page, "providers");
+      await showCategory(page, "models");
       await page
         .locator('.customkeys[aria-busy="false"]')
         .waitFor({ state: "attached" });
@@ -968,14 +972,14 @@ export const tests: BrowserTest[] = [
           ),
         )
         .toEqual(["local-llm"]);
-      await showCategory(page, "providers");
+      await showCategory(page, "models");
       await browserExpect(customKeys).toBeVisible();
       await browserExpect(
         page.getByRole("button", { name: /^local-llm No key saved/ }),
       ).toBeVisible();
-      const homes = page.locator(".remotes-settings .remote-incoming");
+      const homes = page.locator(".remote-incoming");
       const homesRead = homes.locator('.group[aria-busy="false"]');
-      await showCategory(page, "remotes");
+      await showCategory(page, "access");
       await homesRead.waitFor({ state: "attached" });
       await browserExpect(homes).toBeHidden();
       const ids: string[] = [];
@@ -989,11 +993,11 @@ export const tests: BrowserTest[] = [
         expect(minted.status()).toBe(200);
         ids.push(((await minted.json()) as { id: string }).id);
       }
-      await showCategory(page, "remotes");
+      await showCategory(page, "access");
       await browserExpect(homes.getByRole("button")).toHaveCount(2);
       const [titleBox, groupBox] = await Promise.all([
         page
-          .getByRole("heading", { name: "Remotes", exact: true })
+          .getByRole("heading", { name: "Access", exact: true, level: 2 })
           .boundingBox(),
         homes.locator(".group").boundingBox(),
       ]);
@@ -1072,13 +1076,13 @@ export const tests: BrowserTest[] = [
         await gotoRoot(page, base);
         await page.locator(".agent").first().waitFor();
         await openSettingsPanel(page);
-        await showCategory(page, "remotes");
+        await showCategory(page, "access");
         const section = page.locator(".api-keys");
         await section.getByRole("button", { name: /^Create key/ }).click();
         const sheet = page.getByRole("region", { name: "Create key" });
         await sheet.getByLabel("Name", { exact: true }).fill(`bot-${width}`);
         await sheet
-          .getByLabel("Agent", { exact: true })
+          .getByLabel("Agent to control, with its subagents")
           .selectOption({ label: `Router ${width}` });
         await sheet.getByLabel("Most agents in its tree").fill("5");
         await sheet.getByRole("button", { name: "Create key" }).click();

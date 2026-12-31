@@ -30,8 +30,6 @@ function appendPath(path: string, child: string): string {
   return `${parent}/${child}`;
 }
 
-export const BUILD_DIR = appendPath(CHECKOUT_ROOT, ".recurse");
-
 /** The installed Pi package (`@earendil-works/pi-coding-agent`). */
 export const PI_PACKAGE_ROOT = appendPath(
   CHECKOUT_ROOT,

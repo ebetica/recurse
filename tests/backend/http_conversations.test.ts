@@ -225,7 +225,7 @@ test("idle history loads over HTTP without opening a runtime, then a message run
     );
     expect(first.status).toBe(200);
     expect(JSON.stringify(first.body)).toContain("stored reply");
-    expect(host.opened.has("conv-a")).toBe(false);
+    expect(host.hasSession("conv-a")).toBe(false);
     expect(environments).toBe(0);
     expect(events).toEqual(["durable_view_storage"]);
     seeded.faux.setResponses([fauxAssistantMessage("new reply")]);
@@ -250,7 +250,7 @@ test("idle history loads over HTTP without opening a runtime, then a message run
     await until(async () =>
       JSON.stringify(await host.view("conv-a")).includes("new reply"),
     );
-    expect(host.opened.has("conv-a")).toBe(true);
+    expect(host.hasSession("conv-a")).toBe(true);
     expect(environments).toBe(1);
     expect(events).toContain("durable_open");
   } finally {

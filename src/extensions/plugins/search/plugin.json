@@ -1,0 +1,8 @@
+{
+  "name": "search",
+  "title": "Fast search",
+  "description": "Agents get a fast file search that ranks its results (fff). When this is off, they get a slower, plain one.",
+  "icon": "search",
+  "order": 50,
+  "default": true
+}

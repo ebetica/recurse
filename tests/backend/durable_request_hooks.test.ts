@@ -1,28 +1,14 @@
-import { Type } from "typebox";
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import {
-  createModels,
-  fauxProvider,
   fauxAssistantMessage,
-  fauxText,
   fauxToolCall,
+  type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
-import {
-  Harness,
-  MemoryStorage,
-  createRegistry,
-  defineExtension,
-  defineTool,
-  hook,
-  ToolTask,
-} from "@earendil-works/pi-durable";
-
-import { rtkExtension } from "../../src/extensions/extra/rtk/rtk.ts";
+import { fauxHost, idle, until } from "./fixtures/durable_host/host";
 
 test("RTK advisory rewriting follows safety and runs only the pinned binary; denial never reaches rewriting, an agent PATH rtk never runs, and missing/disabled RTK passes through", async () => {
   const root = await mkdtemp(join(tmpdir(), "durable-rtk-"));
@@ -34,23 +20,48 @@ test("RTK advisory rewriting follows safety and runs only the pinned binary; den
     `#!/bin/sh\ntouch '${marker}'\nprintf '%s' 'rtk git status --short'\nexit 3\n`,
     { mode: 0o700 },
   );
+  const binary = join(root, "rtk");
+  const ran = join(root, "rewritten");
+  const invoked = join(root, "invoked");
+  const executed = join(root, "executed");
   await writeFile(
-    join(root, "rtk"),
-    `#!/bin/sh\n[ "$1" = rewrite ] || exit 1\nprintf '%s' "$RTK_OUT"\nexit 3\n`,
+    binary,
+    `#!/bin/sh
+if [ "$1" = rewrite ]; then
+  printf '%s' "$2" > '${ran}'
+  cat '${root}/reply'
+  exit 3
+fi
+printf '%s' "$*" > '${invoked}'
+`,
     { mode: 0o700 },
   );
+  await Bun.write(join(root, ".recurse/.rtk-status"), `ready:test:${binary}`);
+  const init = join(root, "init");
+  await writeFile(init, `printf '%s' "$BASH_EXECUTION_STRING" > '${executed}'`);
+  const { host, faux, records } = fauxHost(root, undefined, true);
+  const base = host.deps.agentEnv;
+  host.deps.agentEnv = async (conv, timing) => ({
+    ...(await base(conv, timing)),
+    PATH: `${join(root, "agent")}:${process.env.PATH}`,
+    BASH_ENV: init,
+    RTK_DISABLED: conv.id === "disabled" ? "1" : "0",
+    ...(conv.id === "homeless" ? {} : { HOME: root }),
+    ...(conv.id === "unmanaged" ? {} : { RECURSE_SRC: root }),
+  });
   try {
-    const status = "git status --short";
-    const statusOut = "rtk git status --short";
-    const continued = "git status && rm -rf ./old\\\n~";
+    const plugins = await host.agentPlugins();
+    const status = "git status --short; touch reviewed";
+    const statusOut = `rtk ${status}`;
+    const continued = "git status && printf ./old\\\n~";
     const quoted = "git status; echo 'a;rtk b'";
     for (const [mode, command, rtkOut, expected] of [
-      ["rewrite", status, statusOut, `${pinned} git status --short`],
+      ["rewrite", status, statusOut, `${pinned} ${status}`],
       ["multiline", status, `${statusOut}\nrtk ls`, status],
       [
         "continuation",
         continued,
-        "rtk git status && rm -rf ./old ~",
+        "rtk git status && printf ./old ~",
         continued,
       ],
       ["quoted", quoted, "rtk git status; echo 'a;rtk b'", quoted],
@@ -61,10 +72,10 @@ test("RTK advisory rewriting follows safety and runs only the pinned binary; den
         `${pinned} read f --max-lines 5`,
       ],
       [
-        "continued-rm",
-        "rm -rf \\\ngit status",
-        "rm -rf \\\nrtk git status",
-        "rm -rf \\\ngit status",
+        "continued-arg",
+        "printf \\\ngit status",
+        "printf \\\nrtk git status",
+        "printf \\\ngit status",
       ],
       ["argument", "echo git status", "echo rtk git status", "echo git status"],
       [
@@ -80,88 +91,76 @@ test("RTK advisory rewriting follows safety and runs only the pinned binary; den
         "echo ${x:-a; ls }; touch pwned",
       ],
       ["denied", status, statusOut, status],
-      ["missing", status, statusOut, status],
+      ["off", status, statusOut, status],
       ["disabled", status, statusOut, status],
       ["homeless", status, statusOut, status],
       ["unmanaged", status, statusOut, status],
-    ]) {
+      ["missing", status, statusOut, status],
+    ] as const) {
       const denied = mode === "denied";
-      const faux = fauxProvider();
-      const models = createModels();
-      models.setProvider(faux.provider);
-      const registry = createRegistry();
-      const executed: string[] = [],
-        reviewed: string[] = [];
-      let rewrites = 0;
-      registry.install(
-        defineExtension({
-          name: "fixture",
-          tools: [
-            defineTool({
-              name: "bash",
-              description: "capture",
-              parameters: Type.Object({ command: Type.String() }),
-              execute: async (args) => {
-                executed.push(args.command);
-                return { output: [{ type: "text", text: "ok" }] };
-              },
-            }),
-          ],
-          hooks: [
-            hook(ToolTask, {
-              beforeTool: (call) => {
-                reviewed.push(String(call.arguments.command));
-                return denied ? { block: "denied fixture" } : undefined;
-              },
-            }),
-          ],
-        }),
-      );
-      registry.install(
-        rtkExtension(
-          async () => {
-            rewrites++;
-            return {
-              cwd: root,
-              env: {
-                PATH: join(root, "agent"),
-                RTK_DISABLED: mode === "disabled" ? "1" : "0",
-                ...(mode === "homeless" ? {} : { HOME: root }),
-              },
-            };
-          },
-          mode === "unmanaged"
-            ? undefined
-            : join(root, mode === "missing" ? "missing" : "", "rtk"),
-          { PATH: "/usr/bin:/bin", RTK_OUT: rtkOut! },
-        ),
-      );
-      faux.setResponses([
-        fauxAssistantMessage(fauxToolCall("bash", { command }), {
-          stopReason: "toolUse",
-        }),
-        fauxAssistantMessage(fauxText("done")),
-      ]);
-      const harness = await Harness.open(
-        new MemoryStorage(),
-        { models, registry },
-        context,
-      );
-      try {
-        const conversation = await harness.root(context, {
-          agent: { model: { provider: "faux", modelId: "faux-1" } },
-        });
-        await conversation.submit({ type: "input", content: "run" }, context);
-        await conversation.waitForIdle(context);
-        expect(reviewed).toEqual([command]);
-        expect(rewrites).toBe(denied || mode === "unmanaged" ? 0 : 1);
-        expect(executed).toEqual(denied ? [] : [expected]);
-        expect(existsSync(marker)).toBe(false);
-      } finally {
-        await harness.close(context);
-      }
+      if (mode === "off") await plugins.turn("rtk", false);
+      if (mode === "missing") await rm(binary);
+      for (const path of [ran, invoked, executed])
+        await rm(path, { force: true });
+      await writeFile(join(root, "reply"), rtkOut);
+      const reviewed: string[] = [];
+      const respond: FauxResponseFactory = (request) => {
+        faux.appendResponses([respond]);
+        const last = request.messages.at(-1)!;
+        const text =
+          typeof last.content === "string"
+            ? last.content
+            : last.content
+                .map((part) => (part.type === "text" ? part.text : ""))
+                .join("");
+        const action = text.match(
+          />>> PROPOSED ACTION START\n([\s\S]+?)\n>>> PROPOSED ACTION END/,
+        )?.[1];
+        if (action) {
+          reviewed.push(JSON.parse(action).input.command);
+          return fauxAssistantMessage(denied ? "DENY: denied fixture" : "OK");
+        }
+        return last.role === "toolResult"
+          ? fauxAssistantMessage("done")
+          : fauxAssistantMessage(fauxToolCall("bash", { command }), {
+              stopReason: "toolUse",
+            });
+      };
+      faux.setResponses([respond]);
+      const id = ["disabled", "homeless", "unmanaged"].includes(mode)
+        ? mode
+        : "c1";
+      if (id !== "c1") records[id] = { ...records.c1, id };
+      await host.send(id, mode, mode);
+      await until(idle(host));
+      if (mode === "off") await plugins.turn("rtk", true);
+      if (mode === "rewrite" || denied) expect(reviewed).toEqual([command]);
+      if (
+        [
+          "denied",
+          "off",
+          "disabled",
+          "homeless",
+          "unmanaged",
+          "missing",
+        ].includes(mode)
+      )
+        expect(existsSync(ran)).toBe(false);
+      else expect(await Bun.file(ran).text()).toBe(command);
+      if (denied) expect(existsSync(executed)).toBe(false);
+      else
+        expect(
+          (await Bun.file(executed).text()).endsWith("\n" + expected),
+        ).toBe(true);
+      if (mode === "rewrite" || mode === "head")
+        expect(await Bun.file(invoked).text()).toBe(
+          mode === "head" ? "read f --max-lines 5" : "git status --short",
+        );
+      else expect(existsSync(invoked)).toBe(false);
+      expect(existsSync(marker)).toBe(false);
     }
   } finally {
+    await host.close();
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -41,24 +41,20 @@ import {
   startRename,
   visibleRows,
 } from "./sidebar/index.js";
-import { configureArtifactRendering } from "./artifacts/artifact-state.js";
+import { pageServices } from "./plugin-services.js";
 import { openSharedArtifact } from "./agent-history.js";
-import { commentOutbox } from "./artifacts/index.js";
-import { renderContent } from "./artifacts/content-view.js";
 import { configureDisclosure } from "./conversation/disclosure.js";
 import * as threadRender from "./thread-render.js";
 import { configureRowPaint } from "./thread-render/index.js";
 import { configureBoxCommentOffer } from "./comments/box/index.js";
 
 configureAgentFocus(renderSidebar);
-configureArtifactRendering(renderContent);
 configureBoxCommentOffer(offerBoxComment);
 configureRowPaint({ paint, anchoredPaint });
 configureThreadTemplates(threadRender, commentOutbox);
 configureDisclosure(threadState, threadState.loadOlder);
 threadState.configureRowFileUpdates(files);
 configureUserSendScroll(prepareUserSendScroll);
-configureSidePane(poll);
 configureSidebarActions({ refreshTree: poll, startDraft: startNewAgent });
 verifyNavigationSteps();
 $("#panes")!.addEventListener("keydown", (event) => {
@@ -109,7 +105,7 @@ import {
 } from "./keyboard_context.js";
 import { installKeyboardModeController } from "./modal-mode.js";
 import {
-  SHORTCUT_GROUPS,
+  shortcutGroups,
   G_BINDINGS,
   WINDOW_BINDINGS,
   adjacentCursor,
@@ -162,15 +158,20 @@ import {
   safetyConfirmationOpen,
   scrollToLatest,
   type TakeoverToggleResult,
+  closePermissionsPanel,
 } from "./conversation/index.js";
 import {
   send,
-  sendBtw,
   hasUnsentComposerWork,
   preserveUnsentForLogin,
   startNewAgent,
 } from "./composer.js";
-import { focusComposerAtEnd } from "./composer/index.js";
+import { sendAlternate } from "./composer-commands.js";
+import {
+  alternateSend,
+  focusComposerAtEnd,
+  paintComposerControl,
+} from "./composer/index.js";
 import { startConnectionMonitoring } from "./connection.js";
 if (!sharedArtifact)
   installPhonePaneHistory(
@@ -191,6 +192,7 @@ import {
   paneActionable,
   paneForTarget,
   openPaneByIndex,
+  panesChanged,
   scrollFocusedPane,
   runWindowCommand,
   closeFocusedPaneFromKeyboard,
@@ -201,6 +203,7 @@ import {
 import {
   closeSkillAutocomplete,
   skillAutocompleteOpen,
+  refreshSkillAutocomplete,
   skillAutocompleteOwnsKey,
 } from "./skills.js";
 import { composerAutocompleteOwnsKey } from "./composer/autocomplete.js";
@@ -225,29 +228,30 @@ import {
   paneFinderOpen,
 } from "./pane-finder.js";
 import "./resize.js";
-import { slidesOwnKey } from "./slides/index.js";
-import {
-  artifactVersionMenuOpen,
-  closeArtifactVersionMenuKeyboardLayer,
-} from "./artifacts/pane.js";
+
 import { openPullRequestFinder } from "./diff.js";
-import { configureSidePane, relaySideKey } from "./side-pane.js";
+import { relaySideKey } from "./embedded-keys.js";
 import * as files from "./files.js";
-import { explorerSearchOwnsKey, hasUnsaved } from "./explorer/index.js";
 import {
+  commentOutbox,
   closeSelectionCommentFromKeyboard,
   focusSelectionComment,
   handleCommentShortcut,
   hasStagedCommentsIn,
   offerBoxComment,
-} from "./artifacts/selection-comments.js";
+} from "./comments/index.js";
 import { handleDownloadClick } from "./download.js";
 import { UI_STATUS_EVENT } from "./ui-events.js";
+import { flashNotice } from "./tool_details.js";
 import "./selection-comments.js";
 import "./markdown-copy.js";
 import "./comments/touch-selection-edge.js";
 import { prefetchTips } from "./tips/pane.js";
 import "./navigation-steps.js";
+import { startPlugins, pluginsReady } from "./plugins.js";
+import { followLinks } from "./message-link.js";
+
+followLinks(pluginsReady);
 
 document.addEventListener("click", handleDownloadClick, true);
 document.addEventListener("click", showExternalImage);
@@ -307,8 +311,7 @@ windowKeysEl.hidden = true;
 document.body.append(windowKeysEl);
 
 function paintKeyState(): void {
-  const label = keymapModeLabel(keyState);
-  modeEl.textContent = label;
+  modeEl.textContent = keymapModeLabel(keyState);
   modeEl.style.display = keyState.mode === "dialog" ? "none" : "";
   // Spec: Thread shortcuts and typing are the resting modes: their badge is
   // only announced; other modes (a focused pane, a prefix) show themselves.
@@ -380,12 +383,13 @@ function flashKeyStatus(text: string): void {
 }
 window.addEventListener(UI_STATUS_EVENT, (event) => {
   const message = (event as CustomEvent<{ message?: unknown }>).detail?.message;
-  if (typeof message === "string" && message) flashKeyStatus(message);
+  if (typeof message !== "string" || !message) return;
+  const notice = $("#page-status");
+  if (notice && !modeEl.checkVisibility({ visibilityProperty: true }))
+    return flashNotice(notice, message);
+  if (notice) notice.hidden = true;
+  flashKeyStatus(message);
 });
-
-function flashCancelled(): void {
-  flashKeyStatus("Cancelled");
-}
 
 function localLayerOpen(): boolean {
   return (
@@ -393,7 +397,7 @@ function localLayerOpen(): boolean {
     safetyConfirmationOpen() ||
     settingsOpen() ||
     promptOpen() ||
-    artifactVersionMenuOpen() ||
+    !!paneMenuButton() ||
     paneKeyboardLayerOpen() ||
     skillAutocompleteOpen() ||
     agentFinderOpen() ||
@@ -409,7 +413,7 @@ function closeLocalLayer(): void {
   let closed =
     closeSafetyConfirmation() ||
     closeDrawingFromKeyboard() ||
-    closeArtifactVersionMenuKeyboardLayer() ||
+    closePaneMenu() ||
     cancelRename() ||
     closeSettings() ||
     closePrompt() ||
@@ -444,7 +448,7 @@ function keyTarget(target: EventTarget | null): KeyTarget {
       safetyConfirmationOpen() ||
       settingsOpen() ||
       promptOpen() ||
-      artifactVersionMenuOpen() ||
+      !!paneMenuButton() ||
       drawingEditorOpen() ||
       (paneKeyboardLayerOpen() &&
         !insidePane &&
@@ -703,7 +707,7 @@ function execute(command: KeyCommand | null): void {
       closeLocalLayer();
       break;
     case "invalid-chord":
-      flashCancelled();
+      flashKeyStatus("Cancelled");
       break;
     case "unavailable-stop":
       flashKeyStatus("Nothing to stop");
@@ -733,6 +737,7 @@ function dispatchKey(event: KeyboardEvent, target?: KeyTarget): boolean {
   }
   setKeyState(result.state);
   execute(result.command);
+  result.run?.();
   return result.handled;
 }
 
@@ -760,62 +765,39 @@ document.addEventListener("recurse:side-key", (event: Event) => {
   if (forwarded.defaultPrevented) event.preventDefault();
 });
 
-window.addEventListener("message", (event: MessageEvent) => {
-  // Invariant: Opaque origins cannot authenticate Artifacts; only the
-  // focused mounted frame may relay keys through the keymap dispatcher.
-  const key: unknown = event.data?.recurseArtifactKey;
-  if (
-    typeof key !== "string" ||
-    ![
-      "j",
-      "k",
-      "d",
-      "u",
-      "l",
-      "Enter",
-      "[",
-      "]",
-      "/",
-      "y",
-      "z",
-      "o",
-      "p",
-      "Escape",
-      "h",
-      "H",
-      "P",
-      "G",
-      "g",
-      "w",
-      ...WINDOW_BINDINGS.flatMap(({ keys }) => keys),
-      "q",
-      "i",
-      ..."123456789",
-    ].includes(key)
-  )
-    return;
-  const frame = document.activeElement;
-  if (
-    !(frame instanceof HTMLIFrameElement) ||
-    !frame.matches("#panes iframe.artifact-embed") ||
-    keyTarget(frame) !== "pane" ||
-    event.source !== frame.contentWindow
-  )
-    return;
-  if (!sharedArtifact)
-    dispatchKey(
-      new KeyboardEvent("keydown", { key, cancelable: true }),
-      "pane",
-    );
-});
+function paneMenuButton() {
+  return document.querySelector<HTMLButtonElement>(
+    '#panes .pane-powerbar-controls button[aria-haspopup="menu"][aria-expanded="true"]',
+  );
+}
+function closePaneMenu() {
+  const button = paneMenuButton();
+  if (!button) return false;
+  button.click();
+  button.focus();
+  return true;
+}
+const services = pageServices(
+  poll,
+  WINDOW_BINDINGS.flatMap(({ keys }) => keys),
+  (key) => {
+    if (keyTarget(document.activeElement) === "pane")
+      dispatchKey(
+        new KeyboardEvent("keydown", { key, cancelable: true }),
+        "pane",
+      );
+  },
+);
 
 document.addEventListener(
   "keydown",
   (event: KeyboardEvent) => {
-    if (slidesOwnKey(event) || sharedArtifact) return;
+    if (sharedArtifact) return;
     if (
       event.target instanceof Element &&
-      (event.target.closest("dialog.mermaid-viewer[open], .draft-menu") ||
+      (event.target.closest(
+        "[data-local-keys], dialog:is(.mermaid-viewer, .block-viewer)[open], .draft-menu, #people-here-list",
+      ) ||
         (event.target.closest(".status-bar-thinking-summary") &&
           /^(?:ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/.test(event.key)))
     )
@@ -871,7 +853,7 @@ document.addEventListener(
       safetyConfirmationOpen() ||
       settingsOpen() ||
       promptOpen() ||
-      artifactVersionMenuOpen() ||
+      !!paneMenuButton() ||
       drawingEditorOpen() ||
       shellSurfaceOpen() ||
       agentSurfaceOpen() ||
@@ -883,8 +865,21 @@ document.addEventListener(
       event.stopPropagation();
       return;
     }
-    // Invariant: Nonempty search clears before pane navigation.
-    if (!higherLayerOpen && explorerSearchOwnsKey(event)) return;
+    // Editors, menus and dialogs own Escape while they have focus.
+    if (
+      event.key === "Escape" &&
+      !localLayerOpen() &&
+      !isTextEditorTarget(event.target) &&
+      !isDialogTarget(event.target) &&
+      !(
+        event.target instanceof Element && event.target.closest("[role=menu]")
+      ) &&
+      closePermissionsPanel()
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (
       !higherLayerOpen &&
       event.target instanceof Element &&
@@ -896,7 +891,7 @@ document.addEventListener(
       event.key === "Escape" &&
       event.target instanceof Element &&
       event.target.closest(
-        ".cm-editor:has(.code-search, .cm-dialog, .cm-tooltip-autocomplete), .doc-editing:has(> .doc-toolbar:not([hidden])) > .ProseMirror:focus",
+        ".cm-editor:has(.code-search, .cm-dialog, .cm-tooltip-autocomplete), .doc-editing:has(> .doc-toolbar:not([hidden])) > .ProseMirror:focus, .doc-verbatim > textarea[aria-label='Block Markdown']",
       )
     )
       return;
@@ -922,8 +917,8 @@ document.addEventListener(
       const closed = drawingEditorOpen()
         ? closeDrawingFromKeyboard()
         : /* Invariant: Inner menu owns Escape. */
-          artifactVersionMenuOpen()
-          ? closeArtifactVersionMenuKeyboardLayer()
+          paneMenuButton()
+          ? closePaneMenu()
           : paneMenu || (!higherLayerOpen && canExitFullscreen())
             ? closePaneKeyboardLayer()
             : !!paneColumn && closeFocusedPaneFromKeyboard(undefined, true);
@@ -973,7 +968,7 @@ document.addEventListener(
       paneElement &&
       target === "dialog" &&
       event.key !== "Escape" &&
-      !artifactVersionMenuOpen() &&
+      !paneMenuButton() &&
       !isTextEditorTarget(event.target)
     )
       target = "pane";
@@ -1053,7 +1048,7 @@ document.addEventListener(
       ) {
         event.preventDefault();
         if (!event.altKey && platformModifierPressed(event)) {
-          if (!event.repeat) sendBtw();
+          if (!event.repeat) sendAlternate();
         } else send();
       }
       return;
@@ -1168,7 +1163,11 @@ function renderShortcuts(): void {
   const host = $("#shortcut-groups");
   if (!host) return;
   host.textContent = "";
-  for (const group of SHORTCUT_GROUPS) {
+  const command = alternateSend();
+  const alternate =
+    command?.alternateSend &&
+    `${command.alternateSend.label.toLowerCase()} (${command.name}, desktop)`;
+  for (const group of shortcutGroups(alternate)) {
     const section = document.createElement("section");
     section.className = "shortcut-group";
     const title = document.createElement("div");
@@ -1213,14 +1212,12 @@ function restoreShortcutPane(): void {
     } catch {}
   });
 }
-renderShortcuts();
 restoreShortcutPane();
 paintKeyState();
 
 window.addEventListener("recurse:update-ready", (event: Event) => {
   if (
     hasUnsentComposerWork() ||
-    hasUnsaved() ||
     hasUnsavedComments() ||
     stopPublicationPending()
   )
@@ -1229,7 +1226,6 @@ window.addEventListener("recurse:update-ready", (event: Event) => {
 window.addEventListener("recurse:auth-expired", (event: Event) => {
   if (
     hasUnsentComposerWork() ||
-    hasUnsaved() ||
     hasUnsavedComments() ||
     stopPublicationPending()
   )
@@ -1239,11 +1235,32 @@ window.addEventListener("recurse:login-requested", (event: Event) => {
   if (hasUnsavedComments() || !preserveUnsentForLogin()) event.preventDefault();
 });
 
-if (sharedArtifact) queueMicrotask(openSharedArtifact);
-else {
+if (sharedArtifact) {
+  queueMicrotask(() =>
+    startPlugins(
+      Promise.resolve(),
+      panesChanged,
+      services,
+      openSharedArtifact(),
+    ),
+  );
+} else {
   // Recovery starts at boot; navigation waits for current tree/thread reads.
   const initialAuthoritativeRead = waitForInitialAuthoritativeRead();
   startConnectionMonitoring(poll, initialAuthoritativeRead);
+  startPlugins(
+    initialAuthoritativeRead,
+    () => {
+      renderSidebar();
+      renderShortcuts();
+      if (skillAutocompleteOpen()) refreshSkillAutocomplete();
+      paintComposerControl();
+      panesChanged();
+      if (state.currentConv) paint(state.currentConv);
+    },
+    services,
+  );
+  renderShortcuts();
   void initialAuthoritativeRead.then(() => {
     if (!can("operate")) return;
     requestAnimationFrame(() => {

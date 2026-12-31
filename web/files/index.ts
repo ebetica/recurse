@@ -24,10 +24,10 @@ export {
   configureFilePreviews,
   detailImage,
   iconButton,
-  mountViewers,
   observePreviews,
   previewChangesStamp,
   previewTemplate,
+  previewPending,
   releaseViewers,
   syncDrawButton,
   type FilePreviewElement,
@@ -37,11 +37,11 @@ export {
   enlargeFileImage,
   isImageViewer,
   openImage,
+  openPageImage,
   openPathImage,
 } from "./image-viewer.js";
 export { coarsePointer, installSwipe } from "./swipe.js";
 export {
-  bindFileComments,
   configureFileComments,
   syncComments,
   type FileCommentElement,

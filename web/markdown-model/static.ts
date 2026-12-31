@@ -40,8 +40,8 @@ export function staticMarkdown(text: string, doc: Document, options: Options) {
     if (token.type === "toggle") {
       // A separately lexed notebook body cannot resolve cell-wide references.
       if (notebook && parsed && Object.keys(parsed.links).length) return false;
-      const parts = toggleParts(token.raw);
-      if (parts && !parts.label.includes("<")) {
+      const parts = toggleParts(token.raw, display.reply);
+      if (parts && (display.reply || !parts.label.includes("<"))) {
         const children = lex(parts.text, parsed?.links);
         if (children?.length) {
           const toggle = doc.createElement(notebook ? "div" : "details");

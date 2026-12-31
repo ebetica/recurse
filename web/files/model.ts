@@ -22,6 +22,7 @@ export interface SessionFile {
   /** The environment a live publication was published from, when not this one. */
   machine?: string;
   image_url?: string;
+  thumbnail_url?: string;
   /** Bytes outside the file store, such as an Explorer file. */
   download_url?: string;
   /** Audio or video bytes served inline, such as an Explorer file. */

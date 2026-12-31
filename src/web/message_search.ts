@@ -153,7 +153,7 @@ async function readLines(
   }
 }
 
-export function registerMessageSearch(router: Router, deps: SearchDeps): void {
+export function registerMessageSearch(router: Router, deps: SearchDeps) {
   router.get("/api/subagent-tool/read", async (ex) => {
     authorize(ex, deps);
     const query = ex.url.searchParams;
@@ -200,87 +200,83 @@ export function registerMessageSearch(router: Router, deps: SearchDeps): void {
       15000,
     );
   });
-  router.get(
-    "/api/subagent-tool/search",
-    async (ex) => {
-      authorize(ex, deps);
-      const query = ex.url.searchParams;
-      const text = query.get("q") ?? "";
-      const role = query.get("role") ?? undefined;
-      const alternatives = query.getAll("or");
-      const conversationOnly = query.get("conversation") === "true";
-      const since = dateBound(query, "since");
-      const until = dateBound(query, "until");
-      const cursor = query.get("cursor") ?? undefined;
-      const limit = Number(query.get("limit") ?? 20);
-      if (
-        !text.trim() ||
-        text.length > 4096 ||
-        /[\r\n\u0000]/.test(text) ||
-        alternatives.length > 7 ||
-        alternatives.some(
-          (term) => !term.trim() || /[\r\n\u0000]/.test(term),
-        ) ||
-        alternatives.reduce((size, term) => size + term.length, text.length) >
-          4096 ||
-        (conversationOnly && role !== undefined) ||
-        (since !== undefined && until !== undefined && since > until) ||
-        (cursor !== undefined && (!cursor || cursor.length > 32768)) ||
-        (role !== undefined &&
-          !["user", "assistant", "agent", "tool", "tool-result"].includes(
-            role,
-          )) ||
-        !Number.isInteger(limit) ||
-        limit < 1 ||
-        limit > 100
-      )
-        throw new HttpError(
-          422,
-          "use 1–8 single-line literals (4096 characters total), --conversation or --role, ordered UTC date bounds, a valid cursor and limit 1-100",
-        );
-      for (const name of ["tree", "all", "deleted", "conversation"])
-        if (query.has(name) && !["true", "false"].includes(query.get(name)!))
-          throw new HttpError(422, `invalid ${name}`);
-      const all = query.get("all") === "true";
-      const tree = query.get("tree") === "true";
-      const deleted = query.get("deleted") === "true";
-      const target =
-        query.get("target") ??
-        (deps.loopbackAuthenticated(ex) ? (callerAgent(ex) ?? "") : "");
-      if ((all && (tree || query.has("target"))) || (!all && !target))
-        throw new HttpError(422, "choose an agent or --all, not both");
-      return boundary(ex, async (signal) => {
-        const targets = await selectSearchTargets(
-          deps,
-          { target, tree, all, deleted, readable: deps.readable(ex) },
-          signal,
-        );
-        const caller = deps.loopbackAuthenticated(ex) ? callerAgent(ex) : null;
-        const first = caller ? deps.currentTurn(caller) : undefined;
-        return deps.search.search(targets, {
-          query: text,
-          // Local callers exclude their own active run.
-          ...(caller && first !== undefined
-            ? { exclude: { cid: caller, fromEntry: first } }
-            : {}),
-          role: role as Parameters<MessageSearch["search"]>[1]["role"],
-          conversationOnly,
-          alternatives,
-          since,
-          until,
-          cursor,
-          limit,
-          scope: all
-            ? deleted
-              ? "all+deleted"
-              : "all"
-            : tree
-              ? "tree"
-              : "agent",
-          signal,
-        });
+  const search = async (ex: Exchange) => {
+    authorize(ex, deps);
+    const query = ex.url.searchParams;
+    const text = query.get("q") ?? "";
+    const role = query.get("role") ?? undefined;
+    const alternatives = query.getAll("or");
+    const conversationOnly = query.get("conversation") === "true";
+    const since = dateBound(query, "since");
+    const until = dateBound(query, "until");
+    const cursor = query.get("cursor") ?? undefined;
+    const limit = Number(query.get("limit") ?? 20);
+    if (
+      !text.trim() ||
+      text.length > 4096 ||
+      /[\r\n\u0000]/.test(text) ||
+      alternatives.length > 7 ||
+      alternatives.some((term) => !term.trim() || /[\r\n\u0000]/.test(term)) ||
+      alternatives.reduce((size, term) => size + term.length, text.length) >
+        4096 ||
+      (conversationOnly && role !== undefined) ||
+      (since !== undefined && until !== undefined && since > until) ||
+      (cursor !== undefined && (!cursor || cursor.length > 32768)) ||
+      (role !== undefined &&
+        !["user", "assistant", "agent", "tool", "tool-result"].includes(
+          role,
+        )) ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 100
+    )
+      throw new HttpError(
+        422,
+        "use 1–8 single-line literals (4096 characters total), --conversation or --role, ordered UTC date bounds, a valid cursor and limit 1-100",
+      );
+    for (const name of ["tree", "all", "deleted", "conversation"])
+      if (query.has(name) && !["true", "false"].includes(query.get(name)!))
+        throw new HttpError(422, `invalid ${name}`);
+    const all = query.get("all") === "true";
+    const tree = query.get("tree") === "true";
+    const deleted = query.get("deleted") === "true";
+    const target =
+      query.get("target") ??
+      (deps.loopbackAuthenticated(ex) ? (callerAgent(ex) ?? "") : "");
+    if ((all && (tree || query.has("target"))) || (!all && !target))
+      throw new HttpError(422, "choose an agent or --all, not both");
+    return boundary(ex, async (signal) => {
+      const targets = await selectSearchTargets(
+        deps,
+        { target, tree, all, deleted, readable: deps.readable(ex) },
+        signal,
+      );
+      const caller = deps.loopbackAuthenticated(ex) ? callerAgent(ex) : null;
+      const first = caller ? deps.currentTurn(caller) : undefined;
+      return deps.search.search(targets, {
+        query: text,
+        // Local callers exclude their own active run.
+        ...(caller && first !== undefined
+          ? { exclude: { cid: caller, fromEntry: first } }
+          : {}),
+        role: role as Parameters<MessageSearch["search"]>[1]["role"],
+        conversationOnly,
+        alternatives,
+        since,
+        until,
+        cursor,
+        limit,
+        scope: all
+          ? deleted
+            ? "all+deleted"
+            : "all"
+          : tree
+            ? "tree"
+            : "agent",
+        signal,
       });
-    },
-    { longRunning: true },
-  );
+    });
+  };
+  router.get("/api/subagent-tool/search", search, { longRunning: true });
+  return search;
 }

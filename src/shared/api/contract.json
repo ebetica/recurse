@@ -15,7 +15,9 @@
     }
   },
   "DELETE /api/artifacts/{artifact_id}/comments/{comment_id}": {
-    "query": { "object": { "agent": "string", "rev": "string" } },
+    "query": {
+      "object": { "agent": "string", "reader?": "string", "rev": "string" }
+    },
     "reply": "null"
   },
   "DELETE /api/attachment-drafts/{token}": {
@@ -50,6 +52,28 @@
   "DELETE /api/settings/share-links/{id}": {
     "reply": { "object": { "ok": "boolean" } }
   },
+  "DELETE /api/v1/access/api-keys/{id}": {
+    "reply": { "object": { "ok": "boolean" } }
+  },
+  "DELETE /api/v1/access/connections/{id}": {
+    "reply": { "object": { "ok": "boolean" } }
+  },
+  "DELETE /api/v1/access/share-links/{id}": {
+    "reply": { "object": { "ok": "boolean" } }
+  },
+  "DELETE /api/v1/agents/{id}": {
+    "reply": { "object": { "deleting": { "const": true }, "id": "string" } }
+  },
+  "DELETE /api/v1/agents/{id}/files/{path:path}": {
+    "query": { "object": { "in": { "const": "attachments" } } },
+    "reply": { "object": { "ok": { "const": true } } }
+  },
+  "DELETE /api/v1/agents/{id}/messages/{message}": {
+    "reply": { "object": { "ok": { "const": true } } }
+  },
+  "DELETE /api/v1/agents/{id}/shells/{shell}": {
+    "reply": { "object": { "ok": { "const": true } } }
+  },
   "DELETE /api/v1/environments/{label}": {
     "reply": {
       "object": {
@@ -60,11 +84,61 @@
       }
     }
   },
+  "DELETE /api/v1/plugins/{name}": {
+    "body": { "object": { "discard?": "boolean" } },
+    "reply": {
+      "object": {
+        "plugins": {
+          "items": {
+            "object": {
+              "description": "string",
+              "error?": { "anyOf": ["null", "string"] },
+              "name": "string",
+              "on": "boolean",
+              "stops?": { "items": "string" },
+              "title": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "DELETE /api/v1/providers/{name}/sign-in": {
+    "query": { "object": { "plugin?": "string" } },
+    "reply": {
+      "object": {
+        "methods": { "items": "string" },
+        "name": "string",
+        "plugin?": "string",
+        "signed_in": "boolean",
+        "usage_limits?": {
+          "object": {
+            "checked_at": "number",
+            "windows": {
+              "items": {
+                "object": {
+                  "minutes": "number",
+                  "resets_at": { "anyOf": ["null", "number"] },
+                  "used_percent": "number"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "DELETE /api/v1/remotes/{label}": {
+    "reply": {
+      "object": { "ok": "boolean", "warning": { "anyOf": ["null", "string"] } }
+    }
+  },
   "GET /api/access": {
     "reply": {
       "anyOf": [
         {
           "object": {
+            "id": "string",
             "link": {
               "object": {
                 "artifact?": "string",
@@ -107,6 +181,7 @@
               "kind?": { "const": "slides" },
               "owner": "string",
               "owner_agent_id": "string",
+              "owner_deleted?": { "const": true },
               "repo_path": "string",
               "schema": { "const": 1 },
               "status": {
@@ -118,7 +193,9 @@
             }
           }
         },
-        "deleted_selected?": "string"
+        "deleted_selected?": "string",
+        "more?": "number",
+        "unsaved_selected?": "string"
       }
     }
   },
@@ -127,7 +204,7 @@
     "reply": { "object": { "download": { "const": true } } }
   },
   "GET /api/artifacts/{artifact_id}/comments": {
-    "query": { "object": { "agent": "string" } },
+    "query": { "object": { "agent": "string", "reader?": "string" } },
     "reply": {
       "object": {
         "comments": {
@@ -142,14 +219,17 @@
                       { "const": "operator" }
                     ]
                   },
-                  "name": "string"
+                  "name": "string",
+                  "typed?": { "const": true }
                 }
               },
               "box?": {
                 "object": {
+                  "alt?": "string",
                   "h": "number",
                   "image?": "number",
                   "page?": "number",
+                  "src?": "string",
                   "w": "number",
                   "x": "number",
                   "y": "number"
@@ -160,7 +240,9 @@
               "mine": "boolean",
               "page?": "string",
               "quote": "string",
+              "reply_to?": "string",
               "rev": "number",
+              "sent_in?": "string",
               "status": {
                 "anyOf": [
                   { "const": "draft" },
@@ -176,7 +258,8 @@
               "version": "string"
             }
           }
-        }
+        },
+        "drafts?": "boolean"
       }
     }
   },
@@ -317,6 +400,18 @@
         "pending_model?": { "anyOf": ["null", { "values": "unknown" }] },
         "pinned": "boolean",
         "provider_starting?": { "anyOf": ["null", "number"] },
+        "questions?": {
+          "items": {
+            "object": {
+              "answers": { "items": "string" },
+              "detail?": "string",
+              "id": "string",
+              "question": "string",
+              "reason?": "string",
+              "signInTo?": "string"
+            }
+          }
+        },
         "restart_parked": "boolean",
         "retry_notice?": { "anyOf": ["null", "string"] },
         "running_hooks?": {
@@ -324,6 +419,7 @@
         },
         "safety_off": "boolean",
         "safety_off_active": "boolean",
+        "safety_plugin_off?": "boolean",
         "safety_rev?": { "anyOf": ["null", "number"] },
         "safety_unavailable?": { "anyOf": ["null", "string"] },
         "shells": { "values": "unknown" },
@@ -575,6 +671,7 @@
                   "kind": "string",
                   "live": "boolean",
                   "live_thinking?": { "const": true },
+                  "mcp_sign_ins?": { "items": "string" },
                   "meta": { "anyOf": ["null", { "values": "unknown" }] },
                   "model_response?": {
                     "object": {
@@ -646,6 +743,19 @@
             "older": "boolean",
             "pending?": { "items": { "values": "unknown" } },
             "pending_actions?": { "items": "string" },
+            "pending_complete?": "boolean",
+            "questions?": {
+              "items": {
+                "object": {
+                  "answers": { "items": "string" },
+                  "detail?": "string",
+                  "id": "string",
+                  "question": "string",
+                  "reason?": "string",
+                  "signInTo?": "string"
+                }
+              }
+            },
             "removed?": { "items": "string" },
             "reset?": "boolean",
             "retry_notice?": { "anyOf": ["null", "string"] },
@@ -755,6 +865,7 @@
       "object": {
         "document": "string",
         "download": "string",
+        "machine?": "string",
         "path": "string",
         "thumbnail": "string",
         "v?": "string"
@@ -953,6 +1064,7 @@
               "kind": "string",
               "live": "boolean",
               "live_thinking?": { "const": true },
+              "mcp_sign_ins?": { "items": "string" },
               "meta": { "anyOf": ["null", { "values": "unknown" }] },
               "model_response?": {
                 "object": {
@@ -1022,6 +1134,19 @@
         "older": "boolean",
         "pending?": { "items": { "values": "unknown" } },
         "pending_actions?": { "items": "string" },
+        "pending_complete?": "boolean",
+        "questions?": {
+          "items": {
+            "object": {
+              "answers": { "items": "string" },
+              "detail?": "string",
+              "id": "string",
+              "question": "string",
+              "reason?": "string",
+              "signInTo?": "string"
+            }
+          }
+        },
         "removed?": { "items": "string" },
         "reset?": "boolean",
         "retry_notice?": { "anyOf": ["null", "string"] },
@@ -1107,7 +1232,16 @@
     }
   },
   "GET /api/pi/custom-provider-auth": {
-    "reply": { "values": { "object": { "configured": "boolean" } } }
+    "reply": {
+      "values": {
+        "object": {
+          "configured": "boolean",
+          "link?": "boolean",
+          "plugin?": "string",
+          "signed_in?": "boolean"
+        }
+      }
+    }
   },
   "GET /api/pi/gemini-auth": {
     "reply": { "object": { "configured": "boolean" } }
@@ -1200,6 +1334,20 @@
   "GET /api/settings/deleted-agent-history": {
     "reply": { "object": { "days": "number" } }
   },
+  "GET /api/settings/deleted-agents-artifacts": {
+    "query": { "object": { "limit?": "string" } },
+    "reply": {
+      "object": {
+        "artifacts": {
+          "items": {
+            "object": { "id": "string", "owner": "string", "title": "string" }
+          }
+        },
+        "more?": "number",
+        "unreadable": "number"
+      }
+    }
+  },
   "GET /api/settings/effort-levels": {
     "reply": {
       "object": {
@@ -1268,6 +1416,17 @@
               "name": "string",
               "reason?": "string",
               "signedIn?": "boolean",
+              "signedInAgent?": "string",
+              "signInDetail?": "string",
+              "signInHost?": "string",
+              "signInState?": {
+                "anyOf": [
+                  { "const": "cancelled" },
+                  { "const": "expired" },
+                  { "const": "failed" },
+                  { "const": "waiting" }
+                ]
+              },
               "state": {
                 "anyOf": [
                   { "const": "connected" },
@@ -1326,7 +1485,10 @@
               "name": "string",
               "set": {
                 "object": {
+                  "cores?": "number",
                   "environments?": { "items": "string" },
+                  "folders?": { "items": "string" },
+                  "memory?": "string",
                   "messages?": {
                     "anyOf": [
                       { "const": "all" },
@@ -1334,6 +1496,7 @@
                       { "const": "tree" }
                     ]
                   },
+                  "processes?": "number",
                   "settings?": { "items": "string" },
                   "subagents?": {
                     "anyOf": [
@@ -1346,12 +1509,60 @@
                       }
                     ]
                   },
-                  "tools?": { "items": "string" }
+                  "tools?": { "items": "string" },
+                  "websites?": { "items": "string" }
                 }
               }
             }
           }
         }
+      }
+    }
+  },
+  "GET /api/settings/plugins": {
+    "reply": {
+      "object": {
+        "own": {
+          "items": {
+            "object": {
+              "description": "string",
+              "error": { "anyOf": ["null", "string"] },
+              "from": { "anyOf": ["null", "string"] },
+              "icon?": "string",
+              "installed": "boolean",
+              "name": "string",
+              "nameTaken?": { "const": true },
+              "on": "boolean",
+              "parts?": { "items": "string" },
+              "settings?": "boolean",
+              "shipped": "boolean",
+              "skipped": "boolean",
+              "stops?": { "items": "string" },
+              "title": "string"
+            }
+          }
+        },
+        "plugins": {
+          "items": {
+            "object": {
+              "description": "string",
+              "error": { "anyOf": ["null", "string"] },
+              "from": { "anyOf": ["null", "string"] },
+              "icon?": "string",
+              "installed": "boolean",
+              "name": "string",
+              "nameTaken?": { "const": true },
+              "on": "boolean",
+              "parts?": { "items": "string" },
+              "settings?": "boolean",
+              "shipped": "boolean",
+              "skipped": "boolean",
+              "stops?": { "items": "string" },
+              "title": "string"
+            }
+          }
+        },
+        "signIn?": { "anyOf": [{ "const": "none" }, { "const": "password" }] }
       }
     }
   },
@@ -1579,7 +1790,37 @@
               "permissions?": {
                 "object": {
                   "name": "string",
-                  "narrowed": { "items": "string" }
+                  "narrowed": { "items": "string" },
+                  "set?": {
+                    "object": {
+                      "cores?": "number",
+                      "environments?": { "items": "string" },
+                      "folders?": { "items": "string" },
+                      "memory?": "string",
+                      "messages?": {
+                        "anyOf": [
+                          { "const": "all" },
+                          { "const": "family" },
+                          { "const": "tree" }
+                        ]
+                      },
+                      "processes?": "number",
+                      "settings?": { "items": "string" },
+                      "subagents?": {
+                        "anyOf": [
+                          { "const": "none" },
+                          {
+                            "object": {
+                              "maxEffort?": "number",
+                              "remote?": "boolean"
+                            }
+                          }
+                        ]
+                      },
+                      "tools?": { "items": "string" },
+                      "websites?": { "items": "string" }
+                    }
+                  }
                 }
               },
               "pinned": "boolean",
@@ -1597,13 +1838,16 @@
                 }
               },
               "prs_revision?": "string",
+              "question?": { "const": true },
               "queued": "number",
               "reap_deferred": "boolean",
               "reap_deferred_reason": { "anyOf": ["null", "string"] },
               "replied_at": { "anyOf": ["null", "number"] },
               "restart_parked": "boolean",
+              "revisions?": { "values": { "anyOf": ["null", "string"] } },
               "safety_off": "boolean",
               "safety_off_active": "boolean",
+              "safety_plugin_off?": "boolean",
               "safety_rev": { "anyOf": ["null", "number"] },
               "side_of?": "string",
               "skill_context": { "anyOf": ["null", "string"] },
@@ -1700,7 +1944,37 @@
                   "permissions?": {
                     "object": {
                       "name": "string",
-                      "narrowed": { "items": "string" }
+                      "narrowed": { "items": "string" },
+                      "set?": {
+                        "object": {
+                          "cores?": "number",
+                          "environments?": { "items": "string" },
+                          "folders?": { "items": "string" },
+                          "memory?": "string",
+                          "messages?": {
+                            "anyOf": [
+                              { "const": "all" },
+                              { "const": "family" },
+                              { "const": "tree" }
+                            ]
+                          },
+                          "processes?": "number",
+                          "settings?": { "items": "string" },
+                          "subagents?": {
+                            "anyOf": [
+                              { "const": "none" },
+                              {
+                                "object": {
+                                  "maxEffort?": "number",
+                                  "remote?": "boolean"
+                                }
+                              }
+                            ]
+                          },
+                          "tools?": { "items": "string" },
+                          "websites?": { "items": "string" }
+                        }
+                      }
                     }
                   },
                   "pinned": "boolean",
@@ -1718,13 +1992,16 @@
                     }
                   },
                   "prs_revision?": "string",
+                  "question?": { "const": true },
                   "queued": "number",
                   "reap_deferred": "boolean",
                   "reap_deferred_reason": { "anyOf": ["null", "string"] },
                   "replied_at": { "anyOf": ["null", "number"] },
                   "restart_parked": "boolean",
+                  "revisions?": { "values": { "anyOf": ["null", "string"] } },
                   "safety_off": "boolean",
                   "safety_off_active": "boolean",
+                  "safety_plugin_off?": "boolean",
                   "safety_rev": { "anyOf": ["null", "number"] },
                   "side_of?": "string",
                   "skill_context": { "anyOf": ["null", "string"] },
@@ -1756,10 +2033,258 @@
     }
   },
   "GET /api/tree/events": {
-    "query": { "object": { "backend": { "items": "string" } } },
+    "query": {
+      "object": { "backend": { "items": "string" }, "version?": "string" }
+    },
     "reply": { "object": { "events": { "const": true }, "frame": "unknown" } }
   },
+  "GET /api/v1/access": {
+    "reply": {
+      "object": {
+        "proxy_login": { "anyOf": ["null", "string"] },
+        "two_factor": "boolean"
+      }
+    }
+  },
+  "GET /api/v1/access/api-keys": {
+    "reply": {
+      "object": {
+        "api_keys": {
+          "items": {
+            "object": {
+              "agent": {
+                "object": {
+                  "exists": "boolean",
+                  "id": "string",
+                  "title": { "anyOf": ["null", "string"] }
+                }
+              },
+              "created": "number",
+              "id": "string",
+              "inert": { "anyOf": ["null", "string"] },
+              "last_client": { "anyOf": ["null", "string"] },
+              "last_used": { "anyOf": ["null", "number"] },
+              "max_agents": "number",
+              "name": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "GET /api/v1/access/connections": {
+    "reply": {
+      "object": {
+        "connections": {
+          "items": {
+            "object": {
+              "created": "number",
+              "id": "string",
+              "label": "string",
+              "last_client": { "anyOf": ["null", "string"] },
+              "last_used": { "anyOf": ["null", "number"] },
+              "name": "string",
+              "url": { "anyOf": ["null", "string"] }
+            }
+          }
+        }
+      }
+    }
+  },
+  "GET /api/v1/access/share-links": {
+    "reply": {
+      "object": {
+        "share_links": {
+          "items": {
+            "object": {
+              "agent": {
+                "object": {
+                  "exists": "boolean",
+                  "id": "string",
+                  "title": { "anyOf": ["null", "string"] }
+                }
+              },
+              "artifact?": "string",
+              "can_message": "boolean",
+              "created": "number",
+              "expires": { "anyOf": ["null", "number"] },
+              "id": "string",
+              "kind": { "const": "tree" },
+              "label": "string",
+              "last_used": { "anyOf": ["null", "number"] },
+              "live": "boolean",
+              "version?": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "GET /api/v1/agents/{id}/events": {
+    "reply": {
+      "object": {
+        "events": { "const": true },
+        "frame": {
+          "object": {
+            "calls": {
+              "items": { "object": { "id": "string", "tool": "string" } }
+            },
+            "replies": {
+              "items": {
+                "object": {
+                  "id": "string",
+                  "live": "boolean",
+                  "text": "string"
+                }
+              }
+            },
+            "running": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "GET /api/v1/agents/{id}/files": {
+    "query": {
+      "object": {
+        "cursor": "string",
+        "generation": "string",
+        "in": { "const": "attachments" },
+        "limit": "string",
+        "path": "string",
+        "q": "string"
+      }
+    },
+    "reply": {
+      "object": {
+        "cursor": { "anyOf": ["null", "string"] },
+        "files": {
+          "items": {
+            "object": {
+              "ignored?": "boolean",
+              "name": "string",
+              "path": "string",
+              "size?": "number",
+              "type?": "string"
+            }
+          }
+        },
+        "generation?": "number",
+        "root?": "string",
+        "stale?": "boolean"
+      }
+    }
+  },
+  "GET /api/v1/agents/{id}/files/{path:path}": {
+    "query": { "object": { "in": { "const": "attachments" } } },
+    "reply": { "object": { "download": { "const": true } } }
+  },
+  "GET /api/v1/agents/{id}/prompt": {
+    "query": { "object": { "offset?": "number" } },
+    "reply": {
+      "object": {
+        "capture_status?": "string",
+        "driving?": "string",
+        "message?": "string",
+        "model?": { "anyOf": ["null", "string"] },
+        "request?": "unknown",
+        "system": "string"
+      }
+    }
+  },
+  "GET /api/v1/agents/{id}/shells": {
+    "reply": {
+      "object": {
+        "shells": {
+          "items": {
+            "object": {
+              "command": "string",
+              "elapsed_seconds": "number",
+              "id": "string",
+              "mode": {
+                "anyOf": [{ "const": "background" }, { "const": "monitor" }]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "GET /api/v1/agents/{id}/shells/{shell}": {
+    "reply": {
+      "object": {
+        "exit_code": { "anyOf": ["null", "number"] },
+        "id": "string",
+        "output": "string",
+        "running": "boolean"
+      }
+    }
+  },
+  "GET /api/v1/agents/{id}/tool-calls/{call}": {
+    "reply": {
+      "object": {
+        "id": "string",
+        "input": "unknown",
+        "result": "unknown",
+        "status": "string",
+        "tool": "string",
+        "update": "unknown"
+      }
+    }
+  },
+  "GET /api/v1/agents/{id}/usage": {
+    "reply": {
+      "object": {
+        "context": {
+          "object": {
+            "context_window": { "anyOf": ["null", "number"] },
+            "model": "string",
+            "unused_tokens": { "anyOf": ["null", "number"] },
+            "used_tokens": { "anyOf": ["null", "number"] }
+          }
+        },
+        "tokens": {
+          "object": {
+            "deleted_subagents": {
+              "object": {
+                "cache_read": "number",
+                "cache_write": "number",
+                "input": "number",
+                "output": "number"
+              }
+            },
+            "live_subagents": {
+              "object": {
+                "cache_read": "number",
+                "cache_write": "number",
+                "input": "number",
+                "output": "number"
+              }
+            },
+            "own": {
+              "object": {
+                "cache_read": "number",
+                "cache_write": "number",
+                "input": "number",
+                "output": "number"
+              }
+            },
+            "since": { "anyOf": ["null", "number"] },
+            "total": {
+              "object": {
+                "cache_read": "number",
+                "cache_write": "number",
+                "input": "number",
+                "output": "number"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
   "GET /api/v1/environments": {
+    "query": { "object": { "viewer?": "string" } },
     "reply": {
       "object": {
         "environments": {
@@ -1805,13 +2330,286 @@
       }
     }
   },
+  "GET /api/v1/events": {
+    "query": { "object": { "agent?": "string" } },
+    "reply": {
+      "object": {
+        "events": { "const": true },
+        "frame": {
+          "anyOf": [
+            {
+              "object": {
+                "aborted": "boolean",
+                "agent": "string",
+                "conversation": "string",
+                "run?": "string",
+                "type": { "const": "agent.finished" }
+              }
+            },
+            {
+              "object": {
+                "agent": "string",
+                "conversation": "string",
+                "run?": "string",
+                "type": { "const": "agent.started" }
+              }
+            },
+            {
+              "object": {
+                "agent": "string",
+                "type": {
+                  "anyOf": [
+                    { "const": "agent.created" },
+                    { "const": "agent.deleted" },
+                    { "const": "agent.moved" },
+                    { "const": "agent.renamed" },
+                    { "const": "agent.restored" },
+                    { "const": "message.arrived" }
+                  ]
+                }
+              }
+            },
+            { "object": { "type": { "const": "refresh" } } },
+            { "object": { "type": { "const": "setting.changed" } } }
+          ]
+        }
+      }
+    }
+  },
+  "GET /api/v1/models": {
+    "reply": {
+      "object": {
+        "default": { "anyOf": ["null", "string"] },
+        "models": {
+          "items": {
+            "object": {
+              "context_window": { "anyOf": ["null", "number"] },
+              "id": "string",
+              "label": "string",
+              "reasoning_levels": { "anyOf": ["null", { "items": "string" }] },
+              "route": "string"
+            }
+          }
+        },
+        "reasoning": { "items": "string" }
+      }
+    }
+  },
+  "GET /api/v1/plugins": {
+    "reply": {
+      "object": {
+        "plugins": {
+          "items": {
+            "object": {
+              "description": "string",
+              "error?": { "anyOf": ["null", "string"] },
+              "name": "string",
+              "on": "boolean",
+              "stops?": { "items": "string" },
+              "title": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "GET /api/v1/providers": {
+    "reply": {
+      "object": {
+        "providers": {
+          "items": {
+            "object": {
+              "methods": { "items": "string" },
+              "name": "string",
+              "plugin?": "string",
+              "signed_in": "boolean",
+              "usage_limits?": {
+                "object": {
+                  "checked_at": "number",
+                  "windows": {
+                    "items": {
+                      "object": {
+                        "minutes": "number",
+                        "resets_at": { "anyOf": ["null", "number"] },
+                        "used_percent": "number"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "GET /api/v1/remotes": {
+    "reply": {
+      "object": {
+        "remotes": {
+          "items": {
+            "object": {
+              "compatibility": "string",
+              "has_key": "boolean",
+              "label": "string",
+              "last_contact": { "anyOf": ["null", "number"] },
+              "reason": { "anyOf": ["null", "string"] },
+              "remote_api": { "anyOf": ["null", "number"] },
+              "remote_release": { "anyOf": ["null", "string"] },
+              "remote_revision": { "anyOf": ["null", "number"] },
+              "requested_by": { "anyOf": ["null", "string"] },
+              "requested_by_title": { "anyOf": ["null", "string"] },
+              "state": "string",
+              "url": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "GET /api/v1/search": {
+    "query": {
+      "object": {
+        "all?": "boolean",
+        "conversation?": "boolean",
+        "cursor?": "string",
+        "deleted?": "boolean",
+        "limit?": "number",
+        "or?": { "items": "string" },
+        "q": "string",
+        "role?": {
+          "anyOf": [
+            { "const": "agent" },
+            { "const": "assistant" },
+            { "const": "tool-result" },
+            { "const": "tool" },
+            { "const": "user" }
+          ]
+        },
+        "since?": "string",
+        "target?": "string",
+        "tree?": "boolean",
+        "until?": "string"
+      }
+    },
+    "reply": {
+      "object": {
+        "hits": {
+          "items": {
+            "object": {
+              "agent": "string",
+              "cid": "string",
+              "entry": "number",
+              "line": "number",
+              "path": "string",
+              "role": {
+                "anyOf": [
+                  { "const": "agent" },
+                  { "const": "assistant" },
+                  { "const": "tool-result" },
+                  { "const": "tool" },
+                  { "const": "user" }
+                ]
+              },
+              "snippet": "string",
+              "time": "number"
+            }
+          }
+        },
+        "next_cursor?": "string",
+        "truncated": "boolean"
+      }
+    }
+  },
+  "GET /api/v1/settings": {
+    "reply": {
+      "object": {
+        "settings": {
+          "items": {
+            "object": {
+              "info?": { "values": "unknown" },
+              "name": "string",
+              "schema": {
+                "object": {
+                  "default": { "values": "unknown" },
+                  "description?": "string",
+                  "properties": { "values": { "values": "unknown" } },
+                  "title?": "string",
+                  "type": { "const": "object" }
+                }
+              },
+              "values": { "values": "unknown" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "GET /api/v1/settings/{name}": {
+    "reply": {
+      "object": {
+        "info?": { "values": "unknown" },
+        "name": "string",
+        "schema": {
+          "object": {
+            "default": { "values": "unknown" },
+            "description?": "string",
+            "properties": { "values": { "values": "unknown" } },
+            "title?": "string",
+            "type": { "const": "object" }
+          }
+        },
+        "values": { "values": "unknown" }
+      }
+    }
+  },
+  "GET /api/v1/update": {
+    "reply": {
+      "object": {
+        "available": { "anyOf": ["null", "string"] },
+        "channel": { "anyOf": ["null", "string"] },
+        "checked_at": { "anyOf": ["null", "number"] },
+        "checking": "boolean",
+        "error": { "anyOf": ["null", "string"] },
+        "installed": { "anyOf": ["null", "string"] },
+        "release": {
+          "object": {
+            "commit": { "anyOf": ["null", "string"] },
+            "version": "string"
+          }
+        },
+        "skipped": { "anyOf": ["null", "string"] },
+        "update": {
+          "anyOf": [
+            "null",
+            {
+              "object": {
+                "detail": { "anyOf": ["null", "string"] },
+                "state": "string"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
   "GET /api/version": {
     "reply": {
       "object": {
         "api": "number",
         "api_revision": "number",
         "check_url?": "string",
+        "create_takes_id?": "boolean",
         "display_name": "string",
+        "people?": {
+          "items": {
+            "object": {
+              "agents": { "items": "string" },
+              "guest?": { "const": true },
+              "name": "string"
+            }
+          }
+        },
         "release": {
           "object": {
             "commit": { "anyOf": ["null", "string"] },
@@ -1832,15 +2630,100 @@
       }
     }
   },
+  "PATCH /api/v1/agents/{id}": {
+    "body": {
+      "object": {
+        "effort?": "number",
+        "model?": "string",
+        "parent?": { "anyOf": ["null", "string"] },
+        "permissions?": {
+          "anyOf": [
+            "string",
+            {
+              "object": {
+                "remove": {
+                  "object": {
+                    "entry?": "string",
+                    "field": {
+                      "anyOf": [
+                        { "const": "environments" },
+                        { "const": "folders" },
+                        { "const": "messages" },
+                        { "const": "tools" },
+                        { "const": "websites" }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "safety_review?": "boolean",
+        "taken_over?": "boolean",
+        "title?": "string"
+      }
+    },
+    "reply": { "object": { "id": "string" } }
+  },
+  "PATCH /api/v1/plugins/{name}": {
+    "body": {
+      "anyOf": [
+        { "object": { "discard?": "boolean", "update": { "const": true } } },
+        { "object": { "on": "boolean" } }
+      ]
+    },
+    "reply": {
+      "object": {
+        "changed?": "string",
+        "newer?": "boolean",
+        "plugins": {
+          "items": {
+            "object": {
+              "description": "string",
+              "error?": { "anyOf": ["null", "string"] },
+              "name": "string",
+              "on": "boolean",
+              "stops?": { "items": "string" },
+              "title": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "PATCH /api/v1/settings/{name}": {
+    "body": {
+      "object": { "agent?": "string", "values": { "values": "unknown" } }
+    },
+    "reply": {
+      "object": {
+        "info?": { "values": "unknown" },
+        "name": "string",
+        "schema": {
+          "object": {
+            "default": { "values": "unknown" },
+            "description?": "string",
+            "properties": { "values": { "values": "unknown" } },
+            "title?": "string",
+            "type": { "const": "object" }
+          }
+        },
+        "values": { "values": "unknown" }
+      }
+    }
+  },
   "POST /api/artifacts/{artifact_id}/comments": {
-    "query": { "object": { "agent": "string" } },
+    "query": { "object": { "agent": "string", "reader?": "string" } },
     "body": {
       "object": {
         "box?": {
           "object": {
+            "alt?": "string",
             "h": "number",
             "image?": "number",
             "page?": "number",
+            "src?": "string",
             "w": "number",
             "x": "number",
             "y": "number"
@@ -1848,10 +2731,12 @@
         },
         "id?": "string",
         "page?": "string",
-        "quote": "string",
+        "quote?": "string",
+        "reply_to?": "string",
+        "status?": { "const": "draft" },
         "text": "string",
         "text_range?": { "object": { "end": "number", "start": "number" } },
-        "version": "string"
+        "version?": "string"
       }
     },
     "reply": {
@@ -1865,14 +2750,17 @@
                 { "const": "operator" }
               ]
             },
-            "name": "string"
+            "name": "string",
+            "typed?": { "const": true }
           }
         },
         "box?": {
           "object": {
+            "alt?": "string",
             "h": "number",
             "image?": "number",
             "page?": "number",
+            "src?": "string",
             "w": "number",
             "x": "number",
             "y": "number"
@@ -1883,7 +2771,9 @@
         "mine": "boolean",
         "page?": "string",
         "quote": "string",
+        "reply_to?": "string",
         "rev": "number",
+        "sent_in?": "string",
         "status": {
           "anyOf": [
             { "const": "draft" },
@@ -1895,6 +2785,109 @@
         "text_range?": { "object": { "end": "number", "start": "number" } },
         "updated": "number",
         "version": "string"
+      }
+    }
+  },
+  "POST /api/artifacts/{artifact_id}/comments/send": {
+    "query": { "object": { "agent": "string", "reader?": "string" } },
+    "body": {
+      "object": {
+        "batch": "string",
+        "comments": {
+          "items": { "object": { "id": "string", "rev": "number" } }
+        }
+      }
+    },
+    "reply": {
+      "object": {
+        "comments": {
+          "items": {
+            "object": {
+              "author": {
+                "object": {
+                  "kind": {
+                    "anyOf": [
+                      { "const": "agent" },
+                      { "const": "guest" },
+                      { "const": "operator" }
+                    ]
+                  },
+                  "name": "string",
+                  "typed?": { "const": true }
+                }
+              },
+              "box?": {
+                "object": {
+                  "alt?": "string",
+                  "h": "number",
+                  "image?": "number",
+                  "page?": "number",
+                  "src?": "string",
+                  "w": "number",
+                  "x": "number",
+                  "y": "number"
+                }
+              },
+              "created": "number",
+              "id": "string",
+              "mine": "boolean",
+              "page?": "string",
+              "quote": "string",
+              "reply_to?": "string",
+              "rev": "number",
+              "sent_in?": "string",
+              "status": {
+                "anyOf": [
+                  { "const": "draft" },
+                  { "const": "resolved" },
+                  { "const": "sent" }
+                ]
+              },
+              "text": "string",
+              "text_range?": {
+                "object": { "end": "number", "start": "number" }
+              },
+              "updated": "number",
+              "version": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "POST /api/artifacts/{artifact_id}/errors": {
+    "query": { "object": { "agent": "string" } },
+    "body": {
+      "object": {
+        "errors": {
+          "items": {
+            "object": {
+              "at": { "items": { "items": "number" } },
+              "text": "string"
+            }
+          }
+        },
+        "version": "string"
+      }
+    },
+    "reply": { "object": { "sent": "boolean" } }
+  },
+  "POST /api/artifacts/{artifact_id}/message": {
+    "query": { "object": { "agent": "string" } },
+    "body": {
+      "object": {
+        "client_message_id": "string",
+        "content": "string",
+        "version": "string"
+      }
+    },
+    "reply": {
+      "object": {
+        "interrupted?": "boolean",
+        "message_id": "string",
+        "ok": { "const": true },
+        "status": "unknown",
+        "steer?": "boolean"
       }
     }
   },
@@ -1917,6 +2910,7 @@
         "kind?": { "const": "slides" },
         "owner": "string",
         "owner_agent_id": "string",
+        "owner_deleted?": { "const": true },
         "repo_path": "string",
         "schema": { "const": 1 },
         "status": { "anyOf": [{ "const": "draft" }, { "const": "ready" }] },
@@ -1973,6 +2967,7 @@
         "attachment_draft?": "string",
         "effort?": "string",
         "environment?": "string",
+        "id?": "string",
         "level?": "number",
         "model?": "string",
         "muted?": "boolean",
@@ -1982,6 +2977,16 @@
       }
     },
     "reply": { "object": { "id": "string" } }
+  },
+  "POST /api/conversations/{cid}/answer": {
+    "body": {
+      "object": {
+        "answer": "string",
+        "question": "string",
+        "reader?": "string"
+      }
+    },
+    "reply": { "object": { "ok": { "const": true } } }
   },
   "POST /api/conversations/{cid}/clear": {
     "reply": {
@@ -1999,6 +3004,7 @@
         "attachment_ids?": { "items": "string" },
         "client_message_id?": "string",
         "content?": "string",
+        "reader?": "string",
         "run_id?": "string",
         "stop_id?": "string"
       }
@@ -2036,6 +3042,59 @@
   "POST /api/conversations/{cid}/remove-blocked-prompt": {
     "body": { "object": { "reply": "number", "session": "string" } },
     "reply": { "object": { "removed": "number" } }
+  },
+  "POST /api/conversations/{cid}/remove-permission": {
+    "body": {
+      "object": {
+        "entry?": "string",
+        "field": {
+          "anyOf": [
+            { "const": "environments" },
+            { "const": "folders" },
+            { "const": "messages" },
+            { "const": "tools" },
+            { "const": "websites" }
+          ]
+        }
+      }
+    },
+    "reply": {
+      "object": {
+        "permissions": {
+          "object": {
+            "name": "string",
+            "narrowed": { "items": "string" },
+            "set?": {
+              "object": {
+                "cores?": "number",
+                "environments?": { "items": "string" },
+                "folders?": { "items": "string" },
+                "memory?": "string",
+                "messages?": {
+                  "anyOf": [
+                    { "const": "all" },
+                    { "const": "family" },
+                    { "const": "tree" }
+                  ]
+                },
+                "processes?": "number",
+                "settings?": { "items": "string" },
+                "subagents?": {
+                  "anyOf": [
+                    { "const": "none" },
+                    {
+                      "object": { "maxEffort?": "number", "remote?": "boolean" }
+                    }
+                  ]
+                },
+                "tools?": { "items": "string" },
+                "websites?": { "items": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
   },
   "POST /api/conversations/{cid}/rename": {
     "body": { "object": { "title": "string", "title_order?": "string" } },
@@ -2345,11 +3404,31 @@
     }
   },
   "POST /api/pi/custom-provider-auth/{name}/api-key": {
+    "query": { "object": { "plugin?": "string" } },
     "body": { "object": { "key": "string" } },
-    "reply": { "values": { "object": { "configured": "boolean" } } }
+    "reply": {
+      "values": {
+        "object": {
+          "configured": "boolean",
+          "link?": "boolean",
+          "plugin?": "string",
+          "signed_in?": "boolean"
+        }
+      }
+    }
   },
   "POST /api/pi/custom-provider-auth/{name}/logout": {
-    "reply": { "values": { "object": { "configured": "boolean" } } }
+    "query": { "object": { "plugin?": "string" } },
+    "reply": {
+      "values": {
+        "object": {
+          "configured": "boolean",
+          "link?": "boolean",
+          "plugin?": "string",
+          "signed_in?": "boolean"
+        }
+      }
+    }
   },
   "POST /api/pi/gemini-auth/api-key": {
     "body": { "object": { "key": "string" } },
@@ -2552,7 +3631,9 @@
     "reply": { "object": { "signedIn": "boolean" } }
   },
   "POST /api/settings/mcp-servers/sign-in": {
-    "body": { "object": { "name": "string" } },
+    "body": {
+      "object": { "agent?": "string", "host?": "string", "name": "string" }
+    },
     "reply": {
       "object": {
         "redirectUrl?": "string",
@@ -2595,7 +3676,10 @@
               "name": "string",
               "set": {
                 "object": {
+                  "cores?": "number",
                   "environments?": { "items": "string" },
+                  "folders?": { "items": "string" },
+                  "memory?": "string",
                   "messages?": {
                     "anyOf": [
                       { "const": "all" },
@@ -2603,6 +3687,7 @@
                       { "const": "tree" }
                     ]
                   },
+                  "processes?": "number",
                   "settings?": { "items": "string" },
                   "subagents?": {
                     "anyOf": [
@@ -2615,7 +3700,8 @@
                       }
                     ]
                   },
-                  "tools?": { "items": "string" }
+                  "tools?": { "items": "string" },
+                  "websites?": { "items": "string" }
                 }
               }
             }
@@ -2636,7 +3722,10 @@
               "name": "string",
               "set": {
                 "object": {
+                  "cores?": "number",
                   "environments?": { "items": "string" },
+                  "folders?": { "items": "string" },
+                  "memory?": "string",
                   "messages?": {
                     "anyOf": [
                       { "const": "all" },
@@ -2644,6 +3733,7 @@
                       { "const": "tree" }
                     ]
                   },
+                  "processes?": "number",
                   "settings?": { "items": "string" },
                   "subagents?": {
                     "anyOf": [
@@ -2656,7 +3746,8 @@
                       }
                     ]
                   },
-                  "tools?": { "items": "string" }
+                  "tools?": { "items": "string" },
+                  "websites?": { "items": "string" }
                 }
               }
             }
@@ -2671,7 +3762,10 @@
         "name": "string",
         "set": {
           "object": {
+            "cores?": "number",
             "environments?": { "items": "string" },
+            "folders?": { "items": "string" },
+            "memory?": "string",
             "messages?": {
               "anyOf": [
                 { "const": "all" },
@@ -2679,6 +3773,7 @@
                 { "const": "tree" }
               ]
             },
+            "processes?": "number",
             "settings?": { "items": "string" },
             "subagents?": {
               "anyOf": [
@@ -2686,7 +3781,8 @@
                 { "object": { "maxEffort?": "number", "remote?": "boolean" } }
               ]
             },
-            "tools?": { "items": "string" }
+            "tools?": { "items": "string" },
+            "websites?": { "items": "string" }
           }
         }
       }
@@ -2701,7 +3797,10 @@
               "name": "string",
               "set": {
                 "object": {
+                  "cores?": "number",
                   "environments?": { "items": "string" },
+                  "folders?": { "items": "string" },
+                  "memory?": "string",
                   "messages?": {
                     "anyOf": [
                       { "const": "all" },
@@ -2709,6 +3808,7 @@
                       { "const": "tree" }
                     ]
                   },
+                  "processes?": "number",
                   "settings?": { "items": "string" },
                   "subagents?": {
                     "anyOf": [
@@ -2721,7 +3821,8 @@
                       }
                     ]
                   },
-                  "tools?": { "items": "string" }
+                  "tools?": { "items": "string" },
+                  "websites?": { "items": "string" }
                 }
               }
             }
@@ -2729,6 +3830,128 @@
         }
       }
     }
+  },
+  "POST /api/settings/plugins": {
+    "body": {
+      "object": {
+        "action": {
+          "anyOf": [
+            { "const": "off" },
+            { "const": "on" },
+            { "const": "remove" },
+            { "const": "update" }
+          ]
+        },
+        "discard?": "boolean",
+        "name": "string"
+      }
+    },
+    "reply": {
+      "object": {
+        "changed?": "string",
+        "newer?": "boolean",
+        "own": {
+          "items": {
+            "object": {
+              "description": "string",
+              "error": { "anyOf": ["null", "string"] },
+              "from": { "anyOf": ["null", "string"] },
+              "icon?": "string",
+              "installed": "boolean",
+              "name": "string",
+              "nameTaken?": { "const": true },
+              "on": "boolean",
+              "parts?": { "items": "string" },
+              "settings?": "boolean",
+              "shipped": "boolean",
+              "skipped": "boolean",
+              "stops?": { "items": "string" },
+              "title": "string"
+            }
+          }
+        },
+        "plugins": {
+          "items": {
+            "object": {
+              "description": "string",
+              "error": { "anyOf": ["null", "string"] },
+              "from": { "anyOf": ["null", "string"] },
+              "icon?": "string",
+              "installed": "boolean",
+              "name": "string",
+              "nameTaken?": { "const": true },
+              "on": "boolean",
+              "parts?": { "items": "string" },
+              "settings?": "boolean",
+              "shipped": "boolean",
+              "skipped": "boolean",
+              "stops?": { "items": "string" },
+              "title": "string"
+            }
+          }
+        },
+        "signIn?": { "anyOf": [{ "const": "none" }, { "const": "password" }] }
+      }
+    }
+  },
+  "POST /api/settings/plugins/install": {
+    "body": { "object": { "from": "string" } },
+    "reply": {
+      "object": {
+        "own": {
+          "items": {
+            "object": {
+              "description": "string",
+              "error": { "anyOf": ["null", "string"] },
+              "from": { "anyOf": ["null", "string"] },
+              "icon?": "string",
+              "installed": "boolean",
+              "name": "string",
+              "nameTaken?": { "const": true },
+              "on": "boolean",
+              "parts?": { "items": "string" },
+              "settings?": "boolean",
+              "shipped": "boolean",
+              "skipped": "boolean",
+              "stops?": { "items": "string" },
+              "title": "string"
+            }
+          }
+        },
+        "plugins": {
+          "items": {
+            "object": {
+              "description": "string",
+              "error": { "anyOf": ["null", "string"] },
+              "from": { "anyOf": ["null", "string"] },
+              "icon?": "string",
+              "installed": "boolean",
+              "name": "string",
+              "nameTaken?": { "const": true },
+              "on": "boolean",
+              "parts?": { "items": "string" },
+              "settings?": "boolean",
+              "shipped": "boolean",
+              "skipped": "boolean",
+              "stops?": { "items": "string" },
+              "title": "string"
+            }
+          }
+        },
+        "signIn?": { "anyOf": [{ "const": "none" }, { "const": "password" }] }
+      }
+    }
+  },
+  "POST /api/settings/plugins/own/error": {
+    "body": {
+      "object": {
+        "build": "string",
+        "error": "string",
+        "name": "string",
+        "stack?": "string"
+      }
+    },
+    "reply": "null"
   },
   "POST /api/settings/prompt-cache-warming": {
     "body": { "object": { "enabled": "boolean" } },
@@ -2943,6 +4166,182 @@
     },
     "reply": { "object": { "missing": { "items": "string" } } }
   },
+  "POST /api/v1/access/api-keys": {
+    "body": {
+      "object": { "agent": "string", "max_agents?": "number", "name": "string" }
+    },
+    "reply": {
+      "object": {
+        "agent": {
+          "object": {
+            "exists": "boolean",
+            "id": "string",
+            "title": { "anyOf": ["null", "string"] }
+          }
+        },
+        "id": "string",
+        "key": "string",
+        "max_agents": "number",
+        "name": "string"
+      }
+    }
+  },
+  "POST /api/v1/access/share-links": {
+    "body": {
+      "object": {
+        "agent": "string",
+        "artifact?": "string",
+        "can_message?": "boolean",
+        "expires_days?": { "anyOf": ["null", "number"] },
+        "label": "string",
+        "version?": "string"
+      }
+    },
+    "reply": {
+      "object": {
+        "agent": {
+          "object": {
+            "exists": "boolean",
+            "id": "string",
+            "title": { "anyOf": ["null", "string"] }
+          }
+        },
+        "artifact?": "string",
+        "can_message": "boolean",
+        "created": "number",
+        "expires": { "anyOf": ["null", "number"] },
+        "id": "string",
+        "kind": { "const": "tree" },
+        "label": "string",
+        "last_used": { "anyOf": ["null", "number"] },
+        "live": "boolean",
+        "path": "string",
+        "version?": "string"
+      }
+    }
+  },
+  "POST /api/v1/agents/{id}/clear": {
+    "reply": {
+      "object": {
+        "action": { "const": "clear" },
+        "id": "string",
+        "queued": "boolean"
+      }
+    }
+  },
+  "POST /api/v1/agents/{id}/files/show": {
+    "body": {
+      "object": {
+        "call?": "string",
+        "name?": "string",
+        "paths": { "items": "string" },
+        "publication?": "string"
+      }
+    },
+    "reply": {
+      "object": {
+        "files": {
+          "items": {
+            "object": {
+              "error?": "string",
+              "inline?": { "const": true },
+              "name": "string",
+              "path": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "POST /api/v1/agents/{id}/messages/{message}/retry": {
+    "reply": { "object": { "ok": { "const": true } } }
+  },
+  "POST /api/v1/agents/{id}/promote": {
+    "reply": { "object": { "id": "string", "promoting": { "const": true } } }
+  },
+  "POST /api/v1/agents/{id}/restore": {
+    "body": { "object": { "parent?": { "anyOf": ["null", "string"] } } },
+    "reply": {
+      "object": {
+        "agent": {
+          "object": {
+            "background_shells": "number",
+            "context": {
+              "anyOf": [
+                "null",
+                {
+                  "object": {
+                    "session?": "string",
+                    "tokens": "number",
+                    "window": { "anyOf": ["null", "number"] }
+                  }
+                }
+              ]
+            },
+            "environment?": "string",
+            "id": "string",
+            "monitor_shells": "number",
+            "operator_message_at?": { "anyOf": ["null", "number"] },
+            "parent": { "anyOf": ["null", "string"] },
+            "permissions?": {
+              "object": { "name": "string", "narrowed": "boolean" }
+            },
+            "queued": "number",
+            "replied_at?": { "anyOf": ["null", "number"] },
+            "running_hooks?": {
+              "items": { "object": { "at": "number", "label": "string" } }
+            },
+            "side_of?": "string",
+            "status": {
+              "anyOf": [
+                { "const": "deleting" },
+                { "const": "error" },
+                { "const": "idle" },
+                { "const": "interrupted" },
+                { "const": "running" },
+                { "const": "stopping" },
+                { "const": "unknown" }
+              ]
+            },
+            "status_reason": { "anyOf": ["null", "string"] },
+            "tags?": {
+              "values": {
+                "object": { "at": "number", "by": "string", "until?": "number" }
+              }
+            },
+            "taken_over": "boolean",
+            "title": "string",
+            "updated": "number",
+            "workdir": { "anyOf": ["null", "string"] }
+          }
+        }
+      }
+    }
+  },
+  "POST /api/v1/agents/{id}/shells": {
+    "body": { "object": { "command": "string" } },
+    "reply": {
+      "object": {
+        "exit_code": { "anyOf": ["null", "number"] },
+        "id": "string",
+        "output": "string",
+        "running": "boolean"
+      }
+    }
+  },
+  "POST /api/v1/agents/{id}/side-conversations": {
+    "body": { "object": { "question?": "string" } },
+    "reply": {
+      "object": {
+        "id": "string",
+        "message_id": { "anyOf": ["null", "string"] }
+      }
+    }
+  },
+  "POST /api/v1/agents/{id}/stop": {
+    "body": { "object": { "run_id?": "string" } },
+    "reply": { "object": { "id": "string", "stopped": "boolean" } }
+  },
   "POST /api/v1/agents/tags": {
     "body": {
       "object": {
@@ -2976,12 +4375,169 @@
       }
     }
   },
+  "POST /api/v1/plugins": {
+    "body": { "object": { "from": "string" } },
+    "reply": {
+      "object": {
+        "plugins": {
+          "items": {
+            "object": {
+              "description": "string",
+              "error?": { "anyOf": ["null", "string"] },
+              "name": "string",
+              "on": "boolean",
+              "stops?": { "items": "string" },
+              "title": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "POST /api/v1/plugins/{name}/{function}": {
+    "body": { "values": "unknown" },
+    "reply": "unknown"
+  },
+  "POST /api/v1/providers/{name}/sign-in": {
+    "query": { "object": { "attempt?": "string", "plugin?": "string" } },
+    "body": {
+      "object": {
+        "cancel?": "string",
+        "code?": "string",
+        "key?": "string",
+        "poll?": { "const": true },
+        "token?": "string"
+      }
+    },
+    "reply": {
+      "anyOf": [
+        {
+          "object": {
+            "attempt?": "string",
+            "expires_in?": "number",
+            "interval?": "number",
+            "redirect_url?": "string",
+            "url": "string",
+            "user_code?": "string"
+          }
+        },
+        {
+          "object": {
+            "expires_in": "number",
+            "interval": "number",
+            "status": "string"
+          }
+        },
+        {
+          "object": {
+            "methods": { "items": "string" },
+            "name": "string",
+            "plugin?": "string",
+            "signed_in": "boolean",
+            "usage_limits?": {
+              "object": {
+                "checked_at": "number",
+                "windows": {
+                  "items": {
+                    "object": {
+                      "minutes": "number",
+                      "resets_at": { "anyOf": ["null", "number"] },
+                      "used_percent": "number"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "POST /api/v1/remotes": {
+    "body": {
+      "object": {
+        "code?": "string",
+        "label": "string",
+        "password?": "string",
+        "requested_by?": "string",
+        "url": "string"
+      }
+    },
+    "reply": { "object": { "ok": "boolean" } }
+  },
+  "POST /api/v1/remotes/{label}/sign-in": {
+    "body": {
+      "object": { "code?": "string", "password?": "string", "url": "string" }
+    },
+    "reply": { "object": { "ok": "boolean" } }
+  },
+  "POST /api/v1/remotes/{label}/sync": {
+    "body": { "object": { "preview?": "string", "signature?": "string" } },
+    "reply": {
+      "anyOf": [
+        {
+          "object": {
+            "items": {
+              "items": {
+                "object": {
+                  "after": "unknown",
+                  "before": "unknown",
+                  "item": "string",
+                  "reason": "string",
+                  "status": "string"
+                }
+              }
+            },
+            "preview": "string",
+            "signature": "string"
+          }
+        },
+        {
+          "object": {
+            "results": {
+              "items": { "object": { "item": "string", "status": "string" } }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "POST /api/v1/update": {
+    "reply": {
+      "object": {
+        "available": { "anyOf": ["null", "string"] },
+        "channel": { "anyOf": ["null", "string"] },
+        "checked_at": { "anyOf": ["null", "number"] },
+        "checking": "boolean",
+        "error": { "anyOf": ["null", "string"] },
+        "installed": { "anyOf": ["null", "string"] },
+        "release": {
+          "object": {
+            "commit": { "anyOf": ["null", "string"] },
+            "version": "string"
+          }
+        },
+        "skipped": { "anyOf": ["null", "string"] },
+        "update": {
+          "anyOf": [
+            "null",
+            {
+              "object": {
+                "detail": { "anyOf": ["null", "string"] },
+                "state": "string"
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
   "PUT /api/artifacts/{artifact_id}/app-state": {
     "query": { "object": { "agent": "string" } },
     "reply": "null"
   },
   "PUT /api/artifacts/{artifact_id}/comments/{comment_id}": {
-    "query": { "object": { "agent": "string" } },
+    "query": { "object": { "agent": "string", "reader?": "string" } },
     "body": {
       "object": {
         "rev": "number",
@@ -3006,14 +4562,17 @@
                 { "const": "operator" }
               ]
             },
-            "name": "string"
+            "name": "string",
+            "typed?": { "const": true }
           }
         },
         "box?": {
           "object": {
+            "alt?": "string",
             "h": "number",
             "image?": "number",
             "page?": "number",
+            "src?": "string",
             "w": "number",
             "x": "number",
             "y": "number"
@@ -3024,7 +4583,9 @@
         "mine": "boolean",
         "page?": "string",
         "quote": "string",
+        "reply_to?": "string",
         "rev": "number",
+        "sent_in?": "string",
         "status": {
           "anyOf": [
             { "const": "draft" },
@@ -3078,6 +4639,30 @@
       ]
     }
   },
+  "PUT /api/attachments/{name}": {
+    "query": {
+      "object": {
+        "draft": "string",
+        "filename": "string",
+        "offset": "string",
+        "owner": "string",
+        "size": "string"
+      }
+    },
+    "reply": {
+      "anyOf": [
+        {
+          "object": {
+            "filename": "string",
+            "id": "string",
+            "is_image": "boolean",
+            "url": "string"
+          }
+        },
+        { "object": { "received": "number" } }
+      ]
+    }
+  },
   "PUT /api/conversations/{cid}/tree/file": {
     "query": {
       "object": {
@@ -3112,5 +4697,62 @@
   "PUT /api/settings/mcp-servers": {
     "body": { "object": { "text": "string" } },
     "reply": { "object": { "text": "string" } }
+  },
+  "PUT /api/v1/access/password": {
+    "body": { "object": { "current": "string", "new": "string" } },
+    "reply": { "object": { "ok": "boolean" } }
+  },
+  "PUT /api/v1/access/two-factor": {
+    "body": {
+      "object": {
+        "action": {
+          "anyOf": [
+            { "const": "disable" },
+            { "const": "enable" },
+            { "const": "setup" }
+          ]
+        },
+        "code?": "string",
+        "password": "string"
+      }
+    },
+    "reply": {
+      "anyOf": [
+        {
+          "object": {
+            "enabled": "boolean",
+            "recovery_codes?": { "items": "string" }
+          }
+        },
+        { "object": { "secret": "string", "url": "string" } }
+      ]
+    }
+  },
+  "PUT /api/v1/agents/{id}/files/{path:path}": {
+    "query": {
+      "object": {
+        "canonical_path": "string",
+        "in": { "const": "attachments" },
+        "offset": "string",
+        "overwrite": "string",
+        "size": "string",
+        "upload": "string",
+        "version": "string"
+      }
+    },
+    "reply": {
+      "anyOf": [
+        {
+          "object": {
+            "filename": "string",
+            "id": "string",
+            "is_image": "boolean",
+            "url": "string"
+          }
+        },
+        { "object": { "ok": { "const": true } } },
+        { "object": { "received": "number" } }
+      ]
+    }
   }
 }

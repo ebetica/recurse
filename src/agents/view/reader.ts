@@ -2,6 +2,7 @@
 // Caller supplies owner-filtered attachments/config and reply policy.
 // Preserve serialization budgets and reject unsafe byte offsets.
 
+import { AsyncMutex } from "../../utils";
 import type { ThinkingText } from "../../shared/inspector_types";
 import type {
   ViewEnvelope,
@@ -81,34 +82,6 @@ export interface ReplyReasonPolicy {
   readonly success: ReadonlySet<unknown>;
   readonly interrupted: ReadonlySet<unknown>;
   readonly tool: ReadonlySet<unknown>;
-}
-
-class AsyncMutex {
-  private held = false;
-  private readonly waiters: Array<(release: () => void) => void> = [];
-
-  get locked(): boolean {
-    return this.held;
-  }
-
-  acquire(): Promise<() => void> {
-    if (!this.held) {
-      this.held = true;
-      return Promise.resolve(this.makeRelease());
-    }
-    return new Promise((resolve) => this.waiters.push(resolve));
-  }
-
-  private makeRelease(): () => void {
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      const next = this.waiters.shift();
-      if (next) next(this.makeRelease());
-      else this.held = false;
-    };
-  }
 }
 
 /** Projection lifetime, feed cursor and lock retire as one cache entry. */
@@ -1046,11 +1019,7 @@ export function window(
     revision: rows.revision,
     session: inputs.sessionId,
     blocks: page.blocks.map((block) =>
-      servedBlock(
-        block,
-        rows.attachments[block.call_id || block.id],
-        options.owner,
-      ),
+      servedBlock(block, rows.filesByRow.get(block.id), options.owner),
     ),
     older: page.older || Boolean(view.feed.oldest),
     newer: page.newer,

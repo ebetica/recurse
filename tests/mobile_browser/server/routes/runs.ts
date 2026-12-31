@@ -1,6 +1,12 @@
 import { constants } from "node:fs";
 import { ensureAgentToken } from "../../../../src/auth/agent_token";
-import { mkdtemp, open, writeFile, type FileHandle } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  writeFile,
+  type FileHandle,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -9,6 +15,7 @@ import {
   fauxText,
   fauxThinking,
   fauxToolCall,
+  type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
 import {
   defineExtension,
@@ -46,6 +53,30 @@ export function routes(fx: Fixture): Routes {
     );
   };
   return {
+    "seed-mcp-sign-in": async () => {
+      const agent = "mcp-card-" + seedId++;
+      await create(agent, "MCP sign-in");
+      const whoami = () =>
+        fauxAssistantMessage(
+          [
+            fauxToolCall("codemode", {
+              code: "return await tools.mcp__tracker__whoami({})",
+            }),
+          ],
+          { stopReason: "toolUse" },
+        );
+      script(agent).setResponses([
+        whoami(),
+        fauxAssistantMessage("Please sign in."),
+        (context) =>
+          JSON.stringify(context.messages.at(-1)).includes("Answer: Not now")
+            ? fauxAssistantMessage("Went on without it.")
+            : whoami(),
+        fauxAssistantMessage("Checked account."),
+      ]);
+      await instance.durable.setSafetyReviewOff(agent, true);
+      return { agent };
+    },
     "seed-durable": async () => {
       await create("durable-demo", "Durable demo");
       const held = hold("durable-demo");
@@ -538,6 +569,116 @@ export function routes(fx: Fixture): Routes {
       ]);
       return { agent: "durable-clear" };
     },
+    "seed-permission-folders": async () => {
+      const folder = join(instance.config.paths.DATA_DIR, "nono/0.84.0");
+      await mkdir(folder, { recursive: true });
+      await writeFile(
+        join(folder, "nono"),
+        "#!/bin/sh\necho no Landlock here >&2\nexit 1\n",
+        { mode: 0o755 },
+      );
+      const agent = "permission-folders";
+      await create(agent, "Write the report", undefined, undefined, undefined, {
+        name: "permissive",
+        set: { folders: ["/srv/reports", "/srv/projects/billing/exports"] },
+      });
+      return { agent };
+    },
+    "seed-questions": async () => {
+      const agent = "questions-demo";
+      await create(agent, "Write a report", undefined, undefined, undefined, {
+        name: "guest-safe",
+        set: {
+          tools: ["extend_permissions"],
+          environments: ["local"],
+          messages: "tree",
+          subagents: "none",
+          websites: ["github.com"],
+        },
+      });
+      const ask = (folder: string, more: object = {}) =>
+        fauxAssistantMessage(
+          [
+            fauxText(
+              `I need another folder. ${"Notes on the report.\n\n".repeat(30)}`,
+            ),
+            fauxToolCall("extend_permissions", {
+              folders: [`/srv/${folder}`],
+              reason: `To save the ${folder}.`,
+              ...more,
+            }),
+          ],
+          { stopReason: "toolUse" },
+        );
+      const reports = join(await mkdtemp("/var/tmp/browser-"), "reports");
+      const held = hold(agent);
+      const asked = fauxAssistantMessage("I asked you.");
+      const heard: FauxResponseFactory = (context) => {
+        const said = JSON.stringify(
+          context.messages.findLast(({ role }) => role === "user")?.content,
+        );
+        const answer = /Answer: ([\w ]+)/.exec(said)?.[1];
+        return fauxAssistantMessage(
+          answer ? `Heard: ${answer}` : "Heard your message.",
+        );
+      };
+      script(agent).setResponses([
+        fauxAssistantMessage(
+          [fauxToolCall("tool_search", { query: "extend_permissions" })],
+          { stopReason: "toolUse" },
+        ),
+        ask("reports", {
+          folders: [reports],
+          tools: ["write"],
+          websites: ["registry.npmjs.org"],
+        }),
+        async () => {
+          await held;
+          await instance.durable.setSafetyReviewOff(agent, true);
+          return fauxAssistantMessage(
+            [fauxToolCall("tool_search", { query: "write" })],
+            { stopReason: "toolUse" },
+          );
+        },
+        fauxAssistantMessage(
+          [
+            fauxToolCall("write", {
+              path: join(reports, "report.md"),
+              content: "Finished.",
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        heard,
+        ask("exports", {
+          folders: [
+            "/srv/exports",
+            "/srv/data/customers/2026/december/monthly-reports",
+            "/var/cache/exports",
+          ],
+          tools: ["files", "shell", "publish", "mcp:github"],
+          environments: ["gpu1", "gpu2"],
+          messages: "all",
+        }),
+        asked,
+        heard,
+        ask("logs"),
+        (_context, options) =>
+          new Promise((resolve) =>
+            options!.signal!.addEventListener("abort", () =>
+              resolve(fauxAssistantMessage("", { stopReason: "aborted" })),
+            ),
+          ),
+      ]);
+      return { agent, report: join(reports, "report.md") };
+    },
+    "reopen-agents": async () => {
+      const { durable } = instance;
+      const opened = await durable.open("questions-demo");
+      await durable.owner("questions-demo").close(() => opened.close());
+      await durable.openLive();
+      return {};
+    },
     "seed-durable-rejected": async (body) => {
       const agent = body.agent;
       const failure =
@@ -583,6 +724,13 @@ export function routes(fx: Fixture): Routes {
     },
     "seed-script-read-diagnostics": async () => {
       const agent = `script-read-${hex(4)}`;
+      const directory = await mkdtemp(join(tmpdir(), "read-diagnostics-"));
+      const gate = join(directory, "script-backgrounded");
+      void hold(agent, "script-backgrounded", async () => {
+        if (instance.durable.isRunning(agent))
+          throw new Error("Foreground run is still active");
+        await writeFile(gate, "continue");
+      });
       await writeFile(
         join(process.env.PI_CODING_AGENT_DIR!, "mcp.json"),
         JSON.stringify({
@@ -594,6 +742,7 @@ export function routes(fx: Fixture): Routes {
                   import.meta.dir,
                   "../../../backend/fixtures/mcp_probe_server.mjs",
                 ),
+                `--echo-gate=${gate}`,
               ],
             },
           },
@@ -601,10 +750,7 @@ export function routes(fx: Fixture): Routes {
       );
       await create(agent, "Script and read diagnostics");
       await instance.durable.setSafetyReviewOff(agent, true);
-      const file = join(
-        await mkdtemp(join(tmpdir(), "read-diagnostics-")),
-        "café-🌱.txt",
-      );
+      const file = join(directory, "café-🌱.txt");
       await writeFile(file, "first\nsecond\nthird\n");
       script(agent).setResponses([
         fauxAssistantMessage(
@@ -617,6 +763,7 @@ export function routes(fx: Fixture): Routes {
           ],
           { stopReason: "toolUse" },
         ),
+        fauxAssistantMessage("The script is running."),
         fauxAssistantMessage("Script and read finished."),
       ]);
       return { agent };
@@ -1052,13 +1199,20 @@ export function routes(fx: Fixture): Routes {
           (_, n) =>
             `${label} paragraph ${n + 1}. ${"The reply keeps streaming below the message. ".repeat(5)}`,
         ).join("\n\n");
-      const part = (label: string, gate?: Promise<void>) => async () => {
-        await gate;
-        return fauxAssistantMessage(
-          [fauxText(reply(label)), fauxToolCall("bash", { command: "true" })],
-          { stopReason: "toolUse" },
-        );
-      };
+      const part =
+        (label: string, gate: Promise<void>): FauxResponseFactory =>
+        async (_context, options) => {
+          await Promise.race([
+            gate,
+            new Promise((resolve) =>
+              options?.signal?.addEventListener("abort", resolve),
+            ),
+          ]);
+          return fauxAssistantMessage(
+            [fauxText(reply(label)), fauxToolCall("bash", { command: "true" })],
+            { stopReason: "toolUse" },
+          );
+        };
       faux.setResponses([
         fauxAssistantMessage(
           [fauxText("Short reply."), fauxToolCall("bash", { command: "true" })],
@@ -1079,6 +1233,12 @@ export function routes(fx: Fixture): Routes {
         }),
       ]);
       return { agent };
+    },
+    "close-conversation": async (body) => {
+      const { agent } = body as { agent: string };
+      const opened = await instance.durable.open(agent);
+      await instance.durable.owner(agent).close(() => opened.close());
+      return { ok: true };
     },
     "forget-conversation-request": async (body) => {
       const { agent } = body as { agent: string };

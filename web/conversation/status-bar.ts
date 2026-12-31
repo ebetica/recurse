@@ -1,8 +1,7 @@
-// The status bar keeps the latest thought and background work above the composer.
-// Only readable prose expands the thought; the end of the turn clears it.
+// Composer status and temporary live reasoning above the message box.
 import { html, nothing, render, type TemplateResult } from "lit";
 import { activeAgentSummary, activeDescendantCount } from "../active-agents.js";
-import { statusBarEl } from "../dom.js";
+import { inputEl, statusBarEl, statusDetailsEl } from "../dom.js";
 import { rowThreads } from "../row-thread-state/index.js";
 import { state } from "../state.js";
 import { thinkingStore } from "./thinking.js";
@@ -22,43 +21,111 @@ import { thinkingElapsedT } from "./live-elapsed.js";
 import { activeShells, agentChipT, shellChipT } from "./shell-surface.js";
 import { paint } from "../thread-render/index.js";
 
+let expandedFor: string | undefined;
+
+function statusKey(conv: Conversation) {
+  return JSON.stringify([
+    conv.id,
+    conv.message_log_generation,
+    conv.active_run_start,
+    conv.status === "running" || conv.status === "interrupting",
+  ]);
+}
+
+function toggleStatus() {
+  const conv = state.currentConv;
+  if (!conv) {
+    expandedFor = undefined;
+    return;
+  }
+  expandedFor = expandedFor ? undefined : statusKey(conv);
+  if (expandedFor) thinkingStore.openCurrentThought();
+  paint(conv);
+}
+
+window.addEventListener(
+  "click",
+  (event) => {
+    if (
+      expandedFor &&
+      !event
+        .composedPath()
+        .includes(statusBarEl.querySelector(".status-bar-label")!)
+    )
+      toggleStatus();
+  },
+  true,
+);
+window.addEventListener(
+  "keydown",
+  (event) => {
+    if (expandedFor && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleStatus();
+    }
+  },
+  true,
+);
+
 function statusBarBoxT(
   conv: Conversation,
   mood: string,
-  label: TemplateResult,
-  ariaLabel: string,
-  stopping = false,
-  summary: TemplateResult | typeof nothing = nothing,
-): TemplateResult {
+  word: string,
+  title = word,
+  head: TemplateResult = html`${title}`,
+  text = "",
+) {
+  const key = statusKey(conv);
+  const expanded = expandedFor === key;
   const { shellCount } = activeShells(conv);
   const shellLabel = shellSummary(shellCount);
   const agentLabel = activeAgentSummary(
     activeDescendantCount(state.nodes, conv.id),
   );
-  const groupLabel = agentLabel ? `${ariaLabel}, ${agentLabel}` : ariaLabel;
-  return html`<div class="msg assistant">
-    <div
-      class="working status-bar${stopping ? " stopping" : ""}"
+  return {
+    key,
+    row: html`<div
+      class="working status-bar${mood === "is-overlay" ? " stopping" : ""}"
       role="group"
-      aria-label=${groupLabel}
+      aria-label=${title}
     >
       <div class="status-bar-box ${mood}" role="group">
-        <div class="status-bar-head">
-          ${label}
-          ${shellLabel || agentLabel
-            ? html`<div class="status-bar-actions">
-                ${shellChipT(conv, shellLabel, paint)}${agentChipT(
-                  conv,
-                  agentLabel,
-                  paint,
-                )}
-              </div>`
-            : nothing}
-        </div>
-        ${summary}
+        <button
+          class="status-bar-label status-bar-thinking-copy"
+          type="button"
+          title=${title}
+          aria-expanded=${String(expanded)}
+          aria-controls="status-details"
+          @mousedown=${(event: MouseEvent) => {
+            if (document.activeElement === inputEl) event.preventDefault();
+          }}
+          @click=${toggleStatus}
+        >
+          <span class="status-bar-thinking-title">${word}</span>
+        </button>
+        ${shellChipT(conv, shellLabel, paint)}${agentChipT(
+          conv,
+          agentLabel,
+          paint,
+        )}
       </div>
-    </div>
-  </div>`;
+    </div>`,
+    details: expanded
+      ? html`<div class="working status-details">
+          <div class="status-bar-head">${head}</div>
+          ${text
+            ? html`<div
+                class="status-bar-thinking-summary"
+                tabindex="0"
+                role="region"
+                aria-label="Status bar thinking"
+                .textContent=${text}
+              ></div>`
+            : nothing}
+        </div>`
+      : nothing,
+  };
 }
 
 const titleStates = new Map<string, StatusBarTitleState>();
@@ -96,7 +163,7 @@ function statusBarFor(conv: Conversation) {
 }
 
 // Stop overlays and retry notices retain priority over the latest thought.
-export function runningStatusBarT(conv: Conversation): TemplateResult {
+export function runningStatusBarT(conv: Conversation) {
   const bar = statusBarFor(conv);
   lastThought = bar.thinkingRow && {
     cid: conv.id,
@@ -115,34 +182,26 @@ export function runningStatusBarT(conv: Conversation): TemplateResult {
     return statusBarBoxT(
       conv,
       "",
-      html`<span class="status-bar-label" title=${title}
-        >${title}${thinkingElapsedT(
-          Math.max(0, Date.now() - hook.at),
-          false,
-        )}</span
-      >`,
       title,
+      title,
+      html`${title}${thinkingElapsedT(Math.max(0, Date.now() - hook.at), false)}`,
     );
   }
-  const thinking = thinkingStore.syncStatusBar(conv, bar.thinkingRow, (text) =>
-    thinkingSummaryBody(text, bar.title),
+  const thinking = thinkingStore.syncStatusBar(
+    conv,
+    bar.thinkingRow,
+    expandedFor === statusKey(conv),
+    (text) => thinkingSummaryBody(text, bar.title),
   );
-  const toggleThinking =
-    !overlay && !retryNotice && thinking?.text
-      ? () => thinkingStore.toggleStatusBar(thinking.key)
-      : null;
-  const thinkingText =
-    toggleThinking && thinking?.expanded ? thinking.text : "";
   const title = overlay ?? retryNotice ?? bar.title;
-  const label = overlay ?? retryNotice ?? bar.label;
-  const titleState = (() => {
+  const shownTitle = (() => {
     if (
       title === "Waiting" ||
       bar.kind !== "thinking" ||
       overlay ||
       retryNotice
     )
-      return { title, changed: false };
+      return title;
     const now = typeof performance === "undefined" ? 0 : performance.now();
     const turnKey = bar.key.split("\0", 1)[0] ?? bar.key;
     const previous = titleStates.get(conv.id);
@@ -152,75 +211,57 @@ export function runningStatusBarT(conv: Conversation): TemplateResult {
     }
     const held = holdStatusBarTitle(previous, turnKey, bar.title, now);
     titleStates.set(conv.id, held.state);
-    return { title: held.state.title, changed: held.changed };
+    return held.state.title;
   })();
   const elapsed =
-    overlay === null && !retryNotice && bar.thinkingElapsedMs !== undefined
-      ? thinkingElapsedT(bar.thinkingElapsedMs, titleState.title !== "Thinking")
+    !overlay && !retryNotice && bar.thinkingElapsedMs !== undefined
+      ? thinkingElapsedT(bar.thinkingElapsedMs, shownTitle !== "Thinking")
       : nothing;
-  const thinkingPrefix =
-    bar.kind === "thinking" &&
-    !overlay &&
-    !retryNotice &&
-    !["Thinking", "Waiting"].includes(titleState.title)
-      ? `${bar.thinkingActive === false ? "Waiting" : "Thinking"} ·\u00a0`
-      : nothing;
-  const head = html`<span class="status-bar-thinking-head"
-    >${thinkingPrefix}<span class="status-bar-thinking-title"
-      >${titleState.title}</span
-    >${elapsed}</span
-  >`;
-  const labelT = toggleThinking
-    ? html`<button
-        class="status-bar-label status-bar-thinking-copy${titleState.changed
-          ? " status-bar-title-changing"
-          : ""}"
-        type="button"
-        title=${titleState.title}
-        aria-expanded=${String(!!thinkingText)}
-        @click=${toggleThinking}
-      >
-        ${head}
-      </button>`
-    : html`<span
-        class="status-bar-label${titleState.changed
-          ? " status-bar-title-changing"
-          : ""}"
-        title=${titleState.title}
-        >${head}</span
-      >`;
-  const summary = thinkingText
-    ? html`<div
-        class="status-bar-thinking-summary"
-        tabindex="0"
-        role="region"
-        aria-label="Status bar thinking"
-        .textContent=${thinkingText}
-      ></div>`
-    : nothing;
   const mood = overlay
     ? "is-overlay"
     : retryNotice
       ? "is-retrying"
       : bar.kind === "thinking"
-        ? thinkingText
-          ? "is-thinking has-thinking-summary is-expanded"
-          : "is-thinking"
+        ? "is-thinking"
         : "";
-  return statusBarBoxT(conv, mood, labelT, label, stopping, summary);
+  const word =
+    mood === "is-thinking" && !["Thinking", "Waiting"].includes(shownTitle)
+      ? bar.thinkingActive === false
+        ? "Waiting"
+        : "Thinking"
+      : shownTitle;
+  const head = html`<span class="status-bar-thinking-head"
+    >${word === shownTitle ? nothing : `${word} ·\u00a0`}<span
+      class="status-bar-thinking-title"
+      >${shownTitle}</span
+    >${elapsed}</span
+  >`;
+  return statusBarBoxT(
+    conv,
+    mood,
+    word,
+    shownTitle,
+    head,
+    overlay || retryNotice ? "" : (thinking ?? ""),
+  );
 }
 
 /** Follow new thinking until the reader scrolls away from the bottom. */
-export function renderStatusBar(bar: TemplateResult | null): void {
+export function renderStatusBar(
+  bar: ReturnType<typeof statusBarBoxT> | null,
+): void {
   const selector = ".status-bar-thinking-summary";
-  const previous = statusBarEl.querySelector<HTMLElement>(selector);
+  const previous = statusDetailsEl.querySelector<HTMLElement>(selector);
   const follow =
     !previous ||
     previous.scrollHeight - previous.clientHeight - previous.scrollTop <= 1;
   const previousText = previous?.textContent;
-  render(bar ?? nothing, statusBarEl);
+  if (expandedFor !== bar?.key) expandedFor = undefined;
+  render(bar?.row ?? nothing, statusBarEl);
   statusBarEl.hidden = !bar;
-  const summary = statusBarEl.querySelector<HTMLElement>(selector);
+  render(bar?.details ?? nothing, statusDetailsEl);
+  statusDetailsEl.hidden = !bar || bar.details === nothing;
+  const summary = statusDetailsEl.querySelector<HTMLElement>(selector);
   if (
     summary &&
     follow &&
@@ -235,29 +276,12 @@ export function clearStatusBar(): void {
 }
 
 // Queued input replaces the status bar; failures keep their own retry UI.
-export function queuedStatusBarT(conv: Conversation): TemplateResult {
-  const label = "Queued…";
-  return statusBarBoxT(
-    conv,
-    "is-queued",
-    html`<span class="status-bar-label" title=${label} aria-hidden="true"
-      >${label}</span
-    >`,
-    label,
-  );
+export function queuedStatusBarT(conv: Conversation) {
+  return statusBarBoxT(conv, "is-queued", "Queued…");
 }
 
-// A settled turn with background work keeps the same bar and chips.
-export function waitingStatusBarT(conv: Conversation): TemplateResult {
-  const label = "Waiting…";
-  return statusBarBoxT(
-    conv,
-    "is-waiting",
-    html`<span class="status-bar-label" title=${label} aria-hidden="true"
-      >${label}</span
-    >`,
-    label,
-  );
+export function waitingStatusBarT(conv: Conversation) {
+  return statusBarBoxT(conv, "is-waiting", "Waiting…");
 }
 
 // Shell loading failures have a text row in the thread, not a chip.

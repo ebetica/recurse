@@ -595,8 +595,26 @@ export class SupervisorReads {
     const before = options.before ?? null;
     const limit = options.limit ?? 50;
     const durable = this.deps.durable;
-    if (durable?.owns(this.deps.claims.metadataSnapshot(cid)))
-      return durable.view(cid, { ...options, limit });
+    if (durable?.owns(this.deps.claims.metadataSnapshot(cid))) {
+      // Read the inbox first: a row that moves to Durable's queue during the
+      // read is then listed twice, not missed, and the inbox copy is dropped.
+      const node = this.claim(cid)?.node as ReadNode | null | undefined;
+      const inbox = dedupePendingRows([...(node?.inboxMessages() ?? [])]);
+      const page = await durable.view(cid, { ...options, limit });
+      if (page.pending) {
+        const moved = new Set(
+          page.pending.map((row) => String(row.id).split(":").at(-1)),
+        );
+        page.pending = [
+          ...(inbox
+            .filter((row) => !moved.has(String(row.id)))
+            .map(stripPendingKeys) as typeof page.pending),
+          ...page.pending,
+        ];
+        page.pending_complete = true;
+      }
+      return page;
+    }
     for await (const view of this.viewCache.acquire(cid)) {
       const claim = this.claim(cid);
       if (view === null || claim === null) {
@@ -857,6 +875,7 @@ export class SupervisorReads {
     delete conv.external_key;
     delete conv.service_principal;
     delete conv.title_order;
+    delete conv.app_error_reports;
     conv.active_run = activeRun;
     const sessionId = conv.session_id;
     conv.message_log_generation =

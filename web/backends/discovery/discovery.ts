@@ -3,7 +3,7 @@
 // polling/poll.ts commits all snapshots; offline sections keep theirs.
 import { html, nothing, type TemplateResult } from "lit";
 import { can } from "../../access.js";
-import { call } from "../../api.js";
+import { call, PAGE_READ } from "../../api.js";
 import { backgroundWork } from "../../background-work.js";
 import { embeddedFrameHidden, state } from "../../state.js";
 import {
@@ -99,7 +99,11 @@ async function discover(signal: AbortSignal): Promise<void> {
   discoveryRequested = false;
   let listed = false;
   try {
-    const response = await call("GET /api/backends", { init: { signal } });
+    const response = await call(
+      "GET /api/backends",
+      { init: { signal } },
+      PAGE_READ,
+    );
     if (!response.ok) return;
     const rows = await response.json();
     const approved = rows.filter((row) => row.state !== "pending");
@@ -190,7 +194,9 @@ export function remoteSectionHeader(backend: Backend): TemplateResult {
             class="backend-settings"
             @click=${() =>
               window.dispatchEvent(
-                new CustomEvent("recurse:open-settings", { detail: "remotes" }),
+                new CustomEvent("recurse:open-settings", {
+                  detail: "access",
+                }),
               )}
           >
             ${message} — Remotes

@@ -106,7 +106,7 @@ export const tests: BrowserTest[] = [
         .locator("body")
         .getAttribute("data-version");
       const preload = await page
-        .locator('link[rel="modulepreload"]')
+        .locator('link[rel="modulepreload"][href^="/static/host-"]')
         .getAttribute("href");
       const oldChunk = basename(new URL(preload!, server.base).pathname);
       const newChunk = `host-${Bun.hash(oldChunk).toString(36)}.js`;
@@ -272,8 +272,8 @@ export const tests: BrowserTest[] = [
           mimeType: "image/png",
           buffer: imageBytes,
         });
-        await page.waitForFunction("document.querySelector('#send').disabled");
         await page.locator("#input").fill("");
+        await page.locator("#send:enabled").waitFor();
         expect(await page.locator("#send").getAttribute("aria-label")).toBe(
           "Send message",
         );
@@ -287,12 +287,12 @@ export const tests: BrowserTest[] = [
           await page.locator(".attach-chip.uploading img").getAttribute("alt"),
         ).toBe("queued-image.png");
         releaseUpload();
-        await page.waitForFunction("!document.querySelector('#send').disabled");
         expect(
           await page
             .locator(".attach-chip:not(.uploading) img")
             .getAttribute("src"),
         ).toBe("/api/attachments/queued-image.png");
+        await page.locator("#send:enabled").waitFor();
       } else {
         expect(await page.locator("#panes").isVisible()).toBeFalse();
         expect(await page.locator("#pane-fab.attention").count()).toBe(0);
@@ -666,6 +666,36 @@ export const tests: BrowserTest[] = [
       } finally {
         await page.close();
       }
+    }
+  },
+  // Regression: #4418 three visible windows used up the browser's connections over plain HTTP, and every chat stopped.
+  async function test_five_visible_windows(browser, base) {
+    const context = await browser.newContext();
+    try {
+      const pages = [];
+      for (let number = 1; number <= 5; number++) {
+        const created = await context.request.post(`${base}api/conversations`, {
+          data: { title: `Window ${number}` },
+        });
+        const { id } = await created.json();
+        const page = await context.newPage();
+        await page.goto(`${base}#agent=${id}`);
+        await page.locator("#input:enabled").waitFor();
+        pages.push(page);
+      }
+      for (const [index, page] of pages.entries()) {
+        await page
+          .locator("#input")
+          .fill(`Reply only Window ${index} answered.`);
+        await page.locator("#input").press("Enter");
+        await page
+          .locator(".msg.assistant .content", {
+            hasText: `Window ${index} answered.`,
+          })
+          .waitFor();
+      }
+    } finally {
+      await context.close();
     }
   },
 ];

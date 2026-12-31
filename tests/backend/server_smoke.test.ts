@@ -59,7 +59,9 @@ afterAll(() => {
 function checkout(scope = root): string {
   const dir = join(scope, "checkout");
   mkdirSync(dir, { recursive: true });
+  cpSync(join(REPO, "package.json"), join(dir, "package.json"));
   cpSync(join(REPO, "src"), join(dir, "src"), { recursive: true });
+  cpSync(join(REPO, "package.json"), join(dir, "package.json"));
   mkdirSync(join(dir, "web"));
   for (const file of ["index.html", "icons.ts", "theme.css", "sidebar"])
     cpSync(join(REPO, "web", file), join(dir, "web", file), {
@@ -335,7 +337,7 @@ test("bun src/server.ts: check, login, create, send, view, SSE, stop, SIGTERM", 
     );
     const workerPath = join(
       dir,
-      "src/extensions/extra/fff/fff_thread.worker.ts",
+      "src/extensions/plugins/search/fff_thread.worker.ts",
     );
     const searchWorkers: number[] = [];
     for (const group of searchGroups) {

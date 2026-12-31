@@ -17,6 +17,7 @@ export { initAgentDrag, isDraggingAgent } from "./drag.js";
 export { SIDEBAR_CHANGE } from "./events.js";
 export {
   agentRowEl,
+  announce,
   announceNode,
   focusAgentTree,
   renderAgentList,

@@ -2,7 +2,7 @@
 // Pinned-parent lock paths fail closed; reused locks are 0600, waits bounded.
 // Atomic JSON fsyncs the file, not parent. Expiry isolates failures/skips busy
 // locks; startup completes live-owner rollback instead of leaving it stuck.
-import { homeBlob } from "./attachments";
+import { homeBlob, PartialUploads, type UploadPart } from "./attachments";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, open, readdir, unlink } from "node:fs/promises";
@@ -23,7 +23,6 @@ import {
   AttachmentError,
   AttachmentNotFound,
   ID_REGEX,
-  SOURCE_UPLOAD,
   type Manifest,
 } from "./attachments/base";
 import * as attachmentPreview from "./attachments/preview";
@@ -85,6 +84,8 @@ function keyErrorMessage(error: unknown): string {
 /** One draft lifecycle with explicit configuration and agent-temp services. */
 export class AttachmentDrafts {
   readonly draftsDir: string;
+  /** Uploads arriving in parts, for drafts and conversations alike. */
+  readonly parts: PartialUploads;
   private readonly ids: () => string;
   private readonly now: () => number;
   private readonly flock: FlockOptions | undefined;
@@ -96,6 +97,7 @@ export class AttachmentDrafts {
     options: DraftOptions = {},
   ) {
     this.draftsDir = join(paths.DATA_DIR, "attachment_drafts");
+    this.parts = new PartialUploads(join(paths.DATA_DIR, "upload_parts"));
     this.ids = options.ids ?? defaultId;
     this.now = options.now ?? systemNow;
     this.flock = options.flock;
@@ -280,6 +282,7 @@ export class AttachmentDrafts {
     options: {
       now?: number;
       held?: <T>(work: () => Promise<T>) => Promise<T>;
+      part?: UploadPart;
     } = {},
   ): Promise<Manifest> {
     const token = this.checkToken(tokenValue);
@@ -293,19 +296,30 @@ export class AttachmentDrafts {
     const collection = await held(() =>
       this.withLocked(token, activeCollection),
     );
+    const owner = this.ownerLabel(token);
+    const commit = (staged: publish.StagedUpload) =>
+      held(() =>
+        this.withLocked(token, () =>
+          this.commitDraftUpload(token, staged, options.now, activeCollection),
+        ),
+      );
+    if (options.part)
+      return this.parts.add(
+        options.part,
+        data,
+        filename,
+        { collection, owner },
+        commit,
+      );
     const staged = await publish.stageUpload(
       collection,
-      this.ownerLabel(token),
+      owner,
       data,
       filename,
       { ids: this.ids },
     );
     try {
-      return await held(() =>
-        this.withLocked(token, () =>
-          this.commitDraftUpload(token, staged, options.now, activeCollection),
-        ),
-      );
+      return await commit(staged);
     } finally {
       await publish.discardUpload(staged);
     }
@@ -389,7 +403,9 @@ export class AttachmentDrafts {
     const token = this.checkToken(tokenValue);
     await this.withLocked(token, async () => {
       const meta = await this.readMeta(token);
-      if (!meta || meta.state !== "active")
+      // A server that stopped before it saved the agent leaves its claim behind.
+      const again = meta?.state === "transferring" && meta.agent === cid;
+      if (!meta || (meta.state !== "active" && !again))
         throw new DraftValueError("attachment draft not found");
       meta.state = "transferring";
       meta.agent = cid;
@@ -548,27 +564,6 @@ export class AttachmentDrafts {
     await this.conversations.save(conv, titleToken);
   }
 
-  private adoptedImportArgs(
-    item: Manifest,
-    manifest: Manifest,
-    aid: string,
-  ): [string, string, number, string | null] {
-    const sha256 = manifest.sha256;
-    if (typeof sha256 !== "string")
-      throw new AttachmentError("draft bytes are missing");
-    const created = manifest.created_at || this.now();
-    if (typeof created !== "number" && typeof created !== "boolean")
-      throw new AttachmentError("attachment timestamp is invalid");
-    const rawName = item.name || manifest.name || aid;
-    if (typeof rawName !== "string")
-      throw new AttachmentError("attachment needs a safe display filename");
-    const inline =
-      typeof item.inline_media_type === "string"
-        ? item.inline_media_type
-        : null;
-    return [rawName, sha256, created as number, inline];
-  }
-
   private async dropIfAlreadyAdopted(
     draftCollection: string,
     conversationCollection: string,
@@ -621,54 +616,17 @@ export class AttachmentDrafts {
       )
     )
       return true;
-    let opened: Awaited<ReturnType<typeof attachmentPreview.openFile>> = null;
     try {
-      // importFile hashes the bytes it copies against the manifest.
-      opened = await attachmentPreview.openFile(
-        draftCollection,
-        draftOwner,
-        aid,
-        undefined,
-        false,
-      );
-    } catch (error) {
-      if (!(error instanceof AttachmentError)) throw error;
-    }
-    if (!opened) return false;
-    const { blob, manifest } = opened;
-    try {
-      if (Number(manifest.size) !== numericSize)
-        throw new AttachmentError("draft bytes are missing");
-      const [name, sha256, created, inlineMediaType] = this.adoptedImportArgs(
-        item,
-        manifest,
+      const adopted = await publish.adoptFile(
+        { collection: draftCollection, owner: draftOwner },
+        { collection: conversationCollection, owner: cid },
         aid,
       );
-      const readChunk = async (): Promise<Uint8Array> => {
-        const buffer = new Uint8Array(64 * 1024);
-        const { bytesRead } = await blob.read(buffer, 0, buffer.length, null);
-        return buffer.slice(0, bytesRead);
-      };
-      await publish.importFile(conversationCollection, cid, {
-        fileId: aid,
-        name,
-        size: numericSize,
-        sha256,
-        created,
-        source: SOURCE_UPLOAD,
-        published: true,
-        readChunk,
-        inlineMediaType,
-        ids: this.ids,
-      });
+      if (!adopted) return false;
     } catch (error) {
       if (!(error instanceof AttachmentError) && !isOSError(error)) throw error;
-      console.warn("draft transfer copy failed", {
-        error: keyErrorMessage(error),
-      });
+      console.warn("draft transfer failed", { error: keyErrorMessage(error) });
       return false;
-    } finally {
-      await blob.close();
     }
     await this.dropDraftCopy(draftCollection, `${aid}.blob`, aid);
     return true;
@@ -778,14 +736,19 @@ export class AttachmentDrafts {
     return out;
   }
 
-  /** Finish recovery markers: transfer to a live conversation, else abandon. */
+  /**
+   * At startup, finish interrupted transfers to a live conversation. Without
+   * one, abandon a recovery marker; a repeated create claims the others again.
+   */
   async finishRollingBackDrafts(): Promise<void> {
     for (const [, [, meta]] of await this.draftMetas()) {
-      if (meta.state !== "rolling_back") continue;
+      if (meta.state !== "rolling_back" && meta.state !== "transferring")
+        continue;
       const token = String(meta.id);
       const agent = meta.agent;
       const conv =
         typeof agent === "string" ? this.conversations.load(agent) : null;
+      if (!conv && meta.state === "transferring") continue;
       try {
         if (conv) {
           conv.attachment_draft = token;

@@ -115,12 +115,14 @@ export function createAgents(instance: Instance, { rootAgentId }: Storage) {
   });
   const ordinaryReply: FauxResponseFactory = (context) => {
     durableOrdinary.appendResponses([ordinaryReply]);
-    return fauxAssistantMessage(
+    const text =
       JSON.stringify(
         context.messages.findLast((message) => message.role === "user")
           ?.content,
-      ).match(/Reply only ([^"\\]+)/)?.[1] ?? "Acknowledged.",
-    );
+      ).match(/Reply only ([^"\\]+)/)?.[1] ?? "Acknowledged.";
+    if (text.startsWith("Held reply: "))
+      return hold(text).then(() => fauxAssistantMessage(text));
+    return fauxAssistantMessage(text);
   };
   durableOrdinary.setResponses([ordinaryReply]);
   const durableModels = createModels();
@@ -200,7 +202,11 @@ export function createAgents(instance: Instance, { rootAgentId }: Storage) {
     parent: string | null = rootAgentId(),
     model = "fauxordinary/faux-1",
     workdir?: string,
-    permissions?: { name: string; set: Record<string, unknown> },
+    permissions?: {
+      name: string;
+      set: Record<string, unknown>;
+      folders?: string[];
+    },
   ) {
     agents.set(cid, { model });
     await instance.create.create({

@@ -1,9 +1,10 @@
+import { pluginApi } from "../durable_host/plugin_api";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createModels, fauxProvider } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { setSafetyReviewOff } from "../../../../src/extensions/core/safety/durable";
+import { setSafetyReviewOff } from "../../../../src/safety/durable";
 import { buildInstance, type Instance } from "../../../../src/agents/instance";
 import { Config } from "../../../../src/config";
 import { retire, sweep } from "../../../../src/utils/trash";
@@ -18,6 +19,14 @@ export async function closeInstances() {
   for (const root of roots) retire(root, trash);
   sweep(trash, roots.length);
   roots.length = 0;
+}
+
+export function repositories({ config: { paths }, durable }: Instance) {
+  return {
+    artifactsDir: paths.ARTIFACTS_DIR,
+    trashDir: paths.TRASH_DIR,
+    home: () => durable.home(),
+  };
 }
 
 export function world() {
@@ -53,6 +62,7 @@ export async function build(
         ),
     },
   });
+  instance.durable.deps.pluginApi = pluginApi;
   live.push(instance);
   return instance;
 }

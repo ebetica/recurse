@@ -2,9 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { McpServers } from "../../src/extensions/extra/mcp/mcp";
+import { McpServers } from "../../src/extensions/plugins/mcp/mcp";
 import { localEnvironment } from "../../src/agents/durable/host/local_environment";
-import { registerMcpServerRoutes } from "../../src/web/settings";
+import { mcpSettings } from "./fixtures/mcp_settings";
+import { registerTestFiles } from "./http_routes_app";
+import { registerPluginRoutes } from "../../src/web/plugin_routes";
 import { buildAuthApp } from "./http_auth_app";
 
 // Feature: #2625 Settings must expose safe failures, without credentials or repeated failure logs.
@@ -42,10 +44,11 @@ test("authenticated MCP status reports real failures without leaking secrets", a
   });
   const app = await buildAuthApp(join(root, "http"), {
     extraRoutes: (router) =>
-      registerMcpServerRoutes(router, {
-        piAgentDir: async () => root,
-        mutateExternalStorage: (work) => work(),
-      }),
+      registerPluginRoutes(
+        router,
+        mcpSettings(root),
+        registerTestFiles(router, root),
+      ),
   });
   try {
     const url = new URL("/api/settings/mcp-servers/status", app.running.url)
@@ -82,7 +85,13 @@ test("authenticated MCP status reports real failures without leaking secrets", a
     expect(((await initial.json()) as { servers: unknown[] }).servers).toEqual([
       { name: "disabled", state: "disabled", checkedAt: null },
       { name: "broken", state: "not-used", checkedAt: null },
-      { name: "closed", state: "not-used", checkedAt: null, signedIn: false },
+      {
+        name: "closed",
+        state: "not-used",
+        checkedAt: null,
+        signedIn: false,
+        signInHost: "127.0.0.1:0",
+      },
     ]);
     await servers.tools();
     await servers.tools();

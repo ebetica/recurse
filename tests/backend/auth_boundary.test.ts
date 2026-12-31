@@ -1,13 +1,14 @@
+import { repositories } from "./fixtures/instance/world";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { ApiKeys, apiKeyAllowed } from "../../src/auth";
 import { buildApp, WebLogSink, type App } from "../../src/web/app";
-import { startServer, type RunningServer } from "../../src/server";
+import { startServer, type RunningServer } from "../../src/http_server";
 import { jsonResponse } from "../../src/web/router";
 import { loopbackAudience } from "../../src/web/route_audience";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import { appWorld, PASSWORD } from "./web_app_support";
 import { until } from "./fixtures/durable_host/host";
 import audiences from "./fixtures/loopback_routes.json";
@@ -76,7 +77,10 @@ test("loopback audiences classify every registered route and restrict scripts", 
   const token = JSON.parse(
     readFileSync(join(root, "data", "server.json"), "utf8"),
   ).token as string;
-  const baseHeaders = { "x-loopback-token": token };
+  const baseHeaders = {
+    "x-loopback-token": token,
+    cookie: "recurse_name=Owner",
+  };
   const routes = app.router
     .routes()
     .filter((route) => route.path !== "/api/late-route");
@@ -216,13 +220,19 @@ test("loopback audiences classify every registered route and restrict scripts", 
 test("every route without a credential is refused, except PUBLIC", async () => {
   const keys = routeKeys();
   expect(keys).toContain("POST /api/late-route");
+  const claims: Record<string, string>[] = [
+    {},
+    { cookie: "recurse_name=Owner", "x-recurse-person-name": "Owner" },
+  ];
   for (const route of app.router.routes())
-    for (const method of route.methods) {
+    for (const [method, claim] of route.methods.flatMap((method) =>
+      claims.map((claim) => [method, claim] as const),
+    )) {
       const key = `${method} ${route.path}`;
       const response = await fetch(`${running.url}${concrete(route.path)}`, {
         method,
         redirect: "manual",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...claim },
         body: method === "GET" || method === "HEAD" ? undefined : "{}",
       });
       const text = await response.text();
@@ -273,6 +283,7 @@ test("an API key passes the auth layer only on its allowlisted v1 routes", async
         redirect: "manual",
         headers: {
           authorization: `Bearer ${key}`,
+          cookie: "recurse_name=Owner",
           "content-type": "application/json",
         },
         body: method === "GET" || method === "HEAD" ? undefined : "{}",
@@ -357,20 +368,35 @@ const GUEST_READS = [
   "/tree/search",
   "/turn-prompt",
   "/view",
-].map((tail) => `GET /api/conversations/{cid}${tail}`);
+]
+  .map((tail) => `GET /api/conversations/{cid}${tail}`)
+  .concat(
+    "GET /api/v1/agents/{id}/events",
+    "GET /api/v1/agents/{id}/prompt",
+    "GET /api/v1/agents/{id}/tool-calls/{call}",
+    "GET /api/v1/agents/{id}/usage",
+  );
 const GUEST_WRITES = [
+  "PUT /api/v1/agents/{id}/files/{path:path}",
   "DELETE /api/artifacts/{artifact_id}/comments/{comment_id}",
   "DELETE /api/attachments/{name}",
   "DELETE /api/conversations/{cid}/attachment-crops/{key}",
   "GET /api/conversations/{cid}/attachment-crops",
+  "GET /name",
   "PATCH /api/conversations/{cid}/diff/base",
   "POST /api/artifacts/{artifact_id}/comments",
+  "POST /api/artifacts/{artifact_id}/comments/send",
   "POST /api/attachments",
   "POST /api/conversations/{cid}/deliver",
+  "POST /name",
   "PUT /api/artifacts/{artifact_id}/comments/{comment_id}",
+  "PUT /api/attachments/{name}",
   "PUT /api/conversations/{cid}/tree/file",
 ];
 const GUEST_ALLOWED = [
+  "GET /api/v1/agents/{id}/files",
+  "GET /api/v1/agents/{id}/files/{path:path}",
+  "HEAD /api/v1/agents/{id}/files/{path:path}",
   "GET /",
   "GET /api/access",
   "GET /api/artifacts",
@@ -449,6 +475,21 @@ async function guestAgent(
   );
 }
 
+function addLegacyDrafts(
+  path: string,
+  drafts: (stored: Record<string, unknown>[]) => Record<string, unknown>[],
+) {
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  saved.comments.push(
+    ...drafts(saved.comments).map((item) => ({
+      ...item,
+      status: "draft",
+      rev: 1,
+    })),
+  );
+  writeFileSync(path, JSON.stringify(saved));
+}
+
 // Feature: #4053 a share-link guest reaches only reads of its subtree, and writes only on messaging links.
 test("a guest cookie passes the auth layer only on subtree reads, and writes on messaging links", async () => {
   const cookie = await ownerCookie(served.url);
@@ -509,7 +550,8 @@ test("a guest cookie passes the auth layer only on subtree reads, and writes on 
       }
     return allowed.sort();
   };
-  expect(await sweep(guest)).toEqual(GUEST_ALLOWED);
+  for (const named of [guest, `${guest}; recurse_name=Owner`])
+    expect(await sweep(named)).toEqual(GUEST_ALLOWED);
   const talker = await guestAgent("Talk", {
     name: "guest-safe",
     set: { tools: ["artifact"], messages: "tree", subagents: "none" },
@@ -521,13 +563,15 @@ test("a guest cookie passes the auth layer only on subtree reads, and writes on 
       can_message: true,
     })
   ).json()) as { path: string };
-  expect(
-    await sweep(guestCookieOf(await exchange(served.url, talk.path))),
-  ).toEqual([...GUEST_ALLOWED, ...GUEST_WRITES].sort());
+  const messaging = guestCookieOf(await exchange(served.url, talk.path));
+  for (const named of [messaging, `${messaging}; recurse_name=Owner`])
+    expect(await sweep(named)).toEqual(
+      [...GUEST_ALLOWED, ...GUEST_WRITES].sort(),
+    );
   expect(reached).toBe(0);
 
   writeFileSync(join(guestRoot, "talk.md"), "# Notes\n\nhi\n");
-  const doc = await artifacts.create(guestApp.instance.artifacts, {
+  const doc = await artifacts.create(repositories(guestApp.instance), {
     owner: talker,
     title: "Notes",
     source: join(guestRoot, "talk.md"),
@@ -561,12 +605,32 @@ test("a guest cookie passes the auth layer only on subtree reads, and writes on 
     )
   ).json()) as { id: string; rev: number; mine: boolean };
   expect(made).toMatchObject({ rev: 1, mine: true });
-  expect(await listed(cookie)).toEqual([]);
+  const reader = `guest.${talkGuest.split(".")[2]}`;
+  const note = { version: doc.version, quote: "hi", text: "Another guest's" };
+  for (const [as, method, body, status] of [
+    [reader, "GET", undefined, 200],
+    ["guest.0123456789abcdef", "GET", undefined, 412],
+    ["guest.0123456789abcdef", "POST", note, 412],
+    ["operator", "POST", note, 412],
+  ] as const)
+    expect(
+      (await comments(talkGuest, method, body, `?reader=${as}&`)).status,
+    ).toBe(status);
+  const delivered = await fetch(
+    `${served.url}/api/conversations/${talker}/deliver`,
+    {
+      method: "POST",
+      headers: {
+        cookie: talkGuest,
+        origin: served.url,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ content: "Another reader's", reader: "operator" }),
+    },
+  );
+  expect(delivered.status).toBe(412);
   const change = (who: string, body: unknown) =>
     comments(who, "PUT", body, `/${made.id}?`);
-  expect((await change(talkGuest, { rev: 1, status: "sent" })).status).toBe(
-    200,
-  );
   expect(await listed(cookie)).toMatchObject([
     {
       text: "Why?",
@@ -575,14 +639,14 @@ test("a guest cookie passes the auth layer only on subtree reads, and writes on 
       author: { kind: "guest", name: expect.stringMatching(/^anonymous /) },
     },
   ]);
-  expect((await change(talkGuest, { rev: 2, status: "resolved" })).status).toBe(
+  expect((await change(talkGuest, { rev: 1, status: "resolved" })).status).toBe(
     403,
   );
-  expect((await change(cookie, { rev: 2, status: "resolved" })).status).toBe(
+  expect((await change(cookie, { rev: 1, status: "resolved" })).status).toBe(
     200,
   );
   expect(
-    (await comments(talkGuest, "DELETE", undefined, `/${made.id}?rev=3&`))
+    (await comments(talkGuest, "DELETE", undefined, `/${made.id}?rev=2&`))
       .status,
   ).toBe(403);
   const ownerComment = (await (
@@ -611,34 +675,100 @@ test("a guest cookie passes the auth layer only on subtree reads, and writes on 
       )
     ).status,
   ).toBe(409);
-  await comments(
-    cookie,
-    "PUT",
-    { rev: 1, status: "sent" },
-    `/${ownerComment.id}?`,
-  );
   expect(
-    (await comments(talkGuest, "PUT", { rev: 2 }, `/${ownerComment.id}?`))
+    (await comments(talkGuest, "PUT", { rev: 1 }, `/${ownerComment.id}?`))
       .status,
   ).toBe(403);
-  expect(await listed(cookie)).toMatchObject([{ rev: 3 }, { rev: 2 }]);
+  expect(await listed(cookie)).toMatchObject([{ rev: 2 }, { rev: 1 }]);
+  const talkComments = join(doc.repo_path, ".git", "recurse-comments.json");
+  addLegacyDrafts(talkComments, (stored) => [
+    { ...stored[0], id: "1111111111111111", text: "Guest draft" },
+    { ...stored[1], id: "2222222222222222", text: "Owner draft" },
+  ]);
+  const texts = async (who: string) =>
+    ((await listed(who)) as { text: string }[]).map((item) => item.text);
+  expect(await texts(cookie)).toEqual(["Why?", "Mine", "Owner draft"]);
+  expect(await texts(talkGuest)).toEqual(["Why?", "Mine", "Guest draft"]);
+  expect(
+    (
+      await comments(
+        talkGuest,
+        "POST",
+        {
+          batch: "aaaaaaaaaaaaaaaa",
+          comments: [{ id: "2222222222222222", rev: 1 }],
+        },
+        "/send?",
+      )
+    ).status,
+  ).toBe(404);
+  expect(
+    (await comments(talkGuest, "DELETE", undefined, "/1111111111111111?rev=1&"))
+      .status,
+  ).toBe(204);
+  expect(await texts(talkGuest)).toEqual(["Why?", "Mine"]);
 
   const large = { version: doc.version, quote: "", text: "あ".repeat(10_000) };
-  for (let n = 0; n < 40; n++)
-    expect((await comments(talkGuest, "POST", large, "?")).status).toBe(200);
-  expect((await listed(talkGuest)).length).toBeLessThan(40);
-  expect((await comments(cookie, "POST", large, "?")).status).toBe(200);
-  expect(await listed(cookie)).toMatchObject([
-    { text: "Why?" },
-    { text: "Mine" },
-    { text: large.text, mine: true },
+  const posts: number[] = [];
+  for (let n = 0; n < 40 && posts.at(-1) !== 413; n++)
+    posts.push((await comments(talkGuest, "POST", large, "?")).status);
+  expect(posts.at(-1)).toBe(413);
+  expect(posts.slice(0, -1).every((code) => code === 200)).toBe(true);
+  type Listed = {
+    id: string;
+    rev: number;
+    text: string;
+    reply_to?: string;
+    status: string;
+    author: { kind: string };
+  };
+  const guestThreads = async () =>
+    ((await listed(cookie)) as Listed[]).filter(
+      (item) => item.author.kind === "guest" && !item.reply_to,
+    );
+  const open = await guestThreads();
+  expect(open.map((item) => item.status)).toEqual([
+    "resolved",
+    ...Array(posts.length - 1).fill("sent"),
   ]);
+  open.shift();
+  expect(
+    (
+      await comments(
+        talkGuest,
+        "POST",
+        { reply_to: ownerComment.id, text: large.text },
+        "?",
+      )
+    ).status,
+  ).toBe(413);
+  const [oldest] = open;
+  expect(
+    (
+      await comments(
+        cookie,
+        "PUT",
+        { rev: oldest!.rev, status: "resolved" },
+        `/${oldest!.id}?`,
+      )
+    ).status,
+  ).toBe(200);
+  expect((await comments(talkGuest, "POST", large, "?")).status).toBe(200);
+  expect((await guestThreads()).map((item) => item.id)).toEqual([
+    ...open.slice(1).map((item) => item.id),
+    expect.any(String),
+  ]);
+  expect((await comments(cookie, "POST", large, "?")).status).toBe(200);
+  const kept = await listed(cookie);
+  expect(kept).toContainEqual(expect.objectContaining({ text: "Mine" }));
+  expect(kept.at(-1)).toMatchObject({ text: large.text, mine: true });
 
   const access = await fetch(`${served.url}/api/access`, {
     headers: { cookie: guest },
   });
   expect(await access.json()).toMatchObject({
     role: "guest",
+    id: guest.split(".")[2],
     name: expect.stringMatching(/^anonymous [a-z]+$/),
     link: { label: "demo", kind: "tree", root: agent, can_message: false },
   });
@@ -1000,7 +1130,7 @@ test("a guest reads only agents in its link's subtree", async () => {
   );
 
   writeFileSync(join(guestRoot, "index.html"), "<html><body>hi</body></html>");
-  const item = await artifacts.create(guestApp.instance.artifacts, {
+  const item = await artifacts.create(repositories(guestApp.instance), {
     owner: child,
     title: "Page",
     source: join(guestRoot, "index.html"),
@@ -1024,11 +1154,34 @@ test("a guest reads only agents in its link's subtree", async () => {
     artifacts.ARTIFACT_APP_PAGE_CSP,
   );
 
-  const other = await artifacts.create(guestApp.instance.artifacts, {
+  const other = await artifacts.create(repositories(guestApp.instance), {
     owner: child,
     title: "Private",
     source: join(guestRoot, "index.html"),
   });
+  const foreign = await artifacts.create(repositories(guestApp.instance), {
+    owner: sibling,
+    title: "Outside",
+    source: join(guestRoot, "index.html"),
+  });
+  const ownerGet = (path: string) =>
+    fetch(`${served.url}${path}`, { headers: { cookie } });
+  for (const path of [
+    `/api/artifacts/${foreign.id}/file?agent=${child}&path=index.html`,
+    `/api/artifacts/${foreign.id}/page?agent=${child}`,
+    `/api/artifacts/${foreign.id}/comments?agent=${child}`,
+    `/api/artifacts/${foreign.id}/versions?agent=${child}`,
+  ]) {
+    expect([path, (await ownerGet(path)).status]).toEqual([path, 200]);
+    expect([path, (await get(path)).status]).toEqual([path, 404]);
+  }
+  const selecting = `/api/artifacts?agent=${child}&selected=${foreign.id}`;
+  const listedIds = async (response: Response) =>
+    ((await response.json()) as { artifacts: { id: string }[] }).artifacts.map(
+      ({ id }) => id,
+    );
+  expect(await listedIds(await ownerGet(selecting))).toContain(foreign.id);
+  expect(await listedIds(await get(selecting))).not.toContain(foreign.id);
   const scope = {
     label: "Page",
     agent: child,
@@ -1049,7 +1202,7 @@ test("a guest reads only agents in its link's subtree", async () => {
   const read = (path: string) =>
     fetch(`${served.url}/api/${path}`, { headers: { cookie: reader } });
   await artifacts.rename(
-    guestApp.instance.artifacts,
+    repositories(guestApp.instance),
     child,
     item.id,
     "Updated title",
@@ -1059,7 +1212,7 @@ test("a guest reads only agents in its link's subtree", async () => {
     "<html><body>Later</body></html>",
   );
   const updated = await artifacts.publish(
-    guestApp.instance.artifacts,
+    repositories(guestApp.instance),
     child,
     item.id,
   );
@@ -1085,30 +1238,35 @@ test("a guest reads only agents in its link's subtree", async () => {
     ).toBe(403);
     expect((await read(url(other.id))).status).toBe(403);
   }
-  const comment = async (version: string, text: string, sent: boolean) => {
+  const comment = async (
+    version: string | undefined,
+    text: string,
+    reply_to?: string,
+  ) => {
     const url = `${served.url}/api/artifacts/${item.id}/comments`;
     const headers = {
       cookie,
       origin: served.url,
       "content-type": "application/json",
     };
-    const made = (await (
-      await fetch(`${url}?agent=${child}`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ version, quote: "hi", text }),
-      })
-    ).json()) as { id: string; rev: number };
-    if (sent)
-      await fetch(`${url}/${made.id}?agent=${child}`, {
-        method: "PUT",
-        headers,
-        body: JSON.stringify({ rev: made.rev, status: "sent" }),
-      });
+    const response = await fetch(`${url}?agent=${child}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(
+        reply_to ? { version, reply_to, text } : { version, quote: "hi", text },
+      ),
+    });
+    return ((await response.json()) as { id: string }).id;
   };
-  await comment(item.version!, "On the shared version", true);
-  await comment(updated.version!, "On a later version", true);
-  await comment(item.version!, "Unsent", false);
+  const shared = await comment(item.version!, "On the shared version");
+  const later = await comment(updated.version!, "On a later version");
+  await comment(updated.version!, "Reply from a later version", shared);
+  await comment(undefined, "Reply on the published version", shared);
+  await comment(item.version!, "Reply to a later comment", later);
+  addLegacyDrafts(
+    join(item.repo_path, ".git", "recurse-comments.json"),
+    (stored) => [{ ...stored[0], id: "3333333333333333", text: "Unsent" }],
+  );
   const texts = async (response: Response) =>
     ((await response.json()) as { comments: { text: string }[] }).comments.map(
       (row) => row.text,
@@ -1120,6 +1278,9 @@ test("a guest reads only agents in its link's subtree", async () => {
   expect(await texts(await get(`/api/${commentsPath}`))).toEqual([
     "On the shared version",
     "On a later version",
+    "Reply from a later version",
+    "Reply on the published version",
+    "Reply to a later comment",
   ]);
   for (const who of [guest, reader])
     expect(

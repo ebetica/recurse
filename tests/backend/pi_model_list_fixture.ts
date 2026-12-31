@@ -5,6 +5,7 @@ import { PI_MODEL_LIST_VERSION } from "../../src/models";
 export const TEST_PI_MODELS = [
   ["anthropic", "claude-opus-5", "Claude Opus 5", 1_000_000],
   ["anthropic", "claude-opus-5-5", "Claude Opus 5.5", 1_000_000],
+  ["anthropic", "claude-opus-5-6", "Claude Opus 5.6", 1_000_000],
   ["anthropic", "claude-sonnet-5", "Claude Sonnet 5", 1_000_000],
   ["anthropic", "claude-fable-5-1", "Claude Fable 5.1", 1_000_000],
   ["openai-codex", "gpt-5.6-sol", "GPT-5.6 Sol", 372_000],

@@ -68,6 +68,7 @@ async function scan(path: string, id: string, wanted: Map<string, string[]>) {
       if (/^(?:user|operator)\]\n/.test(part))
         messages.push(
           part
+            .replace(/^(user\]\n)\[recurse-from-name: .*\]\n/, "$1")
             .slice(part.indexOf("\n") + 1)
             .replace(/\n\[recurse-delivery: .*$/ms, "")
             .trim(),

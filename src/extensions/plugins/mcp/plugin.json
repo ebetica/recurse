@@ -1,0 +1,8 @@
+{
+  "name": "mcp",
+  "title": "MCP servers",
+  "description": "Connect to servers and use their tools from scripts.",
+  "default": true,
+  "icon": "plugin",
+  "order": -10
+}

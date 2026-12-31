@@ -87,13 +87,37 @@ export function withReplayableInterruptions<T extends Models>(models: T): T {
   });
 }
 
-/** Models whose requests name stored tool calls by current tool names. */
-export function withCurrentToolNamesReplayed<T extends Models>(models: T): T {
+/** Replay current tool names, including on Durable's own fallback summarizer. */
+export function withCurrentToolNamesReplayed<T extends Models>(
+  models: T,
+  fallbackSummary: (
+    messages: Context["messages"],
+    session?: string,
+  ) => Promise<Context["messages"]>,
+): T {
   return new Proxy(models, {
     get(target, key) {
       const value = Reflect.get(target, key, target);
       if (typeof value !== "function") return value;
       if (!METHODS.has(key as string)) return value.bind(target);
+      if (key === "completeSimple")
+        return async (
+          model: AnyModel,
+          context: Context,
+          options?: { sessionId?: string },
+        ) =>
+          value.call(
+            target,
+            model,
+            {
+              ...context,
+              messages: await fallbackSummary(
+                context.messages,
+                options?.sessionId,
+              ),
+            },
+            options,
+          );
       return (model: AnyModel, context: Context, ...rest: unknown[]) => {
         const messages = context.messages.map(withCurrentToolNames);
         const renamed = messages.some(

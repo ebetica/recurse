@@ -83,6 +83,7 @@ export function attachmentOwnerForSelection(
 }
 
 interface ConversationDraftSpec {
+  id?: string;
   parent?: string | null;
   model?: string | null;
   effort?: string | null;
@@ -98,6 +99,7 @@ export function conversationCreationBody(
   spec: ConversationDraftSpec,
 ): ConversationCreation {
   const body: ConversationCreation = { parent: spec.parent };
+  if (spec.id) body.id = spec.id;
   if (spec.tags?.length) body.tags = spec.tags;
   if (spec.permissions) body.permissions = spec.permissions;
   if (spec.machine) body.environment = spec.machine;
@@ -127,4 +129,25 @@ export function attachmentIdFromUrl(url: string): string | null {
   } catch {
     return null;
   }
+}
+
+export interface SendFile {
+  /** Names the bytes in this browser and their upload. */
+  key: string;
+  name: string;
+  isImage: boolean;
+  url?: string;
+}
+
+export function validSendFile(value: unknown): value is SendFile {
+  const file = value as Partial<SendFile> | null;
+  return (
+    !!file &&
+    typeof file === "object" &&
+    /^[a-f0-9]{32}$/.test(String(file.key)) &&
+    typeof file.name === "string" &&
+    typeof file.isImage === "boolean" &&
+    (file.url === undefined ||
+      (typeof file.url === "string" && attachmentIdFromUrl(file.url) !== null))
+  );
 }

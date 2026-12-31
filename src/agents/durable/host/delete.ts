@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { SessionFailed } from "@earendil-works/pi-durable";
 import { retirePath } from "../../../utils/trash-sweep";
 import { revokeAgentToken } from "../../../auth/agent_token/index.ts";
-import { modelStep } from "../../../utils";
+import type { AgentOwner } from "./owner";
+import { modelStep, TimeoutError, withTimeout } from "../../../utils";
 import type { DurableHost } from "./host.ts";
-import { closeHarness } from "./close.ts";
 import type { Opened } from "./open.ts";
 import { runtime } from "./load.ts";
 
@@ -24,62 +24,43 @@ export class DamagedConversationStore extends Error {
 /** Reap refuses new opens and sends, aborts the run and retires closed
  * storage; false defers retirement for a later retry. */
 export async function retire(
-  host: DurableHost,
-  cid: string,
+  owner: AgentOwner,
   timeoutMs: number,
 ): Promise<boolean> {
+  const { host, cid } = owner;
   host.invalidatePromptCache(cid);
   host.viewChanged(cid);
   const parent = host.deps.load(cid, ["side_of"])?.side_of;
-  if (typeof parent === "string") return retireSide(host, cid, parent);
-  const opened = host.opened.get(cid);
-  if (opened === undefined && !host.owns(host.deps.load(cid, ["backend"])))
-    return true;
-  let closing = host.retiring.get(cid);
-  if (closing === undefined) {
-    const started = closeHarness(host, cid, opened);
-    closing = started;
-    host.retiring.set(cid, started);
-    // Invariant: A failed close leaves the handle for the next retire to
-    // close again.
-    started.catch(() => {
-      if (host.retiring.get(cid) === started) host.retiring.delete(cid);
-    });
+  const side =
+    typeof parent === "string" ? () => closeSide(host, cid, parent) : undefined;
+  try {
+    await withTimeout(() => owner.close(side), timeoutMs);
+  } catch (error) {
+    if (error instanceof TimeoutError) return false;
+    host.deps.log("durable_close_failed", { cid, error: String(error) });
+    const cause = error instanceof SessionFailed ? error.cause : error;
+    if (
+      cause instanceof Error &&
+      cause.name === "SQLiteError" &&
+      "code" in cause &&
+      typeof cause.code === "string" &&
+      [
+        "SQLITE_CORRUPT",
+        "SQLITE_CORRUPT_INDEX",
+        "SQLITE_CORRUPT_SEQUENCE",
+        "SQLITE_CORRUPT_VTAB",
+        "SQLITE_NOTADB",
+      ].includes(cause.code)
+    )
+      throw new DamagedConversationStore();
+    return false;
   }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const closed = await Promise.race([
-    closing.then(
-      () => true,
-      (error) => {
-        host.deps.log("durable_close_failed", { cid, error: String(error) });
-        const cause = error instanceof SessionFailed ? error.cause : error;
-        if (
-          cause?.name === "SQLiteError" &&
-          [
-            "SQLITE_CORRUPT",
-            "SQLITE_CORRUPT_INDEX",
-            "SQLITE_CORRUPT_SEQUENCE",
-            "SQLITE_CORRUPT_VTAB",
-            "SQLITE_NOTADB",
-          ].includes(cause.code)
-        )
-          throw new DamagedConversationStore();
-        return false;
-      },
-    ),
-    new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), timeoutMs);
-    }),
-  ]).finally(() => clearTimeout(timer));
-  // Invariant: Storage retires only after the Harness verifiably closed.
-  if (!closed) return false;
-  host.opened.delete(cid);
-  host.retiring.delete(cid);
-  host.clears.delete(cid);
+  if (host.closing) return false;
+  if (side) return retireStore(host, cid);
   await revokeAgentToken(host.deps.dataDir, cid).catch((error) =>
     host.deps.log("agent_token_revoke_failed", { cid, error: String(error) }),
   );
-  host.environments?.reap(cid);
+
   const key = host.deps.load(cid, ["tmp_key"])?.tmp_key;
   return host.keepStore(
     cid,
@@ -95,30 +76,16 @@ export async function retire(
 /** Delete a side conversation: withdraw its fork's input, stop its run and
  * forget it. A parent being deleted is used only if open; otherwise its next
  * open drops the fork. */
-async function retireSide(
-  host: DurableHost,
-  cid: string,
-  parent: string,
-): Promise<boolean> {
+async function closeSide(host: DurableHost, cid: string, parent: string) {
   host.titleTasks.get(cid)?.scope.abort();
   await host.titleTasks.get(cid)?.done;
-  const opened = host.opened.get(cid);
-  host.opened.delete(cid);
-  await (await opened?.catch(() => null))?.close();
-  try {
-    const main =
-      host.deleting(parent) || host.closing
-        ? await host.opened.get(parent)?.catch(() => undefined)
-        : await host.open(parent);
-    if (main !== undefined) await forgetFork(host, main, cid);
-  } catch (error) {
-    host.deps.log("durable_side_retire_failed", {
-      cid,
-      error: String(error),
-    });
-    return false;
-  }
-  return retireStore(host, cid);
+  await host.owners.get(cid)?.detachSide();
+  const current = host.owners.get(parent)?.current;
+  const main =
+    host.deleting(parent) || host.closing
+      ? await Promise.resolve(current).catch(() => undefined)
+      : await host.open(parent);
+  if (main !== undefined) await forgetFork(host, main, cid);
 }
 
 async function retireStore(host: DurableHost, cid: string): Promise<boolean> {
@@ -143,8 +110,8 @@ export async function forgetFork(
   cid: string,
 ): Promise<void> {
   host.invalidatePromptCache(cid);
-  host.opened.delete(cid);
-  await (await main.attached.get(cid)?.catch(() => null))?.close();
+  const attached = main.attached.get(cid);
+  if (attached) await host.owner(cid).detachSide(attached);
   main.attached.delete(cid);
   const { dropFork } = await runtime();
   const fork = await dropFork(main.harness, main.conversation, cid);

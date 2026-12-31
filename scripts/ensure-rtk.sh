@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Record whether a supported RTK is installed. `./recurse` and each generation
-# build run this; the Durable bash hook (src/extensions/extra/rtk/rtk.ts) rewrites
+# build run this; the RTK plugin rewrites
 # commands through `rtk rewrite` only while <checkout>/.recurse/.rtk-status
 # reads `ready:<version>:<absolute rtk path>`; it runs only that path. RTK is
 # optional: when it is missing or too old the status reads `disabled`, one

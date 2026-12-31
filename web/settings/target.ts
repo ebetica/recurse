@@ -9,9 +9,6 @@ let target: Backend = homeBackend;
 /** The remote label Settings configures, or "" for this Recurse. */
 export const settingsLabel = (): string => target.label;
 
-/** The remote's own page, where steps needing its address (MCP sign-in) run. */
-export const settingsDirectUrl = (): string => target.directUrl;
-
 export function setSettingsLabel(label: string): void {
   target = findBackend(label) ?? homeBackend;
 }

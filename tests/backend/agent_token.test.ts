@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
-import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
+import { setSafetyReviewOff } from "../../src/safety/durable";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import {
   agentTokenIn,

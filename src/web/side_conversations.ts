@@ -1,10 +1,16 @@
 // Create read-only Durable forks at the parent's current point, off-tree.
-// Commit before replying; an optional question is the first owner message.
+// Commit before replying; an optional question is the first message.
 // Keep at most MAX_SIDES, deleting oldest even if running; refuse during clear.
 // Promotion to a subagent only starts its durable job (202) or says why not.
 import { jsonDictBody } from "./request";
 import { agentMarked } from "./request_auth";
-import { HttpError, jsonResponse, sendReply, type Router } from "./router";
+import {
+  HttpError,
+  jsonResponse,
+  sendReply,
+  type Exchange,
+  type Router,
+} from "./router";
 
 type Rec = Record<string, unknown>;
 
@@ -22,17 +28,15 @@ interface SideRoutesDeps {
   /** Open the side conversation, which forks its parent. */
   fork(cid: string): Promise<void>;
   reap(cid: string): Promise<unknown>;
-  deliver(cid: string, content: string): Promise<string | null>;
+  deliver(cid: string, content: string, ex: Exchange): Promise<string>;
   /** Start promoting an idle side conversation; null, or why it cannot. */
   promote(cid: string): Promise<string | null>;
   log(event: string, fields: Rec): void;
 }
 
 export function registerSideRoutes(router: Router, deps: SideRoutesDeps) {
-  router.api("POST /api/conversations/{cid}/side", async (ex) => {
-    const body = await jsonDictBody(ex);
+  const side = async (ex: Exchange, parent: string, body: Rec) => {
     deps.requireActionReady();
-    const parent = ex.params.cid!;
     const conv = deps.load(parent);
     if (conv === null) throw new HttpError(404);
     if (
@@ -82,22 +86,25 @@ export function registerSideRoutes(router: Router, deps: SideRoutesDeps) {
           }),
         );
     const text = question.trim();
-    const message = text ? await deps.deliver(cid, text) : null;
-    return sendReply(ex, { id: cid, message_id: message }, (data) =>
-      jsonResponse(data, 201),
-    );
-  });
+    const message = text ? await deps.deliver(cid, text, ex) : null;
+    return { id: cid, message_id: message };
+  };
+  router.api("POST /api/conversations/{cid}/side", async (ex) =>
+    sendReply(
+      ex,
+      await side(ex, ex.params.cid!, await jsonDictBody(ex)),
+      (data) => jsonResponse(data, 201),
+    ),
+  );
 
-  router.api("POST /api/conversations/{cid}/promote", async (ex) => {
+  const promote = async (ex: Exchange, cid: string) => {
     // Invariant: Only the owner grants a side conversation full tools.
     if (agentMarked(ex))
       throw new HttpError(
         403,
         "only the instance owner can promote a side conversation",
       );
-    await jsonDictBody(ex);
     deps.requireActionReady();
-    const cid = ex.params.cid!;
     const conv = deps.load(cid);
     if (conv === null) throw new HttpError(404);
     const parent = conv.side_of;
@@ -110,8 +117,13 @@ export function registerSideRoutes(router: Router, deps: SideRoutesDeps) {
       throw new HttpError(409, "this conversation cannot be promoted");
     const refused = await deps.promote(cid);
     if (refused !== null) throw new HttpError(409, refused);
-    return sendReply(ex, { id: cid, promoting: true }, (data) =>
+    return { id: cid, promoting: true as const };
+  };
+  router.api("POST /api/conversations/{cid}/promote", async (ex) => {
+    await jsonDictBody(ex);
+    return sendReply(ex, await promote(ex, ex.params.cid!), (data) =>
       jsonResponse(data, 202),
     );
   });
+  return { side, promote };
 }

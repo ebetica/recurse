@@ -27,8 +27,8 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const LIST_OPUS = {
-  id: "anthropic/claude-opus-5-5",
-  label: "Claude Opus 5.5",
+  id: "anthropic/claude-opus-5-6",
+  label: "Claude Opus 5.6",
   route: "Claude",
   context_window: 1_000_000,
   reasoning_levels: ["low", "medium", "high", "xhigh", "max"],
@@ -563,7 +563,11 @@ export const tests: BrowserTest[] = [
     const composerRead = Promise.withResolvers<void>();
     let holdComposer = false;
     await page.route(ladderUrl, async (route) => {
-      if (route.request().method() === "GET" && holdComposer) {
+      if (
+        route.request().method() === "GET" &&
+        holdComposer &&
+        routes.saved.length
+      ) {
         holdComposer = false;
         await composerRead.promise;
       }
@@ -592,7 +596,10 @@ export const tests: BrowserTest[] = [
     await box.fill("fresh");
     holdComposer = true;
     const composerAsked = page.waitForRequest(
-      (request) => request.url() === ladderUrl && request.method() === "GET",
+      (request) =>
+        request.url() === ladderUrl &&
+        request.method() === "GET" &&
+        routes.saved.length > 0,
     );
     await box.press("Enter");
     const composerRequest = await composerAsked;
@@ -731,7 +738,7 @@ export const tests: BrowserTest[] = [
       page.waitForRequest(`${base}api/settings/model-list-update`),
       page.waitForRequest(`${base}api/settings/safety-review-model`),
     ]);
-    await page.locator('#settings-nav button[data-cat="providers"]').click();
+    await page.locator('#settings-nav button[data-cat="agents"]').click();
     await page.locator('#settings-nav button[data-cat="models"]').click();
     await remounted;
     await browserExpect(line).toHaveText("449 models in the current list.");
@@ -783,9 +790,6 @@ export const tests: BrowserTest[] = [
       page.locator(`input[aria-label="Model for level ${level}"]`);
     const reasoning = (level: number) => effortLevel(page, level).reasoning;
     await expectLevelOneHelp(page);
-    await browserExpect(
-      effortLevels(page).getByText("New agents start at level 4."),
-    ).toBeVisible();
     await openLevel(page, 1);
     expect(routes.listReads()).toBe(1);
     expect(await box(1).getAttribute("placeholder")).toBe(gone.model);
@@ -855,12 +859,12 @@ export const tests: BrowserTest[] = [
     ).toEqual([LIST_SOL.id]);
     await box(3).press("ArrowDown");
     await box(3).press("Escape");
-    expect(await box(3).inputValue()).toBe("Claude Opus 5.5");
+    expect(await box(3).inputValue()).toBe(LIST_OPUS.label);
     expect(await box(3).getAttribute("aria-expanded")).toBe("false");
     expect(await page.locator("#settings-overlay.on").count()).toBe(1);
     await box(3).fill("sol");
     await box(3).press("Tab");
-    expect(await box(3).inputValue()).toBe("Claude Opus 5.5");
+    expect(await box(3).inputValue()).toBe(LIST_OPUS.label);
     expect(await listbox.isVisible()).toBeFalse();
     await box(3).click();
     await box(3).fill("frsh");

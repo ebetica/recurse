@@ -9,7 +9,7 @@ import {
   externalHttpHostname,
   isSafeRasterFilename,
   pageErrorText,
-} from "../../web/artifacts/model.js";
+} from "../../src/extensions/plugins/artifacts/web/model.js";
 import { htmlPreviewSrcdoc } from "../../web/document-media/index.js";
 
 const SHA = "a".repeat(40);

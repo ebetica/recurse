@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   cp,
+  readdir,
   mkdir,
   mkdtemp,
   readFile,
@@ -18,17 +19,24 @@ import {
   type ToolCall,
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
+import { setSafetyReviewOff } from "../../src/safety/durable";
 import {
   agentTokenIn,
   agentTokenPath,
   DATA_IS_ON_HOME,
 } from "../../src/auth/agent_token";
-import { ConfiguredEnvironments } from "../../src/environments";
-import { startEnvironment } from "../../src/environments/serve";
+import { ConfiguredEnvironments } from "../../src/extensions/plugins/environments";
+import {
+  startEnvironment,
+  connectMachines,
+  machineClient,
+  serverIdentity,
+} from "./fixtures/environment";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import { fauxHost, idle, until } from "./fixtures/durable_host/host";
 import { seedPiModelList } from "./pi_model_list_fixture";
+import { write } from "./fixtures/own_plugins";
+import { retireTemp } from "./fixtures/retire_temp";
 import { appWorld } from "./web_app_support";
 
 const TOKEN = "rmt_test-token-0123456789abcdef";
@@ -78,6 +86,7 @@ async function environmentApp() {
   const environmentDir = await mkdtemp(
     join(tmpdir(), "agent-calls-environment-"),
   );
+  cleanup.push(() => retireTemp(environmentDir));
   const clock = { skew: 0 };
   const environment = await environmentAt(environmentDir, clock);
   const { root, env } = appWorld();
@@ -105,7 +114,7 @@ async function environmentApp() {
     }),
   });
   expect(added.status).toBe(200);
-  const serverId = app.instance.durable.environments!.serverId;
+  const serverId = await serverIdentity(app.instance.durable);
   return {
     app,
     faux,
@@ -117,6 +126,277 @@ async function environmentApp() {
     data,
   };
 }
+
+// Feature: #4612 A plugin supplies a machine and recovers only its own pairing's commands.
+test("an installed machine supplies bash, read and Files; while off it runs nothing, and only the original pairing can stop the leftover", async () => {
+  const { app, running, data, faux, environmentDir, serverId } =
+    await environmentApp();
+  const host = app.instance.durable;
+  const plugins = await host.agentPlugins();
+  const file = "from-plugin";
+  const marker = join(environmentDir, "ran");
+  const id = join(environmentDir, "pairing");
+  const group = join(environmentDir, "group");
+  await writeFile(id, "first");
+  write(join(data, "plugins", "machines"), {
+    "server.ts": `export default async ({wrap,agents,agentRequest})=>{
+      const dir=${JSON.stringify(environmentDir)};
+      const pairing=await Bun.file(dir+"/pairing").text();
+      let broken=false;
+      wrap("environment.place",next=>async(spec,...rest)=>spec==="new:demo"?"box":next(spec,...rest));
+      wrap("environments",next=>()=>{
+        const other=next();
+        const machine=other.find(p=>p.label===${JSON.stringify(LONG_LABEL)});
+        const box={...machine,label:"box",launcher:"demo",pairing,ready:async()=>{
+          await Bun.write(dir+"/membership",JSON.stringify(agents()));
+          const response=await agentRequest(new Request("http://machine/api/status"),"box");
+          if(response.status!==401)throw new Error("accepted an unsigned request");
+        }};
+        return [...other,box,{...machine,pairing:"duplicate"},
+          {...machine,label:"desk",state(){if(broken)throw new Error("offline");return machine.state()},
+            ready(){broken=true;return new Promise(()=>{})}},
+          {...box,label:"local"}, {...box,label:"bad/label"},box,
+          {...box,label:"unsafe",state:()=>({connected:true,data:"not absolute"})}];
+      });
+      wrap("environments",next=>()=>{
+        const other=next();
+        return other.some(p=>p.label==="desk") ? other : [...other,{...other[0],label:"desk",pairing:"other"}];
+      });
+    }`,
+  });
+  const configured = machineClient(host, LONG_LABEL).pairing;
+  expect((await plugins.apply("machines", "on")).running).toBe(true);
+  expect(host.places.place(LONG_LABEL)?.pairing).toBe(configured);
+  const conflict = await fetch(`${running.url}/api/v1/environments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      label: "desk",
+      address: "http://127.0.0.1:1",
+      token: TOKEN,
+    }),
+  });
+  expect(conflict.status).toBe(409);
+  expect(await conflict.json()).toMatchObject({
+    detail:
+      "The name desk is used by the plugin The machines. Choose another name.",
+  });
+  const cid = String(
+    (
+      await app.instance.create.create({
+        cid: "c1",
+        title: "Desk",
+        environment: "new:demo",
+        muted: true,
+      })
+    ).id,
+  );
+  expect(host.currentEnvironment(cid)).toBe("box");
+  expect(host.places.labels("local")).toEqual(["local", LONG_LABEL, "desk"]);
+  expect(
+    (await plugins.list()).find((row) => row.name === "machines")?.error,
+  ).toContain("Invalid folder");
+  const opened = await host.open(cid);
+  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
+  const turn = async (name: string, args: ToolCall["arguments"]) => {
+    let result: string | undefined;
+    faux.setResponses([
+      step(name, args),
+      ({ messages }) => {
+        result = textOf(
+          messages.findLast((m) => m.role === "toolResult")!.content,
+        );
+        return fauxAssistantMessage("done");
+      },
+    ]);
+    await host.send(cid, name, crypto.randomUUID());
+    await until(
+      () => result !== undefined && host.metadata(cid).status === "idle",
+      30_000,
+    );
+    return result!;
+  };
+  const agentDir = join(environmentDir, "servers", serverId, "agents", cid);
+  await turn("bash", { command: `printf "%s:%s" "$HOME" "$PWD" > ${file}` });
+  const expected = `${environmentDir}:${agentDir}`;
+  expect(await turn("read", { path: file })).toContain(expected);
+  const preview = () =>
+    fetch(`${running.url}/api/conversations/${cid}/tree/file?path=${file}`);
+  expect(await (await preview()).json()).toMatchObject({ text: expected });
+  expect(
+    await Bun.file(join(environmentDir, "membership")).json(),
+  ).toContainEqual(expect.objectContaining({ id: cid, environment: "box" }));
+  await turn("bash", {
+    command: `ps -o pgid= -p $$ > ${group}; exec sleep 120`,
+    background: true,
+  });
+  await until(
+    async () =>
+      !!Number(
+        await Bun.file(group)
+          .text()
+          .catch(() => ""),
+      ),
+    30_000,
+  );
+  const pgid = Number(await readFile(group, "utf8"));
+  const { stateDir } = host.shellState(cid);
+  const snapshot = await mkdtemp(join(tmpdir(), "leftovers-"));
+  cleanup.push(() => retireTemp(snapshot));
+  await cp(stateDir, snapshot, { recursive: true });
+  const waiting = host.places.usable("desk").catch(String);
+  expect(host.places.place("desk")).toBeUndefined();
+  await plugins.turn("machines", false);
+  expect(await waiting).toContain("Nothing was run");
+  expect(await turn("bash", { command: `touch ${marker}` })).toContain(
+    "Tool call blocked: Environment box",
+  );
+  expect(await gone(marker)).toBe(true);
+  expect((await preview()).status).toBe(503);
+  machineClient(host, LONG_LABEL).close("offline");
+  await running.close();
+
+  const machines = await ConfiguredEnvironments.load(host.deps.piAgentDir);
+  cleanup.push(() => machines.close());
+  await until(
+    () => machines.client(LONG_LABEL).state.state === "connected",
+    30_000,
+  );
+  const reopen = async (replaced: boolean) => {
+    await cp(snapshot, stateDir, { recursive: true });
+    const { host: again, records } = fauxHost(data);
+    cleanup.push(() => again.close());
+    await connectMachines(again, machines);
+    records.c1!.machine = "box";
+    const own = await again.agentPlugins();
+    await writeFile(id, replaced ? "second" : "first");
+    if (replaced)
+      expect((await own.apply("machines", "on")).running).toBe(true);
+    await again.open(cid);
+    expect(process.kill(-pgid, 0)).toBe(true);
+    if (replaced) {
+      await own.turn("machines", false);
+      await again.close();
+    } else expect((await own.apply("machines", "on")).running).toBe(true);
+  };
+  await reopen(true);
+  await reopen(false);
+  await until(() => {
+    try {
+      process.kill(-pgid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  }, 30_000);
+});
+
+// Feature: #4619 Turning Environments off stops live commands without moving the agent or losing its pairing.
+test("switching Environments off stops the command, refuses the next call and reconnects to the same folder", async () => {
+  const { app, faux, running, serverId, environmentDir } =
+    await environmentApp();
+  const host = app.instance.durable;
+  const plugins = await host.agentPlugins();
+  const cid = String(
+    (
+      await app.instance.create.create({
+        title: "Paired",
+        muted: true,
+        environment: LONG_LABEL,
+      })
+    ).id,
+  );
+  const opened = await host.open(cid);
+  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
+  const folder = join(environmentDir, "servers", serverId, "agents", cid);
+  const marker = join(environmentDir, "ran-locally");
+  const bash = async (command: string, background = false) => {
+    let result: string | undefined;
+    faux.setResponses([
+      step("bash", { command, background }),
+      ({ messages }) => {
+        result = textOf(
+          messages.findLast((m) => m.role === "toolResult")!.content,
+        );
+        return fauxAssistantMessage("done");
+      },
+    ]);
+    await host.send(cid, "run", crypto.randomUUID());
+    await until(
+      () => result !== undefined && host.metadata(cid).status === "idle",
+      30000,
+    );
+    return result!;
+  };
+  await bash("echo $$ > pid; exec sleep 120", true);
+  await until(async () => !(await gone(join(folder, "pid"))), 30000);
+  const pid = Number(await readFile(join(folder, "pid"), "utf8"));
+  expect(process.kill(pid, 0)).toBe(true);
+  await plugins.turn("environments", false);
+  expect((await fetch(`${running.url}/api/v1/environments`)).status).toBe(503);
+  await until(() => {
+    try {
+      return !process.kill(pid, 0);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  }, 30000);
+  expect(await bash("touch " + marker)).toContain(
+    "Tool call blocked: Environment " + LONG_LABEL,
+  );
+  expect(await gone(marker)).toBe(true);
+  await until(async () =>
+    (await host.view(cid, { limit: 50 })).blocks.some(
+      (block) => block.role === "shell-notice",
+    ),
+  );
+  await plugins.turn("environments", true);
+  await plugins.turn("environments", false);
+  await plugins.turn("environments", true);
+  await until(
+    () => host.places.place(LONG_LABEL)?.state().connected === true,
+    30000,
+  );
+  expect(await bash("pwd; cat pid")).toContain(folder + "\n" + pid);
+
+  async function start(name: string) {
+    await bash(`echo $$ > ${name}; exec sleep 120`, true);
+    await until(async () => !(await gone(join(folder, name))), 30000);
+    return Number(await readFile(join(folder, name), "utf8"));
+  }
+  const lost = await start("lost");
+  const { stateDir } = host.shellState(cid);
+  const records = async () =>
+    (await readdir(stateDir, { recursive: true })).filter((name) =>
+      name.endsWith(".json"),
+    );
+  await until(async () => (await records()).length === 1, 30000);
+  machineClient(host, LONG_LABEL).close("offline");
+  await plugins.turn("environments", false);
+  const path = join(stateDir, (await records())[0]!);
+  await until(
+    async () => (await Bun.file(path).json()).endedAt !== undefined,
+    30000,
+  );
+  expect((await Bun.file(path).json()).status).toBe("running");
+  host.deps.harnessIdleMs = 50;
+  await host.open(cid);
+  await until(() => !host.hasSession(cid), 30000);
+  host.deps.harnessIdleMs = undefined;
+  expect(process.kill(lost, 0)).toBe(true);
+  await plugins.turn("environments", true);
+  await until(async () => {
+    try {
+      process.kill(lost, 0);
+      return false;
+    } catch {
+      return (await records()).length === 0;
+    }
+  }, 30000);
+  const left = await start("left");
+  await running.close();
+  expect(process.kill(left, 0)).toBe(true);
+});
 
 // Regression: #4092 Interrupt left an idle agent's background shell running on its environment.
 test("interrupt stops only the idle target's environment process group", async () => {
@@ -312,6 +592,63 @@ export default function (pi) {
   expect((await readFile(join(agentDir, "mcp-ran"), "utf8")).trim()).toBe(
     agentDir,
   );
+  const local = /\[(.*?)\]/.exec(results[7]!)![1]!;
+  await mkdir(join(local, "deep"));
+  await writeFile(join(local, "deep", "near.txt"), "call note(now)");
+  await mkdir(join(agentDir, "deep"));
+  await writeFile(join(agentDir, "deep", "remote.txt"), "call note(now)");
+  await writeFile(join(local, "deep", "long.js"), "wide".repeat(50_000));
+  const search = async (id: string, ...calls: AssistantMessage[]) => {
+    faux.setResponses([...calls, fauxAssistantMessage("searched")]);
+    await app.instance.durable.send(cid, "search", id);
+    const found = async () =>
+      (
+        (await app.instance.durable.prompt(cid)).request as {
+          context: { messages: { role: string; content: unknown }[] };
+        }
+      ).context.messages
+        .slice(-calls.length * 2)
+        .filter(({ role }) => role === "toolResult")
+        .map(({ content }) => textOf(content));
+    await until(
+      async () =>
+        app.instance.durable.metadata(cid).status === "idle" &&
+        (await found()).length === calls.length,
+      30_000,
+    );
+    return found();
+  };
+  const nearby = { environment: "local", path: "deep/" };
+  const [ranked] = await search(
+    "r2",
+    step("grep", { pattern: "note", ...nearby }),
+  );
+  expect(ranked).toContain("near.txt");
+  expect(ranked).not.toContain("remote.txt");
+  const off = await fetch(`${running.url}/api/settings/plugins`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "search", on: false }),
+  });
+  expect(off.status).toBe(200);
+  const plain = await search(
+    "r3",
+    step("grep", { pattern: "note\\(", ...nearby }),
+    step("find", { pattern: "*.txt", environment: "local" }),
+    step("find", { pattern: "*.txt" }),
+    step("grep", { pattern: "note(" }),
+    step("grep", { pattern: "note", path: "**/*.txt" }),
+    step("grep", { pattern: "?absent" }),
+    step("grep", { pattern: "wide", ...nearby }),
+  );
+  expect(plain[0]).toContain("near.txt:1:call note(now)");
+  expect(plain[1]).toContain("deep/near.txt");
+  expect(plain[2]).toContain("deep/remote.txt");
+  expect(plain[3]).toContain("Unmatched");
+  expect(plain[4]).toContain("No such file");
+  expect(plain[5]).toBe("No matches.");
+  expect(plain[6]).toContain("long.js:1:wide");
+  expect(plain[6]).toContain("[line truncated]");
   const forwarded = await fetch(
     `http://127.0.0.1:${JSON.parse(onEnvironment).port}/api/v1/agents/${cid}`,
     { headers: { "x-loopback-token": token } },
@@ -351,7 +688,7 @@ test("after a server restart, a shell left on an environment is stopped there, n
   await first.add("m1", environment.address("127.0.0.1"), TOKEN);
   const data = await mkdtemp(join(tmpdir(), "agent-calls-data-"));
   const before = fauxHost(data);
-  before.host.environments = first;
+  await connectMachines(before.host, first);
   before.records.c1!.machine = "m1";
   const agentDir = join(
     environmentDir,
@@ -373,10 +710,32 @@ test("after a server restart, a shell left on an environment is stopped there, n
   const pid = Number(await readFile(join(agentDir, "pid"), "utf8"));
   const { stateDir } = before.host.shellState("c1");
   const left = await mkdtemp(join(tmpdir(), "agent-calls-records-"));
+  cleanup.push(() => retireTemp(left));
   await cp(stateDir, left, { recursive: true });
-  first.close();
+  for (const name of await readdir(left, { recursive: true })) {
+    if (!name.endsWith(".json")) continue;
+    const path = join(left, name);
+    const record = await Bun.file(path).json();
+    expect(record.pairing).toStartWith("environments:");
+    record.pairing = record.pairing.slice("environments".length);
+    await writeFile(path, JSON.stringify(record));
+  }
+  machineClient(before.host, "m1").close("tunnel offline");
   await before.host.close();
   await cp(left, stateDir, { recursive: true });
+  expect(() => process.kill(pid, 0)).not.toThrow();
+
+  const records = async () =>
+    (await readdir(stateDir, { recursive: true })).filter((file) =>
+      file.endsWith(".json"),
+    );
+  const offline = fauxHost(data);
+  await (await offline.host.agentPlugins()).turn("environments", false);
+  offline.records.c1!.machine = "m1";
+  await offline.host.open("c1");
+  await offline.host.close();
+  first.close();
+  expect(await records()).not.toHaveLength(0);
   expect(() => process.kill(pid, 0)).not.toThrow();
 
   const second = await ConfiguredEnvironments.load(credentials);
@@ -386,11 +745,15 @@ test("after a server restart, a shell left on an environment is stopped there, n
   cleanup.push(() => stray.kill("SIGKILL"));
   for (const pgid of [stray.pid, 0, 1, -pid])
     expect(await second.client("m1").stopGroup(pgid)).toBe(false);
+  const { pgid } = await Bun.file(join(stateDir, (await records())[0]!)).json();
+  expect(pgid).toBeGreaterThan(1);
+  expect(await second.client("m1").stopGroup(pgid, "another")).toBe(false);
   expect(stray.exitCode).toBeNull();
   expect(() => process.kill(pid, 0)).not.toThrow();
   const after = fauxHost(data);
   cleanup.push(() => after.host.close());
-  after.host.environments = second;
+  await (await after.host.agentPlugins()).turn("environments", true);
+  await connectMachines(after.host, second);
   after.records.c1!.machine = "m1";
   await after.host.open("c1");
   await until(() => {
@@ -401,6 +764,23 @@ test("after a server restart, a shell left on an environment is stopped there, n
       return true;
     }
   }, 30_000);
+  await after.host.close();
+  const last = await ConfiguredEnvironments.load(credentials);
+  await last.remove("m1");
+  last.close();
+  await cp(left, stateDir, { recursive: true });
+  for (const name of await records()) {
+    const path = join(stateDir, name);
+    const record = await Bun.file(path).json();
+    delete record.pairing;
+    await writeFile(path, JSON.stringify(record));
+  }
+  const removed = fauxHost(data);
+  cleanup.push(() => removed.host.close());
+  await connectMachines(removed.host, last);
+  removed.records.c1!.machine = "m1";
+  await removed.host.open("c1");
+  expect(await records()).toEqual([]);
 });
 
 // Regression: #4094 Remote worktree children started in their agent folder.
@@ -428,7 +808,7 @@ test("Recurse tools on an environment that is not home make worktrees there, kee
     }),
   });
   expect(added.status).toBe(200);
-  const serverId = app.instance.durable.environments!.serverId;
+  const serverId = await serverIdentity(app.instance.durable);
   const worktrees = join(
     environmentDir,
     "servers",

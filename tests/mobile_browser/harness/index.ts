@@ -14,5 +14,6 @@ export {
   closeWithRoutes,
   openPage,
   screenshot,
+  waitForJson,
 } from "./contexts";
 export { runBrowserTests, type BrowserTest } from "./run_groups";

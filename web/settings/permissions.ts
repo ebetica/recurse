@@ -1,13 +1,16 @@
 // Settings → Permissions: named permission sets and the default for new
 // agents. Built-in sets are shown but can't be edited or deleted. The
-// environments control appears only when more than one environment is set up.
+// environment choices include saved labels even when no machines are listed.
 import { askToConfirm } from "../confirm-dialog.js";
 import { call } from "../api.js";
 import {
+  otherLimits,
   rememberPermissionSets,
+  SETTINGS,
   type PermissionSet,
   type PermissionSets,
 } from "../permission-sets.js";
+import { PLUGIN_ICON } from "../icons.js";
 import { settingsDetail } from "./layout.js";
 
 const GROUPS: [string, string][] = [
@@ -17,21 +20,17 @@ const GROUPS: [string, string][] = [
   ["artifact", "Artifacts"],
   ["publish", "Share files"],
 ];
-const SETTINGS: [string, string][] = [
-  ["read", "View settings"],
-  ["appearance", "Name, icon and themes"],
-  ["share", "Share links"],
-  ["sidebar", "Sidebar script (runs in your browser)"],
-  ["remotes", "Add remotes"],
-  ["levels", "Effort levels"],
-  ["permissions", "Permission sets"],
-  ["environments", "Environments"],
-];
 const MESSAGES: [string, string][] = [
   ["family", "Its parents and subagents"],
   ["tree", "Its whole tree"],
   ["all", "Any agent"],
 ];
+
+const separated = (text: string) =>
+  text
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
 
 /** One line in the user's words. */
 function summary(set: PermissionSet): string {
@@ -42,22 +41,13 @@ function summary(set: PermissionSet): string {
     ? `Environments: ${set.environments.join(", ") || "none"}`
     : "";
   const messages = `Messages: ${(MESSAGES.find(([key]) => key === (set.messages ?? "all")) ?? ["", ""])[1].toLowerCase()}`;
-  const limit = set.subagents;
-  const subagents =
-    limit === "none"
-      ? "No subagents"
-      : [
-          limit?.maxEffort
-            ? `Subagents up to effort ${limit.maxEffort}`
-            : "Subagents",
-          limit?.remote === false ? "this Recurse only" : "",
-        ]
-          .filter(Boolean)
-          .join(", ");
-  const settings = set.settings
-    ? `Settings: ${set.settings.map((entry) => (SETTINGS.find(([key]) => key === entry) ?? ["", entry])[1].toLowerCase()).join(", ") || "none"}`
+  const folders = set.folders?.length
+    ? `Also writes in: ${set.folders.join(", ")}`
     : "";
-  return [tools, environments, messages, subagents, settings]
+  const websites = set.websites?.length
+    ? `Websites: ${set.websites.join(", ")}`
+    : "";
+  return [tools, environments, messages, ...otherLimits(set), folders, websites]
     .filter(Boolean)
     .join(" · ");
 }
@@ -78,7 +68,7 @@ export function buildPermissionsSection(body: HTMLElement): void {
         <div data-tool-list>
           ${GROUPS.map(([value, label]) => `<label><input type="checkbox" name="group" value="${value}"> ${label}</label>`).join("")}
           <label for="permissions-tools">Other tools, separated by commas</label>
-          <input id="permissions-tools" autocomplete="off" spellcheck="false" placeholder="mcp:github">
+          <input id="permissions-tools" autocomplete="off" spellcheck="false" placeholder="mcp:github, plugin:notes">
         </div>
       </fieldset>
       <fieldset data-environments hidden><legend>Environments</legend>
@@ -103,6 +93,22 @@ export function buildPermissionsSection(body: HTMLElement): void {
           ${SETTINGS.map(([value, label]) => `<label><input type="checkbox" name="setting" value="${value}"> ${label}</label>`).join("")}
         </div>
       </fieldset>
+      <fieldset data-plugin="sandbox" hidden><legend>Sandbox</legend>
+        <span class="from-plugin" role="img">${PLUGIN_ICON}</span>
+        <label for="permissions-folders">Extra folders it may write in</label>
+        <input id="permissions-folders" autocomplete="off" spellcheck="false" placeholder="/srv/reports, /data">
+        <label><input type="radio" name="websites" value="all" checked> All websites</label>
+        <label><input type="radio" name="websites" value="some"> Only these</label>
+        <div data-website-list>
+          <input id="permissions-websites" aria-label="Allowed websites" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="github.com, *.npmjs.org">
+        </div>
+        <label for="permissions-memory">Memory limit</label>
+        <input id="permissions-memory" autocomplete="off" spellcheck="false" placeholder="4G">
+        <label for="permissions-processes">Process limit</label>
+        <input id="permissions-processes" type="number" min="1" inputmode="numeric" placeholder="500">
+        <label for="permissions-cores">Core limit</label>
+        <input id="permissions-cores" type="number" min="1" inputmode="numeric" placeholder="2">
+      </fieldset>
       <div class="actions"><button class="secondary" type="button" data-cancel>Cancel</button>
         <button class="primary" type="submit">Save</button></div>
     </form>
@@ -115,6 +121,17 @@ export function buildPermissionsSection(body: HTMLElement): void {
   const form = panel.querySelector("form")!;
   const name = form.querySelector<HTMLInputElement>("#permissions-name")!;
   const other = form.querySelector<HTMLInputElement>("#permissions-tools")!;
+  const folders = form.querySelector<HTMLInputElement>("#permissions-folders")!;
+  const websites = form.querySelector<HTMLInputElement>(
+    "#permissions-websites",
+  )!;
+  const most = (["memory", "processes", "cores"] as const).map(
+    (limit) =>
+      [
+        limit,
+        form.querySelector<HTMLInputElement>(`#permissions-${limit}`)!,
+      ] as const,
+  );
   const effort = form.querySelector<HTMLSelectElement>("#permissions-effort")!;
   const environmentBox = form.querySelector<HTMLElement>(
     "[data-environments]",
@@ -124,13 +141,16 @@ export function buildPermissionsSection(body: HTMLElement): void {
   )!;
   // Remote environments' labels; local is always one more.
   let remotes: string[] = [];
-  // The edited set's environments, kept when the control is hidden.
-  let editedEnvironments: string[] | undefined;
+  const sandboxBox = form.querySelector<HTMLElement>("[data-plugin=sandbox]")!;
+  // The edited set, whose limits stay as they are when their control is hidden.
+  let edited: PermissionSet = {};
   // The edited set's single settings actions, which have no checkbox.
   let editedActions: string[] = [];
   const field = (selector: string) =>
     form.querySelectorAll<HTMLInputElement>(selector);
-  settingsDetail(body, "Permissions", () => "Manage permission sets");
+  const detail = settingsDetail(body, "Permissions", () =>
+    fallback.value ? `New agents: ${fallback.selectedOptions[0]!.label}` : "",
+  );
   const say = (text: string) => {
     error.textContent = text;
     error.hidden = !text;
@@ -164,12 +184,30 @@ export function buildPermissionsSection(body: HTMLElement): void {
     form.querySelector<HTMLElement>("[data-settings-list]")!.hidden = !field(
       "[name=settings][value=some]",
     )[0]!.checked;
+    form.querySelector<HTMLElement>("[data-website-list]")!.hidden = !field(
+      "[name=websites][value=some]",
+    )[0]!.checked;
     const allowed = field("[name=subagents][value=some]")[0]!.checked;
     effort.disabled = field("[name=remote]")[0]!.disabled = !allowed;
   };
   form.onchange = sync;
+  /** Show the plugin's box, only while it is on. */
+  const showPluginBox = async (box: HTMLElement) => {
+    const response = await call("GET /api/settings/plugins");
+    const state = response.ok ? await response.json() : null;
+    const found =
+      state &&
+      [...state.plugins, ...state.own].find(
+        ({ name }) => name === box.dataset.plugin,
+      );
+    const icon = box.querySelector<HTMLElement>(".from-plugin")!;
+    icon.title = `From the ${found?.title} plugin`;
+    icon.ariaLabel = icon.title;
+    box.hidden = !found?.on;
+  };
   const edit = (entry?: { name: string; set: PermissionSet }) => {
-    const set = entry?.set ?? {};
+    const set = (edited = entry?.set ?? {});
+    void showPluginBox(sandboxBox).catch(() => undefined);
     form.hidden = false;
     add.hidden = true;
     name.value = entry?.name ?? "";
@@ -179,8 +217,11 @@ export function buildPermissionsSection(body: HTMLElement): void {
     for (const input of field("[name=group]"))
       input.checked = !!set.tools?.includes(input.value);
     other.value = (set.tools ?? []).filter((t) => !groups.has(t)).join(", ");
-    editedEnvironments = set.environments;
-    environmentBox.hidden = !remotes.length;
+    folders.value = (set.folders ?? []).join(", ");
+    pick("websites", set.websites ? "some" : "all");
+    websites.value = (set.websites ?? []).join(", ");
+    for (const [limit, input] of most) input.value = String(set[limit] ?? "");
+    environmentBox.hidden = !remotes.length && !set.environments;
     pick("environments", set.environments ? "some" : "all");
     environmentList.replaceChildren(
       ...[...new Set(["local", ...remotes, ...(set.environments ?? [])])].map(
@@ -230,14 +271,23 @@ export function buildPermissionsSection(body: HTMLElement): void {
         ...[...field("[name=group]")]
           .filter((i) => i.checked)
           .map((i) => i.value),
-        ...other.value
-          .split(",")
-          .map((t) => t.trim())
-          .filter(Boolean),
+        ...separated(other.value),
       ];
-    if (environmentBox.hidden) {
-      if (editedEnvironments) set.environments = editedEnvironments;
-    } else if (field("[name=environments][value=some]")[0]!.checked)
+    if (sandboxBox.hidden) {
+      const { folders, websites, memory, processes, cores } = edited;
+      Object.assign(set, { folders, websites, memory, processes, cores });
+    } else {
+      if (folders.value.trim()) set.folders = separated(folders.value);
+      if (field("[name=websites][value=some]")[0]!.checked)
+        set.websites = separated(websites.value.toLowerCase());
+      for (const [limit, { value }] of most)
+        if (value.trim())
+          Object.assign(set, {
+            [limit]:
+              limit === "memory" ? value.trim().toUpperCase() : Number(value),
+          });
+    }
+    if (field("[name=environments][value=some]")[0]!.checked)
       set.environments = [...field("[name=environment]")]
         .filter((i) => i.checked)
         .map((i) => i.value);
@@ -323,6 +373,7 @@ export function buildPermissionsSection(body: HTMLElement): void {
       }),
     );
     fallback.disabled = add.disabled = false;
+    detail.refresh();
     list.replaceChildren(
       ...state.sets.map((entry) => row(entry, entry.name === state.default)),
     );
@@ -354,7 +405,6 @@ export function buildPermissionsSection(body: HTMLElement): void {
         found?.environments.map((environment) => environment.label) ?? [];
     })
     .catch(() => undefined);
-  list.textContent = "Loading…";
   request(call("GET /api/settings/permissions")).catch((cause: Error) =>
     say(cause.message),
   );

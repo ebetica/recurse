@@ -4,8 +4,7 @@
 
 Recurse is a minimal agentic harness built on top of [Pi](https://pi.dev) and a web UI for autonomous work.
 Please see the How Recurse Works section below - recurse itself contains two main
-changes over Pi. We believe just two tools enable long horizon work, though recurse
-provides a few more QoL plugins.
+changes over Pi. We believe just two tools enable long horizon work.
 
 In Pi, a two-hour command in the shell blocks the agent until it
 finishes. In Recurse, a command that outlasts a few seconds moves to the
@@ -20,13 +19,13 @@ command-line tool, so a workflow of agents is a script any agent can run, and
 one you can write yourself. Each subagent usually works in its own Git
 worktree of your project, so parallel agents never edit the same files.
 
-The QoL plugins we provide include:
+Recurse also has timestamps, an "auto mode" for destructive commands (you
+should still use a sandbox), side conversations and remote control.
 
-- timestamps
-- "auto mode" for destructive commands (you should still use a sandbox)
-- worktrees
-- side conversations
-- remote control
+Some of its features are plugins that you can turn off in Settings →
+Plugins: Artifacts, memory, publishing files, worktree help, fast search and
+Recurse settings. A sandbox is included too, and is off by default. You can
+add your own: ask an agent for the change you want.
 
 The web UI provides a desktop-like experience without an app - so you can access
 it from anywhere you can run a browser.
@@ -61,7 +60,7 @@ agent edits them.
 
 ### Protect password sign-in
 
-On password-protected instances, **Settings → Account → Two-factor sign-in**
+On password-protected instances, **Settings → Access → Two-factor sign-in**
 optionally adds codes from an authenticator app. Enter your current password,
 open the authenticator link (or enter the setup key in your app), then enter a
 code to turn it on. Save the ten recovery codes; each works once and they are

@@ -1,6 +1,7 @@
 // Remote side of push notifications: a keyed home registers its address and
 // a callback token that only reaches its /api/remote-events route. Tokens are
 // 0600 in Pi's credential directory and follow their backend key's lifetime.
+import { AsyncMutex } from "../utils";
 import { randomBytes } from "node:crypto";
 import { open, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -27,7 +28,7 @@ const TOKEN = new RegExp(`^${CALLBACK_TOKEN_PREFIX}[a-f0-9]{64}$`);
 
 export class HomeCallbacks {
   private rows: Registration[] = [];
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly queue = new AsyncMutex();
   /** Delays between relay notices; tests shorten them. */
   retryMs = [5000, 10_000, 20_000, 30_000];
   private constructor(
@@ -60,7 +61,7 @@ export class HomeCallbacks {
   }
 
   private change(work: (rows: Registration[]) => Registration[]) {
-    const task = this.queue.then(async () => {
+    return this.queue.run(async () => {
       const rows = work(this.rows);
       const tmp = `${this.path}.${randomBytes(8).toString("hex")}.tmp`;
       try {
@@ -76,8 +77,6 @@ export class HomeCallbacks {
         await unlink(tmp).catch(() => {});
       }
     });
-    this.queue = task.catch(() => {});
-    return task;
   }
 
   // Store a home's callback once a test notice reaches it, replacing that

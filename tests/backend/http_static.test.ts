@@ -322,6 +322,7 @@ test("shell import map aliases lazy chunks to the versioned entry", async () => 
     );
     expect(updatedShell).not.toContain(faviconUrl!);
     expect(updatedShell).not.toContain('rel="modulepreload"');
+    await writeFile(join(root, "web/dist/host-abc12345.js"), "export {};");
     await writeFile(
       join(root, "web/dist/app.js"),
       'import("./host-abc12345.js");\n',
@@ -333,6 +334,13 @@ test("shell import map aliases lazy chunks to the versioned entry", async () => 
     ).toContain(
       '<link rel="modulepreload" href="/static/host-abc12345.js" media="(min-width: 701px)">',
     );
+    const chunk = `http://127.0.0.1:${running.port}/static/host-abc12345.js`;
+    const desktop = await fetch(chunk);
+    expect(desktop.headers.get("cache-control")).toContain("immutable");
+    expect(await desktop.text()).toBe("export {};");
+    const part = await fetch(chunk, { headers: { range: "bytes=0-5" } });
+    expect(part.status).toBe(206);
+    expect(await part.text()).toBe("export");
   } finally {
     await running.close();
   }

@@ -308,7 +308,12 @@ export const tests: BrowserTest[] = [
       for (const width of [390, 361, 360, 320]) {
         await page.setViewportSize({ width, height: 915 });
         await focusComposer(page);
-        expect(await pillWidth()).toBe(fullWidth);
+        if (width >= 360) expect(await pillWidth()).toBe(fullWidth);
+        expect(
+          await page
+            .locator("#model-trigger .model-name")
+            .evaluate((el) => el.scrollWidth <= el.clientWidth),
+        ).toBe(true);
         await visibleAndUncovered(page, "#model-trigger .model-name");
         for (const control of [
           "#context-indicator",

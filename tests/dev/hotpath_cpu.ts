@@ -12,8 +12,10 @@ function ticks(stat: string, includeReaped = false) {
     (includeReaped ? Number(fields[13]) + Number(fields[14]) : 0)
   );
 }
-async function processTree(root: number | "self") {
-  const pids = new Set<number>([root === "self" ? process.pid : root]);
+async function processTree(root: number) {
+  if (root === process.pid)
+    throw new Error("CPU sampler cannot measure itself");
+  const pids = new Set<number>([root]);
   for (const pid of pids) {
     try {
       let children = "";
@@ -38,7 +40,7 @@ async function processTree(root: number | "self") {
   }
   return pids;
 }
-export async function processTicks(pid: number | "self" = "self") {
+export async function processTicks(pid: number) {
   let total = 0;
   for (const child of await processTree(pid)) {
     try {
@@ -49,7 +51,7 @@ export async function processTicks(pid: number | "self" = "self") {
   }
   return total;
 }
-export async function counters(pid: number | "self" = "self") {
+export async function counters(pid: number) {
   let total = 0;
   const threads: Record<string, { name: string; ticks: number }> = {};
   for (const child of await processTree(pid)) {
@@ -91,11 +93,7 @@ export function delta(
       .sort((a, b) => b.ticks - a.ticks),
   };
 }
-export async function quiet(
-  signal: AbortSignal,
-  label: string,
-  pid: number | "self" = "self",
-) {
+export async function quiet(signal: AbortSignal, label: string, pid: number) {
   const started = Date.now();
   const end = started + 15_000;
   let before = await processTicks(pid);

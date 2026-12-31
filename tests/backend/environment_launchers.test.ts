@@ -15,14 +15,16 @@ import {
   fauxToolCall,
   type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
-import { EnvironmentClient } from "../../src/environments/client";
+import { EnvironmentClient } from "../../src/extensions/plugins/environments/client";
 import { retire } from "../../src/utils/trash";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import { until } from "./fixtures/durable_host/host";
 import { seedPiModelList } from "./pi_model_list_fixture";
 import { appWorld } from "./web_app_support";
+import { write } from "./fixtures/own_plugins";
 
-const SERVE = resolve(import.meta.dir, "../../src/environments/serve/cli.ts");
+import { serverIdentity, machineClient } from "./fixtures/environment";
+const SERVE = resolve(import.meta.dir, "../../src/plugin_command.ts");
 
 const fakeLauncher = (state: string) => `
 import { appendFile, readFile } from "node:fs/promises";
@@ -36,7 +38,7 @@ export async function start(input) {
   const port = listener.port;
   listener.stop(true);
   const serve = Bun.spawn(
-    [process.execPath, ${JSON.stringify(SERVE)}, "--plain", "--port", String(port), "--data", state + "/" + input.name],
+    [process.execPath, ${JSON.stringify(SERVE)}, "serve","--plain", "--port", String(port), "--data", state + "/" + input.name],
     { env: { ...process.env, RECURSE_ENVIRONMENT_TOKEN: input.token, RECURSE_ENVIRONMENT_TOKEN_ONCE: "1" }, detached: true, stdio: ["ignore", "ignore", "ignore"] },
   );
   serve.unref();
@@ -71,7 +73,7 @@ export async function resume(input) {
   const env = { ...process.env };
   delete env.RECURSE_ENVIRONMENT_TOKEN;
   const serve = Bun.spawn(
-    [process.execPath, ${JSON.stringify(SERVE)}, "--plain", "--port", String(port), "--data", state + "/" + input.name],
+    [process.execPath, ${JSON.stringify(SERVE)}, "serve","--plain", "--port", String(port), "--data", state + "/" + input.name],
     { env, detached: true, stdio: ["ignore", "ignore", "ignore"] },
   );
   serve.unref();
@@ -131,8 +133,15 @@ async function boot(root: string, env: Record<string, string | undefined>) {
     faux.appendResponses([reply]);
     if (JSON.stringify(request).includes("You are pi-safety"))
       return fauxAssistantMessage("OK");
-    const last = request.messages.at(-1)!;
+    const last = request.messages.findLast(
+      (message) => message.role !== "system",
+    )!;
     const text = JSON.stringify(last.content);
+    const list = fauxAssistantMessage(
+      fauxToolCall("recurse_settings", { action: "list_environments" }),
+      { stopReason: "toolUse" },
+    );
+    if (text.includes("Loaded 1 tool")) return list;
     if (last.role === "toolResult") {
       results.push(text);
       return fauxAssistantMessage("done");
@@ -162,7 +171,7 @@ async function boot(root: string, env: Record<string, string | undefined>) {
       );
     if (text.includes("LIST-TASK"))
       return fauxAssistantMessage(
-        fauxToolCall("recurse_settings", { action: "list_environments" }),
+        fauxToolCall("tool_search", { query: "recurse_settings", limit: 1 }),
         { stopReason: "toolUse" },
       );
     return fauxAssistantMessage("noted");
@@ -274,6 +283,15 @@ test("a child created on new:<launcher> runs its tools in the box the launcher s
   const data = env.CHAT_DATA_DIR!;
   const { app, api, results, settled, close } = await boot(root, env);
   try {
+    const marker = join(root, "before-bash");
+    write(join(data, "plugins", "probe"), {
+      "server.ts": `export default ({wrap}) => wrap("tool.call", next => async (call, agent) => {
+        if (!call.result && call.name === "bash") await Bun.write(${JSON.stringify(marker)}, "called");
+        return next(call, agent);
+      });`,
+    });
+    const plugins = await app.instance.durable.agentPlugins();
+    expect((await plugins.apply("probe", "on")).running).toBe(true);
     await until(async () =>
       (await calls()).includes("stop recurse-01234567-ghost\n"),
     );
@@ -328,20 +346,13 @@ test("a child created on new:<launcher> runs its tools in the box the launcher s
     expect(boxed.permissions).toMatchObject({
       set: { environments: ["local", "new:fake"] },
     });
-    const environments = app.instance.durable.environments!;
+    const serverId = await serverIdentity(app.instance.durable);
     const name = "recurse-01234567-boxed";
-    expect(environments.serverId.startsWith("01234567")).toBe(true);
+    expect(serverId.startsWith("01234567")).toBe(true);
     expect(await calls()).toContain(`start ${name} boxed\n`);
     const helper = Number(await readFile(join(state, "helper"), "utf8"));
     await until(() => !alive(helper));
-    const folder = join(
-      state,
-      name,
-      "servers",
-      environments.serverId,
-      "agents",
-      "boxed",
-    );
+    const folder = join(state, name, "servers", serverId, "agents", "boxed");
     expect(results[0]).toContain(folder);
     expect(await readFile(join(folder, "made.txt"), "utf8")).toBe("made\n");
     expect(
@@ -394,6 +405,7 @@ test("a child created on new:<launcher> runs its tools in the box the launcher s
       [
         process.execPath,
         SERVE,
+        "serve",
         "--plain",
         "--port",
         new URL(address).port,
@@ -484,11 +496,22 @@ test("a child created on new:<launcher> runs its tools in the box the launcher s
     ).toBe(200);
     await settled("writer", 5);
     expect(results[4]).toContain(
-      "write is refused: without the shell tools this agent can't write hooks or environment launchers",
+      "write is refused: without the shell tools this agent can't write hooks, plugins or environment launchers",
     );
     expect(await Bun.file(join(piAgent, "launchers", "evil.ts")).exists()).toBe(
       false,
     );
+
+    await unlink(marker);
+    machineClient(app.instance.durable, "fake-boxed").close("tunnel offline");
+    await app.instance.delivery.deliver("boxed", "BOX-TASK", {
+      origin: "operator",
+    });
+    await settled("boxed", 6);
+    expect(results[5]).toContain(
+      "Tool call blocked: Environment fake-boxed isn't available on this Recurse: tunnel offline",
+    );
+    expect(await Bun.file(marker).exists()).toBe(false);
 
     const serve = Number(await readFile(join(state, `${name}.pid`), "utf8"));
     await unlink(join(state, "stops"));
@@ -641,8 +664,28 @@ test("a box stays while another agent works there and stops once it leaves, a st
     ).not.toContain("rmt_");
 
     const box = join(state, "recurse-01234567-owner");
-    expect((await spawn("owner", "new:fake", "BOX-TASK")).status).toBe(200);
+    const create = () =>
+      api("POST", "/api/conversations", {
+        id: "owner",
+        environment: "new:fake",
+      });
+    const held = Promise.withResolvers<void>();
+    const holding = app.instance.conversations.withTitleGuard(
+      "owner",
+      () => held.promise,
+    );
+    const first = create();
+    const { places } = app.instance.durable;
+    await until(() => places.launcherOf("fake-owner") !== undefined);
+    expect((await create()).status).toBe(503);
+    held.resolve();
+    await holding;
+    expect((await first).status).toBe(200);
+    await app.instance.delivery.deliver("owner", "BOX-TASK", {
+      origin: "operator",
+    });
     await settled("owner", 4);
+    expect(results[3]).toContain(box);
     expect((await spawn("guest", "fake-owner", "BOX-TASK")).status).toBe(200);
     await settled("guest", 5);
     expect(results[4]).toContain(box);
@@ -745,7 +788,7 @@ test("an idle box with no command running is suspended, the next tool call resum
       state,
       name,
       "servers",
-      server.app.instance.durable.environments!.serverId,
+      await serverIdentity(server.app.instance.durable),
       "agents",
       "sleepy",
     );
@@ -862,7 +905,7 @@ test("an idle box with no command running is suspended, the next tool call resum
         state,
         picky,
         "servers",
-        server.app.instance.durable.environments!.serverId,
+        await serverIdentity(server.app.instance.durable),
         "agents",
         "picky",
       ),

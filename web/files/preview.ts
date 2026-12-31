@@ -1,6 +1,5 @@
 // Render each file kind and manage lazy previews and viewer resources.
-import { html, nothing, type TemplateResult } from "lit";
-import { keyed } from "lit/directives/keyed.js";
+import { html, render, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { styleMap } from "lit/directives/style-map.js";
 import {
@@ -9,7 +8,7 @@ import {
   installImageZoom,
 } from "../image-preview/index.js";
 import { openFileTab } from "../panes.js";
-import { mountPdf, releasePdfs } from "../pdf-view.js";
+import { viewFile } from "../file-view.js";
 import { state } from "../state.js";
 import {
   allFiles,
@@ -19,7 +18,6 @@ import {
   imageHref,
   loadTextPreview,
   mediaHref,
-  pathImageHref,
   reloadPreview,
   textPreviewHref,
   visibleFiles,
@@ -30,7 +28,17 @@ import { rendersAsMarkdown, type SessionFile } from "./model.js";
 
 export interface FilePreviewElement extends HTMLElement {
   _filesObserver?: IntersectionObserver;
-  _markdownAbort?: AbortController;
+  _preview?: {
+    key: string;
+    body: HTMLElement;
+    controller: AbortController;
+    ready?: AbortSignal;
+    mounted?: Promise<unknown>;
+  };
+}
+
+export function previewPending(element: FilePreviewElement) {
+  return !!element._preview && element._preview.ready?.aborted !== false;
 }
 
 interface PreviewHooks {
@@ -167,120 +175,128 @@ function showPending(frame?: Element): void {
 export function previewTemplate(
   cid: string,
   file: SessionFile,
-  detail = false,
   element?: FilePreviewElement,
+  ready?: () => void,
 ): unknown {
   const image = imageHref(cid, file);
+  if (!element) return image && imageTemplate(file, image);
   const preview = cachedEntry(cid)?.previews.get(file.key);
-  if (image) {
-    // Invariant: The list shows the thread-sized thumbnail; detail views load
-    // the original, which box comments, crops and drawing measure.
-    // Invariant: The detail frame takes its aspect and backdrop from a held
-    // thumbnail, so the original never paints at a guessed size.
-    const published =
-      file.id && file.image_url ? pathImageHref(cid, file) : null;
-    const thumb = thumbnailHref(published ?? image);
-    const aspect = detail ? knownAspect(image, thumb) : null;
-    const vector =
-      /\.svgz?$/i.test(file.name) || !!file.media_type?.includes("svg");
-    const natural = !vector && decodedOriginals.get(image);
-    const img = html`<img
-      class=${`files-image${detail && !aspect ? " pending" : ""}`}
-      alt=${file.name}
-      src=${detail ? image : (thumb ?? image)}
-      loading=${detail ? "eager" : "lazy"}
-      decoding="async"
-      referrerpolicy="no-referrer"
-      @load=${(event: Event) => {
-        if (detail) {
-          const loaded = event.target as HTMLImageElement;
-          if (element?.contains(loaded) && hooks.isActive(element))
-            hooks.imageLoaded(element);
-          const aspect = loaded.naturalWidth / loaded.naturalHeight;
-          remember(image, aspect, loaded.naturalWidth);
-          loaded.classList.remove("pending");
-          const frame = loaded.closest<HTMLElement>(".files-image-frame");
-          if (!vector)
-            frame?.style.setProperty(
-              "--image-natural-width",
-              `${loaded.naturalWidth}px`,
-            );
-          frame?.classList.remove("loading");
-          frame?.style.setProperty("--image-aspect", String(aspect));
-          installImageZoom(loaded);
-        }
-      }}
-      @error=${(event: Event) => {
-        if (!detail) return;
-        (event.target as HTMLElement).hidden = true;
-        // The global fallback may have detached a path image; its path still has the frame.
-        const frame = event
-          .composedPath()
-          .find(
-            (node): node is HTMLElement =>
-              node instanceof HTMLElement &&
-              node.classList.contains("files-image-frame"),
+  const url = image ?? mediaHref(cid, file) ?? downloadHref(cid, file) ?? "";
+  const key = JSON.stringify([cid, file.key, url]);
+  if (file.preview !== "text" && element._preview?.key === key)
+    return element._preview.body;
+  releaseViewers(element);
+  const controller = new AbortController();
+  const body = document.createElement("div");
+  body.className = "file-slot";
+  element._preview = { key, body, controller };
+  const kind = image ? "image" : (file.preview ?? "none");
+  element._preview.mounted = viewFile(
+    body,
+    {
+      name: file.name,
+      agent: cid,
+      url,
+      mediaType: file.media_type,
+      size: typeof file.size === "number" ? file.size : undefined,
+      text: preview?.text,
+    },
+    controller.signal,
+    {
+      kind,
+      ready(_, signal) {
+        element._preview!.ready = signal;
+        ready?.();
+      },
+      image(host) {
+        host.className = "image-zoom-viewport";
+        render(imageTemplate(file, url, element), host);
+      },
+      text(host, signal) {
+        render(textTemplate(cid, file, signal), host);
+      },
+    },
+  ).catch((error) => {
+    if (!controller.signal.aborted)
+      body.textContent = error.message || "Couldn’t display this file.";
+  });
+  return body;
+}
+
+function imageTemplate(
+  file: SessionFile,
+  image: string,
+  element?: FilePreviewElement,
+) {
+  const detail = !!element;
+  // Invariant: The list shows the thread-sized thumbnail; detail views load
+  // the original, which box comments, crops and drawing measure.
+  // Invariant: The detail frame takes its aspect and backdrop from a held
+  // thumbnail, so the original never paints at a guessed size.
+  const thumb = file.thumbnail_url ?? thumbnailHref(image);
+  const aspect = detail ? knownAspect(image, thumb) : null;
+  const vector =
+    /\.svgz?$/i.test(file.name) || !!file.media_type?.includes("svg");
+  const natural = !vector && decodedOriginals.get(image);
+  const img = html`<img
+    class=${`files-image${detail && !aspect ? " pending" : ""}`}
+    alt=${file.name}
+    src=${detail ? image : (thumb ?? image)}
+    loading=${detail ? "eager" : "lazy"}
+    decoding="async"
+    referrerpolicy="no-referrer"
+    @load=${(event: Event) => {
+      if (detail) {
+        const loaded = event.target as HTMLImageElement;
+        if (element?.contains(loaded) && hooks.isActive(element))
+          hooks.imageLoaded(element);
+        const aspect = loaded.naturalWidth / loaded.naturalHeight;
+        remember(image, aspect, loaded.naturalWidth);
+        loaded.classList.remove("pending");
+        const frame = loaded.closest<HTMLElement>(".files-image-frame");
+        if (!vector)
+          frame?.style.setProperty(
+            "--image-natural-width",
+            `${loaded.naturalWidth}px`,
           );
         frame?.classList.remove("loading");
-        if (frame && !frame.querySelector(".artifact-failed-image"))
-          frame.append(imageFailure(file.name));
-      }}
-    />`;
-    // Invariant: Box marks are appended beside the image, so another file gets
-    // a fresh frame instead of inheriting them.
-    return detail
-      ? keyed(
-          file.storage === "path" ? image : file.key,
-          html`<div class="image-zoom-viewport">
-            <div
-              class="files-image-frame report-doc report-box-frame"
-              ${ref(showPending)}
-              style=${styleMap({
-                "--image-aspect": aspects.get(image) ?? aspect,
-                "--image-thumbnail": thumb && aspect ? `url("${thumb}")` : null,
-                "--image-natural-width": natural ? `${natural}px` : null,
-              })}
-            >
-              ${img}
-            </div>
-          </div>`,
-        )
-      : img;
-  }
-  const media = mediaHref(cid, file);
-  if (media)
-    return file.preview === "audio"
-      ? html`<audio
-          class="files-media"
-          controls
-          preload="metadata"
-          src=${media}
-          aria-label=${file.name}
-        ></audio>`
-      : html`<video
-          class="files-media"
-          controls
-          playsinline
-          preload="metadata"
-          src=${media}
-          aria-label=${file.name}
-        ></video>`;
-  const pdf = file.preview === "pdf" ? downloadHref(cid, file) : null;
-  if (pdf)
-    return html`<div class="files-pdf report-doc" data-files-pdf=${pdf}></div>`;
-  if (file.preview === "document") {
-    const url = downloadHref(cid, file);
-    if (url)
-      return keyed(
-        file.key,
-        html`<div
-          class="files-document"
-          data-files-document=${url}
-          data-name=${file.name}
-          data-size=${file.size}
-        ></div>`,
-      );
-  }
+        frame?.style.setProperty("--image-aspect", String(aspect));
+        installImageZoom(loaded);
+      }
+    }}
+    @error=${(event: Event) => {
+      if (!detail) return;
+      (event.target as HTMLElement).hidden = true;
+      // The global fallback may have detached a path image; its path still has the frame.
+      const frame = event
+        .composedPath()
+        .find(
+          (node): node is HTMLElement =>
+            node instanceof HTMLElement &&
+            node.classList.contains("files-image-frame"),
+        );
+      frame?.classList.remove("loading");
+      if (frame && !frame.querySelector(".artifact-failed-image"))
+        frame.append(imageFailure(file.name));
+    }}
+  />`;
+  return detail
+    ? html`<div
+        class="files-image-frame report-doc report-box-frame"
+        ${ref(showPending)}
+        style=${styleMap({
+          "--image-aspect": aspects.get(image) ?? aspect,
+          "--image-thumbnail": thumb && aspect ? `url("${thumb}")` : null,
+          "--image-natural-width": natural ? `${natural}px` : null,
+        })}
+      >
+        ${img}
+      </div>`
+    : img;
+}
+
+function textTemplate(cid: string, file: SessionFile, signal: AbortSignal) {
+  const preview = cachedEntry(cid)?.previews.get(file.key);
   if (file.preview !== "text")
     return html`<div class="files-preview-note">
       No preview for this kind of file. Download it to open it.
@@ -297,22 +313,17 @@ export function previewTemplate(
     return html`<div class="files-preview-note">
       Preview available after the queued message appears.
     </div>`;
-  // Invariant: Comment marks rewrite the preview's text nodes, so another
-  // file gets fresh DOM rather than Lit updating those nodes in place.
   if (preview?.status === "ready")
-    return keyed(
-      file.key,
-      html`<div class="files-text-wrap">
-        ${isDiff(file, preview.text ?? "")
-          ? diffPreview(preview)
-          : rendersAsMarkdown(file)
-            ? markdownPreview(cid, file, preview.text ?? "", element)
-            : html`<pre class="report-doc files-source">${preview.text}</pre>`}
-        ${preview.truncated
-          ? html`<span class="files-preview-note">Preview truncated.</span>`
-          : nothing}
-      </div>`,
-    );
+    return html`<div class="files-text-wrap">
+      ${isDiff(file, preview.text ?? "")
+        ? diffPreview(preview)
+        : rendersAsMarkdown(file)
+          ? markdownPreview(cid, file, preview.text ?? "", signal)
+          : html`<pre class="report-doc files-source">${preview.text}</pre>`}
+      ${preview.truncated
+        ? html`<span class="files-preview-note">Preview truncated.</span>`
+        : nothing}
+    </div>`;
   if (preview?.status === "missing")
     return html`<div class="files-preview-note">Preview unavailable.</div>`;
   return html`<div
@@ -341,11 +352,9 @@ function markdownPreview(
   cid: string,
   file: SessionFile,
   text: string,
-  element?: FilePreviewElement,
+  signal: AbortSignal,
 ): TemplateResult {
-  const controller = new AbortController();
-  if (element) element._markdownAbort = controller;
-  return filesMarkdown(cid, file, text, controller.signal, {
+  return filesMarkdown(cid, file, text, signal, {
     ...markdownSource(cid),
     href: (sibling, image) =>
       image
@@ -366,40 +375,10 @@ export function previewChangesStamp(cid: string, file: SessionFile) {
   return changesStamp(cid, file, markdownSource(cid));
 }
 
-let documentViews: typeof import("../document-preview.js") | null = null;
-
-function syncDocuments(root: Element): void {
-  documentViews?.releaseDocuments();
-  for (const view of root.querySelectorAll<HTMLElement>(
-    "[data-files-document]",
-  )) {
-    void import("../document-preview.js").then((module) => {
-      documentViews = module;
-      module.releaseDocuments();
-      if (view.isConnected)
-        module.mountDocument(
-          view,
-          view.dataset.filesDocument!,
-          view.dataset.name!,
-          Number(view.dataset.size),
-        );
-    });
-  }
-}
-
-export function mountViewers(root: Element): void {
-  syncDocuments(root);
-  releasePdfs();
-  for (const pdf of root.querySelectorAll<HTMLElement>("[data-files-pdf]"))
-    mountPdf(pdf, pdf.dataset.filesPdf!);
-}
-
-/** Dispose a view's resources, or prune only disconnected documents and PDFs. */
-export function releaseViewers(root?: FilePreviewElement): void {
-  root?._filesObserver?.disconnect();
-  root?._markdownAbort?.abort();
-  documentViews?.releaseDocuments(root);
-  releasePdfs(root);
+export function releaseViewers(root: FilePreviewElement): void {
+  root._filesObserver?.disconnect();
+  root._preview?.controller.abort();
+  root._preview = undefined;
 }
 
 export function observePreviews(element: FilePreviewElement, id: string): void {

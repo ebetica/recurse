@@ -1,7 +1,4 @@
-/* The "Changes" pane — all styling for web/diff.js. Injected by that module on
-   import (a <link> to /static/diff.css), so the pane is fully self-contained:
-   deleting the pane is deleting web/diff.ts + web/diff/ and its
-   one import line. Word-diff marks arrive from the library as
+/* Changes pane. Word-diff marks arrive from the library as
    [data-diff-highlight] spans tinted by the two --diff-*-content-highlight--
    variables below; syntax tokens use standard hljs-* classes. */
 .diff-file-toggle:focus-visible,

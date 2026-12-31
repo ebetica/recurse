@@ -5,7 +5,11 @@
 import { $, listEl } from "../dom.js";
 import { state } from "../state.js";
 import { isTakenOver } from "../active-agents.js";
-import { presentAgentState, queuedDescription } from "../agent-status.js";
+import {
+  presentAgentState,
+  QUESTION_DESCRIPTION,
+  queuedDescription,
+} from "../agent-status.js";
 import type { TreeNode } from "../types.js";
 
 export let renderAgentList: () => void;
@@ -57,6 +61,7 @@ export function announceNode(n: TreeNode, action: string): void {
     action,
     n.title,
     status,
+    n.question ? QUESTION_DESCRIPTION : "",
     n.queued ? queuedDescription(n.queued) : "",
   ].filter(Boolean);
   announce(details.join(". "));

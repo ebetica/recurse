@@ -11,7 +11,7 @@ import {
   type ToolCall,
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
+import { setSafetyReviewOff } from "../../src/safety/durable";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import { BackendKeys } from "../../src/auth/backend_keys";
 import { ensureAgentToken } from "../../src/auth/agent_token";
@@ -483,12 +483,18 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
       join(config, "permissions.json"),
       JSON.stringify({
         default: "read-only",
+        later: true,
         sets: {
           "read-only": { tools: ["read", "write"] },
           scripter: { tools: ["codemode", "read"] },
           coder: { tools: ["codemode", "write", "edit"] },
-          boxed: { machines: ["local"] },
-          legacy: { tools: ["env", "bash"] },
+          boxed: {
+            machines: ["local"],
+            settings: ["read", "later"],
+            subagents: { maxEffort: 3, later: 1 },
+            later: 2,
+          },
+          legacy: { tools: ["env", "bash", "later:tool"] },
         },
       }),
     );
@@ -550,8 +556,31 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     const boxed = await userSpawn({ permissions: "boxed" });
     expect(record(boxed).permissions).toEqual({
       name: "boxed",
-      set: { environments: ["local"] },
+      set: {
+        environments: ["local"],
+        settings: ["read"],
+        subagents: { maxEffort: 3 },
+      },
     });
+    const newer = "permnewer";
+    await app.instance.create.create({
+      cid: newer,
+      permissions: {
+        name: "newer",
+        set: { tools: ["read", "later:tool"], later: 2 } as object,
+      },
+      permissionStep: {
+        caller: null,
+        request: "custom",
+        custom: { tools: ["read", "later:tool"] },
+        effort: null,
+      },
+    });
+    await call("POST", `/api/conversations/${newer}/deliver`, {
+      content: "work",
+    });
+    await idle(newer);
+    expect(requests.get(newer)![0]!.tools).toEqual(["read"]);
     const freshRun = await app.instance.durable.open(fresh);
     await setSafetyReviewOff(freshRun.conversation, true, BACKGROUND_CONTEXT);
     const hook = join(env.CHAT_DATA_DIR!, "hooks", "agents", fresh, "x.ts");
@@ -561,17 +590,22 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
         path: `file://${hook}`,
         content: "export default {};",
       }),
+      fauxToolCall("write", {
+        path: join(env.CHAT_DATA_DIR!, "plugin_builds", "x", "1", "server.js"),
+        content: "export default () => {};",
+      }),
     ]);
     await call("POST", `/api/conversations/${fresh}/deliver`, {
       content: "hook",
     });
-    await until(() => (requests.get(fresh)?.length ?? 0) >= 4, 30_000);
-    const hookReplies = requests.get(fresh)!.slice(2, 4);
+    await until(() => (requests.get(fresh)?.length ?? 0) >= 5, 30_000);
+    const hookReplies = requests.get(fresh)!.slice(2, 5);
     expect(
       hookReplies.map((r) =>
         r.messages.match(/(\w+) is refused: without the shell tools/g)?.at(-1),
       ),
     ).toEqual([
+      "write is refused: without the shell tools",
       "write is refused: without the shell tools",
       "write is refused: without the shell tools",
     ]);
@@ -639,7 +673,9 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     await setSafetyReviewOff(editorRun.conversation, true, BACKGROUND_CONTEXT);
     const setFile = join(root, "tester.json");
     await writeFile(setFile, JSON.stringify({ tools: ["read"] }));
+    const load = fauxToolCall("tool_search", { query: "recurse_settings" });
     scripts.set(editor, [
+      load,
       fauxToolCall("recurse_settings", {
         action: "set_permissions",
         name: "tester",
@@ -657,16 +693,17 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     await call("POST", `/api/conversations/${editor}/deliver`, {
       content: "edit sets",
     });
-    await until(() => (requests.get(editor)?.length ?? 0) >= 5, 30_000);
+    await until(() => (requests.get(editor)?.length ?? 0) >= 6, 30_000);
     const edits = requests.get(editor)!;
-    expect(edits[3]!.messages).toContain('\\"default\\": \\"tester\\"');
-    expect(edits[4]!.messages).toContain("read-only is built in");
+    expect(edits[4]!.messages).toContain('\\"default\\": \\"tester\\"');
+    expect(edits[5]!.messages).toContain("read-only is built in");
     const limited = await userSpawn({
       permissions_json: { tools: ["settings"], settings: ["read"] },
     });
     const limitedRun = await app.instance.durable.open(limited);
     await setSafetyReviewOff(limitedRun.conversation, true, BACKGROUND_CONTEXT);
     scripts.set(limited, [
+      load,
       fauxToolCall("recurse_settings", { action: "list_permissions" }),
       fauxToolCall("recurse_settings", {
         action: "set_sidebar_script",
@@ -681,13 +718,13 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     await call("POST", `/api/conversations/${limited}/deliver`, {
       content: "change settings",
     });
-    await until(() => (requests.get(limited)?.length ?? 0) >= 5, 30_000);
+    await until(() => (requests.get(limited)?.length ?? 0) >= 6, 30_000);
     const limitedSeen = requests.get(limited)!;
-    expect(limitedSeen[2]!.messages).toContain('\\"default\\": \\"tester\\"');
-    expect(limitedSeen[3]!.messages).toContain(
+    expect(limitedSeen[3]!.messages).toContain('\\"default\\": \\"tester\\"');
+    expect(limitedSeen[4]!.messages).toContain(
       "not permitted by custom: settings set_sidebar_script (yours: list_remotes",
     );
-    expect(limitedSeen[4]!.messages).toContain(
+    expect(limitedSeen[5]!.messages).toContain(
       "not permitted by custom: settings add_remote (yours: list_remotes",
     );
     const limitedChild = await spawn(
@@ -731,6 +768,15 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
       });
     const settings = (path: string, body?: unknown) =>
       browser(`/api/settings/permissions${path}`, body);
+    const lowered = await browser(
+      `/api/conversations/${effort.id}/remove-permission`,
+      { field: "tools", entry: "bash" },
+    );
+    expect(lowered.status, await lowered.text()).toBe(200);
+    expect(record(effort.id).permissions).toMatchObject({
+      name: "custom",
+      set: { tools: READER.filter((tool) => tool !== "bash") },
+    });
     const listed = (await (await settings("")).json()) as {
       default: string;
       sets: unknown[];
@@ -764,6 +810,13 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
       (await settings("/set", { name: "unnamed", set: { machines: null } }))
         .status,
     ).toBe(422);
+    const typo = await settings("/set", { name: "typo", set: { tool: [] } });
+    expect(typo.status).toBe(422);
+    expect(await typo.json()).toEqual({
+      detail: "set typo: unknown field tool",
+    });
+    const inlineTypo = await spawn({ permissions_json: { tool: ["read"] } });
+    expect(inlineTypo.response.status).toBe(422);
     expect((await settings("/default", { name: "reviewer" })).status).toBe(200);
     const builtIn = await settings("/delete", { name: "read-only" });
     expect(builtIn.status).toBe(422);
@@ -792,6 +845,39 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     expect(record(defaulted.id).permissions).toMatchObject({
       name: "reviewer",
     });
+    const createAs = async (id: string, caller?: string) => {
+      const response = await fetch(`${running.url}/api/conversations`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${remoteKey.key}`,
+          "content-type": "application/json",
+          ...(caller && { "x-recurse-agent-caller": caller }),
+        },
+        body: JSON.stringify({ id }),
+      });
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { id: string }).id;
+    };
+    const pageMade = await createAs("permpage");
+    expect(pageMade).toBe("permpage");
+    expect(await createAs(pageMade)).toBe(pageMade);
+    expect([pageMade, pickedId]).not.toContain(
+      await createAs(pageMade, "faraway"),
+    );
+    expect(await createAs(pickedId, "faraway")).not.toBe(pickedId);
+    const taken = await call(
+      "POST",
+      "/api/conversations/spawn",
+      { id: pageMade, title: "taken", prompt: "work" },
+      child,
+    );
+    expect(taken.status).toBe(200);
+    const outcome = async () =>
+      (
+        await call("GET", `/api/conversations/${pageMade}/spawn-outcome`)
+      ).json() as Promise<{ status?: string }>;
+    await until(async () => (await outcome()).status !== undefined, 30_000);
+    expect(await outcome()).toMatchObject({ status: "rejected" });
     const row = async (id: string) =>
       (
         (await (await call("GET", `/api/v1/agents/${id}`)).json()) as {
@@ -822,6 +908,10 @@ test("permission sets narrow, filter tools and guard routes through the fake pro
     const stored = JSON.parse(
       await Bun.file(join(config, "permissions.json")).text(),
     ) as Record<string, unknown>;
+    expect(stored).toMatchObject({
+      later: true,
+      sets: { reviewer: {}, boxed: { later: 2, machines: ["local"] } },
+    });
     delete stored.default;
     await writeFile(join(config, "permissions.json"), JSON.stringify(stored));
     const deployed = await remoteSpawn("permremote3");

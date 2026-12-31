@@ -317,7 +317,7 @@ export const tests: BrowserTest[] = [
       await browserExpect(
         page.locator(".activity-group-summary .turn-summary"),
       ).toHaveText(
-        "Ran 2 commands, published 11 files, 1 background shell finished",
+        "Ran 3 commands, published 11 files, 1 background shell finished",
       );
     } finally {
       await postFixture(base, "release", { agent, gate: "finish" });
@@ -758,7 +758,7 @@ export const tests: BrowserTest[] = [
         uploadThroughput: 256 * 1024,
       });
       await page.goto(`${base}#agent=${demo}`);
-      await page.locator("#input").waitFor();
+      await browserExpect(page.locator("#attach")).toBeEnabled();
       await page.locator("#file-input").setInputFiles({
         name: "big.bin",
         mimeType: "application/octet-stream",
@@ -773,17 +773,109 @@ export const tests: BrowserTest[] = [
         page.locator("#attachments .attach-chip"),
       ).toHaveCount(0);
       expect(isUpload((await failed).url())).toBeTrue();
-      await page.evaluate(() => {
-        const file = new File(["x"], "huge.bin");
-        Object.defineProperty(file, "size", { value: 2 ** 30 + 1 });
-        const drop = new Event("drop", { bubbles: true, cancelable: true });
-        Object.defineProperty(drop, "dataTransfer", {
-          value: { files: [file], types: ["Files"] },
-        });
-        document.querySelector("#composer")!.dispatchEvent(drop);
+
+      const parts: number[] = [];
+      page.on("request", (request) => {
+        const offset = new URL(request.url()).searchParams.get("offset");
+        if (request.method() === "PUT" && offset) parts.push(Number(offset));
       });
+      const network = (offline: boolean, uploadThroughput: number) =>
+        cdp.send("Network.emulateNetworkConditions", {
+          offline,
+          latency: 0,
+          downloadThroughput: -1,
+          uploadThroughput,
+        });
+      await network(false, 16 * 1024 * 1024);
+      const large = Buffer.from(
+        new Uint8Array(40 * 1024 * 1024).map((_, i) => i % 251),
+      );
+      await page.locator("#file-input").setInputFiles({
+        name: "parts.bin",
+        mimeType: "application/octet-stream",
+        buffer: large,
+      });
+      const bar = page.getByRole("progressbar", {
+        name: "Uploading parts.bin",
+      });
+      await browserExpect
+        .poll(async () => Number(await bar.getAttribute("aria-valuenow")))
+        .toBeGreaterThan(20);
+      const outage = Promise.withResolvers<void>();
+      let failures = 0;
+      page.on("requestfailed", (request) => {
+        if (request.method() === "PUT" && ++failures === 6) outage.resolve();
+      });
+      await network(true, -1);
+      await outage.promise;
+      await browserExpect(bar).toBeVisible();
+      const finished = page.waitForResponse(
+        async (response) =>
+          response.request().method() === "PUT" &&
+          response.ok() &&
+          "url" in (await response.json()),
+      );
+      await network(false, -1);
+      const { url } = await (await finished).json();
+      const stored = await page.request.get(new URL(url, base).href);
+      expect(large.equals(new Uint8Array(await stored.body()))).toBeTrue();
+      expect(parts[0]).toBe(0);
+      expect(parts[1]).toBeGreaterThan(0);
+      await page.getByRole("button", { name: "Remove parts.bin" }).click();
+      const dropFile = (name: string, size: number) =>
+        page.evaluate(
+          ([name, size]) => {
+            const file = new File(["x"], name);
+            Object.defineProperty(file, "size", { value: size });
+            const drop = new Event("drop", { bubbles: true, cancelable: true });
+            Object.defineProperty(drop, "dataTransfer", {
+              value: { files: [file], types: ["Files"] },
+            });
+            document.querySelector("#composer")!.dispatchEvent(drop);
+          },
+          [name, size] as const,
+        );
+
+      const partSize = 32 * 1024 * 1024;
+      const lastAsked = Promise.withResolvers<void>();
+      await page.route(/filename=lost\.bin/, async (route) => {
+        const offset = new URL(route.request().url()).searchParams.get(
+          "offset",
+        );
+        if (route.request().method() !== "PUT") await route.continue();
+        else if (Number(offset)) await route.fulfill({ status: 500, json: {} });
+        else
+          await route.fulfill({
+            json: { received: offset === null ? 0 : partSize },
+          });
+        if (offset === null && parts.length === 6) lastAsked.resolve();
+      });
+      await page.evaluate(() =>
+        Object.defineProperty(document, "hidden", {
+          value: true,
+          configurable: true,
+        }),
+      );
+      parts.length = 0;
+      await dropFile("lost.bin", 2 * partSize);
+      await lastAsked.promise;
+      await browserExpect(
+        page.locator("#attachments .attach-chip.failed .retry"),
+      ).toBeVisible();
+      expect(parts).toEqual([0, partSize, 0, partSize, 0, partSize]);
+      await page.evaluate(() => Reflect.deleteProperty(document, "hidden"));
+      await page.getByRole("button", { name: "Remove lost.bin" }).click();
+      await page.route(/filename=whole\.bin/, (route) =>
+        route.fulfill({ status: 405, json: {} }),
+      );
+      await dropFile("whole.bin", 2 ** 30 + 1);
       await browserExpect(page.locator("#attachments [role=alert]")).toHaveText(
-        "Not attached: huge.bin is larger than 1 GB, the largest file you can attach.",
+        "Not attached: whole.bin is larger than 1 GB, the largest file this server can take.",
+      );
+      await page.getByRole("button", { name: "Remove whole.bin" }).click();
+      await dropFile("huge.bin", 10 * 2 ** 30 + 1);
+      await browserExpect(page.locator("#attachments [role=alert]")).toHaveText(
+        "Not attached: huge.bin is larger than 10 GB, the largest file you can attach.",
       );
       await browserExpect(
         page.locator("#attachments .attach-chip"),

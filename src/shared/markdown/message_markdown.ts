@@ -20,8 +20,23 @@ export const documentParser = (...extra: MarkedExtension[]) =>
   );
 const documents = documentParser();
 const messages = documentParser({
+  breaks: true,
   renderer: { html: escapedHtml },
+  extensions: [
+    {
+      name: "br",
+      level: "inline",
+      tokenizer(src) {
+        const raw = /^<br(?: ?\/)?>/i.exec(src)?.[0];
+        return raw ? { type: "br", raw } : undefined;
+      },
+    },
+  ],
   tokenizer: {
+    html(src) {
+      // A break on its own line must not start a raw HTML block.
+      return /^ {0,3}<br(?: ?\/)?>/i.test(src) ? undefined : false;
+    },
     def(src) {
       // A note is prose in replies, not a reference link to its definition.
       return /^ {0,3}\[\^/.test(src) ? undefined : false;

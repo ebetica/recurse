@@ -11,11 +11,16 @@ type Katex = typeof katexDefault;
 let library: Promise<Katex> | null = null;
 let loaded: Katex | null = null;
 
-function loadKatex(): Promise<Katex> {
-  library ??= import("katex").then((mod) => {
-    loaded = mod.default as unknown as Katex;
-    return loaded;
-  });
+export function loadKatex(): Promise<Katex> {
+  library ??= import("katex")
+    .then((mod) => {
+      loaded = mod.default as unknown as Katex;
+      return loaded;
+    })
+    .catch((error) => {
+      library = null;
+      throw error;
+    });
   return library;
 }
 
@@ -63,12 +68,7 @@ export function renderMathIn(root: ParentNode): void {
     .then((katex) => {
       fillPlaceholders(root, katex);
     })
-    .catch(() => {
-      // Invariant: A failed chunk fetch must not pin math dead: drop the
-      // rejected promise so the next paint retries instead of re-rejecting
-      // forever.
-      library = null;
-    });
+    .catch(() => {});
 }
 
 export function fillPlaceholders(

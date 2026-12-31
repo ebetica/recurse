@@ -1,15 +1,14 @@
 // Slash platform commands call endpoints, never enter model prompts. They share
-// skill autocomplete but remain labeled actions; composer.ts executes.
+// skill autocomplete but remain labeled actions; composer-commands.ts executes.
 
+import {
+  type Command,
+  point,
+} from "../../src/shared/extension_points/index.js";
 import { actionStatusText } from "../thread-render/thread-markers.js";
 
-export interface ComposerCommand {
-  name: string;
-  description: string;
-}
-
 // Order = the order shown in the autocomplete's Actions group.
-const COMPOSER_COMMANDS: ComposerCommand[] = [
+const COMPOSER_COMMANDS: readonly Command[] = [
   {
     name: "compact",
     description: "Summarize context and continue with less history · Action",
@@ -17,11 +16,6 @@ const COMPOSER_COMMANDS: ComposerCommand[] = [
   {
     name: "clear",
     description: "Delete this history and start fresh · Action",
-  },
-  {
-    name: "btw",
-    description:
-      "Ask a read-only side conversation that starts from here · Action",
   },
   {
     name: "rename",
@@ -34,6 +28,14 @@ const COMPOSER_COMMANDS: ComposerCommand[] = [
   },
 ];
 
+const allCommands = point("composer.commands", () => COMPOSER_COMMANDS);
+/** A command from a plugin, also one that replaces Recurse's own. */
+export const pluginCommand = (name: string): Command | undefined =>
+  allCommands().find((command) => command.name === name && command.run);
+
+export const alternateSend = () =>
+  allCommands().find((command) => command.run && command.alternateSend);
+
 // Conversation-free actions remain available in drafts; revive opens a finder.
 const GLOBAL_COMMANDS = new Set(["revive"]);
 
@@ -43,7 +45,6 @@ const COMMAND_NAMES = new Set(COMPOSER_COMMANDS.map((c) => c.name));
 export const COMPOSER_COMMAND_ENDPOINT: Record<string, string> = {
   compact: "compact",
   clear: "clear",
-  btw: "side",
   rename: "rename",
 };
 
@@ -52,18 +53,18 @@ interface ComposerCommandMatch {
   question?: string;
 }
 
-/** Match bare actions and the text owned by /btw and /rename. */
+/** Keep /btw reserved when its plugin is off: a side question must never go to the main chat. */
 export function matchComposerCommand(
   text: string,
 ): ComposerCommandMatch | null {
   const trimmed = text.trim();
   if (!trimmed.startsWith("/")) return null;
   const body = trimmed.slice(1);
-  for (const name of ["btw", "rename"]) {
-    if (body === name) return { name, question: "" };
-    if (body.startsWith(`${name} `))
-      return { name, question: body.slice(name.length + 1).trim() };
-  }
+  const typed = /^\S+/.exec(body)?.[0] ?? "";
+  if (typed === "btw" || pluginCommand(typed))
+    return { name: typed, question: body.slice(typed.length).trim() };
+  if (body === "rename" || body.startsWith("rename "))
+    return { name: "rename", question: body.slice(6).trim() };
   return COMMAND_NAMES.has(body) ? { name: body } : null;
 }
 
@@ -72,10 +73,12 @@ export interface CommandContext {
   hasParent: boolean;
 }
 
-export function availableCommands(ctx: CommandContext): ComposerCommand[] {
+export function availableCommands(ctx: CommandContext): readonly Command[] {
   if (ctx.isDraft)
-    return COMPOSER_COMMANDS.filter((c) => GLOBAL_COMMANDS.has(c.name));
-  return COMPOSER_COMMANDS;
+    return allCommands().filter(
+      (c) => (c.run && !c.alternateSend) || GLOBAL_COMMANDS.has(c.name),
+    );
+  return allCommands();
 }
 
 // Commands whose name matches the typed partial, prefix hits first — mirrors
@@ -84,7 +87,7 @@ export function matchingCommands(
   query: string,
   ctx: CommandContext,
   includePlatformActions = true,
-): ComposerCommand[] {
+): Command[] {
   if (!includePlatformActions) return [];
   const folded = query.toLowerCase();
   return availableCommands(ctx)

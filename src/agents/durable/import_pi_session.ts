@@ -66,10 +66,7 @@ const messageKinds: Record<string, string> = {
 const record = (value: unknown): value is Rec =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const PAGE_ENTRIES = 64;
-const SAFETY_MODULE = new URL(
-  "../../extensions/core/safety/durable.ts",
-  import.meta.url,
-).href;
+const SAFETY_MODULE = new URL("../../safety/durable.ts", import.meta.url).href;
 
 export interface PiImportOptions {
   conversationId: string;
@@ -404,6 +401,7 @@ export async function importPiSession(
         model,
         thinkingLevel: options.settings.thinkingLevel,
         cwd: options.settings.cwd,
+        modelTools: { add: [] },
       },
     });
     const droppedNames = Object.keys(options.settings.environment).filter(

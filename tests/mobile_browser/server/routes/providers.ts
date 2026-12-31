@@ -47,7 +47,15 @@ export function routes(fx: Fixture): Routes {
           )
         )
           return fauxAssistantMessage("OK");
-        return context.messages.at(-1)?.role === "toolResult"
+        const last = context.messages.findLast(
+          (message) => message.role !== "system",
+        );
+        if (last?.role !== "toolResult")
+          return fauxAssistantMessage(
+            [fauxToolCall("tool_search", { query: "recurse_settings" })],
+            { stopReason: "toolUse" },
+          );
+        return last.toolName !== "tool_search"
           ? fauxAssistantMessage(
               `Theme CSS selected. Open ${destination} to edit it.`,
             )

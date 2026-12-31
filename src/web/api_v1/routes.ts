@@ -2,9 +2,17 @@
 // Context reads never open stores or scan history; cold/unknown usage is null.
 // Compaction shares the owner lifecycle. Keys see only their subtree;
 // creates share /spawn admission, bounded by the key root's set and quotas.
+import { AsyncMutex } from "../../utils";
+import { registerContracts } from "./plugins";
+import type { DurableHost } from "../../agents/durable/host";
+import { agentContext } from "../../agents/runtime";
+import { displayCommand } from "../../pi_bg_shell";
+import { maskCredentialTokens } from "../../tool_projection";
+import { shellSummary } from "./shells";
+import { registerAccount, type AccountDeps } from "./account";
+import { endpoint } from "./endpoint";
 import { dirname } from "node:path";
 import { brandingFile, readBrand } from "../../branding";
-import { SERVICE_MESSAGE_MAX_CHARS } from "../../auth/service";
 import { pyStrip } from "../../auth/provider_store";
 import { randomBytes } from "node:crypto";
 import { inertReason, inScope } from "../../auth";
@@ -34,26 +42,20 @@ import {
 } from "../../shared/api_v1_schema";
 import { agent, agentStatus } from "../../shared/agent_metadata/index";
 
-interface Shell {
-  id: string;
-  mode: "background" | "monitor";
-  command: string;
-  elapsed_seconds: number;
-}
-interface Deps {
+import { registerAgentRoutes, type AgentDeps } from "./agents";
+import { registerMessageRoutes } from "./messages";
+
+interface Deps extends AccountDeps, AgentDeps {
+  plugins: Parameters<typeof registerContracts>[1];
+  pluginAccess: Parameters<typeof registerContracts>[2];
+  events: Handler;
   compact(cid: string, ex: Exchange): Promise<unknown>;
   changeSidebarTags: (
     ex: Exchange,
     key?: { by: string; allowed(id: string): boolean },
   ) => Promise<{ missing: string[] }>;
-  /** The stored conversation record, for API key scope checks. */
-  load(id: string): Record<string, unknown> | null;
   tree(): TreeRow[];
-  shells(id: string): { items: Shell[] };
-  queued(id: string): number;
-  context(row: TreeRow): AgentStatus["context"];
-  runningHooks(id: string): AgentStatus["running_hooks"];
-  requireReady(): void;
+  reads: ReturnType<typeof agentReads>;
   treeReady(): boolean;
   themesFile: string;
   displayName: string;
@@ -69,8 +71,6 @@ interface Deps {
   spawnOutcome(cid: string): Promise<Record<string, unknown> | null>;
   /** Whether the request's API key still verifies (revocation mid-wait). */
   keyLive(ex: Exchange): Promise<boolean>;
-  /** Seconds until this key may create again; 0 records the create. */
-  createRetryAfter(id: string): number;
   /** The agents the caller may read; null reads every agent. */
   readable(ex: Exchange): ((cid: string) => boolean) | null;
 }
@@ -87,39 +87,13 @@ const CREATE_FIELDS = new Set([
 ]);
 const CREATE_WAIT_MS = 20_000;
 
-function endpoint(handler: Handler): Handler {
-  return async (ex) => {
-    try {
-      const response = await handler(ex);
-      response.headers.set("cache-control", "no-store");
-      return response;
-    } catch (error) {
-      if (!(error instanceof HttpError)) throw error;
-      return jsonResponse(
-        {
-          detail: String(error.detail),
-          code:
-            (
-              {
-                401: "unauthorized",
-                403: "forbidden",
-                404: "not_found",
-                409: "conflict",
-                413: "too_large",
-                429: "rate_limited",
-                503: "not_ready",
-              } as Record<number, string>
-            )[error.status] ?? "invalid_request",
-        },
-        error.status,
-        { ...error.headers, "cache-control": "no-store" },
-      );
-    }
-  };
-}
-
 export function registerApiV1(router: Router, deps: Deps): void {
-  let admissions: Promise<void> = Promise.resolve();
+  registerAccount(router, deps);
+  registerContracts(router, deps.plugins, deps.pluginAccess);
+  router.raw("GET /api/v1/events", endpoint(deps.events), {
+    longRunning: true,
+  });
+  const admissions = new AsyncMutex();
   /** Null for callers without a key; else the key and its scope test. */
   const keyScope = (ex: Exchange) => {
     const key = apiKeyOf(ex);
@@ -135,26 +109,17 @@ export function registerApiV1(router: Router, deps: Deps): void {
     if (keyScope(ex)?.allowed(id) === false)
       throw new HttpError(404, "agent not found");
   };
-  const rows = (ex: Exchange) => {
+  const visible = (ex: Exchange) => {
     deps.requireReady();
     const readable = deps.readable(ex);
     const tree = deps.tree();
-    return (
-      readable ? tree.filter((row) => readable(String(row.id))) : tree
-    ).map((row) => ({
-      ...agent(
-        row,
-        deps.shells(String(row.id)).items,
-        deps.queued(String(row.id)),
-      ),
-      context: deps.context(row),
-      ...runningHooks(String(row.id)),
-    }));
+    return readable ? tree.filter((row) => readable(String(row.id))) : tree;
   };
-  const runningHooks = (id: string) => {
-    const hooks = deps.runningHooks(id);
-    return hooks?.length ? { running_hooks: hooks } : {};
-  };
+  const rows = (ex: Exchange) => visible(ex).map(deps.reads.project);
+  registerAgentRoutes(router, deps, (ex, id) =>
+    rows(ex).find((a) => a.id === id),
+  );
+  registerMessageRoutes(router, deps.conversationRoutes);
   const subtree = (agents: AgentStatus[], root: string): AgentStatus[] => {
     if (!agents.some((a) => a.id === root))
       throw new HttpError(404, "agent not found");
@@ -231,23 +196,10 @@ export function registerApiV1(router: Router, deps: Deps): void {
       });
     }),
   );
-  router.get(
-    "/api/v1/agents/{id}",
-    endpoint(async (ex) => {
-      requireInScope(ex, ex.params.id!);
-      const found = rows(ex).find((a) => a.id === ex.params.id);
-      if (!found) throw new HttpError(404, "agent not found");
-      const shells = deps
-        .shells(found.id)
-        .items.map(({ id, mode, command, elapsed_seconds }) => ({
-          id,
-          mode,
-          command,
-          elapsed_seconds,
-        }));
-      return jsonResponse({ ...found, shells });
-    }),
-  );
+  registerAgentRead(router, deps.reads, (ex, id) => {
+    requireInScope(ex, id);
+    return visible(ex).find((a) => String(a.id) === id);
+  });
   router.get(
     "/api/v1/agents/{id}/messages",
     endpoint(async (ex) => {
@@ -295,8 +247,6 @@ export function registerApiV1(router: Router, deps: Deps): void {
       const body = await jsonDictBody(ex);
       if (typeof body.text !== "string" || !pyStrip(body.text))
         throw new HttpError(422, "text must be nonempty");
-      if (Array.from(body.text).length > SERVICE_MESSAGE_MAX_CHARS)
-        throw new HttpError(413, "message is too large");
       if (body.interrupt !== undefined && typeof body.interrupt !== "boolean")
         throw new HttpError(422, "interrupt must be a boolean");
       if (
@@ -410,11 +360,6 @@ export function registerApiV1(router: Router, deps: Deps): void {
               `this key's agents are at max_agents (${scope.key.max_agents})`,
               { "retry-after": "60" },
             );
-          const wait = deps.createRetryAfter(scope.key.id);
-          if (wait > 0)
-            throw new HttpError(429, "too many creates", {
-              "retry-after": String(wait),
-            });
         }
         narrowed = (
           await deps.admitSpawn(
@@ -430,9 +375,7 @@ export function registerApiV1(router: Router, deps: Deps): void {
           )
         ).narrowed;
       };
-      const turn = admissions.then(admit);
-      admissions = turn.catch(() => {});
-      await turn;
+      await admissions.run(admit);
       const deadline = Date.now() + CREATE_WAIT_MS;
       for (;;) {
         const outcome = await deps.spawnOutcome(id);
@@ -457,6 +400,49 @@ export function registerApiV1(router: Router, deps: Deps): void {
         }
         await Bun.sleep(500);
       }
+    }),
+  );
+}
+
+export function agentReads(durable: DurableHost) {
+  const shells = (cid: string) => {
+    const view = durable.shells(cid);
+    const items = view.items.map((item) => ({
+      ...item,
+      command: maskCredentialTokens(displayCommand(item.command)),
+    }));
+    return { ...view, items };
+  };
+  const project = (row: Readonly<Record<string, unknown>>): AgentStatus => {
+    const id = String(row.id);
+    const hooks = durable.hooks.running(id);
+    const { config } = durable.deps;
+    return {
+      ...agent(row, shells(id).items, durable.metadata(id).pending.length),
+      context: config
+        ? agentContext(row, durable.cachedContextUsage(id), config)
+        : null,
+      ...(hooks?.length ? { running_hooks: hooks } : {}),
+    };
+  };
+  return { shells, project };
+}
+
+export function registerAgentRead(
+  router: Router,
+  reads: Deps["reads"],
+  lookup: (
+    ex: Exchange,
+    id: string,
+  ) => Readonly<Record<string, unknown>> | undefined | null,
+) {
+  router.get(
+    "/api/v1/agents/{id}",
+    endpoint(async (ex) => {
+      const found = lookup(ex, ex.params.id!);
+      if (!found) throw new HttpError(404, "agent not found");
+      const shells = reads.shells(String(found.id)).items.map(shellSummary);
+      return jsonResponse({ ...reads.project(found), shells });
     }),
   );
 }

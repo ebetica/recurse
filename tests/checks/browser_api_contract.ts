@@ -101,9 +101,13 @@ function shapeOf(
   throw new Error(`unsupported type ${checker.typeToString(type)}`);
 }
 
-/** The current route list, read from src/shared/api/routes.ts. */
+/** The browser contract includes shipped plugins even when switched off. */
 export function currentContract(): Contract {
-  const program = ts.createProgram([ROUTES], {
+  const files = [
+    ROUTES,
+    ...new Bun.Glob("src/extensions/plugins/*/addresses.ts").scanSync("."),
+  ];
+  const program = ts.createProgram(files, {
     strict: true,
     noEmit: true,
     skipLibCheck: true,
@@ -112,14 +116,17 @@ export function currentContract(): Contract {
     moduleResolution: ts.ModuleResolutionKind.Bundler,
   });
   const checker = program.getTypeChecker();
-  const source = program.getSourceFile(ROUTES)!;
-  const routes = checker
-    .getExportsOfModule(checker.getSymbolAtLocation(source)!)
-    .find((symbol) => symbol.name === "ApiRoutes")!;
+  const routes = files.flatMap((file) => {
+    const source = program.getSourceFile(file)!;
+    const api = checker
+      .getExportsOfModule(checker.getSymbolAtLocation(source)!)
+      .find((symbol) => symbol.name === "ApiRoutes")!;
+    return checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(api));
+  });
   const contract: Contract = {};
-  for (const route of checker
-    .getPropertiesOfType(checker.getDeclaredTypeOfSymbol(routes))
-    .sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const route of routes.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (Object.hasOwn(contract, route.name))
+      throw new Error("Duplicate address: " + route.name);
     const entry = checker.getTypeOfSymbol(route);
     const part = (name: string) => {
       const symbol = entry.getProperty(name);

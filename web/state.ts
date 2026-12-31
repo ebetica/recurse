@@ -6,6 +6,8 @@ import { ConversationCache } from "./conversation/cache/index.js";
 import type { PendingManualTitle } from "./title-actions.js";
 
 export const DRAFT = "__draft__";
+// A pending delete hides the branch before the server confirms removal.
+export const removedAgents = new Set<string>();
 export const LAST_AGENT_KEY = "recurse.lastAgent";
 /** Side frame: one conversation, no tree/panes/history/global shortcuts. */
 export const embedded =

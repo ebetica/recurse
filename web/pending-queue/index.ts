@@ -18,6 +18,7 @@ export {
 } from "./pending-actions.js";
 export {
   committedUserEntries,
+  markSendsPlaced,
   optPending,
   pruneOptimistic,
   recordOptimisticPending,

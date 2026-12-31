@@ -3,7 +3,8 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect as browserExpect } from "playwright/test";
-import { startEnvironment } from "../../src/environments/serve";
+import type { PermissionSets } from "../../src/shared/api";
+import { startEnvironment } from "../backend/fixtures/environment";
 import {
   openPage,
   postFixture,
@@ -43,12 +44,12 @@ export const tests: BrowserTest[] = [
           await gotoRoot(page, base);
           await page.locator(".agent").first().waitFor();
           await browserExpect(
-            page.locator(".agent .environment-chip"),
+            page.locator(
+              `.agent[data-id="${rootAgentId()}"] .environment-chip`,
+            ),
           ).toHaveCount(0);
           await openSettingsPanel(page);
-          await page
-            .locator('#settings-nav button[data-cat="environments"]')
-            .click();
+          await page.locator('#settings-nav button[data-cat="agents"]').click();
           await page
             .getByRole("button", { name: /^Add an environment/ })
             .click();
@@ -135,10 +136,140 @@ export const tests: BrowserTest[] = [
           ).toHaveCount(0);
           await screenshot(page, `environments/header-chip-${width}`);
 
+          if (!phone) {
+            const { cid } = await postFixture(base, "environment-picture", {
+              label,
+            });
+            await page.goto(`${base}#agent=${cid}`);
+            const plots = page.locator('#messages img[alt="plot"]');
+            await browserExpect(plots.first()).toHaveJSProperty(
+              "naturalWidth",
+              20,
+            );
+            await postFixture(base, "environment-picture", { move: true });
+            await browserExpect(header).toBeHidden();
+            await postFixture(base, "environment-picture");
+            const second = await plots
+              .nth(1)
+              .evaluate(async (img: HTMLImageElement) => {
+                await img.decode();
+                return img.naturalWidth;
+              });
+            await page
+              .locator("#messages a[data-file-environment]")
+              .filter({ hasText: "picture.svg" })
+              .click();
+            const viewer = page.locator(".image-view");
+            const picture = viewer.locator("img.files-image");
+            await browserExpect(picture).toHaveJSProperty("naturalWidth", 20);
+            const requested = page.waitForRequest((req) => {
+              const url = new URL(req.url());
+              return (
+                url.pathname.endsWith("/path-image") &&
+                url.searchParams.has("download")
+              );
+            });
+            const downloading = page.waitForEvent("download");
+            await viewer.getByRole("button", { name: "Download" }).click();
+            const download = await downloading;
+            expect(await Bun.file((await download.path())!).text()).toContain(
+              'width="20"',
+            );
+            await page.reload();
+            await browserExpect(picture).toHaveJSProperty("naturalWidth", 20);
+            expect({
+              second,
+              download: new URL((await requested).url()).searchParams.get(
+                "machine",
+              ),
+              restored: new URL(
+                (await picture.getAttribute("src"))!,
+                base,
+              ).searchParams.get("machine"),
+            }).toEqual({ second: 40, download: label, restored: label });
+            await gotoRoot(page, base);
+            await startNewAgent(page);
+            await picker.click();
+            await option.click();
+          }
+          const set = "paired-" + width;
+          const environments = ["local", label, "unavailable", "new:demo"];
+          const saveUrl = base + "api/settings/permissions/set";
+          expect(
+            (
+              await page.request.post(saveUrl, {
+                data: { name: set, set: { environments } },
+              })
+            ).ok(),
+          ).toBeTrue();
+          const switchPlugin = async (on: boolean) => {
+            await openSettingsPanel(page);
+            await page
+              .locator('#settings-nav button[data-cat="plugins"]')
+              .click();
+            const toggle = page.getByRole("switch", {
+              name: "Environments",
+              exact: true,
+            });
+            await toggle.click();
+            await browserExpect(toggle).toBeEnabled();
+            await browserExpect(toggle).toBeChecked({ checked: on });
+            if (phone) await page.keyboard.press("Escape");
+            await page.getByRole("button", { name: "Close settings" }).click();
+          };
+          await switchPlugin(false);
           await openSettingsPanel(page);
-          await page
-            .locator('#settings-nav button[data-cat="environments"]')
-            .click();
+          await page.locator('#settings-nav button[data-cat="agents"]').click();
+          const permissions = page.getByRole("button", {
+            name: /^Permissions/,
+          });
+          await browserExpect(permissions).toBeVisible();
+          await browserExpect(
+            page.locator(".environments-settings"),
+          ).toHaveCount(0);
+          await screenshot(page, `environments/off-${width}`);
+          await permissions.click();
+          await page.getByRole("button", { name: "Edit " + set }).click();
+          await browserExpect(
+            page.getByLabel(label, { exact: true }),
+          ).toBeChecked();
+          await page.getByLabel("Its whole tree").check();
+          const saved = page.waitForResponse(saveUrl);
+          await page.getByRole("button", { name: "Save" }).click();
+          const result = await saved;
+          expect(result.ok()).toBeTrue();
+          const { sets }: PermissionSets = await result.json();
+          expect(sets.find((entry) => entry.name === set)?.set).toEqual({
+            environments,
+            messages: "tree",
+          });
+          await closeDetails(page);
+          if (phone) await page.keyboard.press("Escape");
+          await page.getByRole("button", { name: "Close settings" }).click();
+          if (!phone) {
+            await browserExpect(picker).toHaveCount(0);
+            const refused = page.waitForResponse(
+              (response) =>
+                response.url() === base + "api/conversations" &&
+                response.request().method() === "POST",
+            );
+            await page.locator("#input").fill("do not run here");
+            await page.locator("#send").click();
+            expect((await refused).status()).toBe(422);
+            expect((await refused).request().postDataJSON().environment).toBe(
+              label,
+            );
+          }
+          await page.goto(base + "#agent=" + id);
+          await browserExpect(header).toHaveText(chip);
+          await browserExpect(
+            page.locator(`.agent[data-id="${id}"] .environment-chip`),
+          ).toHaveText(chip);
+          await screenshot(page, `environments/off-chip-${width}`);
+          await switchPlugin(true);
+
+          await openSettingsPanel(page);
+          await page.locator('#settings-nav button[data-cat="agents"]').click();
           await opener.click();
           const remove = entry.getByRole("button", { name: `Remove ${label}` });
           await expectHitCorners(remove);
@@ -158,9 +289,10 @@ export const tests: BrowserTest[] = [
           await screenshot(page, `environments/removed-${width}`);
           if (phone) await page.keyboard.press("Escape");
           await page.getByRole("button", { name: "Close settings" }).click();
+          await browserExpect(header).toHaveText(chip);
           await browserExpect(
-            page.locator(".environment-chip:visible"),
-          ).toHaveCount(0);
+            page.locator(`.agent[data-id="${id}"] .environment-chip`),
+          ).toHaveText(chip);
         } finally {
           await context.close();
         }
@@ -191,11 +323,11 @@ export const tests: BrowserTest[] = [
             await page.locator(".agent").first().waitFor();
             await openSettingsPanel(page);
             await page
-              .locator('#settings-nav button[data-cat="environments"]')
+              .locator('#settings-nav button[data-cat="agents"]')
               .click();
             const settings = page.locator(".environments-settings");
             await browserExpect(settings).toContainText(
-              "Launchers: broken, demo. An agent created on new:broken gets its own computer",
+              "Launchers: broken, demo",
             );
             const running = page.locator(
               `.environment-entry[data-environment="${demo}"]`,

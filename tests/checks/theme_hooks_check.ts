@@ -17,13 +17,14 @@ const hooks: Record<string, string[]> = {
   "web/panes.ts": ["pane"],
 };
 const protectedSurfaces: Record<string, string[]> = {
-  "web/explorer/viewer.ts": ["file-destination"],
+  "src/extensions/plugins/files/web/explorer/viewer.ts": ["file-destination"],
   "web/settings/auth.ts": ["provider-sign-in"],
   "web/settings/backends.ts": ["remote-sign-in"],
-  "web/settings/mcp.ts": ["service-sign-in"],
+  "src/extensions/plugins/mcp/web-status.ts": ["service-sign-in"],
+  "web/settings/layout.ts": ["access"],
   "web/settings.ts": ["change-password"],
   "web/settings/two-factor.ts": ["two-factor-sign-in"],
-  "web/side-pane.ts": ["embedded-side"],
+  "src/extensions/plugins/side-chats/web.ts": ["embedded-side"],
   "web/conversation/chrome.ts": ["safety-warning"],
   "web/sidebar/agent-row.ts": ["safety-warning"],
   "web/thread-render.ts": ["safety-notice", "safety-denial"],

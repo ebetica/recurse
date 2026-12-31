@@ -21,6 +21,7 @@ import { personalizeOpenRouterCatalog } from "@earendil-works/pi-ai/providers/op
 import { createModels } from "@earendil-works/pi-ai";
 import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 
 import {
@@ -347,7 +348,11 @@ function withProviderTransport(provider: Provider): Provider {
 }
 
 /** Stamp responses with the requested effort. */
-export function withRequestedEffort(models: Models): Models {
+export function withRequestedEffort(
+  models: Models,
+  turn: (models: Models) => Models["streamSimple"],
+): Models {
+  const send = turn(models);
   return new Proxy(models, {
     get(target, key) {
       if (key === "streamSimple")
@@ -357,7 +362,7 @@ export function withRequestedEffort(models: Models): Models {
           const thinkingLevel = options?.reasoning ?? "off";
           const errors: TurnErrorText = { replies: new WeakMap() };
           const request = { ...options, [TURN_ERROR_TEXT]: errors };
-          const stream = target.streamSimple(model, context, request);
+          const stream = send(model, context, request);
           let offerPicker: boolean | undefined;
           return mapStreamMessages(stream, (message, terminal) => {
             message.thinkingLevel = thinkingLevel;
@@ -871,13 +876,18 @@ function customKey(
 ): ApiKeyAuth {
   return {
     name: `${spec.env_key} API key`,
-    resolve: async ({ credential }) => {
+    resolve: async ({ credential, signal }) => {
+      if (spec.plugin) {
+        const key = await spec.plugin.resolve(signal);
+        if (key) return { auth: { apiKey: key }, source: "plugin provider" };
+        if (!spec.plugin.settings) credential = undefined;
+      }
       if (credential?.key)
         return {
           auth: { apiKey: credential.key },
           source: "stored credential",
         };
-      const value = envValue(id);
+      const value = spec.env_key && envValue(id);
       return value
         ? { auth: { apiKey: value }, source: spec.env_key }
         : undefined;
@@ -891,15 +901,21 @@ function customProvider(
   envValue: (provider: string) => string | undefined,
 ): Provider {
   const api =
-    spec.wire_api === "responses" ? "openai-responses" : "openai-completions";
+    spec.wire_api === "messages"
+      ? "anthropic-messages"
+      : spec.wire_api === "responses"
+        ? "openai-responses"
+        : "openai-completions";
   return createProvider({
     id,
     baseUrl: spec.base_url,
     auth: { apiKey: customKey(id, spec, envValue) },
     api:
-      api === "openai-responses"
-        ? openAIResponsesApi()
-        : openAICompletionsApi(),
+      api === "anthropic-messages"
+        ? anthropicMessagesApi()
+        : api === "openai-responses"
+          ? openAIResponsesApi()
+          : openAICompletionsApi(),
     models: spec.models.map((model) => ({
       id: model.id,
       name: model.label || model.id,

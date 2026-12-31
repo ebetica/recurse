@@ -10,9 +10,8 @@ import {
   type Stats,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { searchFile } from "./transcript";
+import { searchFile, STATE_FILE } from "./transcript";
 
-export const STATE_FILE = "message-search-state.json";
 export interface ProjectionState {
   version: number;
   file: string;

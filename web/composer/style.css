@@ -22,17 +22,18 @@
   transform: translateX(-50%) translateY(0); }
 @media (hover: hover) { #scroll-btn:hover { color: var(--text); border-color: var(--accent-dim); } }
 #composer-shell { position: relative; }
-#composer, .composer-box { --composer-input-padding: var(--space-3); --composer-button-size: 28px;
+#composer, .composer-box { --composer-input-padding: var(--space-3);
   width: 100%; margin: 0; background: var(--panel-2);
-  border: 1px solid var(--border); border-radius: 14px;
+  border: 1px solid var(--border); border-radius: var(--composer-radius, 14px);
   padding: var(--space-2);
   align-items: flex-end; position: relative;
   transition: border-color var(--motion-fast); }
 .composer-box:where(:not(#composer)) { display: flex; gap: var(--space-3); }
-#composer { display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 0 var(--space-3); }
+#composer { --composer-input-padding: var(--space-2); --composer-button-size: 28px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--space-4) var(--space-3); padding: var(--space-3); }
+@media (pointer: coarse) { #composer { --composer-button-size: 32px; } }
 #composer:focus-within, .composer-box:focus-within { border-color: var(--accent-dim); }
-#composer.dragover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
 #input, .composer-input { flex: 1; border: 0; background: none; resize: none; outline: none;
   color: var(--text); font: inherit; max-height: 180px; padding: var(--composer-input-padding) 0; }
 #input::placeholder, .composer-input::placeholder { color: var(--text-placeholder); }
@@ -90,17 +91,18 @@
   color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .agent-option-path { color: var(--muted); font: 0.6875rem/1.35 var(--font-mono); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
-#composer > :where(#attach, #send) { flex: none; width: var(--composer-button-size);
-  height: var(--composer-button-size); margin-bottom: var(--space-2);
-  border: 0; border-radius: 8px; cursor: pointer;
+#composer :where(#composer-start > .choice-pill, #send) { flex: none; width: var(--composer-button-size);
+  height: var(--composer-button-size);
+  border: 0; border-radius: 50%; cursor: pointer;
   display: flex; align-items: center; justify-content: center; }
-#composer > :where(#attach, #send) { font: inherit; min-height: 0; padding: 0;
+#composer :where(#composer-start > .choice-pill, #send) { font: inherit; min-height: 0; padding: 0;
   margin-block-end: max(0px, calc(var(--composer-input-padding) + (1lh - var(--composer-button-size)) / 2)); }
+#composer :is(#composer-start > .choice-pill, #send) > svg { width: 68%; height: 68%; }
 #send.btn:disabled { opacity: 1; }
 /* Touch targets extend beyond the visible controls without sizing the row. */
 @media (pointer: coarse) {
-  #attach, #send { position: relative; }
-  #attach::after, #send::after { content: ""; position: absolute;
+  #composer-start > button, #send { position: relative; }
+  #composer-start > button::after, #send::after { content: ""; position: absolute;
     width: 44px; height: 44px; left: 50%; top: 50%; transform: translate(-50%, -50%); }
 }
 #send, .composer-send { background: var(--accent); color: var(--text-on-accent); }
@@ -114,8 +116,8 @@
   padding: var(--space-2); max-width: calc(100% - 2 * var(--space-3)); }
 #send-menu .menu-item { flex-direction: column; align-items: start; justify-content: center;
   gap: var(--space-1); padding-block: var(--space-2); }
-#send-btw[aria-disabled="true"] { color: var(--muted); cursor: default; }
-#send-btw-description { font-size: 0.71875rem; color: var(--muted); }
+#send-alternate[aria-disabled="true"] { color: var(--muted); cursor: default; }
+#send-alternate-description { font-size: 0.71875rem; color: var(--muted); }
 /* Running turns reuse this control for Stop: resting is red; one tap arms a
    stronger confirmation state. */
 #send.stop { border: 1px solid var(--danger); background: transparent;
@@ -133,17 +135,11 @@
   background: color-mix(in srgb, var(--danger) 18%, transparent); }
 #send.stop.error { outline: 1px solid var(--danger); }
 #send.stop:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-#attach { background: none; color: var(--muted); }
-@media (hover: hover) { #attach:hover { color: var(--accent); background: var(--panel); } }
 /* The context meter reserves its width while the reading changes. The
    details button is a sibling so it does not hide the meter from AT. */
-#model-controls { display: flex; flex: 0 1 auto; align-items: center;
-  justify-content: flex-end; gap: var(--space-1); margin-inline-start: auto;
-  min-width: 0; max-width: 100%; color: var(--muted); font-size: 0.78125rem;
-  line-height: 1.4; }
-#context-control { display: none; position: relative; flex: none; align-items: center;
-  justify-content: center; width: 56px; height: 28px; border-radius: 6px; }
-#context-control:has(#context-indicator.on) { display: flex; }
+#context-control { display: flex; visibility: hidden; position: relative; flex: none; align-items: center;
+  justify-content: center; margin-inline-start: auto; width: 56px; height: 28px; border-radius: 6px; }
+#context-control:has(#context-indicator.on) { visibility: visible; }
 #context-control:focus-within { background: var(--panel); }
 @media (hover: hover) { #context-control:hover { background: var(--panel); } }
 #context-indicator { position: absolute; inset: 0; width: 100%; padding: 0;
@@ -154,11 +150,13 @@
 #context-mini[aria-valuenow]::before { content: ""; display: block;
   width: var(--context-fill); height: 100%; border-radius: inherit; background: var(--accent); }
 #context-mini:not([aria-valuenow]) { background: none; border: 1px dashed var(--muted); }
-#model-row { display: none; min-width: 0; }
+#model-row { display: none; min-width: 0; color: var(--muted);
+  font-size: 0.78125rem; line-height: 1.4; }
 #model-row.on { display: flex; }
-#model-trigger { width: calc(16ch + 3 * var(--space-2)); }
+/* A fixed width keeps the row still while the model's name loads. */
+#model-trigger { width: calc(16ch + var(--space-5) + var(--space-2)); padding-inline: var(--space-3); }
 .choice-pill { display: inline-flex; align-items: center; justify-content: center;
-  max-width: 100%; min-height: 28px;
+  max-width: 100%; min-height: var(--composer-button-size, 28px);
   gap: var(--space-2); padding: 0 var(--space-2); border: 0;
   border-radius: 999px; color: var(--text); white-space: nowrap;
   background: color-mix(in srgb, var(--text) 7%, var(--panel-2));
@@ -166,11 +164,12 @@
 .choice-pill:is(:focus-visible, :active, [aria-expanded="true"]) {
   box-shadow: inset 0 0 0 1px var(--muted); }
 .choice-pill:focus-visible { outline: 2px solid var(--accent-dim); }
+.choice-pill:disabled { opacity: .5; cursor: default; }
 @media (hover: hover) {
-  .choice-pill:hover { box-shadow: inset 0 0 0 1px var(--muted); }
+  .choice-pill:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--muted); }
 }
 #model-trigger.pending .model-name { font-weight: 700; }
-#model-trigger .model-name { max-width: 9ch; overflow: hidden; text-overflow: ellipsis; }
+#model-trigger .model-name { overflow: hidden; text-overflow: ellipsis; }
 #model-trigger .effort-reasoning-text { flex: none; }
 .effort-reasoning-text { color: var(--muted); }
 .effort-reasoning-text:empty { display: none; }
@@ -258,7 +257,7 @@
 #downgrade-chip { display: inline-flex; flex: none; align-items: center; justify-content: center;
 width: 32px; height: 32px; padding: 0; border: 0; background: none;
 color: var(--accent); font: inherit; cursor: pointer; }
-#downgrade-chip[hidden] { display: inline-flex; visibility: hidden; }
+#downgrade-chip[hidden] { display: none; }
 #downgrade-chip.seen { color: var(--muted); }
 #downgrade-chip span { display: grid; place-items: center; width: 16px; height: 16px;
 border: 1.5px solid currentColor; border-radius: 50%; font-size: 12.5px; font-weight: 700; line-height: 1; }
@@ -348,72 +347,41 @@ width: min(300px, calc(100vw - 16px)); }
   #conv-controls #safety-row { align-self: stretch; }
 }
 
-/* The layouts share the same controls and keep the field first in tab order. */
-#input { grid-area: 1 / 2; width: 100%; min-width: 0; }
-#attach { grid-area: 1 / 1; }
-#send { grid-area: 1 / 3; }
-#conv-controls { grid-area: 2 / 1 / auto / -1; display: flex;
-  align-items: center; gap: var(--space-2); min-width: 0; }
-#composer #downgrade-chip[hidden] { display: none; }
-@media (max-width: 700px) {
-  html:not([data-embed]) #composer {
-    row-gap: var(--space-5); padding-bottom: var(--space-3);
-    & #input { grid-column: 1 / -1; padding-inline: var(--space-3); }
-    & > :is(#attach, #send) { grid-row: 2; margin: 0; align-self: center; }
-    & #conv-controls { grid-column: 2; align-self: center; }
-    /* Larger buttons need less room around their extended hit areas. */
-    @media (width >= 360px) {
-      row-gap: var(--space-3);
-      & #input { padding-block-end: 0; }
-      & #conv-controls { margin-inline-end: var(--space-5); }
-    }
-  }
-  /* Phone Attach and Send are larger; Send is the largest, frequent target.
-     Desktop side-conversation frames are narrow but keep desktop controls;
-     below 360 px the row keeps 28 px buttons so the model name stays whole. */
-  @media (width >= 360px) {
-    html:not([data-embed]) #composer {
-      & > :is(#attach, #send) { --composer-button-size: 36px; border-radius: 10px; }
-      & > #send { --composer-button-size: 40px; }
-      & > :is(#attach, #send) > svg { width: 20px; height: 20px; }
-      & > #send > svg { width: 22px; height: 22px; }
-    }
-  }
+/* The field stays first in tab order. The embedded view has no controls row. */
+#input { grid-area: 1 / 1 / auto / -1; width: 100%; min-width: 0; }
+#composer-start { grid-area: 2 / 1; display: flex; align-items: center; gap: var(--space-3); }
+#composer-preview:not(:only-child) { display: none; }
+#composer-start:empty + #conv-controls { grid-column: 1 / 3; }
+/* A plugin's buttons scroll in what room is left, and don't make the row taller. */
+#composer-actions { display: flex; align-items: center; flex: 0 100 auto; min-width: 44px;
+  max-width: 40%; margin-block: calc(-1 * var(--space-3)); overflow-x: auto; scrollbar-width: none; white-space: nowrap;
+  & > * { flex: none; }
+  &:empty { display: none; } }
+#conv-controls { grid-area: 2 / 2; display: flex; align-self: center;
+  align-items: center; gap: var(--space-3); min-width: 0; }
+#send { grid-area: 2 / 3; }
+html[data-embed] {
+  & #input { grid-area: 1 / 2; }
+  & #composer:has(#composer-start:empty) #input { grid-column: 1 / 3; }
+  & #composer-start { grid-area: 1 / 1; }
+  & #send { grid-area: 1 / 3; }
 }
-@media (width > 700px) {
-  html:not([data-embed]) #composer {
-    --composer-controls-row-gap: var(--space-5);
-    display: flex; flex-wrap: wrap; align-items: center;
-    row-gap: var(--composer-controls-row-gap); padding-bottom: var(--space-3);
-    /* Only wrapped controls need the full row gap. */
-    & #input { flex: 0 0 100%; padding-inline: var(--space-3);
-      padding-block-end: 0;
-      margin-block-end: calc(var(--space-4) - var(--composer-controls-row-gap)); }
-    & > :is(#attach, #send) { margin: 0; }
-    & > #send { margin-inline-start: auto; }
-    & #conv-controls { flex: 1 1 auto; max-width: 100%; flex-wrap: wrap; }
-    & #model-controls { flex-wrap: wrap; }
-  }
+html:not([data-embed]) #composer {
+  & #input { padding-inline: var(--space-2); padding-block-end: 0; }
+  & :is(#composer-start > .choice-pill, #send) { margin: 0; }
 }
-@media (width > 700px) and (pointer: coarse) {
-  html:not([data-embed]) #composer {
-    --composer-controls-row-gap: var(--space-6);
-    column-gap: var(--space-4);
-    & :is(#conv-controls, #model-controls) { row-gap: var(--composer-controls-row-gap); }
-    /* Extend targets toward the card bottom, away from the last text line. */
-    & :is(#attach, #send, #context-indicator, #model-trigger, #downgrade-chip, #safety-warning)::after {
-      translate: 0 var(--space-2);
-    }
-  }
+@media (max-width: 700px) and (pointer: coarse) {
+  #composer { --composer-input-padding: calc(var(--space-2) + var(--space-1)); }
+  html:not([data-embed]) #composer #input { padding-block-end: var(--space-2); }
 }
 #conv-controls #downgrade-chip { height: 28px; min-height: 28px; }
 /* The touch field also takes the card padding above it. Below it, Chromium's
    touch adjustment gives taps within a few px of a control to that control, so
    growing into the control row would not reach the field. */
 @media (pointer: coarse) {
-  html:not([data-embed]) #composer #input { max-height: calc(180px + var(--space-2));
-    margin-block-start: calc(-1 * var(--space-2));
-    padding-block-start: calc(var(--composer-input-padding) + var(--space-2)); }
+  html:not([data-embed]) #composer #input { max-height: calc(180px + var(--space-3));
+    margin-block-start: calc(-1 * var(--space-3));
+    padding-block-start: calc(var(--composer-input-padding) + var(--space-3)); }
 }
 @media (max-width: 480px) {
   #composer-wrap { padding-inline: var(--space-3); }
@@ -429,13 +397,61 @@ width: min(300px, calc(100vw - 16px)); }
   #context-indicator::after { content: ""; position: absolute; inset: -8px 0; }
 }
 /* The status bar and editor share one card, with a divider between them. */
-#composer-card { position: relative; max-width: 780px; margin-inline: auto; }
-#composer-card:has(> #status-bar:not([hidden], .stale)) {
-  & #status-bar .status-bar-box { border-radius: 14px 14px 0 0; box-shadow: none;
+#composer-card { --composer-radius: 22px; position: relative; max-width: 780px; margin-inline: auto; }
+#composer-shell { container-type: inline-size; }
+#composer #status-bar { min-width: 48px; }
+@container (width < 440px) {
+  #composer:has(#status-bar:not([hidden], .stale)) {
+    & .status-bar-box { gap: var(--space-2); }
+    & .status-bar-label { padding-inline: 0; min-width: 44px;
+      font-size: 0.75rem; /* font-check: allow 12px for the compact composer status */
+      @media (width < 390px) { font-size: 0.6875rem; }
+    }
+    /* With counters in the row, warnings move beside the text. */
+    &:has(.status-bar-box .badge) {
+      & #conv-controls { gap: var(--space-2); }
+      & .effort-reasoning-text { display: none; }
+      & #model-trigger { padding-inline: var(--space-2); }
+      & #status-bar { min-width: 136px; }
+      & .badge { width: 40px; padding-inline: var(--space-1); }
+      & :is(#safety-warning, #downgrade-chip) { position: absolute;
+        top: var(--space-3); right: var(--space-2); }
+      & #safety-warning:has(~ #downgrade-chip:not([hidden])) { right: 48px; }
+      &:has(:is(#safety-warning, #downgrade-chip):not([hidden])) #input {
+        padding-inline-end: calc(var(--warning-width, 44px) + var(--space-2)); }
+      &:has(#safety-warning:not([hidden]) ~ #downgrade-chip:not([hidden])) { --warning-width: 88px; }
+      @container (width < 390px) { & #model-trigger { font-size: 0.6875rem; } }
+    }
+  }
+}
+@container (width < 390px) {
+  #composer:is(
+    :has(#status-bar:not([hidden], .stale)):has(:is(#safety-warning, #downgrade-chip):not([hidden])),
+    :has(#safety-warning:not([hidden]) ~ #downgrade-chip:not([hidden]))) {
+    & .effort-reasoning-text { display: none; }
+    & #model-trigger { padding-inline: var(--space-2); }
+  }
+}
+@container (width < 320px) {
+  #composer:has(:is(#safety-warning, #downgrade-chip):not([hidden])) {
+    & .effort-reasoning-text { display: none; }
+    & #model-trigger { padding-inline: var(--space-2); }
+  }
+}
+/* A Chat window this narrow gives the controls their own wrapping rows. */
+@container (width < 290px) {
+  html:not([data-embed]) #composer { row-gap: var(--space-5);
+    & #conv-controls { grid-column: 1 / -1; flex-wrap: wrap; row-gap: var(--space-5); }
+    & #context-control:not(:has(#context-indicator.on)) { display: none; }
+    & > :is(#composer-start, #send) { grid-row: 3; }
+  }
+}
+#composer-card:has(> #status-details:not([hidden])):not(:has(#status-bar.stale)) {
+  & #status-details .status-details { border-radius: var(--composer-radius) var(--composer-radius) 0 0; box-shadow: none;
     transition: border-color var(--motion-fast); }
-  & #composer { border-top-width: 0; padding-top: calc(var(--space-2) + 1px);
+  & #composer { border-top-width: 0; padding-top: calc(var(--space-3) + 1px);
     border-top-left-radius: 0; border-top-right-radius: 0; }
-  &:has(#composer:focus-within) #status-bar .status-bar-box { border-color: var(--accent-dim);
+  &:has(#composer:focus-within) #status-details .status-details { border-color: var(--accent-dim);
     border-bottom-color: var(--border); }
 }
 @property --composer-shimmer-angle {
@@ -447,7 +463,7 @@ width: min(300px, calc(100vw - 16px)); }
 }
 @supports (mask-composite: exclude) {
   #composer-card[data-turn-running]::after {
-    content: ""; position: absolute; inset: 0; border-radius: 14px;
+    content: ""; position: absolute; inset: 0; border-radius: var(--composer-radius);
     padding: 1px; pointer-events: none;
     mask: linear-gradient(currentColor 0 0) content-box, linear-gradient(currentColor 0 0);
     mask-composite: exclude;

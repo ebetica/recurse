@@ -10,6 +10,7 @@ import {
   readHistoryView,
   type HistoryView,
 } from "./deep-link.js";
+import { storedKeys } from "./panes/index.js";
 import type { FileTabDescriptor } from "./panes/file-tabs.js";
 import {
   phoneListEntry,
@@ -339,9 +340,20 @@ export function installPhonePaneHistory(
     if (open) paneUrl = location.href;
     const saved = history.state?.phonePane;
     if (open && saved?.file) restore(saved.id, saved.file);
-    if (open && !history.state?.phonePane)
-      history.pushState({ ...history.state, phonePane: true }, "");
-    else if (
+    if (open && !history.state?.phonePane) {
+      const entry = historyState();
+      // Only the pane entry should replay the Artifact link on traversal.
+      if (readArtifactLink(location.hash)) {
+        const { artifactView: _artifact, ...conversation } = entry;
+        const { agent } = readHistoryView(entry, location.hash);
+        history.replaceState(
+          conversation,
+          "",
+          agentLinkUrl(paneUrl, agent, false),
+        );
+      }
+      history.pushState({ ...entry, phonePane: true }, "", paneUrl);
+    } else if (
       !open &&
       phoneNavigation() &&
       !pendingPhoneView &&
@@ -456,19 +468,23 @@ export function installSettingsHistory(view: SettingsView): void {
   });
 }
 
-/** Writes the Artifact pane's view into this entry, or a new one with `push`. */
-export function writeArtifactEntry(
-  artifactView: unknown,
+/** Write only the calling plugin’s view into this entry or a new step. */
+export function writePluginEntry(
+  name: string,
+  view: unknown,
   url: string,
   push = false,
 ): void {
-  const entry = { ...history.state, artifactView };
+  const entry = {
+    ...history.state,
+    [storedKeys(name)?.history ?? `plugin.${name}`]: view,
+  };
   if (push) history.pushState(entry, "", url);
   else history.replaceState(entry, "", url);
 }
 
-/** Goes back past `steps` Artifact links to where the trail started. */
-export function leaveArtifactTrail(steps: number): void {
+/** Goes back past `steps` links to where the trail started. */
+export function leavePluginTrail(steps: number): void {
   history.go(-steps);
 }
 

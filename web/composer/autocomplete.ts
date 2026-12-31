@@ -3,6 +3,25 @@
 // currently visible listbox and global/modal Escape can close the top layer.
 import { inputEl } from "../dom.js";
 
+export function trackComposition(
+  field: HTMLInputElement | HTMLTextAreaElement,
+) {
+  let composing = false;
+  field.addEventListener("compositionstart", () => {
+    composing = true;
+  });
+  field.addEventListener("compositionend", () => {
+    composing = false;
+  });
+  // Clearing a focused field during composition can skip compositionend.
+  field.addEventListener("input", (event) => {
+    if (event instanceof InputEvent) composing = event.isComposing;
+  });
+  return () => composing;
+}
+
+export const composerIsComposing = trackComposition(inputEl);
+
 interface PopupOwner {
   id: string;
   close: () => void;

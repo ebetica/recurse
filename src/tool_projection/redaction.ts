@@ -222,22 +222,25 @@ const OPAQUE_RUN_RE = new RegExp(
   "giu",
 );
 
+/** Mask credential fields and prefixed tokens, keeping ordinary hashes in command output. */
+export function maskNamedCredentials(head: string): string {
+  return head.replace(
+    CREDENTIAL_TOKEN_RE,
+    (_, ...groups: unknown[]) =>
+      `${groups.slice(0, 4).find((group) => typeof group === "string") ?? ""}[redacted]`,
+  );
+}
+
 /** Mask credential-shaped tokens in place; one linear pass, rest kept. */
 export function maskCredentialTokens(text: string): string {
   // Regex engines leave their fast path on very long inputs; keep it bounded.
   const head =
     text.length > MASK_SCAN_MAX ? `${text.slice(0, MASK_SCAN_MAX)}…` : text;
-  return head
-    .replace(
-      CREDENTIAL_TOKEN_RE,
-      (_, ...groups: unknown[]) =>
-        `${groups.slice(0, 4).find((group) => typeof group === "string") ?? ""}[redacted]`,
-    )
-    .replace(OPAQUE_RUN_RE, (run) =>
-      /[0-9]/.test(run) && (run.length >= 48 || /^[a-f0-9]+$/i.test(run))
-        ? "[redacted]"
-        : run,
-    );
+  return maskNamedCredentials(head).replace(OPAQUE_RUN_RE, (run) =>
+    /[0-9]/.test(run) && (run.length >= 48 || /^[a-f0-9]+$/i.test(run))
+      ? "[redacted]"
+      : run,
+  );
 }
 
 const FAILURE_SECRET_RE = new RegExp(SECRET_RE.source, "giu");

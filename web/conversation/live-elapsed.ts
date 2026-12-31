@@ -1,6 +1,6 @@
 // Shares the elapsed-seconds counter between thinking rows and the status bar.
 import { html, type TemplateResult } from "lit";
-import { statusBarEl, msgsEl } from "../dom.js";
+import { statusDetailsEl, msgsEl } from "../dom.js";
 
 let thinkingElapsedTimer: number | null = null;
 
@@ -9,7 +9,7 @@ function updateThinkingElapsedTimer(): void {
   const selector = ".thinking-elapsed[data-thinking-received]";
   const spans = [
     ...msgsEl.querySelectorAll<HTMLElement>(selector),
-    ...statusBarEl.querySelectorAll<HTMLElement>(selector),
+    ...statusDetailsEl.querySelectorAll<HTMLElement>(selector),
   ];
   if (!spans.length) {
     if (thinkingElapsedTimer !== null && typeof window !== "undefined") {

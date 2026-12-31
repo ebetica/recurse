@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect } from "bun:test";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHECKOUT_ROOT, PI_PACKAGE_ROOT } from "../../../src/build_dir";
@@ -11,6 +11,7 @@ import { Router } from "../../../src/web/router";
 import { registerSettingsRoutes } from "../../../src/web/settings";
 import { modelsJsonEnv, modelsJsonWorker } from "../models_json_worker";
 import { serveOpen } from "../http_open_app";
+import { retireTemp } from "./retire_temp";
 import { loadRecording } from "./model_response/replay";
 import type { ReviewResult, run as runReview } from "./models_json_review";
 import type { SelectionResult } from "./models_json_selection";
@@ -34,7 +35,7 @@ export function modelsJsonWorld() {
     try {
       stop?.();
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await retireTemp(root);
     }
   }
 

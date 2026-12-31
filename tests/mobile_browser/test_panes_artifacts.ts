@@ -16,15 +16,18 @@ import {
   ARTIFACT,
   ARTIFACT_VERSION,
   assertArtifactVersionMenuEscape,
+  commentHighlights,
   dispatchArtifactSelection,
+  resolveArtifactComment,
   routeArtifacts,
-  stageArtifactComment,
+  postArtifactComment,
+  submitArtifactComments,
 } from "./artifact_support";
 import { mkdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import { artifactReopen } from "./artifact_reopen";
-import { artifactLinks } from "./artifact_links";
+import { artifactLinks, pluginFileView } from "./artifact_links";
 
 export const tests: BrowserTest[] = [
   // Regression: #3200 staging a selection comment cannot override a later viewer focus change.
@@ -86,7 +89,7 @@ export const tests: BrowserTest[] = [
       expect(
         (
           await page.request.get(
-            url.replace(`agent=${owner}`, "agent=missing-owner"),
+            url.replace(String(second.id), "missing-000000000000"),
             {
               headers: { "If-None-Match": etag! },
             },
@@ -267,9 +270,23 @@ export const tests: BrowserTest[] = [
       await pane.getByRole("textbox", { name: "Doc text" }).waitFor();
       if (!phone) {
         const body = pane.locator(".pane-body");
-        await browserExpect(pane.locator("h1 mark.report-cmark")).toHaveText(
-          "Second updated",
-        );
+        await browserExpect
+          .poll(() =>
+            pane
+              .locator("h1")
+              .evaluate((heading) =>
+                [
+                  ...((globalThis as any).CSS.highlights.get(
+                    "artifact-comment",
+                  ) ?? []),
+                ]
+                  .filter((range: any) =>
+                    heading.contains(range.startContainer),
+                  )
+                  .map((range: any) => range.toString()),
+              ),
+          )
+          .toEqual(["Second updated"]);
         await body.focus();
         await page.keyboard.press("h");
         await pane.locator(".artifact-list").waitFor();
@@ -316,15 +333,15 @@ export const tests: BrowserTest[] = [
         await browserExpect(
           pane.getByRole("heading").filter({ hasText: "Second updated" }),
         ).toHaveText("Second updated");
-        await pane.locator(".report-comment").waitFor();
-        expect(await pane.locator(".report-comment-quote").textContent()).toBe(
-          "Second updated",
-        );
+        await browserExpect
+          .poll(() => commentHighlights(page))
+          .toEqual(["Second updated"]);
         expect((await saved)?.ok()).toBe(true);
-        const deleted = commentRequest("DELETE");
-        await pane.getByRole("button", { name: "Clear comments" }).click();
-        await pane.locator(".report-comment").waitFor({ state: "detached" });
-        expect((await deleted).status()).toBe(204);
+        await submitArtifactComments(page);
+        const resolved = commentRequest("PUT");
+        await resolveArtifactComment(page, "Second updated");
+        expect((await resolved).ok()).toBe(true);
+        await browserExpect.poll(() => commentHighlights(page)).toEqual([]);
         await body.focus();
         await page.keyboard.press("y");
         await pane.getByText("Link copied.", { exact: true }).waitFor();
@@ -359,69 +376,48 @@ export const tests: BrowserTest[] = [
         await filter.waitFor();
         expect(await filter.inputValue()).toBe("SECOND");
         expect(await pane.locator(".artifact-list-item").count()).toBe(1);
-        for (const staged of [true, false]) {
-          await changePointer(true);
-          await dispatchArtifactSelection(page, "touch", "Second updated");
-          const draft = page.locator(".report-comment-popover:not([hidden])");
-          await draft
-            .locator("textarea")
-            .fill(staged ? "Touch note" : "Touch draft");
-          if (staged)
-            await draft.locator(".report-comment-popover-submit").click();
-          await changePointer(false);
-          expect(await pane.locator(".artifact-list").count()).toBe(0);
-          expect(await pane.locator(".report-doc").isVisible()).toBeTrue();
-          if (staged) {
-            expect(
-              await pane.locator(".report-comment").isVisible(),
-            ).toBeTrue();
-            expect(
-              await pane.locator(".report-sendbar-send").isVisible(),
-            ).toBeTrue();
-            await pane.getByRole("button", { name: "Clear comments" }).click();
-            expect(await pane.locator(".report-comment").count()).toBe(0);
-          } else {
-            expect(await draft.isVisible()).toBeTrue();
-            expect(await draft.locator("textarea").inputValue()).toBe(
-              "Touch draft",
-            );
-            await draft.locator(".report-comment-popover-cancel").click();
-          }
-          await body.focus();
-          await page.keyboard.press("h");
-          await pane.locator(".artifact-list").waitFor();
-        }
+        await changePointer(true);
+        await dispatchArtifactSelection(page, "touch", "Second updated");
+        const draft = page.locator(".report-comment-popover:not([hidden])");
+        await draft.locator("textarea").fill("Touch draft");
+        await changePointer(false);
+        expect(await pane.locator(".artifact-list").count()).toBe(0);
+        expect(await pane.locator(".report-doc").isVisible()).toBeTrue();
+        expect(await draft.isVisible()).toBeTrue();
+        expect(await draft.locator("textarea").inputValue()).toBe(
+          "Touch draft",
+        );
+        await draft.locator(".report-comment-popover-cancel").click();
+        await body.focus();
+        await page.keyboard.press("h");
+        await pane.locator(".artifact-list").waitFor();
         await pointer.detach();
         await body.focus();
         await page.keyboard.press("Enter");
         await pane
           .getByRole("heading", { name: "Second updated", exact: true })
           .waitFor();
-        await stageArtifactComment(
+        const delivered = page.waitForRequest((request) =>
+          request.url().endsWith(`/api/conversations/${owner}/deliver`),
+        );
+        await postArtifactComment(
           page,
           "mouse",
           "Second updated",
           "Heading anchor",
         );
-        expect(
-          await pane
-            .locator(".report-comment .report-comment-quote")
-            .textContent(),
-        ).toBe("Second updated");
-        const delivered = page.waitForRequest((request) =>
-          request.url().endsWith(`/api/conversations/${owner}/deliver`),
+        await submitArtifactComments(page);
+        expect((await delivered).postDataJSON().content).toMatch(
+          /- comment [0-9a-f]{16}, line 1, chars 2-16:\n> Second updated\nHeading anchor$/,
         );
-        await pane.getByRole("button", { name: "Submit comments" }).click();
-        expect((await delivered).postDataJSON().content).toEndWith(
-          "- line 1, chars 2-16:\n> Second updated\nHeading anchor",
-        );
-        await pane
-          .getByRole("button", { name: "Undo resolving “Second updated”" })
-          .waitFor();
         await page
           .locator("[data-comment-send]")
           .waitFor({ state: "detached" });
-        expect(await pane.locator(".report-comment-sent").count()).toBe(0);
+        await resolveArtifactComment(page, "Second updated");
+        await pane
+          .getByRole("button", { name: "Undo resolving “Second updated”" })
+          .last()
+          .waitFor();
         await body.focus();
         await page.keyboard.press("h");
         await pane.locator(".artifact-list").waitFor();
@@ -1048,7 +1044,7 @@ export const tests: BrowserTest[] = [
     await page.evaluate(
       ([event, agentId]) =>
         window.dispatchEvent(new CustomEvent(event, { detail: { agentId } })),
-      ["recurse:artifacts-refresh", rootAgentId()],
+      ["recurse:revision:artifacts", rootAgentId()],
     );
     await listWasHeld;
     deleted = true;
@@ -1105,6 +1101,7 @@ export const tests: BrowserTest[] = [
     await context.close();
   },
   artifactLinks,
+  pluginFileView,
   // Feature: #2323 a theme change refreshes the sandboxed page without rebuilding.
   async function test_published_app_runs_in_the_pane(browser, base, data) {
     const { page, errors } = await openPage(browser, {

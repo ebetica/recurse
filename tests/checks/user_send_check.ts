@@ -8,14 +8,14 @@ const allowed = new Map([
     new Set([
       `${owner}:sendUserMessage`,
       "web/composer.ts:runJobAttempt",
-      "web/artifacts/comment-outbox.ts:attempt",
+      "web/comments/comment-outbox.ts:attempt",
     ]),
   ],
   [
     "addOptimisticPending",
     new Set([
       "web/composer.ts:jobSucceeded",
-      "web/artifacts/comment-outbox.ts:attempt",
+      "web/comments/comment-outbox.ts:attempt",
     ]),
   ],
   [
@@ -79,11 +79,10 @@ for await (const file of new Bun.Glob("web/**/*.{ts,tsx,js,mjs}").scan(".")) {
         const restoration =
           (file === "web/composer.ts" &&
             ["restoreAfterLogin", "restoreOutbox"].includes(scope)) ||
-          (file === "web/artifacts/comment-outbox.ts" && scope === "reconcile");
+          (file === "web/comments/comment-outbox.ts" && scope === "reconcile");
         if (
           ((file === "web/composer.ts" && queue === "jobs") ||
-            (file === "web/artifacts/comment-outbox.ts" &&
-              queue === "sends")) &&
+            (file === "web/comments/comment-outbox.ts" && queue === "sends")) &&
           !foreground &&
           !restoration
         )

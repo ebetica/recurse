@@ -13,10 +13,9 @@ const INVALID = "Invalid saved choice";
 
 export function buildSafetyReviewRow(body: HTMLElement): void {
   const { call } = settingsClient();
-  let summary = "Checking…";
+  let summary = "";
   const message = document.createElement("p");
   message.className = "msg";
-  message.textContent = summary;
   message.setAttribute("role", "status");
   body.append(message);
   const detail = settingsDetail(body, "Safety review", () => summary, {
@@ -69,7 +68,7 @@ export function buildSafetyReviewRow(body: HTMLElement): void {
             summary = nameOf(saved);
             detail.refresh();
             showModelRoute(row, routes.get(saved) ?? "");
-            message.textContent = "Changes apply to the next run.";
+            message.textContent = "";
             detail.close();
             confirmation.textContent = "Saved. Applies to the next run.";
           } catch {
@@ -93,7 +92,7 @@ export function buildSafetyReviewRow(body: HTMLElement): void {
       } else
         message.textContent = state.invalid
           ? "Choose a model to restore safety review."
-          : "Changes apply to the next run.";
+          : "";
     })
     .catch(() => {
       summary = "Couldn't load";

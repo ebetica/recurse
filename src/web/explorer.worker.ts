@@ -2,6 +2,7 @@
 // Cursors expire; downloads close with responses; handles have a global cap.
 // Saves never log text. Version checks are best-effort against external
 // writers, not an atomic CAS.
+import { AsyncMutex } from "../utils";
 import { constants, type Stats } from "node:fs";
 import { realpath, type FileHandle } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -61,7 +62,7 @@ const active = new Set<Promise<void>>();
 let sealed = false;
 const listingOwners = new Map<string, AbortController>();
 const HANDLE_IDLE_MS = 60_000;
-let saving: Promise<unknown> = Promise.resolve();
+const saving = new AsyncMutex();
 let opening = 0;
 const port = globalThis as unknown as Worker;
 
@@ -129,7 +130,7 @@ async function ignored(
 }
 
 async function list(
-  scope: ExplorerScope & { cursor?: string },
+  scope: ExplorerRequests["list"],
   signal: AbortSignal,
 ): Promise<ExplorerListing> {
   const parts = pathParts(scope.path);
@@ -183,7 +184,10 @@ async function list(
       }
     }
     const names: string[] = [];
-    while (!item.next.done && names.length < EXPLORER_PAGE_SIZE) {
+    while (
+      !item.next.done &&
+      names.length < (scope.limit ?? EXPLORER_PAGE_SIZE)
+    ) {
       if (signal.aborted) refuse(499, "request cancelled");
       names.push(item.next.value);
       item.next = await item.iterator.next();
@@ -408,6 +412,17 @@ async function save(scope: ExplorerRequests["save"]): Promise<ExplorerPreview> {
       )
         refuse(409, "The file changed on disk since you opened it.");
     };
+    // The page sends a save again when its answer was lost.
+    if (before?.isFile() && before.size === bytes.length) {
+      const file = await openAt(
+        dir.fd,
+        name,
+        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      const same = await file.readFile().finally(() => file.close());
+      if (same.equals(bytes))
+        return await preview({ ...scope, offset: 0, version: undefined });
+    }
     current(before);
     const handle = await openAt(
       dir.fd,
@@ -474,9 +489,7 @@ async function request(message: ExplorerMessage, signal: AbortSignal) {
   if (message.op === "save") {
     // Invariant: One save at a time, so each version check and its rename
     // cannot interleave with another Recurse save of the same file.
-    const run = saving.then(() => save(message.args));
-    saving = run.catch(() => {});
-    return run;
+    return saving.run(() => save(message.args));
   }
   if (message.op === "admit") {
     const root = await directory(

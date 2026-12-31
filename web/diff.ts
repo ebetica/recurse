@@ -2,6 +2,9 @@
 // Comments hold the reviewed snapshot; repaints preserve editors and focus.
 // Lazy patches/contents expose truncation honestly; summary reads are cached.
 // Default/HEAD list untracked names; folded lists report their own cap.
+import "./preview-styles.js";
+import { PAGE_READ } from "./api.js";
+import { newClientMessageId } from "./composer/index.js";
 import { sendUserMessage } from "./conversation/user-send.js";
 import { backendFor } from "./backends/backend.js";
 import { parseConversationId } from "./backends/conversation-id/index.js";
@@ -97,14 +100,6 @@ interface DiffEl extends HTMLElement {
   _diffHash?: string;
 }
 
-if (!document.getElementById("diff-pane-css")) {
-  const l = document.createElement("link");
-  l.id = "diff-pane-css";
-  l.rel = "stylesheet";
-  l.href = "/static/diff.css";
-  document.head.appendChild(l);
-}
-
 // Mutation-invalidated per-agent summaries; ordinary polls reuse cache.
 const cache = new Map<string, CacheEntry>();
 const heldSummaries = new Map<string, DiffSummary>();
@@ -146,6 +141,11 @@ function entry(id: string): CacheEntry {
   return e;
 }
 
+const readFailure = (e: CacheEntry): string =>
+  e.summary
+    ? "Couldn’t refresh changes. Showing the last loaded version."
+    : "Couldn’t load changes.";
+
 const ownerOf = (key: string) => key.split("\n")[0]!;
 const isLocal = (key: string) => key.endsWith(LOCAL);
 function fileQuery(key: string): DiffFileQuery {
@@ -173,16 +173,21 @@ function maybeFetch(
   const generation = ++e.generation;
   e.inflight = true;
   return backendFor(id)
-    .call("GET /api/conversations/{cid}/diff", {
-      params: { cid: parseConversationId(id).cid },
-      query: prQuery(id),
-      init: { signal },
-    })
+    .call(
+      "GET /api/conversations/{cid}/diff",
+      {
+        params: { cid: parseConversationId(id).cid },
+        query: prQuery(id),
+        init: { signal },
+      },
+      // GitHub may take longer to answer for a pull request.
+      e.selectedPr ? { idleMs: 120_000 } : PAGE_READ,
+    )
     .then(async (r) => {
       if (e.generation !== generation) return;
       if (!r.ok) {
         e.available = !!e.summary?.available;
-        e.error = "Couldn’t refresh changes. Showing the last loaded version.";
+        e.error = readFailure(e);
         repaintShell();
         return;
       }
@@ -221,7 +226,7 @@ function maybeFetch(
         // Invariant: A transient poll failure keeps the last good snapshot
         // visible.
         e.available = !!e.summary?.available;
-        e.error = "Couldn’t refresh changes. Showing the last loaded version.";
+        e.error = readFailure(e);
         repaintShell();
       }
     })
@@ -242,10 +247,14 @@ function loadLocal(id: string): void {
   const e = entry(id);
   const generation = ++e.localGeneration;
   void backendFor(id)
-    .call("GET /api/conversations/{cid}/diff", {
-      params: { cid: parseConversationId(id).cid },
-      query: { base: "HEAD", untracked: "0" },
-    })
+    .call(
+      "GET /api/conversations/{cid}/diff",
+      {
+        params: { cid: parseConversationId(id).cid },
+        query: { base: "HEAD", untracked: "0" },
+      },
+      PAGE_READ,
+    )
     .then(async (r) => (r.ok ? ((await r.json()) as DiffSummary) : null))
     .catch(() => null)
     .then((s) => {
@@ -336,18 +345,18 @@ window.addEventListener(PRS_REFRESH_EVENT, (event: Event) => {
     loadPullRequests(id);
 });
 
-export function openFileChanges(id: string, path: string): void {
+export function openFileChanges(id: string, path: string): boolean {
   const entry = cache.get(id);
   const summary = [entry?.local, entry?.summary].find((s) =>
     s?.files?.some((f) => s.cwd?.replace(/\/$/, "") + "/" + f.path === path),
   );
   if (!summary?.cwd || state.selectedId !== id) {
     requestUiStatus("This file isn’t listed in the current Changes view.");
-    return;
+    return false;
   }
   const relative = path.slice(summary.cwd.replace(/\/$/, "").length + 1);
   openPane(PANE_ID, { userInitiated: true });
-  if (!paneEl || shownId !== id) return;
+  if (!paneEl || shownId !== id) return false;
   const filter = paneEl.querySelector<HTMLInputElement>(".diff-filter");
   if (filter) {
     filter.value = "";
@@ -356,10 +365,11 @@ export function openFileChanges(id: string, path: string): void {
   const row = Array.from(
     paneEl.querySelectorAll<HTMLButtonElement>(".diff-file-toggle"),
   ).find((item) => item.querySelector(".diff-path")?.textContent === relative);
-  if (!row) return;
+  if (!row) return false;
   if (row.getAttribute("aria-expanded") === "false") row.click();
   focusPaneControl(PANE_ID, row);
   row.scrollIntoView({ block: "nearest" });
+  return true;
 }
 
 export function openPullRequestFinder(): void {
@@ -439,6 +449,8 @@ const OPEN_ALL_FILES_MAX = 20;
 let paneEl: DiffEl | null = null;
 let submitting = false;
 let submitFailed = false;
+/** The message last sent without an answer; sent again, it is not repeated. */
+let unanswered: { agent: string; content: string; id: string } | undefined;
 
 // Repaints keyed shell rows; referenced file bodies preserve their DOM. They
 // also follow a newer pull request once a review or editor closes.
@@ -665,9 +677,16 @@ function submitBarTemplate(agentId: string): TemplateResult {
     repaintShell();
     let ok = false;
     try {
-      const r = await sendUserMessage(agentId, { content: msg });
+      if (unanswered?.agent !== agentId || unanswered.content !== msg)
+        unanswered = { agent: agentId, content: msg, id: newClientMessageId() };
+      const r = await sendUserMessage(
+        agentId,
+        { content: msg, client_message_id: unanswered.id },
+        { timeoutMs: 30_000 },
+      );
       ok = r.ok;
       if (ok) {
+        unanswered = undefined;
         const result = (await r.json()) as { steer?: unknown };
         if (result.steer === true) requestUiRefresh(agentId);
       }

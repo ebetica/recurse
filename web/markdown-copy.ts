@@ -2,7 +2,8 @@
 import DOMPurify from "dompurify";
 import { isTextEditorTarget } from "../src/shared/keyboard_target.js";
 
-const surfaces = ".msg.assistant .content, .artifact-markdown";
+const surfaces =
+  ".msg.assistant .content, .artifact-markdown, .block-viewer-body";
 
 function selectedHtml(range: Range, root: Element): string {
   const fragment = range.cloneContents();

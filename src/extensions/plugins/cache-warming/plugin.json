@@ -1,0 +1,9 @@
+{
+  "name": "cache-warming",
+  "title": "Cache warming",
+  "description": "Keep context cached while agents work. Uses extra tokens.",
+  "icon": "plugin",
+  "order": 90,
+  "legacySwitch": "prompt-cache-warming",
+  "default": true
+}

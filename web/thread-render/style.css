@@ -39,6 +39,44 @@
   overflow: hidden; text-overflow: ellipsis; }
 /* A codemode script's nested calls sit open inside the expanded row, so
    their arguments wrap instead of clipping at the right edge. */
+/* web/conversation/thread.ts limits its height to a share of the Chat pane. */
+#question-dock { display: grid; gap: var(--space-3); max-width: 780px; margin-inline: auto;
+  overflow-y: auto; overscroll-behavior: contain; border-radius: var(--space-3);
+  -webkit-user-select: text; user-select: text; }
+#question-dock:not(:empty) { margin-bottom: var(--space-3); }
+#question-dock.moved .btn { pointer-events: none; }
+/* With little height, only the cards shrink, so the message box stays usable. */
+#composer-wrap:has(> #question-dock:not(:empty)) { display: flex; flex: 0 1 auto;
+  flex-direction: column; min-height: 0; }
+#composer-wrap > #question-dock:not(:empty) { flex: 0 1 auto; width: 100%; min-height: 0; }
+/* `~ *` here would restyle all of a long Doc whenever anything in it stops being empty. */
+#composer-wrap > :is(#attachments, #composer-card, #send-status) { flex: none; }
+#composer-wrap > :is(#attachments, #composer-card) { width: 100%; }
+.question-card { display: flex; flex-direction: column; gap: var(--space-4);
+  padding: var(--space-4); background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: var(--space-3); overflow-wrap: anywhere; container-type: inline-size; }
+.question-card .question-detail { margin: 0; padding-inline-start: 1.25em; }
+.question-card [role=status] { color: var(--muted); }
+.question-card [role=status]:empty { display: none; }
+.question-card .paste-sign-in .hint { margin: 0; }
+/* The state of a sign-in shows above the controls it explains. */
+.question-card.sign-in > :is(form, .question-answers) { order: 1; }
+.question-answers { display: flex; justify-content: flex-end; gap: var(--space-3); }
+.question-card .btn { min-height: 44px; }
+/* This mix keeps 4.5:1 text contrast in every built-in theme. */
+#question-dock .btn.danger { border-color: color-mix(in srgb, var(--danger) 50%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+  color: color-mix(in srgb, var(--danger) 50%, var(--text)); }
+@media (hover: hover) { #question-dock .btn.danger:hover:not(:disabled) { border-color: var(--danger); } }
+@container (width < 560px) {
+  .question-answers { display: grid; grid-template-columns: 1fr 1fr; }
+  .question-answers .btn { padding-inline: var(--space-3); text-wrap: balance; }
+  .question-answers .btn:first-child:nth-last-child(odd) { grid-column: 1 / -1; }
+}
+.msg.user .bubble:has(.question-answered) { padding: 0; border: 0; background: none;
+  color: var(--muted); font-size: 0.84375rem; }
+.question-answered { display: block; text-align: end; }
+.question-answered strong { color: var(--text); }
 .codemode-calls { margin-top: var(--space-3); }
 /* On a narrow screen the status moves to its own line rather than
    squeezing the arguments into a one-character column. */
@@ -150,7 +188,7 @@
 .turn-outcome.error { color: var(--danger); }
 /* Reserve only width, keeping the last word and controls on one normal line.
    Full-width endings and outcome notices keep the ordinary footer fallback. */
-:is(.msg.assistant, .activity-body):has(> .turn-foot) { --turn-button-size: 24px; --turn-button-gap: var(--space-3); --turn-foot-width: var(--turn-button-size); }
+:is(.msg.assistant, .activity-body) { --turn-button-size: 24px; --turn-button-gap: var(--space-3); --turn-foot-width: var(--turn-button-size); }
 :is(.msg.assistant, .activity-body):has(> .turn-foot .turn-tokens):has(> .turn-foot .turn-expand) { --turn-foot-width: calc(2 * var(--turn-button-size) + var(--turn-button-gap)); }
 .msg.assistant:has(> .turn-foot) { position: relative; }
 .msg.assistant:has(> .content + .turn-foot:last-child):not(:has(> .turn-foot .turn-outcome)) > .content > :last-child .turn-tail,
@@ -284,7 +322,7 @@ button.turn-series-summary.hidden-chunk:focus-visible { color: var(--text); }
    promotes overflow-x to `auto`, so any content even a hair too wide (a long
    token, or the vertical scrollbar shrinking the client width) paints a stray
    horizontal scrollbar — a faint full-width line right above the composer. */
-#scroll { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto;
+#scroll { flex: 1 1 0; min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto;
   overscroll-behavior: contain; }
 #scroll:focus, #messages:focus { outline: none; }
 #messages img { -webkit-user-select: none; user-select: none; }
@@ -307,6 +345,9 @@ button.turn-series-summary.hidden-chunk:focus-visible { color: var(--text); }
   box-shadow: var(--expanded-lift); }
 #thread-loading.on { display: block; }
 .msg.user { align-self: flex-end; max-width: 82%; }
+.named-bubble { min-width: 0; }
+.msg-sender { color: var(--muted); font-size: 0.78125rem; text-align: right;
+  overflow-wrap: anywhere; margin-bottom: var(--space-1); }
 .msg.user .bubble { background: var(--user-bubble); border: 1px solid var(--border-strong);
   padding: var(--space-3) var(--space-5); border-radius: 14px 14px 6px 14px;
   white-space: pre-wrap; word-wrap: break-word; }
@@ -425,6 +466,9 @@ padding-block: 0;
   font-size: 0.78125rem; line-height: 1.45; text-align: right;
   overflow-wrap: anywhere; }
 .pending-retry, .pending-dismiss { flex: none; }
+/* Files of a message this browser is still uploading. */
+.send-file, .send-note { display: block; margin-top: var(--space-2); overflow-wrap: anywhere; white-space: normal; }
+.send-note { font-size: 0.78125rem; }
 .msg.assistant { max-width: 100%; min-width: 0; display: flex;
   flex-direction: column; }
 .msg .content { min-width: 0; max-width: 100%; word-wrap: break-word; overflow-wrap: anywhere; }
@@ -606,18 +650,23 @@ button.agent-attachment:focus-visible, .agent-attachment-file-download:focus-vis
   border-radius: 8px 8px 0 0; background: var(--panel-2); color: var(--muted);
   font: 0.71875rem/1.5 var(--font-mono); }
 .code-lang { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.code-wrap :is(.copy-btn, .code-expand-btn) { position: relative; width: 28px; height: 24px; }
+.code-head :is(.copy-btn, .block-expand-btn) { position: relative; width: 28px; height: 24px; }
 .code-wrap .copy-btn.copied { color: var(--accent); }
 /* Touch: each button is 44px wide, and an invisible layer stretches its hit
    area to 44px tall over the bar's edge and the code's top padding, so the
    bar stays one slim row. */
 @media (pointer: coarse) {
-  .code-wrap :is(.copy-btn, .code-expand-btn) { width: 44px; min-height: 0; }
-  .code-wrap :is(.copy-btn, .code-expand-btn)::after { content: ""; position: absolute;
+  .table-head + .table-scroll th { padding-top: var(--space-3); }
+  .code-head :is(.copy-btn, .block-expand-btn) { width: 44px; min-height: 0; }
+  .code-head :is(.copy-btn, .block-expand-btn)::after { content: ""; position: absolute;
     inset: -10px 0; }
 }
-.code-viewer-body { flex: 1; min-height: 0; overflow: auto; padding: var(--space-4); }
-.code-viewer-body pre { margin: 0; }
+.block-viewer-body { flex: 1; min-height: 0; overflow: auto; padding: var(--space-4); }
+.block-viewer-body pre { margin: 0; }
+.table-head { justify-content: space-between; margin-top: .6em; user-select: none; }
+.table-head + .table-scroll table { margin-top: 0; min-width: 100%; }
+.block-viewer-body.table-scroll { background: var(--bg); }
+.block-viewer-body.table-scroll table { margin: 0; min-width: 100%; }
 .content blockquote { margin: .6em 0; padding: .1em 1em;
   border-left: 3px solid var(--accent-dim); color: var(--muted); }
 .table-scroll { max-width: 100%; overflow-x: auto; }
@@ -636,7 +685,7 @@ button.agent-attachment:focus-visible, .agent-attachment-file-download:focus-vis
 @media (max-width: 700px) {
   /* Keep response footers to two lines on a phone without changing their
      disclosure controls or their touch target size. */
-  :is(.msg.assistant, .activity-body):has(> .turn-foot) { --turn-button-size: 22px; --turn-button-gap: var(--space-2); }
+  :is(.msg.assistant, .activity-body) { --turn-button-size: 22px; --turn-button-gap: var(--space-2); }
   .turn-foot { gap: var(--space-2); font-size: 0.71875rem; line-height: 1.35; }
   .turn-foot .turn-summary { display: -webkit-box; overflow: hidden;
     -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }

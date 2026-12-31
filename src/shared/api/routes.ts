@@ -1,7 +1,13 @@
-// Every server route the browser calls, keyed "METHOD /path/{param}". Each
+// Core server routes the browser calls, keyed "METHOD /path/{param}". Each
 // entry names its query, request body and reply. Types only: nothing here
 // reaches the browser bundle, and revisions/ snapshots the shapes.
 
+import type { Static, TSchema } from "typebox";
+import type { accountRoutes, apiSchema } from "../api_v1_schema";
+import type { agentRoutes } from "../api_v1_schema/agents";
+import type { messageRoutes } from "../api_v1_schema/messages";
+import type { settingsRoutes } from "../api_v1_schema/settings";
+import type { PersonHere } from "../presence";
 import type { ThinkingText, TokenUsage, TurnPrompt } from "../inspector_types";
 import type {
   DiffCandidates,
@@ -11,18 +17,7 @@ import type {
   PullRequestDiff,
   PullRequestFileDiff,
 } from "../diff_types";
-import type {
-  ArtifactDeletion,
-  ArtifactRecord,
-  ArtifactVersion,
-} from "../artifact_records";
-import type {
-  ArtifactComment,
-  ArtifactCommentAnchor,
-  ArtifactCommentStatus,
-} from "../artifacts/comments";
 import type { FilePage, TextSnippet } from "../session_files";
-import type { SlideColors } from "../slides";
 import type { ConversationRead } from "../conversation_read";
 import type { ViewPage } from "../conversation_view";
 import type { ExplorerListing, ExplorerPreview } from "../explorer_types";
@@ -115,22 +110,6 @@ export interface UpdateStatus {
   update: { state: string; detail: string | null } | null;
 }
 
-export interface McpServerStatus {
-  name: string;
-  state: "connected" | "failed" | "needs-sign-in" | "disabled" | "not-used";
-  checkedAt: number | null;
-  signedIn?: boolean;
-  toolCount?: number;
-  reason?: string;
-  checking?: boolean;
-}
-
-interface McpSignIn {
-  signedIn?: boolean;
-  url?: string;
-  redirectUrl?: string;
-}
-
 interface HookFile {
   name: string;
   source: string;
@@ -144,12 +123,42 @@ interface Hooks {
   files: HookFile[];
 }
 
+interface Plugins {
+  own: Plugins["plugins"];
+  signIn?: "password" | "none";
+  plugins: {
+    shipped: boolean;
+    installed: boolean;
+    nameTaken?: true;
+    icon?: string;
+    parts?: string[];
+    name: string;
+    title: string;
+    description: string;
+    on: boolean;
+    /** The Git address or folder it was installed from. */
+    from: string | null;
+    /** What last went wrong. */
+    error: string | null;
+    skipped: boolean;
+    settings?: boolean;
+    stops?: string[];
+  }[];
+}
+
 export interface PermissionSet {
   tools?: string[];
   environments?: string[];
   messages?: "family" | "tree" | "all";
   subagents?: "none" | { maxEffort?: number; remote?: boolean };
   settings?: string[];
+  /** Folders beyond an agent's own that it may write to; missing: none. */
+  folders?: string[];
+  /** Limits on its commands while the sandbox plugin is on. */
+  websites?: string[];
+  memory?: string;
+  processes?: number;
+  cores?: number;
 }
 
 export interface PermissionSets {
@@ -163,7 +172,7 @@ export interface SidebarScriptState {
   history: { at: number; by: string; script: string | null }[];
 }
 
-export interface UsageLimits {
+interface UsageLimits {
   checked_at: number;
   windows: {
     minutes: number;
@@ -186,7 +195,10 @@ export interface OpenAIStatus {
 }
 
 type LocalExchange = { fallback: "local"; command: string };
-type CustomKeys = Record<string, { configured: boolean }>;
+type CustomKeys = Record<
+  string,
+  { configured: boolean; link?: boolean; plugin?: string; signed_in?: boolean }
+>;
 
 export interface ConnectedRemote {
   label: string;
@@ -254,7 +266,7 @@ interface SyncPreview {
   signature: string;
 }
 
-export interface ConfiguredEnvironment {
+interface ConfiguredEnvironment {
   label: string;
   address: string;
   fingerprint: string | null;
@@ -264,7 +276,7 @@ export interface ConfiguredEnvironment {
   launcher?: string;
 }
 
-export interface LaunchedEnvironment {
+interface LaunchedEnvironment {
   label: string;
   launcher: string;
   agent: string;
@@ -279,6 +291,8 @@ interface TagChange {
 }
 
 export interface ConversationCreation {
+  /** The new agent's id. Sent again, the create returns the same agent. */
+  id?: string;
   parent?: string | null;
   tags?: string[];
   permissions?: string;
@@ -294,6 +308,8 @@ interface Delivery {
   content?: string;
   client_message_id?: string;
   attachment_ids?: string[];
+  /** Who wrote it ("operator" or "guest.<id>"); refused with 412 if the request comes from someone else. */
+  reader?: string;
   stop_id?: string;
   run_id?: string;
 }
@@ -355,6 +371,9 @@ export interface Uploaded {
   is_image: boolean;
 }
 
+interface FileLocation {
+  in: "attachments";
+}
 interface AttachmentOwner {
   owner: string;
   draft: string;
@@ -365,7 +384,32 @@ interface TreeQuery {
   machine: string;
 }
 
-export interface ApiRoutes {
+type AgentKeys =
+  | keyof typeof settingsRoutes
+  | keyof typeof agentRoutes
+  | keyof typeof messageRoutes
+  | "GET /api/v1/events"
+  | "POST /api/v1/agents/{id}/files/show"
+  | "GET /api/v1/agents/{id}/shells"
+  | "POST /api/v1/agents/{id}/shells"
+  | "GET /api/v1/agents/{id}/shells/{shell}"
+  | "DELETE /api/v1/agents/{id}/shells/{shell}"
+  | "POST /api/v1/agents/{id}/restore";
+type SchemaRoutes<T extends Record<string, { response: TSchema }>> = {
+  [K in keyof T]: {
+    reply: K extends "GET /api/v1/agents/{id}/events" | "GET /api/v1/events"
+      ? EventStream<Static<T[K]["response"]>>
+      : Static<T[K]["response"]>;
+  } & (T[K] extends { request: infer B extends TSchema }
+    ? { body: Static<B> }
+    : unknown) &
+    (T[K] extends { query: infer Q extends TSchema }
+      ? { query: Static<Q> }
+      : unknown);
+};
+export interface ApiRoutes extends SchemaRoutes<
+  typeof accountRoutes & Pick<typeof apiSchema.routes, AgentKeys>
+> {
   "GET /api/settings/safety-review-model": {
     reply: {
       model: string | null;
@@ -401,7 +445,16 @@ export interface ApiRoutes {
     reply: { days: number };
   };
   "GET /api/settings/slide-themes": {
-    reply: { name: string; slideColors: SlideColors }[];
+    reply: {
+      name: string;
+      slideColors: {
+        background: string;
+        surface: string;
+        text: string;
+        muted: string;
+        accent: string;
+      };
+    }[];
   };
   "GET /api/settings/theme": { reply: ThemeSettings };
   "POST /api/settings/theme": {
@@ -433,39 +486,29 @@ export interface ApiRoutes {
   "GET /api/settings/update": { reply: UpdateStatus };
   "POST /api/settings/update": { reply: UpdateStatus };
   "POST /api/settings/update/check": { reply: UpdateStatus };
-  "GET /api/settings/mcp-servers": { reply: { text: string } };
-  "PUT /api/settings/mcp-servers": {
-    body: { text: string };
-    reply: { text: string };
-  };
-  "GET /api/settings/mcp-servers/status": {
-    reply: { servers: McpServerStatus[] };
-  };
-  "POST /api/settings/mcp-servers/sign-in": {
-    body: { name: string };
-    reply: McpSignIn;
-  };
-  "POST /api/settings/mcp-servers/sign-out": {
-    body: { name: string };
-    reply: { signedIn: boolean };
-  };
-  "POST /api/settings/mcp-servers/finish-sign-in": {
-    body: { name: string; url: string };
-    reply: { signedIn: boolean };
-  };
-  "POST /api/settings/mcp-servers/check": {
-    body: { name: string };
-    reply: { checking: boolean };
-  };
-  "GET /api/settings/hooks": { reply: Hooks };
-  "POST /api/settings/hooks/file": {
-    body: { name: string; source: string };
-    reply: Hooks;
-  };
-  "POST /api/settings/hooks/delete": { body: { name: string }; reply: Hooks };
   "POST /api/settings/hooks/enabled": {
     body: { enabled: boolean };
     reply: Hooks;
+  };
+  "GET /api/settings/plugins": { reply: Plugins };
+  "POST /api/settings/plugins": {
+    body: {
+      name: string;
+      action: "on" | "off" | "update" | "remove";
+      /** "remove": also what it saved; "update": changes here, or false: build them. */
+      discard?: boolean;
+    };
+    /** For "update": what was `changed` here, which stopped it. */
+    reply: Plugins & { newer?: boolean; changed?: string };
+  };
+  "POST /api/settings/plugins/install": {
+    body: { from: string };
+    reply: Plugins;
+  };
+  /** A page's report that a plugin's web.ts failed there. */
+  "POST /api/settings/plugins/own/error": {
+    body: { name: string; build: string; error: string; stack?: string };
+    reply: null;
   };
   "GET /api/settings/permissions": { reply: PermissionSets };
   "POST /api/settings/permissions/set": {
@@ -563,10 +606,14 @@ export interface ApiRoutes {
   "POST /api/pi/openrouter-auth/logout": { reply: ProviderStatus };
   "GET /api/pi/custom-provider-auth": { reply: CustomKeys };
   "POST /api/pi/custom-provider-auth/{name}/api-key": {
+    query: { plugin?: string };
     body: { key: string };
     reply: CustomKeys;
   };
-  "POST /api/pi/custom-provider-auth/{name}/logout": { reply: CustomKeys };
+  "POST /api/pi/custom-provider-auth/{name}/logout": {
+    query: { plugin?: string };
+    reply: CustomKeys;
+  };
   "GET /api/backends": { reply: ConnectedRemote[] };
   "POST /api/backends": {
     body: { label: string; url: string; password: string; code: string };
@@ -619,6 +666,8 @@ export interface ApiRoutes {
       | { role: "operator" }
       | {
           role: "guest";
+          /** Tells apart the guests who use one browser. */
+          id: string;
           name: string;
           link: {
             label: string;
@@ -643,17 +692,68 @@ export interface ApiRoutes {
     body: { session: string; reply: number };
     reply: { removed: number };
   };
+  "POST /api/conversations/{cid}/answer": {
+    /** Older pages also send `reader`; it is ignored. */
+    body: { question: string; answer: string; reader?: string };
+    reply: { ok: true };
+  };
+  /** Remove an entry from the agent's own permission set, or lower messages. */
+  "POST /api/conversations/{cid}/remove-permission": {
+    body: {
+      field: "tools" | "environments" | "folders" | "messages" | "websites";
+      entry?: string;
+    };
+    reply: {
+      permissions: { name: string; narrowed: string[]; set?: PermissionSet };
+    };
+  };
   "POST /api/conversations/{cid}/reparent": {
     body: { parent: string | null };
     reply: Moved;
   };
   "DELETE /api/conversations/{cid}": { reply: Record<string, unknown> };
   "POST /api/sidebar/tags": { body: TagChange; reply: { missing: string[] } };
+  "POST /api/v1/plugins/{name}/{function}": {
+    body: Record<string, unknown>;
+    reply: unknown;
+  };
   "POST /api/v1/agents/tags": {
     body: TagChange;
     reply: { missing: string[] };
   };
+  "GET /api/v1/agents/{id}/files": {
+    query: FileLocation & {
+      path: string;
+      q: string;
+      cursor: string;
+      limit: string;
+      generation: string;
+    };
+    reply: Static<
+      (typeof apiSchema.routes)["GET /api/v1/agents/{id}/files"]["response"]
+    >;
+  };
+  "GET /api/v1/agents/{id}/files/{path:path}": {
+    query: FileLocation;
+    reply: Download;
+  };
+  "PUT /api/v1/agents/{id}/files/{path:path}": {
+    query: FileLocation & {
+      upload: string;
+      size: string;
+      offset: string;
+      version: string;
+      canonical_path: string;
+      overwrite: string;
+    };
+    reply: Uploaded | { received: number } | { ok: true };
+  };
+  "DELETE /api/v1/agents/{id}/files/{path:path}": {
+    query: FileLocation;
+    reply: { ok: true };
+  };
   "GET /api/v1/environments": {
+    query: { viewer?: string };
     reply: {
       environments: ConfiguredEnvironment[];
       launchers: string[];
@@ -718,10 +818,13 @@ export interface ApiRoutes {
       version: string;
       api: number;
       api_revision: number;
+      /** Whether POST /api/conversations takes an `id`; older servers omit it. */
+      create_takes_id?: boolean;
       display_name: string;
       release: { version: string; commit: string | null };
       theme: string;
       check_url?: string;
+      people?: PersonHere[];
     };
   };
   "GET /api/models": { reply: ModelCatalog };
@@ -795,6 +898,10 @@ export interface ApiRoutes {
     query: AttachmentOwner & { filename: string };
     reply: Uploaded;
   };
+  "PUT /api/attachments/{name}": {
+    query: AttachmentOwner & { filename: string; size: string; offset: string };
+    reply: Uploaded | { received: number };
+  };
   "DELETE /api/attachments/{name}": {
     query: AttachmentOwner;
     reply: { ok: true };
@@ -821,6 +928,7 @@ export interface ApiRoutes {
   "GET /api/conversations/{cid}/path-image": {
     query: {
       path: string;
+      machine?: string;
       v?: string;
       document: string;
       thumbnail: string;
@@ -830,7 +938,7 @@ export interface ApiRoutes {
   };
   "GET /api/tree": { reply: ServedTreeRow[] | TreeUpdate<ServedTreeRow> };
   "GET /api/tree/events": {
-    query: { backend: string[] };
+    query: { backend: string[]; version?: string };
     reply: EventStream;
   };
   "GET /api/conversations/{cid}/files": {
@@ -840,79 +948,6 @@ export interface ApiRoutes {
   "GET /api/conversations/{cid}/files/{storage}/{attachment_id}/preview": {
     query: { offset: string };
     reply: TextSnippet;
-  };
-  "GET /api/artifacts": {
-    query: { agent: string; status: string; selected: string; limit: string };
-    reply: { artifacts: ArtifactRecord[]; deleted_selected?: string };
-  };
-  "GET /api/artifacts/revision": {
-    query: { agent: string };
-    reply: { revision: string | null };
-  };
-  "GET /api/artifacts/{artifact_id}/file": {
-    query: { agent: string; version: string; path: string; download: string };
-    reply: Download;
-  };
-  "GET /api/artifacts/{artifact_id}/page": {
-    query: { agent: string; version: string };
-    reply: Download;
-  };
-  "GET /api/artifacts/{artifact_id}/app-state": {
-    query: { agent: string };
-    reply: Download;
-  };
-  "PUT /api/artifacts/{artifact_id}/app-state": {
-    query: { agent: string };
-    reply: null;
-  };
-  "GET /api/artifacts/{artifact_id}/comments": {
-    query: { agent: string };
-    reply: { comments: ArtifactComment[] };
-  };
-  "POST /api/artifacts/{artifact_id}/comments": {
-    query: { agent: string };
-    /** `id` (16 hex digits) makes a repeated request return the existing comment. */
-    body: ArtifactCommentAnchor & { text: string; id?: string };
-    reply: ArtifactComment;
-  };
-  "PUT /api/artifacts/{artifact_id}/comments/{comment_id}": {
-    query: { agent: string };
-    body: { rev: number; text?: string; status?: ArtifactCommentStatus };
-    reply: ArtifactComment;
-  };
-  "DELETE /api/artifacts/{artifact_id}/comments/{comment_id}": {
-    query: { agent: string; rev: string };
-    reply: null;
-  };
-  "PUT /api/artifacts/{artifact_id}/edit": {
-    body: {
-      agent: string;
-      base: string;
-      key: string;
-      files: Record<string, string>;
-      images?: string[];
-    };
-    reply:
-      | { version: string; draft: string; files: Record<string, string> }
-      | { blocked: true; draft: string }
-      | {
-          conflict: true;
-          draft: string;
-          head: string;
-          files: Record<string, { base: string; ours: string; theirs: string }>;
-        };
-  };
-  "GET /api/artifacts/{artifact_id}/versions": {
-    query: { agent: string; limit: string };
-    reply: { versions: ArtifactVersion[] };
-  };
-  "POST /api/artifacts/{artifact_id}/restore": {
-    body: { agent: string; version: string; expected_version?: string | null };
-    reply: ArtifactRecord;
-  };
-  "DELETE /api/artifacts/{artifact_id}": {
-    body: { agent: string; expected_version: string };
-    reply: ArtifactDeletion;
   };
   "GET /api/conversations/{cid}": {
     query: { focused: string; purpose: "stop" };

@@ -43,6 +43,7 @@ test("an idle sleeping remote pauses home polls, queues messages and wakes on us
         : name === "laptop"
           ? checkAnswer
           : "sleep";
+      if (answer !== "sleep") paused[name] = false;
       if (answer === "error") return new Response("down", { status: 500 });
       if (answer === "sleep" && auth === laptopAuth) laptopPaused++;
       return Response.json({
@@ -154,7 +155,6 @@ test("an idle sleeping remote pauses home polls, queues messages and wakes on us
     await until(() =>
       apps.every((app) => app.instance.lifecycle.readinessSnapshot().ready),
     );
-    apps[1]!.connectedBackends.idleAfterMs = 25;
     const ids = await Promise.all(
       apps.map(async (app, i) => {
         const id = String(
@@ -240,6 +240,7 @@ test("an idle sleeping remote pauses home polls, queues messages and wakes on us
     };
     const sidebar = await openSidebar();
     await until(() => seen.home!.includes("/api/tree/events"));
+    apps[1]!.connectedBackends.idleAfterMs = 25;
     const callbacks = async () => {
       for await (const path of new Bun.Glob(
         "**/recurse-home-callbacks.json",

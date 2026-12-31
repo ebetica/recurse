@@ -1,5 +1,5 @@
 /**
- * Icon policy: SVG markup lives only in web/icons.ts.
+ * Icon policy: SVG markup lives in web/icons.ts or a plugin’s web/icons.ts.
  * tests/checks/static.ts runs it.
  */
 import ts from "typescript";
@@ -70,7 +70,13 @@ export function findSvg(text: string, file: string): Finding[] {
 /** Error lines for the given files; empty when the policy holds. */
 export function checkFiles(files: readonly StyleText[]): string[] {
   return files
-    .filter(({ file }) => file !== ICONS)
+    .filter(
+      ({ file }) =>
+        file !== ICONS &&
+        !/^src\/extensions\/plugins\/[^/]+\/web\/(?:[^/]+\/)*icons\.ts$/.test(
+          file,
+        ),
+    )
     .flatMap((input) =>
       findSvgIn(input).map(
         ({ line, markup }) =>

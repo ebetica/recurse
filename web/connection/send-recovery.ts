@@ -6,6 +6,7 @@
 import { validBackendLabel } from "../../src/shared/backend_label/index.js";
 import { isEffortLevel } from "../../src/shared/effort_levels.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
+import { validSendFile, type SendFile } from "../attachment-flow.js";
 
 interface StoredAttachment {
   url: string;
@@ -23,6 +24,7 @@ interface StoredSendJob {
   attachmentIds?: string[];
   // Send id survives login reload; older keyless payloads mint a fresh id.
   clientId?: string;
+  agentId?: string;
   parent?: string | null;
   backendLabel?: string;
   model?: string | null;
@@ -43,6 +45,8 @@ interface StoredDraft {
   machine?: string;
   backendLabel?: string;
   creatorIndex: number;
+  /** The id an earlier try to create this agent may already have used. */
+  agentId?: string;
   model?: string | null;
   effort?: string | null;
   level?: number | null;
@@ -58,6 +62,8 @@ export interface AuthRecovery {
   selectionStart?: number;
   selectionEnd?: number;
   attachments: StoredAttachment[];
+  /** Files of a first message whose agent was being created. */
+  files?: SendFile[];
   draft: StoredDraft | null;
   jobs: StoredSendJob[];
 }
@@ -75,7 +81,11 @@ const optionalLevel = (value: unknown): boolean =>
   value === undefined || value === null || isEffortLevel(value);
 const optionalBackendLabel = (value: unknown): boolean =>
   value === undefined ||
+  value === "" ||
   (typeof value === "string" && validBackendLabel(value));
+const optionalAgentId = (value: unknown): boolean =>
+  value === undefined ||
+  (typeof value === "string" && /^[a-f0-9]{12}$/.test(value));
 const optionalAttachmentDraft = (value: unknown): boolean => {
   if (value === undefined || value === null) return true;
   if (typeof value !== "string") return false;
@@ -118,6 +128,7 @@ function validStoredJob(value: unknown): value is StoredSendJob {
     (job.clientId === undefined ||
       (typeof job.clientId === "string" &&
         /^[A-Za-z0-9._-]{1,64}$/.test(job.clientId))) &&
+    optionalAgentId(job.agentId) &&
     typeof job.waitForIndex === "number" &&
     Number.isInteger(job.waitForIndex)
   );
@@ -157,6 +168,7 @@ function validDraft(value: unknown): value is StoredDraft | null {
     typeof draft.creatorIndex === "number" &&
     Number.isInteger(draft.creatorIndex) &&
     draft.creatorIndex >= -1 &&
+    optionalAgentId(draft.agentId) &&
     optionalString(draft.model) &&
     optionalString(draft.effort) &&
     optionalLevel(draft.level) &&
@@ -229,6 +241,10 @@ export function parseAuthRecovery(raw: string | null): AuthRecovery | null {
     !Array.isArray(recovery.attachments) ||
     recovery.attachments.length > 50_000 ||
     !recovery.attachments.every(validAttachment) ||
+    !(
+      recovery.files === undefined ||
+      (Array.isArray(recovery.files) && recovery.files.every(validSendFile))
+    ) ||
     !validDraft(recovery.draft)
   )
     return null;
@@ -264,6 +280,7 @@ export function parseAuthRecovery(raw: string | null): AuthRecovery | null {
       ...item,
       owner: { ...item.owner },
     })),
+    files: recovery.files?.map((file) => ({ ...file })),
     draft: recovery.draft ? { ...recovery.draft } : null,
     jobs: recovery.jobs.map((job) => ({
       ...job,

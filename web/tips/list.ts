@@ -10,8 +10,8 @@ export type TipControl =
   | "artifacts"
   | "shortcuts"
   | "settings-appearance"
-  | "settings-remotes"
-  | "settings-environments";
+  | "settings-access"
+  | "settings-agents";
 
 type TipDevice = "desktop" | "phone";
 
@@ -47,6 +47,12 @@ const TIPS: readonly Tip[] = [
     area: "Agents and skills",
     title: "See how many tokens a tree used",
     text: "Tap the context bar under the message box (Shift+C on a computer). Token usage shows the tokens this agent, its live subagents and its deleted subagents have used, and their total. Clear and compaction don't reset the counts.",
+  },
+  {
+    id: "your-name",
+    area: "Organize",
+    title: "Use Recurse with other people",
+    text: "People who can send messages through a share link are asked for a name. Messages and comments show it, so you and the agent can tell people apart. A name is only a label and gives no access. When a named person or a guest has a chat open, their initial shows beside the chat title; select it to see who is in which agent. To show your own name, set it in Settings → Access → Your name.",
   },
   {
     id: "projects",
@@ -118,7 +124,7 @@ const TIPS: readonly Tip[] = [
     id: "memory",
     area: "Agents and skills",
     title: "Agents remember",
-    text: "Ask an agent to remember something, for example “remember that I deploy from the release branch”. It saves a short note that future conversations see, either everywhere or just in this agent's tree.",
+    text: "Ask an agent to remember something, for example “remember that I deploy from the release branch”. With the Memory plugin on, it can save a note for itself, its tree or all agents.",
     ask: { where: "this", request: "Remember that " },
   },
   {
@@ -175,11 +181,29 @@ const TIPS: readonly Tip[] = [
     id: "choose-permissions",
     area: "Agents and skills",
     title: "Limit what an agent can do",
-    text: "Add a permission set in Settings → Agents → Permissions. Under New agent, choose Permissions before sending your first message. You can also ask for a read-only subagent. A subagent can’t get more access than its parent.",
+    text: "Add a permission set in Settings → Agents → Permissions. Under New agent, choose Permissions before sending your first message. You can also ask for a read-only subagent. A subagent starts with no more access than the agent that created it. Select the set’s name above a conversation to see what that agent may do and take things back. While the Sandbox plugin is on, a set can also limit which websites, memory and processor cores commands use.",
     ask: {
       where: "this",
       request: "Start a read-only subagent to review this change.",
     },
+  },
+  {
+    id: "permission-requests",
+    area: "Agents and skills",
+    title: "Answer a request for more access",
+    text: "When an agent asks for more access, check the list and the reason on the card above the message box. Allow once lasts until the run ends. Always allow grants access to that agent from now on. Always allow for this tree, when offered, includes every agent in the tree. Choose Deny to keep the current limits.",
+  },
+  {
+    id: "plugins",
+    area: "Agents and skills",
+    title: "Turn features on or off",
+    text: "In Settings → Plugins, turn features such as Side chats, Memory and Artifacts on or off. The “Explorer and attach button” plugin lets you edit files and attach them by choosing +, pasting or dragging. Turning a plugin off keeps its saved data.",
+  },
+  {
+    id: "own-plugins",
+    area: "Agents and skills",
+    title: "Change Recurse with a plugin",
+    text: "Ask an agent to write a plugin, for example to add a model provider or a way to sign in. To install one from a Git address or folder, use Settings → Plugins → Add a plugin. Only install plugins you trust: they can read and change everything in Recurse. If one stops working, ask an agent to check its recent errors.",
   },
   {
     id: "take-over",
@@ -195,7 +219,7 @@ const TIPS: readonly Tip[] = [
     id: "background",
     area: "Agents and skills",
     title: "Long commands run in the background",
-    text: "Ask an agent to watch a build or a log and let you know when it finishes. Commands and scripts that take more than ten seconds normally keep running in the background and notify the agent when they finish. Select the terminal icon above the message box to see the commands still running.",
+    text: "Ask an agent to watch a build or a log and let you know when it finishes. Commands, scripts and file searches that take more than ten seconds normally keep running in the background and notify the agent when they finish. Select the terminal icon above the message box to see the commands still running.",
     ask: {
       where: "this",
       request: "Watch CI for your branch and tell me as soon as it finishes.",
@@ -212,41 +236,42 @@ const TIPS: readonly Tip[] = [
     id: "safety",
     area: "Agents and skills",
     title: "Check safety review",
-    text: "Safety review checks whether actions like running a command or editing a file fit what you asked for. If it blocks an action you intended, describe what you want in your own message to the agent. Check whether review is on for this conversation by opening the model name below the message box.",
+    text: "Safety review checks whether actions like running a command or editing a file fit what you asked for. If it blocks an action you intended, describe what you want in your own message to the agent. Check whether review is on for this conversation by opening the model name below the message box. Turning off Safety review in Settings → Plugins turns it off for every agent.",
   },
   {
     id: "box-comments",
     area: "Comments",
     title: "Point at part of an image or PDF",
-    text: "Hold Cmd (Ctrl on Windows and Linux) and drag a box on an image in the image tab or a Doc. In a Files PDF, just drag. On a phone, hold, then drag. In the image tab, Submit sends comments from the whole gallery together, with cropped copies when available.",
+    text: "Hold Cmd (Ctrl on Windows and Linux) and drag a box on an image in the image tab or a Doc. In a Files PDF, just drag. On a phone, hold, then drag. Tap a box to open its comment. Doc comments stay with the picture when you zoom in. You can edit drafts before submitting.",
   },
   {
     id: "unsent-notes",
     area: "Comments",
     title: "Return to unsent comments",
-    text: "Switch agents or reload this tab without losing a comment you’re typing. Return to the file, Artifact or Changes to send it. If the source is gone, open the unsent comment count above the message box to copy your notes.",
+    text: "Switch agents or reload this tab without losing a comment you’re typing. Return to the file or Changes to send it. If the source is gone, open the unsent comment count above the message box to copy your notes.",
   },
   {
     id: "batch-comments",
     area: "Comments",
     title: "Send comments in one go",
-    text: "In a Doc or an Explorer text file, press Cmd+Enter (Ctrl+Enter on Windows and Linux) while writing a new comment to add it to a batch. Press it again when you're not editing a comment to send the batch in one message.",
+    text: "In an Explorer text file, press Cmd+Enter (Ctrl+Enter on Windows and Linux) while writing a new comment to add it to a batch. Press it again when you're not editing a comment to send the batch in one message.",
     device: "desktop",
   },
   {
     id: "doc-selection",
     area: "Comments",
     title: "Comment on a Doc",
-    text: "While reading, select a passage, write a note and choose Comment. Use Previous comment and Next comment to jump between highlights. Select a highlight to revise its note. Choose Submit comments to send your notes together.",
+    text: "While reading, select a passage, write a note and choose Comment. It stays your unsent draft, which you can edit or delete, until you choose Submit in the comment bar. If your connection is slow or lost, keep going: your changes are kept in this browser and saved when it returns. Submit sends all your unsent comments and replies to the agent in one message, and marks each one sent with a check. The passage stays highlighted with your comment beside it until someone resolves it, even after the Doc changes. Select a highlight, or use Previous comment and Next comment, to open a comment.",
   },
   {
     id: "artifact-comment-replies",
     area: "Comments",
-    title: "Submit and resolve comments",
-    text: "Unsent Artifact comments follow you across devices. Submit sends them to the agent and resolves them, removing the underlines. Choose Undo to reopen a comment.",
+    title: "Reply to and resolve comments",
+    text: "Agents can comment on a passage in a Doc, reply in a thread and resolve it when they finish. Choose Reply to answer in the thread; your reply waits for Submit like a new comment. Choose Resolve to remove the comment and its highlight, and Undo to reopen it.",
     ask: {
       where: "this",
-      request: "Reply to my latest submitted comments on this Artifact.",
+      request:
+        "Reply to my open comments on this Artifact and resolve the ones you have handled.",
     },
     control: "artifacts",
   },
@@ -267,14 +292,14 @@ const TIPS: readonly Tip[] = [
   {
     id: "large-uploads",
     area: "Conversations",
-    title: "Attach files up to 1 GB",
-    text: "Drag files onto the message box, paste them, or use the attach button. Each file can be up to 1 GB. A bar on the file shows upload progress, and its remove button cancels the upload. The agent gets the file's path, not its contents, so it reads only what it needs.",
+    title: "Attach files up to 10 GB",
+    text: "Drag files onto the message box, paste them, or choose + in the message box. On a phone, + offers Photos, Camera and Files. Each file can be up to 10 GB. You can send right away: the message appears in the chat, and goes to the agent once its files are uploaded. The agent gets the file's path, not its contents, so it reads only what it needs.",
   },
   {
     id: "btw",
     area: "Conversations",
     title: "Ask in side chat with /btw",
-    text: "In a conversation on this Recurse, type a question, then hold Send and choose Ask in side chat on a phone, or press Cmd+Enter (Ctrl+Enter on Windows and Linux) on a computer. You can also type /btw before the question. The read-only side chat starts with the agent's context while the main conversation keeps working. On a phone, tap above the side card to close it.",
+    text: "In a conversation on this Recurse, type a question, then hold Send and choose Ask in side chat on a phone, or press Cmd+Enter (Ctrl+Enter on Windows and Linux) on a computer. You can also type /btw before the question. The read-only side chat starts with the agent's context while the main conversation keeps working. On a phone, tap the bubble to collapse or reopen the chat. Drag it to Remove bubble to hide it. Find it again under More actions → Side conversations.",
     control: "btw",
   },
   {
@@ -300,6 +325,12 @@ const TIPS: readonly Tip[] = [
     },
   },
   {
+    id: "mcp-sign-in",
+    area: "Conversations",
+    title: "Sign in from chat",
+    text: "Ask an agent to use a configured MCP server. If it needs access, check the server name and host on the card and sign in. Recurse tells that agent to continue.",
+  },
+  {
     id: "steer",
     area: "Conversations",
     title: "Steer an agent while it works",
@@ -309,13 +340,13 @@ const TIPS: readonly Tip[] = [
     id: "read-activity",
     area: "Conversations",
     title: "Read what an agent is doing",
-    text: "While an agent is working, select its latest thought above the message box to read more, when text is available. The person icon there lists active subagents. In the conversation, select Expand all under a reply to see its activity, then open a Thought for … row or a command for details.",
+    text: "While an agent is working, select Thinking or Waiting below the message box to see its latest thought. Select anywhere else to hide it. The person icon lists active subagents. In the conversation, select Expand all under a reply to see its activity, then open a Thought for … row or a command for details.",
   },
   {
     id: "revive",
     area: "Conversations",
     title: "Bring back a deleted agent",
-    text: "Deleted an agent too soon? Ask an agent to revive it, for example “revive the agent that was fixing the login page”. History is kept for the days set in Settings → Agents → Deleted agents' history. On this Recurse, you can also type /revive to pick from deleted agents in the message box. Use /compact to summarize older history or /clear to start fresh.",
+    text: "Deleted an agent too soon? Ask an agent to revive it, for example “revive the agent that was fixing the login page”. History is kept for the days set in Settings → Agents → Deleted agents → History. On this Recurse, you can also type /revive to pick from deleted agents in the message box. Use /compact to summarize older history or /clear to start fresh.",
     ask: {
       where: "new",
       request: "Revive the deleted agent that was working on ",
@@ -331,7 +362,7 @@ const TIPS: readonly Tip[] = [
     id: "artifact-kinds",
     area: "Conversations",
     title: "Artifacts: Docs, Slides and Apps",
-    text: "Ask an agent for a Doc you can edit, Slides you can present or an App you can run. Open Artifacts to find them again.",
+    text: "Ask an agent for a Doc you can edit, Slides you can present or an App you can run. Open Artifacts to find them again. A link to one opens it from any conversation, and deleting the agent that made it keeps it. Find those in Settings → Agents → Deleted agents → Artifacts.",
     ask: { where: "this", request: "Put that in an Artifact." },
     control: "artifacts",
   },
@@ -343,10 +374,20 @@ const TIPS: readonly Tip[] = [
     control: "artifacts",
   },
   {
-    id: "reply-code",
+    id: "reply-code-and-tables",
     area: "Conversations",
-    title: "Copy or expand a code block",
-    text: "Choose Copy code above a code block in a reply to copy just the code. Choose Expand code to read it full screen.",
+    title: "Read tables and code full screen",
+    text: "Choose Expand table or Expand code above a table or code block in a reply. To copy just the code, choose Copy code.",
+  },
+  {
+    id: "mermaid-diagrams",
+    area: "Conversations",
+    title: "Zoom in on a diagram",
+    text: "Ask an agent for a Mermaid diagram in a reply or a Doc. Choose Open diagram to zoom in, then Fit to see the whole diagram again.",
+    ask: {
+      where: "this",
+      request: "Show me how this works as a Mermaid diagram.",
+    },
   },
   {
     id: "math-delimiters",
@@ -399,14 +440,14 @@ const TIPS: readonly Tip[] = [
     id: "doc-images",
     area: "Conversations",
     title: "Add an image to a Doc",
-    text: "While editing a formatted Doc, paste an image or select text and choose More → Insert image. On an empty line, type / for Insert image. The image saves with the page, so readers can see it when you share the Doc.",
+    text: "While editing a formatted Doc, paste an image or select text and choose More formatting → Insert image. On an empty line, type / for Insert image. The image saves with the page, so readers can see it when you share the Doc.",
     control: "artifacts",
   },
   {
     id: "share-artifact-version",
     area: "Conversations",
     title: "Share an Artifact",
-    text: "In Artifacts, Copy link shares the version you’re viewing for 7 days, including its files and images. Readers see comments submitted on that version, even after you copy the link. Drafts, other versions and the conversation stay private. Revoke the view-only link in Settings → Remotes → Share links.",
+    text: "In Artifacts, Copy link shares the version you’re viewing for 7 days, including its files and images. Readers see comments submitted on that version, even after you copy the link. Drafts, other versions and the conversation stay private. Revoke the view-only link in Settings → Access → Share links.",
     control: "artifacts",
   },
   {
@@ -459,6 +500,18 @@ const TIPS: readonly Tip[] = [
     control: "artifacts",
   },
   {
+    id: "artifact-app-message",
+    area: "Agents and skills",
+    title: "Answer an agent with an App",
+    text: "Ask an agent for a form, picker or set of buttons as an App. When you click in the App, it can send your choice to the agent that made it. The message shows in the chat under the App’s name, and the agent doesn’t treat it as your permission.",
+    ask: {
+      where: "this",
+      request:
+        "Make an App in the Artifacts pane with buttons for the options you want me to choose from, and have it send you my choice.",
+    },
+    control: "artifacts",
+  },
+  {
     id: "explorer-code",
     area: "Conversations",
     title: "Edit code in Explorer",
@@ -486,7 +539,7 @@ const TIPS: readonly Tip[] = [
     id: "image-fullscreen",
     area: "Conversations",
     title: "View an image full screen",
-    text: "Select an image in Chat. For a figure in Markdown in Explorer or Files, double-click it or tap it on a phone. Scroll or pinch to zoom, then drag to move around. Choose Fit image to browse again. If you opened the image from a full-screen pane, Escape returns to that pane. Press Escape again to leave full screen. Use Z to toggle full screen.",
+    text: "Select an image in Chat. For a figure in Markdown in Explorer or Files, double-click it or tap it on a phone. Scroll or pinch to zoom, then drag to move around. Choose Fit image to browse again. If you opened the image from a full-screen pane, Escape returns to that pane. Press Escape again to leave full screen. Use z to toggle full screen.",
   },
   {
     id: "conversation-error",
@@ -504,7 +557,7 @@ const TIPS: readonly Tip[] = [
     id: "share",
     area: "Conversations",
     title: "Share a conversation tree",
-    text: "Ask an agent for a share link to its tree, which is handy for picking up on another device. Share link in the right-hand rail (on a phone, under More actions) copies the same link. It still asks for your sign-in; to let someone else in, create a link under Settings → Remotes → Share links.",
+    text: "Ask an agent for a share link to its tree, which is handy for picking up on another device. Share link in the right-hand rail (on a phone, under More actions) copies the same link. It still asks for your sign-in; to let someone else in, create a link under Settings → Access → Share links.",
     ask: { where: "this", request: "Give me a share link to your tree." },
   },
   {
@@ -517,50 +570,49 @@ const TIPS: readonly Tip[] = [
     id: "remotes",
     area: "Conversations",
     title: "Connect another Recurse",
-    text: "Running Recurse on another computer too? Ask an agent to add it as a remote, then sign in to it under Settings → Remotes. Its agents appear in your sidebar under its name, and they keep working when you close your laptop.",
+    text: "Running Recurse on another computer too? Ask an agent to add it as a remote, then sign in to it under Settings → Access → Remotes. Its agents appear in your sidebar under its name, and they keep working when you close your laptop.",
     ask: {
       where: "new",
       request: "Add my other Recurse as a remote. Its address is ",
     },
-    control: "settings-remotes",
+    control: "settings-access",
   },
   {
     id: "api-keys",
     area: "Conversations",
     title: "Let a program drive an agent",
-    text: "A chat bot or script can read and message one agent and its subagents through an API key. Create one under Settings → Remotes → API keys, or with ./recurse api-key add. The key is shown once; revoke it there when it's no longer needed.",
-    control: "settings-remotes",
+    text: "A chat bot or script can read and message one agent and its subagents through an API key. Create one under Settings → Access → API keys, or with ./recurse api-key add. The key is shown once; revoke it there when it's no longer needed.",
+    control: "settings-access",
   },
   {
     id: "share-links",
     area: "Conversations",
     title: "Let someone read an agent's work",
-    text: "Under Settings → Remotes → Share links, create a link to one agent. Anyone who opens it can read that agent and its subagents, including Explorer and Changes, without your password. Tick Visitors can send messages to let them message those agents too. Choose when it expires, and revoke it there.",
-    control: "settings-remotes",
+    text: "Under Settings → Access → Share links, create a link to one agent. Anyone who opens it can read that agent and its subagents, including Explorer and Changes, without your password. Tick Visitors can send messages to let them message those agents too. Choose when it expires, and revoke it there.",
+    control: "settings-access",
   },
   {
     id: "choose-environment",
     area: "Conversations",
     title: "Run agents on another computer",
-    text: "Run ./recurse serve on the other computer. Add its address and token in Settings → Environments. Under New agent, choose Environment before sending your first message.",
+    text: "Run ./recurse serve on the other computer. With the Environments plugin on, go to Settings → Agents → Environments → Add an environment. Enter a label, the address and the token. Under New agent, choose Environment before sending your first message.",
     ask: {
       where: "new",
-      request:
-        "Add my other computer as an environment. Its address and token are ",
+      request: "Walk me through adding my other computer as an environment.",
     },
-    control: "settings-environments",
+    control: "settings-agents",
   },
   {
     id: "agent-computer",
     area: "Conversations",
     title: "Give an agent its own computer",
-    text: "If Settings → Environments lists a launcher, ask an agent to use it for a new subagent. Check the computer’s status there. Stop shuts it down and discards files you haven’t saved elsewhere.",
+    text: "If Settings → Agents → Environments lists a launcher, ask an agent to use it for a new subagent. Check the computer’s status there. Stop shuts it down and discards files you haven’t saved elsewhere.",
     ask: {
       where: "new",
       request:
         "Use an available launcher to start a subagent on its own computer and have it run this project’s tests.",
     },
-    control: "settings-environments",
+    control: "settings-agents",
   },
   {
     id: "keyboard",
@@ -574,7 +626,7 @@ const TIPS: readonly Tip[] = [
     id: "phone",
     area: "Keyboard and phone",
     title: "On your phone",
-    text: "A few gestures make the phone quicker: hold a row to see its actions, swipe it left to delete, and scroll the conversation to tuck the keyboard away. Add it to your home screen and it opens like any other app.",
+    text: "A few gestures make the phone quicker: hold a row to see its actions, swipe left in the default Inbox to reveal Delete, and scroll the conversation to tuck the keyboard away. Add it to your home screen and it opens like any other app.",
     device: "phone",
   },
   {
@@ -600,16 +652,22 @@ const TIPS: readonly Tip[] = [
     control: "settings-appearance",
   },
   {
+    id: "subscription-usage",
+    area: "Settings",
+    title: "Check how much of your subscription is left",
+    text: "In Settings → Models, choose Claude for a Claude subscription or OpenAI for ChatGPT. Look below the sign-in buttons. The Usage limits plugin shows the latest figures and reset times your provider has shared.",
+  },
+  {
     id: "gemini-sign-in",
     area: "Settings",
     title: "Use Gemini in a conversation",
-    text: "Save a Google AI Studio API key in Settings → Providers → Gemini. To use Gemini, choose it for an effort level in Settings → Models → Effort levels, then pick that level for the conversation. Signing in doesn't change your existing model choices.",
+    text: "Save a Google AI Studio API key in Settings → Models → Gemini. To use Gemini, choose it for an effort level in Settings → Models → Effort levels, then pick that level for the conversation. Signing in doesn't change your existing model choices.",
   },
   {
     id: "finish-notifications",
     area: "Settings",
     title: "Know when an agent has finished",
-    text: "A dot in the agent list marks a reply you haven't seen from a top-level agent or a subagent you've taken over. Open the conversation to clear the dot. For browser notifications from top-level agents and subagents you've taken over, turn on Agent finished in Settings → Agents → Notifications. Select a notification to open that conversation.",
+    text: "A dot in the agent list marks a reply you haven't seen from a top-level agent or a subagent you've taken over. Open the conversation to clear the dot. Turn on browser notifications in Settings → Agents → Notifications for those replies and for questions from any agent. Select a notification to open that conversation.",
   },
   {
     id: "check-updates",

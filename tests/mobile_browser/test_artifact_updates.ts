@@ -1,14 +1,18 @@
 import { expect } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Browser } from "playwright";
+import type { Browser, Page } from "playwright";
 import { expect as browserExpect } from "playwright/test";
-import * as artifacts from "../../src/artifacts";
-import { addComment, listComments } from "../../src/artifacts/index";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
+import {
+  addComment,
+  listComments,
+} from "../../src/extensions/plugins/artifacts/artifacts/index";
 import {
   LOGIN,
   captureErrors,
   openPage,
+  screenshot,
   rootAgentId,
   runBrowserTests,
   startServer,
@@ -16,7 +20,15 @@ import {
   type BrowserTest,
 } from "./harness";
 import { gotoRoot } from "./app_page";
-import { ARTIFACT, ARTIFACT_VERSION } from "./artifact_support";
+import { parseDeck, serializeDeck } from "recurse/artifacts";
+import {
+  ARTIFACT,
+  ARTIFACT_VERSION,
+  commentHighlights,
+  postArtifactComment,
+  resolveArtifactComment,
+  submitArtifactComments,
+} from "./artifact_support";
 
 type ArtifactRemote = {
   base: string;
@@ -140,6 +152,34 @@ async function assertRemoteAppRevalidation(
   );
   expect(themed.status).toBe(200);
   expect(themed.headers.get("etag")).not.toBe(etag);
+  const doc = await artifacts.create(remoteContext, {
+    owner: remoteOwner,
+    title: "Remote doc",
+  });
+  await writeFile(
+    join(String(doc.repo_path), "index.md"),
+    "# Remote doc\n\nRemote anchor.\n",
+  );
+  await artifacts.publish(remoteContext, remoteOwner, String(doc.id));
+  await page.goto(
+    `${base}#agent=${encodeURIComponent(`CacheRemote/${remoteOwner}`)}&artifact=${doc.id}`,
+  );
+  await pane.locator(".report-doc").getByText("Remote anchor.").waitFor();
+  await postArtifactComment(page, "mouse", "Remote anchor.", "Remote note");
+  await submitArtifactComments(page);
+  await pane.getByRole("button", { name: "Next comment" }).click();
+  await browserExpect(
+    pane
+      .locator(".comment-thread", { hasText: "Remote note" })
+      .getByRole("img", { name: "Sent" }),
+  ).toBeVisible();
+  expect(
+    (
+      await listComments(remoteContext, remoteOwner, String(doc.id), {
+        id: null,
+      })
+    ).map(({ status, text }) => [status, text]),
+  ).toEqual([["sent", "Remote note"]]);
   await page.close();
 }
 
@@ -232,6 +272,129 @@ export const tests: BrowserTest[] = [
       }
     }
     await page.close();
+  },
+
+  // Feature: #4475 An Artifact appears by itself once its first version is saved.
+  async function test_artifact_appears_with_first_version(browser, base, data) {
+    await withRemoteArtifactServer(base, "FirstVersion", async (remote) => {
+      expect(
+        (
+          await fetch(`${base}api/backends`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              label: "FirstVersion",
+              url: remote.base,
+              password: LOGIN,
+            }),
+          })
+        ).ok,
+      ).toBeTrue();
+      const made = await fetch(`${base}api/conversations`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ parent: null, title: "Slide maker" }),
+      });
+      const { id: slideMaker } = (await made.json()) as { id: string };
+      const slides = JSON.stringify({
+        format: "recurse-slides/1",
+        theme: "paper",
+        slides: [
+          {
+            id: "intro",
+            layout: "title",
+            elements: [{ id: "title", type: "text", text: "# First words" }],
+          },
+        ],
+      });
+      const doc = ["Doc", "index.md", "# First words"] as const;
+      for (const [directory, agent, width, others] of [
+        [
+          data,
+          rootAgentId(),
+          1280,
+          [
+            ["App", "index.html", "<h1>First words</h1>"],
+            ["Slides", "slides.json", slides, slideMaker],
+          ],
+        ],
+        [remote.data, `FirstVersion/${remote.root}`, 412, []],
+      ] as const) {
+        const viewed = agent.split("/").at(-1)!;
+        const size = { viewport: { width, height: 844 }, touch: width < 700 };
+        const context = {
+          artifactsDir: join(directory, "data", "artifact_repos"),
+          trashDir: join(directory, "data", "trash"),
+        };
+        const hash = `#agent=${encodeURIComponent(agent)}`;
+        const closed = await openPage(browser, size);
+        const linked = await openPage(browser, size);
+        const lists = (page: Page) =>
+          page.waitForResponse((response) =>
+            /\/artifacts\?agent=/.test(response.url()),
+          );
+        const firstList = lists(closed.page);
+        await closed.page.goto(base + hash);
+        await firstList;
+        const entry = closed.page.locator(
+          '#pane-menu .pane-menu-item[data-pane="report"]',
+        );
+        const had = await entry.count();
+        for (const [name, file, body, owner = viewed] of [doc, ...others]) {
+          const reread = name === "Doc" ? lists(closed.page) : null;
+          const item = await artifacts.create(context, {
+            owner,
+            title: `New ${name}`,
+          });
+          if (reread) {
+            const { artifacts: listed } = await (await reread).json();
+            expect(listed.map(({ id }: { id: string }) => id)).not.toContain(
+              item.id,
+            );
+            expect(await entry.count()).toBe(had);
+            await screenshot(closed.page, `first-version/closed-${width}`);
+          }
+          const { page } = linked;
+          await page.goto(`${base}${hash}&artifact=${item.id}`);
+          const pane = page.locator('.pane-col[data-pane="report"]');
+          await pane
+            .getByText("Nothing here yet. It appears once the agent saves it.")
+            .waitFor();
+          await browserExpect(
+            pane.locator(".artifact-file-card, .artifact-flag"),
+          ).toHaveCount(0);
+          await screenshot(page, `first-version/${name}-empty-${width}`);
+          await page.waitForResponse((response) => {
+            const url = new URL(response.url());
+            return (
+              url.pathname.endsWith("/artifacts/revision") &&
+              url.searchParams.get("agent") === owner
+            );
+          });
+          const repo = String(item.repo_path);
+          await writeFile(join(repo, file), body);
+          await Bun.$`git -C ${repo} add --all`.quiet();
+          await Bun.$`git -C ${repo} commit -m First`.quiet();
+          await (
+            name === "App"
+              ? page.frameLocator("iframe.artifact-embed-page")
+              : pane.locator(".report-doc")
+          )
+            .getByText("First words")
+            .first()
+            .waitFor();
+          await browserExpect(pane.getByText("Nothing here yet")).toHaveCount(
+            0,
+          );
+          await screenshot(page, `first-version/${name}-saved-${width}`);
+          if (name === "Doc")
+            await browserExpect(entry).toHaveClass(/attention/);
+        }
+        expect([...closed.errors, ...linked.errors]).toEqual([]);
+        await closed.context.close();
+        await linked.context.close();
+      }
+    });
   },
 
   // Regression: #2740 content settled with Refresh disabled until an unrelated toolbar render.
@@ -347,7 +510,7 @@ export const tests: BrowserTest[] = [
             const actual =
               response.status() === 200
                 ? (await response.json()).find((row: any) => row.id === owner)
-                    ?.artifacts_revision
+                    ?.revisions?.artifacts
                 : null;
             if (actual === expected || performance.now() >= deadline) {
               expect(response.status()).toBe(200);
@@ -438,16 +601,16 @@ export const tests: BrowserTest[] = [
               quote: text,
               text: "Checked on the remote",
             },
-            "sent",
           );
-          const card = page.locator(".report-comment-sent");
-          await browserExpect(card.locator(".report-comment-meta")).toHaveText(
-            "Remote helper · Agent",
-          );
-          await card
-            .getByRole("button", { name: `Resolve comment on “${text}”` })
-            .click();
-          await browserExpect(card).toHaveCount(0);
+          await browserExpect
+            .poll(() => commentHighlights(page))
+            .toEqual([text]);
+          await page.getByRole("button", { name: "Next comment" }).click();
+          await browserExpect(
+            page.locator(".comment-thread .report-comment-meta"),
+          ).toHaveText("Remote helper · Agent");
+          await resolveArtifactComment(page, text);
+          await browserExpect(page.locator(".comment-thread")).toHaveCount(0);
           await browserExpect
             .poll(async () =>
               (
@@ -457,16 +620,6 @@ export const tests: BrowserTest[] = [
               ).map((comment) => comment.status),
             )
             .toEqual(["resolved"]);
-          await paragraph.scrollIntoViewIfNeeded();
-          const box = (await paragraph.boundingBox())!;
-          const y = box.y + box.height / 2;
-          await page.mouse.move(box.x + 1, y);
-          await page.mouse.down();
-          await page.mouse.move(box.x + box.width - 1, y, { steps: 6 });
-          await page.mouse.up();
-          await page
-            .getByRole("textbox", { name: "Comment on selected text" })
-            .fill("Keep this unsent comment");
           const latest = await artifacts.get(context, owner, String(item.id));
           await artifacts.deleteArtifact(
             context,
@@ -475,21 +628,25 @@ export const tests: BrowserTest[] = [
             String(latest.version),
           );
           await browserExpect(paragraph).toBeHidden();
-          await browserExpect(
-            page.getByRole("textbox", { name: `Comment on “${text}”` }),
-          ).toHaveValue("Keep this unsent comment");
-          await page.reload();
+          const orphan = await artifacts.create(context, {
+            owner: "0123456789ab",
+            title: "Remote orphan",
+          });
+          await writeFile(
+            join(String(orphan.repo_path), "index.md"),
+            "Kept on the remote",
+          );
+          await artifacts.publish(context, "0123456789ab", String(orphan.id));
+          const link = `#agent=${encodeURIComponent(`${label}/0123456789ab`)}&artifact=${orphan.id}`;
+          await page.goto(`${base}#agent=${rootAgentId()}`);
           await page
-            .getByText(
-              "Artifact not found. Your unsent comments are still here.",
-            )
-            .waitFor();
-          await browserExpect(
-            page.getByRole("textbox", { name: `Comment on “${text}”` }),
-          ).toHaveValue("Keep this unsent comment");
-          await browserExpect(
-            page.getByRole("button", { name: "Submit comments" }),
-          ).toBeDisabled();
+            .locator(`.agent.selected[data-id="${rootAgentId()}"]`)
+            .waitFor({ state: "attached" });
+          await page.goto(base + link);
+          await page.getByText("Kept on the remote", { exact: true }).waitFor();
+          await page
+            .locator(`.agent.selected[data-id="${agent}"]`)
+            .waitFor({ state: "attached" });
         }
         expect(errors).toEqual([]);
         await page.close();
@@ -561,6 +718,162 @@ export const tests: BrowserTest[] = [
     await page.close();
   },
 
+  // Regression: #4616 A list read from before a save put the earlier version back over the saved Doc or Slides.
+  async function test_saved_edit_outlives_earlier_list(browser, base, data) {
+    const store = {
+      artifactsDir: join(data, "data", "artifact_repos"),
+      trashDir: join(data, "data", "trash"),
+    };
+    const owner = rootAgentId();
+    const text = (id: string, words: string) => ({
+      id,
+      type: "text",
+      text: words,
+    });
+    const survey = {
+      Doc: {
+        file: "index.md",
+        source: (nests: string) =>
+          `# Survey\n\n${nests} nests were active.\n\nNotes.\n`,
+      },
+      Slides: {
+        file: "slides.json",
+        source: (nests: string) =>
+          serializeDeck(
+            parseDeck(
+              JSON.stringify({
+                format: "recurse-slides/1",
+                theme: "paper",
+                slides: [
+                  {
+                    id: "one",
+                    layout: "title-body",
+                    elements: [
+                      text("kept", "Survey"),
+                      text("removed", "Draft"),
+                    ],
+                  },
+                  {
+                    id: "two",
+                    layout: "title",
+                    elements: [text("place", "North shore")],
+                  },
+                  {
+                    id: "three",
+                    layout: "title",
+                    elements: [text("count", `${nests} nests were active.`)],
+                  },
+                ],
+              }),
+            ),
+          ),
+      },
+    };
+    for (const kind of ["Doc", "Slides"] as const) {
+      const { file, source } = survey[kind];
+      const { id: made, repo_path } = await artifacts.create(store, {
+        owner,
+        title: `Survey ${kind}`,
+      });
+      const id = String(made);
+      const publish = async (nests: string) => {
+        await writeFile(join(String(repo_path), file), source(nests));
+        return String((await artifacts.publish(store, owner, id)).version);
+      };
+      const first = await publish("Seven");
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width: 1280, height: 844 },
+      });
+      const reading = Promise.withResolvers<void>();
+      const read = Promise.withResolvers<void>();
+      const reread = Promise.withResolvers<void>();
+      let held = false;
+      try {
+        await page.exposeFunction("listRead", async (version: string) => {
+          if (held || version === first) return;
+          held = true;
+          reading.resolve();
+          await read.promise;
+        });
+        await page.addInitScript((id) => {
+          const json = Response.prototype.json;
+          Response.prototype.json = async function () {
+            const value = await json.call(this);
+            const item = value?.artifacts?.find?.(
+              (item: { id: string }) => item.id === id,
+            );
+            if (item)
+              await (
+                window as unknown as {
+                  listRead(version: string): Promise<void>;
+                }
+              ).listRead(item.version);
+            return value;
+          };
+        }, id);
+        await page.goto(`${base}#agent=${owner}&artifact=${id}`);
+        const doc = page.getByRole("textbox", { name: "Doc text" });
+        const elements = page.locator(".slide-stage .slide-element");
+        if (kind === "Doc")
+          await page.getByRole("button", { name: "Edit", exact: true }).click();
+        await browserExpect(
+          kind === "Doc" ? doc.getByText("Notes.") : elements.last(),
+        ).toBeVisible();
+        await publish("Eight");
+        await reading.promise;
+        const list = (url: URL) => url.pathname === "/api/artifacts";
+        await page.route(list, async (route) => {
+          await reread.promise;
+          await route.continue();
+        });
+        const saved = page.waitForResponse(
+          (response) =>
+            response.request().method() === "PUT" &&
+            response.url() === `${base}api/artifacts/${id}/edit`,
+        );
+        if (kind === "Doc") {
+          await doc.getByText("Notes.").click();
+          await page.keyboard.press("End");
+          await page.keyboard.insertText(" Checked.");
+          await page.keyboard.press("Control+s");
+        } else {
+          await elements.last().click();
+          await page.keyboard.press("Backspace");
+        }
+        expect(await (await saved).json()).toHaveProperty("version");
+        await browserExpect(
+          kind === "Doc"
+            ? page.locator(".doc-mode [role=status]")
+            : page.locator(".slide-status"),
+        ).toHaveText("Saved");
+        const next = page.waitForRequest((request) =>
+          list(new URL(request.url())),
+        );
+        read.resolve();
+        await next;
+        await browserExpect(
+          page.locator(".artifact-refresh-btn"),
+        ).toBeEnabled();
+        const shown = async () =>
+          kind === "Doc"
+            ? await doc.innerText()
+            : (await elements.allInnerTexts()).join();
+        if (kind === "Doc") expect(await shown()).toContain("Notes. Checked.");
+        else expect(await shown()).not.toContain("Draft");
+        reread.resolve();
+        if (kind === "Slides")
+          await page
+            .getByRole("button", { name: "Slide 3", exact: true })
+            .click();
+        await browserExpect.poll(shown).toContain("Eight nests were active.");
+        expect(errors).toEqual([]);
+      } finally {
+        read.resolve();
+        reread.resolve();
+        await context.close();
+      }
+    }
+  },
   // Regression: #3203 closed Artifact discovery must update availability without another metadata refresh.
   async function test_artifact_published_mid_session_becomes_reachable(
     browser,
@@ -594,9 +907,9 @@ export const tests: BrowserTest[] = [
           url.pathname.startsWith("/api/conversations/") &&
           url.searchParams.get("focused") === "1"
         ) {
-          const json = response.json.bind(response);
-          response.json = async () => {
-            const body = await json();
+          const read = response.arrayBuffer.bind(response);
+          response.arrayBuffer = async () => {
+            const body = await read();
             browser.requestAnimationFrame(() =>
               browser.requestAnimationFrame(() =>
                 browser.artifactMetadataApplied(),

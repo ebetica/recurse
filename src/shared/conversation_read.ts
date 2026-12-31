@@ -3,6 +3,8 @@
 // state and the focused agent's background shells. Message content lives in
 // the thread window (conversation_view.ts).
 
+import type { OpenQuestion } from "./conversation_view";
+
 type Json = Record<string, unknown>;
 
 export interface ConversationRead {
@@ -18,6 +20,7 @@ export interface ConversationRead {
   safety_off: boolean;
   // Effective launched review-off state for this in-flight turn.
   safety_off_active: boolean;
+  safety_plugin_off?: boolean;
   // Revision of the newest safety request; a larger one is newer.
   safety_rev?: number | null;
   safety_unavailable?: string | null;
@@ -51,5 +54,6 @@ export interface ConversationRead {
   active_run: string | null;
   active_run_start?: number | null;
   running_hooks?: { label: string; at: number }[];
+  questions?: OpenQuestion[];
   retry_notice?: string | null;
 }

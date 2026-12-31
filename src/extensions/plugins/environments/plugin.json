@@ -1,0 +1,8 @@
+{
+  "name": "environments",
+  "title": "Environments",
+  "description": "Connect computers where agents can work and run commands.",
+  "default": true,
+  "order": -20,
+  "icon": "plugin"
+}

@@ -104,7 +104,9 @@ test("report cursor retains a bounded latest snapshot after repeated advances", 
     });
     try {
       await recovered.openLive();
-      expect([...recovered.opened.keys()]).toEqual([cid]);
+      expect(
+        [...recovered.owners.keys()].filter((id) => recovered.hasSession(id)),
+      ).toEqual([cid]);
       const active = await recovered.open(cid);
       await active.reporter!.kick();
       expect(delivered).toEqual(["report:held"]);
@@ -122,7 +124,9 @@ test("report cursor retains a bounded latest snapshot after repeated advances", 
     const idle = new DurableHost(host.deps);
     try {
       await idle.openLive();
-      expect([...idle.opened.keys()]).toEqual([]);
+      expect(
+        [...idle.owners.keys()].filter((id) => idle.hasSession(id)),
+      ).toEqual([]);
     } finally {
       await idle.close();
     }
@@ -229,6 +233,21 @@ test("a child's report waits while its subagents work, then wakes the parent onc
     g1.release();
     expect(await onlyReport(a)).toBe(
       "(turn started by an agent message; received 1 from the user, 2 from you, 1 agent; 1 earlier turn ended)\nchild reply",
+    );
+
+    const p = await family("app");
+    const fromApp = (message: string) =>
+      instance.delivery.deliver(p.child, message, {
+        origin: "app",
+        sender: "app.lunch",
+        senderTitle: "Lunch picker",
+      });
+    await fromApp("HOLD-app");
+    await gate("app").started;
+    await fromApp("second choice");
+    gates.get("app")!.release();
+    expect(await onlyReport(p)).toBe(
+      "(turn started by an App message; received 1 App)\nchild reply",
     );
 
     for (const end of ["error", "abort", "delete"] as const) {

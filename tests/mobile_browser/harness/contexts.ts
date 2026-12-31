@@ -5,6 +5,7 @@ import type {
   BrowserContext,
   BrowserContextOptions,
   Page,
+  Response,
 } from "playwright";
 import { browserProgress } from "./group_log";
 
@@ -83,6 +84,22 @@ export async function openPage(
     });
     throw error;
   }
+}
+
+export async function waitForJson(
+  page: Page,
+  matches: (response: Response) => boolean,
+  accepts: (body: any) => boolean,
+): Promise<void> {
+  await page.waitForEvent("requestfinished", async (request) => {
+    const response = await request.response();
+    return (
+      !!response &&
+      response.ok() &&
+      matches(response) &&
+      accepts(await response.json())
+    );
+  });
 }
 
 export async function screenshot(

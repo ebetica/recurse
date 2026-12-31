@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -9,14 +10,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import fsPromises, { readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
+import { Connection, localDaemon } from "@earendil-works/pi-env";
 import {
   HOOK_ENVIRONMENT_KEY,
   keepCheckedEnvironment,
 } from "../../../../src/extensions/core/checked_environment/index.ts";
-import { plainEnvironmentOverrides } from "../../../../src/extensions/core/safety/environment-state.ts";
+import { plainEnvironmentOverrides } from "../../../../src/permissions/overrides";
+import { LAUNCH_ENV } from "../../../../src/extensions/core/shells/launch_sweep.ts";
 import { RegistryStore } from "../../../../src/extensions/core/shells/persist.ts";
 import {
   type Notifier,
@@ -309,6 +312,15 @@ test("foreground execution: trimmed output, merged streams, exit codes, nothing 
   await reg.waitForLaunch(failed);
   await waitFor(() => failed.completed);
   assert.equal(failed.exitCode, 3);
+  for (const mode of ["foreground", "background", "monitor"] as const) {
+    const shell = reg.run("nice", mode, process.cwd());
+    await reg.waitForLaunch(shell);
+    await waitFor(() => shell.completed);
+    assert.equal(
+      Number(readFileSync(shell.logPath, "utf8")),
+      Math.min(getPriority() + 10, 19),
+    );
+  }
 });
 
 test("commands run as a non-login shell: startup files are not sourced", async () => {
@@ -968,5 +980,41 @@ test("pending log opens cannot launch after shutdown or cancellation", async () 
       fsPromises.appendFile = originalAppend;
       await reg.shutdown();
     }
+  }
+});
+
+// Regression: #4471 stopping a command before the daemon's answer left what it had started in another session
+test("a command stopped before the daemon answers its start leaves no process in another session", async () => {
+  if (process.platform !== "linux") return;
+  const config = testConfig();
+  const connection = new Connection({ command: [localDaemon()] });
+  const request = connection.request.bind(connection);
+  connection.request = (op, json, options) =>
+    request(op, json, { ...options, onEvent: () => {} });
+  const launch = randomUUID();
+  const reg = new ShellRegistry(new FakeNotifier(), config, undefined, {
+    connection,
+    environment: () => ({ PATH: process.env.PATH!, [LAUNCH_ENV]: launch }),
+  });
+  const file = join(config.logDir!, "pid");
+  const shell = reg.run(
+    `setsid sh -c 'echo $$ >${file}; exec sleep 1000' & wait`,
+    "foreground",
+    "/",
+  );
+  shell.launch = launch;
+  const pid = () => (existsSync(file) ? Number(readFileSync(file, "utf8")) : 0);
+  await waitFor(() => pid() > 0);
+  try {
+    const abort = new AbortController();
+    const stopped = reg.waitForLaunch(shell, abort.signal);
+    abort.abort();
+    await stopped;
+    assert.equal(shell.process, undefined);
+    assert.equal(pidAlive(pid()), false);
+  } finally {
+    if (pidAlive(pid())) process.kill(pid(), "SIGKILL");
+    await reg.shutdown();
+    await connection.close();
   }
 });

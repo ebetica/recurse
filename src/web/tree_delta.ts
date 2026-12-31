@@ -1,6 +1,10 @@
 // Opt-in /api/tree patches use the weak ETag of the exact ordered snapshot.
 // History is per server, not per reader. Older clients use the legacy route.
-import { PRIVATE_REVALIDATE, ifNoneMatchMatches, weakEtag } from "./caching";
+import {
+  PRIVATE_REVALIDATE,
+  ifNoneMatchMatches,
+  weakEtag,
+} from "../http_caching";
 import type { TreeDelta } from "../shared/tree_protocol";
 
 type Row = { id: string };

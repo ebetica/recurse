@@ -262,7 +262,7 @@ process.exit(0);
             for phase in ("idle", "active", "settled"):
                 self.assertEqual(child.stdout.readline().strip(), phase)
                 self.assertTrue((root / "conversations/c1/durable/session.sqlite-wal").exists())
-                reason = namespace["_durable_work"](root / "conversations")
+                reason = namespace["_durable_work"](root / "conversations", time.time())
                 if phase == "active":
                     self.assertIn("durable work active:", reason)
                 else:
@@ -277,7 +277,108 @@ process.exit(0);
             child.stdin.close()
             child.stdout.close()
 
+    # Regression: #4397 a clean stop in the middle of a turn removed the marker, so nothing started the server again
+    def test_a_clean_stop_wakes_the_server_only_for_unfinished_work(self):
+        root = Path(tempfile.mkdtemp(prefix="modal-stop-"))
+        self.addCleanup(shutil.rmtree, root)
+        web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SignIn)
+        web.code = 401
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        self.addCleanup(web.server_close)
+        self.addCleanup(web.shutdown)
+        data = root / "data"
+        environment = mock.patch.dict(os.environ, {
+            "RECURSE_MODAL_APP": "demo", "RECURSE_MODAL_VOLUME": "demo-data", "RECURSE_MODAL_PIN": "a" * 40,
+            "FAKE_MODAL_ROOT": str(root), "FAKE_MODAL_WEB_URL": f"http://127.0.0.1:{web.server_port}/",
+            "PI_BG_SHELL_STATE_DIR": str(root / "pi-bg")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", [str(HERE / "tests"), *sys.path]):
+            sys.modules.pop("modal", None)
+            spec = importlib.util.spec_from_file_location("stop_wrapper", HERE / "modal_app.py")
+            wrapper = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(wrapper)
+        wrapper.DATA_DIR = str(data)
+        wrapper.volume = SimpleNamespace(reload=lambda: None)
+        script = """
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import * as server from './tests/dev/private_server.ts';
+import { startProvider } from './tests/dev/scripted_provider.ts';
+const root = process.argv[1], data = join(root, 'data');
+mkdirSync(join(root, 'repo'), { recursive: true });
+let release;
+const gate = new Promise((done) => (release = done));
+let turns = 0;
+const provider = startProvider({ name: 'hotpath', async next(_step, tools) { if (tools) turns++; await gate; } });
+await server.scriptedModel(data, 'hotpath', provider.port, 'RECURSE_HOTPATH_KEY');
+const env = server.privateEnv(root, data, { RECURSE_HOTPATH_KEY: 'loopback-only' });
+const input = Bun.stdin.stream().getReader();
+let owned;
+const start = () => server.startPrivateServer({ env, logFile: join(root, 'server.log'), port: 0,
+  owned: (pid, exited) => (owned = { pid, exited }), signal: AbortSignal.timeout(120_000) });
+const stop = async (phase) => {
+  await server.stopPrivateServer(owned.pid, owned.exited);
+  console.log(phase, await owned.exited);
+  await input.read();
+};
+const api = async (path, body) => (await fetch(running.base + path, {
+  headers: { cookie: running.cookie, 'content-type': 'application/json' },
+  ...(body && { method: 'POST', body: JSON.stringify(body) }) })).json();
+const until = async (check) => {
+  for (const end = Date.now() + 60_000; !(await check()); await Bun.sleep(20))
+    if (Date.now() > end) throw new Error('timed out');
+};
+let running;
+try {
+  running = await start();
+  const { id } = await api('/api/conversations', {});
+  const marker = join(data, 'conversations', id, 'durable', 'activity');
+  await api(`/api/conversations/${id}/deliver`, { content: 'HOTPATH-GATE' });
+  await until(() => turns === 1);
+  await stop('mid-turn');
+  running = await start();
+  await until(() => turns === 2);
+  release();
+  await until(async () => (await api(`/api/conversations/${id}`)).status === 'idle' && !existsSync(marker));
+  await stop('idle');
+} finally {
+  await server.stopPrivateServer(owned.pid, owned.exited);
+  await server.killDataDirGroups(data);
+}
+process.exit(0);
+"""
+        child = subprocess.Popen(["bun", "-e", script, str(root)], cwd=HERE.parents[1],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "mid-turn 0")
+            self.assertIn("durable work active:", wrapper.warm_reason_for(data) or "nothing wakes the server")
+            marker, = data.glob("conversations/*/durable/activity")
+            stopped_at = time.time() - 3600
+            os.utime(marker, (stopped_at - 1, stopped_at - 1))
+            wrapper.sleep_dict.put("writer", "stopped")
+            wrapper.sleep_dict.put("last_stop", {"token": "stopped", "stopped_at": stopped_at})
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                self.assertIn("durable work active:", wrapper.keepalive() or "nothing wakes the server")
+                wrapper.sleep_dict.put("writer", "replacement")
+                self.assertIsNone(wrapper.keepalive())
+            self.assertEqual(log.getvalue().count("[keepalive] poked"), 1)
+            child.stdin.write("\n")
+            child.stdin.flush()
+            self.assertEqual(child.stdout.readline().strip(), "idle 0")
+            self.assertIsNone(wrapper.warm_reason_for(data))
+            child.stdin.write("\n")
+            child.stdin.flush()
+            self.assertEqual(child.wait(timeout=60), 0)
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+            child.stdin.close()
+            child.stdout.close()
+
     # Regression: #4305 a provably stopped server whose final commit was skipped left no stop receipt
+    # Regression: #4398 a crashed server's final commit was skipped, so its replacement waited two minutes
     def test_forced_web_cleanup_skips_the_final_commit_but_confirms_the_stop(self):
         tree = ast.parse((HERE / "modal_app.py").read_text())
         nodes = [node for node in tree.body if getattr(node, "name", "") in ("_commit", "_stop_web", "Web")]
@@ -297,7 +398,8 @@ process.exit(0);
                          sleep_dict=SimpleNamespace(update=SimpleNamespace(aio=update)),
                          volume=SimpleNamespace(commit=SimpleNamespace(aio=commit)))
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "modal_app.py", "exec"), namespace)
-        for code, exit_code, killed in ((RESIST, -signal.SIGKILL, False), (DESCENDANT, 0, True)):
+        for code, exit_code, killed, commit_count, outcome in (
+                (RESIST, -signal.SIGKILL, False, 2, "ok"), (DESCENDANT, 0, True, 1, "skipped")):
             child = subprocess.Popen([sys.executable, "-c", code], start_new_session=True,
                                      stdout=subprocess.PIPE, text=True)
             self.assertEqual(child.stdout.readline().strip(), "ready")
@@ -309,10 +411,10 @@ process.exit(0);
             commits.clear()
             asyncio.run(instance.stop())
             child.stdout.close()
-            self.assertEqual(commits, [True])
+            self.assertEqual(commits, [True] * commit_count)
             self.assertEqual(published[f"stopped:token-{exit_code}"], f"token-{exit_code}")
             last = published["last_stop"]
-            self.assertEqual((last["exit_code"], last["killed"], last["commit"]), (exit_code, killed, "skipped"))
+            self.assertEqual((last["exit_code"], last["killed"], last["commit"]), (exit_code, killed, outcome))
             with self.assertRaises(ProcessLookupError):
                 os.killpg(child.pid, 0)
 
@@ -540,7 +642,15 @@ process.exit(0);
         self.assertFalse(Path(f"{bun}.env").exists())
         after_slow_claim = start()
         self.assertIsNone(after_slow_claim.child.poll())
+        os.killpg(after_slow_claim.child.pid, signal.SIGKILL)
+        after_slow_claim.child.wait()
         asyncio.run(after_slow_claim.stop())
+        last = wrapper.sleep_dict.get("last_stop")
+        self.assertEqual((last["exit_code"], last["commit"]), (-signal.SIGKILL, "ok"))
+        Path(f"{bun}.env").unlink()
+        after_crash = launch()
+        self.assertTrue(hasattr(after_crash, "child"), "replacement waited after a crash")
+        asyncio.run(running(after_crash).stop())
         broken = wrapper.Web()
         with mock.patch.object(wrapper, "BUN", str(root / "missing-bun")):
             with self.assertRaises(FileNotFoundError):

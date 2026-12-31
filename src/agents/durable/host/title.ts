@@ -1,9 +1,15 @@
 // Name a new conversation from its first user message in the background.
 // Close and deletion abort the naming task and wait for it to settle.
-import { AbortScope } from "../../../utils/tasks";
+import { AbortScope, withTimeout } from "../../../utils/tasks";
 import { WARNING } from "../../../observability/runtime_logging";
+import { Type as T } from "typebox";
+import { point } from "../../../shared/extension_points";
 import type { DurableHost } from "./host.ts";
 import type { Opened } from "./open.ts";
+
+const chosenTitle = point("agent.title", (title) => title, {
+  schema: T.String(),
+});
 
 /** Start naming `cid` unless titles are off or naming already runs. */
 export function startTitle(
@@ -26,8 +32,13 @@ export function startTitle(
       settings: () => deps.titleSettings!(),
       signal: scope.signal,
       log: (event, fields) => deps.log(event, { cid, ...fields }),
-      apply: (title) => {
-        if (!host.closing && !host.deleting(cid)) deps.applyTitle!(cid, title);
+      apply: async (title) => {
+        const chosen = await withTimeout(
+          async () => chosenTitle(title, { id: cid, message }),
+          10_000,
+          scope.signal,
+        ).catch(() => title);
+        if (!host.closing && !host.deleting(cid)) deps.applyTitle!(cid, chosen);
       },
     });
   })()

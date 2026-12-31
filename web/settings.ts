@@ -2,12 +2,14 @@
 // Label controls; add text only for non-obvious consequences or actionable
 // errors. Do not expose implementation names. Each section or list item has at
 // most one primary button for its main action.
+import { point } from "../src/shared/extension_points/index.js";
 import { $ } from "./dom.js";
 import {
   leaveSettingsPage,
   pushSettingsEntry,
   settingsDepth,
 } from "./browser-history.js";
+import { personName } from "./access.js";
 import { call as homeCall, jpost as homeJpost } from "./api.js";
 import { setSettingsLabel, settingsClient } from "./settings/target.js";
 import { backends } from "./backends/backend.js";
@@ -24,27 +26,32 @@ import {
   buildMaximumContextSection,
   buildLadderSection,
 } from "./settings/models.js";
+import { showDraftEnvironment } from "./conversation/index.js";
 import { clearSkillsCache } from "./skills.js";
 import { buildThemeSection, cancelThemeCssPreview } from "./settings/theme.js";
 import { buildBrandingSection } from "./settings/branding.js";
 import { buildSidebarSection } from "./settings/sidebar.js";
 import { buildTwoFactorSection } from "./settings/two-factor.js";
-import { buildMcpStatus } from "./settings/mcp.js";
 import { buildConnectedBackends } from "./settings/backends.js";
 import {
-  buildHooksSection,
-  buildEnvironmentsSection,
+  buildShareLinks,
+  buildApiKeys,
+  buildConnectedHomes,
   buildNotificationsSection,
   buildPermissionsSection,
+  buildPluginsSection,
 } from "./settings/index.js";
 import { hideVersion, showVersion } from "./settings/updates.js";
 import {
   CATEGORY_LABELS,
+  buildSection,
+  isSettingsPage,
   categoryButton,
   categoryPage,
   closeSettingsDetails,
   relayoutSettingsDetails,
   settingsDetail,
+  settingsRow,
   settingsSectionShell,
   type Category,
 } from "./settings/layout.js";
@@ -69,42 +76,45 @@ const section = (title: string, cat: Category, build: BuildFn): Section => ({
 });
 /** Sections for the Recurse chosen in Settings, in page order. */
 const remoteSections = [
-  section("Claude", "providers", buildClaudeSection),
-  section("OpenAI", "providers", buildOpenAISection),
-  ...(SHOW_MUSE_SUBSCRIPTION
-    ? [section("Muse", "providers", buildMuseSubscriptionSection)]
-    : []),
-  section("Gemini", "providers", (body) =>
-    buildProviderApiKeySection(body, "Gemini"),
+  section(
+    "Providers",
+    "models",
+    rowGroup(
+      buildClaudeSection,
+      buildOpenAISection,
+      ...(SHOW_MUSE_SUBSCRIPTION ? [buildMuseSubscriptionSection] : []),
+      (body) => buildProviderApiKeySection(body, "Gemini"),
+      (body) => buildProviderApiKeySection(body, "OpenRouter"),
+      buildCustomKeysSection,
+    ),
   ),
-  section("OpenRouter", "providers", (body) =>
-    buildProviderApiKeySection(body, "OpenRouter"),
-  ),
-  section("Custom model keys", "providers", buildCustomKeysSection),
   section("Effort levels", "models", buildLadderSection),
   section("Context", "models", buildPromptCacheSection),
   section("Maximum context window", "models", buildMaximumContextSection),
-  section("MCP servers", "agents", buildMcpSection),
 ];
 /** This Recurse's own sections, before the chosen Recurse's in a category. */
 const homeSections = [
   section("Notifications", "agents", buildNotificationsSection),
+  section("Plugins", "plugins", (body) =>
+    buildPluginsSection(body, () => sectionsFor("")),
+  ),
   section("Permissions", "agents", buildPermissionsSection),
-  section("Hooks", "agents", buildHooksSection),
-  section("Deleted agents' history", "agents", buildDeletedHistorySection),
+  section("Deleted agents", "agents", rowGroup(buildDeletedHistorySection)),
   section("Theme", "appearance", buildThemeSection),
   section("Name and icon", "appearance", buildBrandingSection),
   section("Sidebar", "appearance", buildSidebarSection),
-  section("Connected remotes", "remotes", buildConnectedBackends),
-  section("Environments", "environments", buildEnvironmentsSection),
-  section("Change password", "account", buildPasswordSection),
-  section("Two-factor sign-in", "account", buildTwoFactorSection),
-  section("Session", "account", buildSessionSection),
+  section("Access", "access", buildAccessSection),
+  section("Remotes", "access", buildConnectedBackends),
+  section("Recurses with access here", "access", buildConnectedHomes),
+  section("Share links", "access", buildShareLinks),
+  section("API keys", "access", buildApiKeys),
+  section("Log out", "access", buildLogoutSection),
 ];
+const sectionsFor = point("settings.sections", (remote) =>
+  remote ? remoteSections : [...homeSections, ...remoteSections],
+);
 /** The category last chosen in this browser; Settings reopens on it. */
 const LAST_CATEGORY_KEY = "recurse.settingsCategory";
-// Login sections show the provider's tile and login state.
-const PROVIDERS = new Set(["Claude", "OpenAI", "Muse", "Gemini", "OpenRouter"]);
 
 const settingsOverlay = $("#settings-overlay")!;
 const settingsModal = $("#settings-modal")!;
@@ -149,11 +159,11 @@ function renderSettings(label: string) {
   const nav = $("#settings-nav")!;
   pane.replaceChildren();
   nav.replaceChildren();
-  const sections = label
-    ? remoteSections
-    : [...homeSections, ...remoteSections];
+  let sections = sectionsFor(label);
+  const category = (cat: string) =>
+    label && !isSettingsPage(cat) ? "plugins" : cat;
   const cats = (Object.keys(CATEGORY_LABELS) as Category[]).filter((cat) =>
-    sections.some((s) => s.cat === cat),
+    sections.some((s) => category(s.cat) === cat),
   );
   let last: string | null = null;
   try {
@@ -180,17 +190,15 @@ function renderSettings(label: string) {
     const page = categoryPage(cat, back);
     page.hidden = false;
     pane.appendChild(page);
-    for (const s of sections.filter((x) => x.cat === cat)) {
-      const { section, body } = settingsSectionShell(
-        s.title,
-        PROVIDERS.has(s.title),
-      );
+    for (const s of sections.filter((x) => category(x.cat) === cat)) {
+      const { section, body } = settingsSectionShell(s.title);
       // Invariant: a section named like its page keeps its name only for
       // screen readers, so the page doesn't show it twice.
-      if (s.title === CATEGORY_LABELS[cat])
+      const standalone = !isSettingsPage(s.cat);
+      if (s.title === CATEGORY_LABELS[cat] || standalone)
         section.querySelector(".sec-head")!.classList.add("sr-only");
       page.appendChild(section);
-      s.build(body);
+      buildSection(body, s, standalone);
     }
     mounted = cat;
   };
@@ -201,6 +209,7 @@ function renderSettings(label: string) {
       try {
         localStorage.setItem(LAST_CATEGORY_KEY, cat);
       } catch {}
+      sections = sectionsFor(label);
       show(cat, true);
       const link = pane.querySelector<HTMLElement>(".settings-back");
       if (link?.offsetParent) {
@@ -232,11 +241,23 @@ export function showSettingsList() {
 }
 
 export function clearSettings() {
+  void showDraftEnvironment();
   cancelThemeCssPreview();
   closeSettingsDetails();
   $("#settings-sections")!.replaceChildren();
   hideVersion(settingsRelease);
   showCategory = () => {};
+}
+
+function rowGroup(...builders: BuildFn[]): BuildFn {
+  return (body) => {
+    body.className = "settings-row-group";
+    for (const build of builders) {
+      const row = document.createElement("div");
+      body.append(row);
+      build(row);
+    }
+  };
 }
 
 function buildPasswordSection(body: HTMLElement): void {
@@ -313,17 +334,23 @@ function buildDeletedHistorySection(body: HTMLElement): void {
   const input = body.querySelector("input")!;
   const button = body.querySelector("button")!;
   const msg = body.querySelector<HTMLElement>(".msg")!;
-  const detail = settingsDetail(body, "Deleted agents' history", () =>
-    input.value ? `${input.value} days` : "Checking…",
+  const detail = settingsDetail(body, "History", () =>
+    input.value
+      ? `${input.value} days`
+      : msg.textContent
+        ? "Couldn't load"
+        : "",
   );
   call("GET /api/settings/deleted-agent-history")
-    .then((r) => r.json())
-    .then((state) => {
+    .then(async (r) => {
+      if (!r.ok) throw new Error();
+      const state = await r.json();
       input.value = String(state.days);
       detail.refresh();
     })
     .catch(() => {
       msg.textContent = "Couldn't load deleted agents' history settings.";
+      detail.refresh();
     })
     // Invariant: the stored value loads before the user can type, so it
     // never replaces their edit.
@@ -350,112 +377,37 @@ function buildDeletedHistorySection(body: HTMLElement): void {
   });
 }
 
-// ---- section: MCP servers ----
-// Checked before Save so a paste slip shows under the box; the server still
-// validates the shape.
-function mcpJsonError(text: string): string | null {
-  try {
-    JSON.parse(text);
-    return null;
-  } catch {
-    return "This isn't valid JSON. Check for a missing comma, quote or brace.";
-  }
+function buildNameRow(body: HTMLElement): void {
+  body.append(
+    settingsRow("Your name", personName() ?? "Not set", () =>
+      location.assign(`/name${location.search}${location.hash}`),
+    ),
+  );
 }
 
-function buildMcpSection(body: HTMLElement): void {
-  const { call } = settingsClient();
-  body.innerHTML = `
-    <form>
-      <textarea class="tokenjson" rows="10" autocomplete="off"
-        spellcheck="false" aria-label="MCP servers JSON" disabled></textarea>
-      <p class="msg err json-err" role="alert" hidden></p>
-      <div class="actions"><p class="msg"></p>
-        <button type="submit" class="primary" disabled>Save</button></div>
-    </form>`;
-  const form = body.querySelector("form")!;
-  const input = body.querySelector<HTMLTextAreaElement>("textarea")!;
-  const button = body.querySelector<HTMLButtonElement>("button")!;
-  const msg = body.querySelector<HTMLElement>(".msg:not(.json-err)")!;
-  const jsonErr = body.querySelector<HTMLElement>(".json-err")!;
-  body.classList.add("mcp-settings");
-  const refreshStatus = buildMcpStatus(body);
-  settingsDetail(body, "MCP servers", () => "Manage servers");
-  let loaded = false;
-  const showJsonErr = (text: string) => {
-    jsonErr.textContent = text;
-    jsonErr.hidden = !text;
-    input.setAttribute("aria-invalid", text ? "true" : "false");
-  };
-  const show = (cls: string, text: string) => {
-    msg.className = "msg " + cls;
-    msg.textContent = text;
-  };
-  show("", "Loading…");
-  call("GET /api/settings/mcp-servers")
-    .then(async (r) => {
-      if (r.status === 400) {
-        show("err", `${await errDetail(r, "")}. Saving replaces the file.`);
-        loaded = true;
-        input.disabled = button.disabled = false;
-        return;
-      }
-      if (!r.ok) throw new Error(await errDetail(r, ""));
-      input.value = (await r.json()).text;
-      show("", "");
-      // Invariant: Save replaces the whole file, and the stored servers would
-      // replace typed text, so editing and Save wait for them.
-      loaded = true;
-      input.disabled = button.disabled = false;
-    })
-    .catch((error: Error) =>
-      show("err", error.message || "Couldn't load the MCP servers."),
-    );
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!loaded) return;
-    show("", "");
-    const invalid = mcpJsonError(input.value);
-    showJsonErr(invalid ?? "");
-    if (invalid) return;
-    // Invariant: the saved text replaces the box, so it stays read-only, not
-    // disabled (which would drop its focus), until the save settles.
-    input.readOnly = button.disabled = true;
-    try {
-      const r = await call("PUT /api/settings/mcp-servers", {
-        body: { text: input.value },
-      });
-      if (!r.ok) {
-        show("err", await errDetail(r, "Couldn't save."));
-        return;
-      }
-      input.value = (await r.json()).text;
-      show("ok", "Saved. Agents use the new servers from their next turn.");
-      refreshStatus();
-    } catch {
-      show("err", "Network error. Try again.");
-    } finally {
-      input.readOnly = false;
-      button.disabled = !loaded;
-    }
-  });
-}
-
-function buildSessionSection(body: HTMLElement): void {
-  body.innerHTML = `
-    <p class="hint" hidden></p>
-    <div class="group"><button type="button" class="item danger">Log out</button></div>`;
+function buildAccessSection(body: HTMLElement): void {
+  const group = document.createElement("div");
+  body.append(group);
+  rowGroup(buildNameRow, buildPasswordSection, buildTwoFactorSection)(group);
   void homeCall("GET /api/settings/sign-in").then(async (r) => {
     const login = r.ok ? (await r.json()).proxy_login : null;
     if (!login) return;
-    const hint = body.querySelector<HTMLElement>(".hint")!;
+    const hint = document.createElement("p");
+    hint.className = "hint";
     hint.textContent = `Signed in through your sign-in proxy as ${login}`;
-    hint.hidden = false;
+    body.append(hint);
   });
-  body.querySelector("button")!.onclick = async () => {
+}
+
+function buildLogoutSection(body: HTMLElement): void {
+  body.className = "settings-detail";
+  const logout = settingsRow("Log out", "", async () => {
     clearSkillsCache();
     try {
       await homeJpost("/logout");
     } catch {}
     location.reload();
-  };
+  });
+  logout.classList.add("danger");
+  body.append(logout);
 }

@@ -12,7 +12,7 @@ export function buildBrandingSection(body: HTMLElement): void {
         <label class="item field">App icon (PNG or SVG, up to 1 MiB)<input name="icon" type="file" accept="image/png,image/svg+xml,.png,.svg"></label>
         <div class="item actions"><button class="secondary" type="button" name="reset-icon">Reset to default</button></div>
       </div>
-      <p class="hint">Reload the page to see changes.</p><p class="msg" role="status"></p>
+      <p class="msg" role="status"></p>
     </form>`;
   const form = body.querySelector<HTMLFormElement>("form")!;
   const name = form.querySelector<HTMLInputElement>('input[name="name"]')!;
@@ -26,7 +26,7 @@ export function buildBrandingSection(body: HTMLElement): void {
   )!;
   let loading = true;
   const detail = settingsDetail(body, "Name and icon", () =>
-    loading ? "Checking…" : name.value,
+    loading ? "" : name.value,
   );
   type Branding = { name: string; detail?: string };
   type Body = ApiBody<"POST /api/settings/branding">;

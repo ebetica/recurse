@@ -7,6 +7,11 @@ import { APP_ENTRYPOINTS } from "../../src/launcher/frontend_assets";
 const started = performance.now();
 const entrypoints: string[] = [...APP_ENTRYPOINTS];
 
+for (const entry of ["web.ts", "web/**/check.ts"])
+  for await (const file of new Bun.Glob(
+    `src/extensions/plugins/*/${entry}`,
+  ).scan("."))
+    entrypoints.push(file);
 const builtins = new Set(builtinModules);
 const serverPackages = [
   "dotenv",

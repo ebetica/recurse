@@ -5,6 +5,7 @@ import { expect as browserExpect } from "playwright/test";
 import {
   captureErrors,
   openPage,
+  waitForJson,
   postFixture,
   rootAgentId,
   screenshot,
@@ -628,14 +629,15 @@ export const tests: BrowserTest[] = [
     expect(await order()).toEqual(["no-user", "user-recent", "agent-active"]);
     await page.unrouteAll({ behavior: "wait" });
     const latest = await seed(1);
-    await page.waitForResponse(async (response) => {
-      if (!response.ok() || !response.url().endsWith("/api/tree")) return false;
-      const payload = await response.json();
-      return (payload.unchanged ? [] : (payload.changed ?? payload)).some(
-        (node: any) =>
-          node.id === "user-recent" && node.operator_message_at === latest,
-      );
-    });
+    await waitForJson(
+      page,
+      (response) => response.url().endsWith("/api/tree"),
+      (payload) =>
+        (payload.unchanged ? [] : (payload.changed ?? payload)).some(
+          (node: any) =>
+            node.id === "user-recent" && node.operator_message_at === latest,
+        ),
+    );
     expect(await order()).toEqual(["no-user", "user-recent", "agent-active"]);
     await page.clock.setFixedTime(now + 3_600_001);
     await page.waitForFunction(() => {

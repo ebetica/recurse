@@ -227,7 +227,7 @@ export const tests: BrowserTest[] = [
         const openCss = async () => {
           await openSettingsPanel(page);
           await page
-            .getByRole("button", { name: "Appearance", exact: true })
+            .locator('#settings-nav button[data-cat="appearance"]')
             .click();
           await openDetail(page, "Custom CSS");
           return page.locator('textarea[name="custom-css"]');
@@ -413,9 +413,7 @@ export const tests: BrowserTest[] = [
             .click();
           await browserExpect.poll(() => themeCornersHit(message)).toBe(false);
           await openSettingsPanel(page);
-          await page
-            .locator('#settings-nav button[data-cat="account"]')
-            .click();
+          await page.locator('#settings-nav button[data-cat="access"]').click();
           await browserExpect(
             page.locator(
               '[data-theme-protected="two-factor-sign-in"] input[name="password"]',
@@ -452,9 +450,7 @@ export const tests: BrowserTest[] = [
                 exact: true,
               })
               .click();
-          await page
-            .locator('#settings-nav button[data-cat="account"]')
-            .click();
+          await page.locator('#settings-nav button[data-cat="access"]').click();
           await browserExpect(
             page.locator('#settings-overlay input[name="current"]'),
           ).toHaveCount(1);
@@ -760,7 +756,7 @@ export const tests: BrowserTest[] = [
       const open = async () => {
         await openSettingsPanel(page);
         await page
-          .getByRole("button", { name: "Appearance", exact: true })
+          .locator('#settings-nav button[data-cat="appearance"]')
           .click();
         await browserExpect(page.locator(".theme-cards")).not.toBeVisible();
         await browserExpect(
@@ -946,7 +942,7 @@ export const tests: BrowserTest[] = [
             .click();
         }
         await page
-          .getByRole("button", { name: "Appearance", exact: true })
+          .locator('#settings-nav button[data-cat="appearance"]')
           .click();
         await openDetail(page, "Sidebar");
         await page
@@ -1357,17 +1353,11 @@ export const tests: BrowserTest[] = [
       await page.locator(".diff-patch .hljs-keyword").first().waitFor();
       for (const name of ["GitHub Light", "Solarized Light", "Nord"]) {
         const css = renderThemeCss(themePalettes.find((p) => p.name === name)!);
-        const oldId = await diagram.getAttribute("id");
         await page.evaluate((css) => {
           const { document, window, Event } = globalThis as any;
           document.querySelector("#theme").textContent = css;
           window.dispatchEvent(new Event("recurse:theme-changed"));
         }, css);
-        await page.waitForFunction(
-          ({ oldId, selector }) =>
-            (globalThis as any).document.querySelector(selector)?.id !== oldId,
-          { oldId, selector: `.mermaid-done ${MERMAID_DIAGRAM}` },
-        );
         const colors = await page.evaluate(() => {
           const { document, getComputedStyle } = globalThis as any;
           const color = (selector: string, property: string) =>
@@ -1381,9 +1371,9 @@ export const tests: BrowserTest[] = [
             return value;
           };
           return {
-            fill: color(".mermaid-done .node rect", "fill"),
+            fill: color(".mermaid-done .pele-node rect", "fill"),
             panel: token("panel-2"),
-            arrow: color(".mermaid-done .flowchart-link", "stroke"),
+            arrow: color(".mermaid-done .pele-edge path", "stroke"),
             muted: token("muted"),
             keyword: color(".diff-patch .hljs-keyword", "color"),
             syntax: token("syntax-keyword"),

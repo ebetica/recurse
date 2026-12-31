@@ -5,8 +5,15 @@ import type { Delivered } from "../shared/api/index";
 import { pyStrip } from "../auth";
 import { deliverRelayed, CLIENT_KEY_RE } from "../agents/supervisor/delivery";
 import { pyTruthy } from "../agents/runtime";
+import { cleanTitle } from "../title_text";
 import { agentMarked, authMethod, callerAgent } from "./request_auth";
-import { guestOf, scopedSender } from "./request";
+import {
+  callerPlugin,
+  expectReader,
+  guestOf,
+  personOf,
+  scopedSender,
+} from "./request";
 import { guestUnsafeReason } from "../auth";
 import { requireActReach, traceMessage } from "./permission_checks";
 import { HttpError, type Exchange } from "./router";
@@ -14,6 +21,7 @@ import type { ConversationsRoutesDeps } from "./conversations";
 
 type Rec = Record<string, unknown>;
 type Relay = { sender: string; title: string | null } | null;
+type SendingApp = { id: string; title: string } | null;
 
 export interface LiveSteerDeps {
   readonly nodes: { node(cid: string): { piStatus(): string | null } };
@@ -22,15 +30,15 @@ export interface LiveSteerDeps {
 
 /**
  * Why a scoped caller may not act on an agent: safety review is off, or, for a
- * guest (`permissions` given), it isn't guest-safe. Guest saves use this too.
+ * guest (`conv` given), it isn't guest-safe. Guest saves use this too.
  */
 export function scopedRefusal(
   safety: { safety_off?: unknown; safety_off_active?: unknown } | null,
-  permissions?: unknown,
+  conv?: Record<string, unknown>,
 ): string | null {
   if (safety?.safety_off || safety?.safety_off_active)
     return "safety review is off for this agent";
-  return permissions === undefined ? null : guestUnsafeReason(permissions);
+  return conv === undefined ? null : guestUnsafeReason(conv);
 }
 
 /** Read the live run state before admitting a message. */
@@ -58,8 +66,10 @@ export function createMessageSender(
     body: Rec,
     ex: Exchange,
     relayed: Relay = null,
+    app: SendingApp = null,
   ): Promise<Delivered> => {
     deps.requireActionReady();
+    expectReader(ex, body.reader);
     const { store } = deps;
     // Invariant: reach is refused before existence, so a narrowed caller
     // cannot tell an out-of-reach agent from a missing one.
@@ -102,13 +112,16 @@ export function createMessageSender(
         : null);
     const sender = callerAgent(ex);
     // Invariant: a scoped caller's (API key or guest) message is service
-    // input, never the owner's, and is refused while the agent's safety
-    // review is off. A guest may message only an agent that is guest-safe now.
-    const scoped = scopedSender(ex);
+    // input and an App's is app input, never the owner's; both are refused
+    // while the agent's safety review is off. A guest may message only an
+    // agent that is guest-safe now.
+    const scoped = app
+      ? { sender: `app.${app.id}`, senderTitle: cleanTitle(app.title) }
+      : scopedSender(ex);
     const refusal = scoped
       ? scopedRefusal(
           deps.nodes.node(cid).safetyState(),
-          guestOf(ex) ? (conv!.permissions ?? {}) : undefined,
+          guestOf(ex) ? conv! : undefined,
         )
       : null;
     if (refusal !== null) throw new HttpError(403, refusal);
@@ -140,10 +153,13 @@ export function createMessageSender(
             attachmentIds,
             clientMessageId: clientMessageId as string | null,
             ...(scoped
-              ? { origin: "service", ...scoped }
+              ? {
+                  origin: app ? "app" : callerPlugin(ex) ? "plugin" : "service",
+                  ...scoped,
+                }
               : sender !== null
                 ? { source: "spawn", sender }
-                : { origin: "operator" }),
+                : { origin: "operator", senderTitle: personOf(ex) }),
           });
     const statusOf = () => (store.load(cid) ?? conv!).status;
     if (pyTruthy(body.interrupt)) {

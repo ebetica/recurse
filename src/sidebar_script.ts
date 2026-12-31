@@ -2,6 +2,7 @@
 // A new script must run on the current rows in a worker thread
 // (sidebar_dry_run.worker.ts) before saving. config/sidebar-history.json keeps
 // the last 10 versions, newest first, with who made each; null is built-in.
+import { AsyncMutex } from "./utils";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -37,7 +38,7 @@ interface TreeSource extends RowSource {
 export class SidebarScriptError extends Error {}
 
 export class SidebarScript {
-  private writes: Promise<unknown> = Promise.resolve();
+  private readonly writes = new AsyncMutex();
 
   constructor(
     private readonly dir: string,
@@ -89,7 +90,7 @@ export class SidebarScript {
    * rows; returns each section's title and row count.
    */
   set(script: string | null, by: string) {
-    return this.serial(async () => {
+    return this.writes.run(async () => {
       const sections = script === null ? [] : await this.dryRun(script);
       await this.save(script, by, await this.history());
       return sections;
@@ -98,17 +99,11 @@ export class SidebarScript {
 
   /** Go back to the version before the current one. */
   undo(by: string) {
-    return this.serial(async () => {
+    return this.writes.run(async () => {
       const [current, ...older] = await this.history();
       if (!current) throw new SidebarScriptError("There is nothing to undo.");
       await this.save(older[0]?.script ?? null, by, older.slice(1));
     });
-  }
-
-  private serial<T>(work: () => Promise<T>): Promise<T> {
-    const turn = this.writes.then(work, work);
-    this.writes = turn.catch(() => {});
-    return turn;
   }
 
   private async save(

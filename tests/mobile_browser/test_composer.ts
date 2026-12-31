@@ -112,6 +112,7 @@ const modelSelectionError: BrowserTest = async (browser, base) => {
 };
 
 export const tests: BrowserTest[] = [
+  // Regression: #4330 Tapping Send during composition disabled both @ and # suggestions.
   async function test_composer_file_mentions(browser, base, data) {
     const temporary = await mkdtemp(
       join(data, "data", "browser-composer-files-"),
@@ -151,8 +152,31 @@ export const tests: BrowserTest[] = [
             .locator("#conv-title", { hasText: "Choose a model" })
             .waitFor();
           const warmSearchReply = `Explorer comment ${width} received`;
-          await page.locator("#input").fill(`Reply only ${warmSearchReply}`);
-          await page.locator("#send").click();
+          const composer = page.locator("#input");
+          const fileMenu = page.locator("#file-menu");
+          const message = `Reply only ${warmSearchReply}`;
+          if (width === 412) {
+            await composer.fill(message.slice(0, -1));
+            const ime = await context.newCDPSession(page);
+            await ime.send("Input.imeSetComposition", {
+              text: message.slice(-1),
+              selectionStart: 1,
+              selectionEnd: 1,
+            });
+            await page.locator("#send").tap();
+            await page.keyboard.type("@");
+            const agentsVisible = await page.locator("#agent-menu").isVisible();
+            await page.keyboard.type(" #");
+            expect(await composer.inputValue()).toBe("@ #");
+            expect([agentsVisible, await fileMenu.isVisible()]).toEqual([
+              true,
+              true,
+            ]);
+            await composer.fill("");
+          } else {
+            await composer.fill(message);
+            await page.locator("#send").click();
+          }
           await page
             .locator("#messages .msg.assistant", { hasText: warmSearchReply })
             .waitFor();
@@ -179,8 +203,6 @@ export const tests: BrowserTest[] = [
               .click();
             await pane.waitFor({ state: "hidden" });
           }
-          const composer = page.locator("#input");
-          const fileMenu = page.locator("#file-menu");
           await composer.fill("");
           await page.keyboard.type("# ");
           expect(await composer.inputValue()).toBe("# ");
@@ -606,7 +628,7 @@ export const tests: BrowserTest[] = [
       const surface = page.locator(".shell-surface");
       await checkedTap(chip);
       await surface.waitFor();
-      await checkedTap(page.locator("#composer-wrap"), { x: 4, y: 4 });
+      await checkedTap(page.locator("#status-bar"), { x: 68, y: 14 });
       await surface.waitFor({ state: "hidden" });
       await browserExpect(chip).toBeFocused();
       await checkedTap(chip);
@@ -705,12 +727,6 @@ export const tests: BrowserTest[] = [
         ),
       );
       const trigger = page.getByRole("button", { name: "Choose effort level" });
-      const [chooser] = await Promise.all([
-        page.waitForEvent("filechooser"),
-        checkedTap(page.getByRole("button", { name: "Attach file" })),
-      ]);
-      await chooser.setFiles([]);
-      await browserExpect(input, "Attach keeps the caret").toBeFocused();
       await checkedTap(trigger);
       const popup = page.getByRole("dialog", { name: "Effort level" });
       await browserExpect(trigger).toHaveAttribute("aria-expanded", "true");
@@ -786,6 +802,97 @@ export const tests: BrowserTest[] = [
       ).toEqual([0, undefined]);
     } finally {
       await page.close();
+    }
+  },
+
+  // Feature: #4385 + on a phone offers Photos, Camera and Files in a sheet that keeps the draft.
+  async function test_phone_attach_sheet(browser, base) {
+    const { agent } = await postFixture(base, "seed-durable-context", {});
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 412, height: 800 },
+      touch: true,
+    });
+    try {
+      await page.goto(`${base}#agent=${agent}`);
+      const input = page.locator("#input");
+      const add = page.getByRole("button", { name: "Add photos and files" });
+      const sheet = page.getByRole("dialog", { name: "Add photos and files" });
+      const tile = (name: string) =>
+        sheet.getByRole("button", { name, exact: true });
+      const url = page.url();
+      const closers = [
+        () => page.keyboard.press("Escape"),
+        () => page.goBack(),
+        () => page.touchscreen.tap(206, 200),
+        () => checkedTap(tile("Close")),
+      ];
+      for (const close of closers) {
+        await checkedTap(add);
+        await browserExpect(sheet).toBeFocused();
+        for (const name of ["Photos", "Camera", "Files"])
+          await expectHitCorners(tile(name));
+        await close();
+        await browserExpect(sheet).toHaveCount(0);
+        await browserExpect(add).toBeFocused();
+        expect(page.url()).toBe(url);
+      }
+      await checkedTap(input);
+      await input.fill("Read these notes");
+      await input.evaluate((el: HTMLTextAreaElement) =>
+        el.setSelectionRange(4, 4),
+      );
+      for (const [name, accept, multiple] of [
+        ["Photos", "image/*,video/*", true],
+        ["Camera", "image/*", false],
+        ["Files", "", true],
+      ] as const) {
+        await checkedTap(add);
+        await screenshot(page, "composer/attach-sheet-412");
+        const [chooser] = await Promise.all([
+          page.waitForEvent("filechooser"),
+          checkedTap(tile(name)),
+        ]);
+        await browserExpect(sheet).toHaveCount(0);
+        expect(chooser.isMultiple()).toBe(multiple);
+        await browserExpect(page.locator("#file-input")).toHaveJSProperty(
+          "accept",
+          accept,
+        );
+        expect(
+          await page
+            .locator("#file-input")
+            .evaluate((el) => el.hasAttribute("capture")),
+        ).toBe(name === "Camera");
+        await browserExpect(input).toBeFocused();
+        await chooser.setFiles(
+          name === "Files"
+            ? {
+                name: "notes.txt",
+                mimeType: "text/plain",
+                buffer: Buffer.from("Field notes"),
+              }
+            : [],
+        );
+      }
+      await browserExpect(page.locator("#attachments")).toContainText(
+        "notes.txt",
+      );
+      expect(
+        await input.evaluate((el: HTMLTextAreaElement) => [
+          el.value,
+          el.selectionStart,
+        ]),
+      ).toEqual(["Read these notes", 4]);
+      await checkedTap(page.locator("#send"));
+      await browserExpect(
+        page.locator("#messages .msg.user", { hasText: "Read these notes" }),
+      ).toContainText("notes.txt");
+      await browserExpect(
+        page.locator("#attachments .attach-chip"),
+      ).toHaveCount(0);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
     }
   },
 

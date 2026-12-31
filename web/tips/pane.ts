@@ -8,6 +8,7 @@ import { live } from "lit/directives/live.js";
 import { openAgentFinderNavigate } from "../agent-finder/ui.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
 import { startNewAgent } from "../composer.js";
+import { pluginCommand } from "../composer/index.js";
 import { $, inputEl } from "../dom.js";
 import { TIPS_ICON } from "../icons.js";
 import { openEffortMenu } from "../models.js";
@@ -49,8 +50,8 @@ const CONTROL_LABELS: Record<TipControl, string> = {
   artifacts: "Open Artifacts",
   shortcuts: "Show shortcuts",
   "settings-appearance": "Open Settings",
-  "settings-remotes": "Open Settings",
-  "settings-environments": "Open Settings",
+  "settings-access": "Open Settings",
+  "settings-agents": "Open Settings",
 };
 
 const phone = matchMedia("(max-width: 700px)");
@@ -121,7 +122,10 @@ export async function prefetchTips(): Promise<void> {
 }
 
 function deviceTips(): readonly Tip[] {
-  return list!.tipsForDevice(phone.matches ? "phone" : "desktop");
+  const tips = list!.tipsForDevice(phone.matches ? "phone" : "desktop");
+  return pluginCommand("btw")
+    ? tips
+    : tips.filter((tip) => tip.control !== "btw");
 }
 
 function unseenAfter(tips: readonly Tip[], from: number): Tip | undefined {
@@ -257,12 +261,7 @@ function runControl(control: TipControl): void {
     default:
       window.dispatchEvent(
         new CustomEvent("recurse:open-settings", {
-          detail:
-            control === "settings-remotes"
-              ? "remotes"
-              : control === "settings-environments"
-                ? "environments"
-                : "appearance",
+          detail: control.slice("settings-".length),
         }),
       );
   }

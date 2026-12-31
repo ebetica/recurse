@@ -3,8 +3,8 @@
 // agent has a current environment (chdir changes it) and a cwd per environment; the
 // first use of a remote environment starts in the agent's folder there.
 import { Type } from "typebox";
-import { dirname } from "node:path";
-import type { Context } from "@earendil-works/chord/context";
+import { basename, dirname } from "node:path";
+import { type Context, withAbortSignal } from "@earendil-works/chord/context";
 import {
   defineDoc,
   defineExtension,
@@ -16,7 +16,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { getOrThrow, type ExecutionEnv } from "@earendil-works/pi-durable/env";
 
-const LOCAL_ENVIRONMENT = "local";
+import { LOCAL_ENVIRONMENT } from "../../../shared/environment_label";
 
 /** The agent's working directory on each remote environment it has used. */
 export const EnvironmentsDoc = defineDoc<{ cwds: Record<string, string> }>({
@@ -58,6 +58,7 @@ const FIND_LIMIT = 30;
 const MAX_LIMIT = 500;
 const OUTPUT_BYTES = 50_000;
 const LINE_CHARS = 500;
+const ERROR_CHARS = 1_000;
 const LISTED_ENTRIES = 20_000;
 
 /** A whole number in [min, max], else `fallback`; NaN-safe. */
@@ -85,17 +86,19 @@ function withEnvironment(
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
 
-/** grep on a remote environment: the system grep, smart-case, first matches. */
-async function remoteGrep(
+/** The system grep on `env`: smart-case, first matches; stops after `timeout` seconds. */
+export async function plainGrep(
   env: ExecutionEnv,
   args: Args,
   context: Context,
+  timeout?: number,
 ): Promise<ToolExecutionResult> {
   const pattern = String(args.pattern ?? "");
   const limit = clamp(args.limit, GREP_LIMIT, 1, MAX_LIMIT);
   const lower = pattern === pattern.toLowerCase();
   const flags = [
     "-rnIE",
+    "--line-buffered",
     ...(args.caseSensitive === false ||
     (args.caseSensitive === undefined && lower)
       ? ["-i"]
@@ -107,19 +110,34 @@ async function remoteGrep(
     "--exclude-dir=node_modules",
   ];
   let output = "";
+  let errors = "";
+  const full = new AbortController();
   const path = typeof args.path === "string" ? args.path : ".";
-  getOrThrow(
-    await env.exec(
-      `grep ${flags.join(" ")} -e ${shellQuote(pattern)} -- ${shellQuote(path)} | head -n ${limit + 1}`,
-      {
-        onOutput: (chunk, _context, info) => {
-          if (info.stream === "stdout" && output.length < OUTPUT_BYTES)
-            output += chunk;
-        },
+  const searched = await env.exec(
+    `grep ${flags.join(" ")} -e ${shellQuote(pattern)} -- ${shellQuote(path)}`,
+    {
+      timeout,
+      onOutput: (chunk, _context, info) => {
+        if (info.stream === "stderr")
+          errors = (errors + chunk).slice(0, ERROR_CHARS);
+        else if (!full.signal.aborted) {
+          output += chunk;
+          if (
+            output.length >= OUTPUT_BYTES ||
+            output.split("\n").length > limit + 1
+          )
+            full.abort();
+        }
       },
-      context,
-    ),
+    },
+    withAbortSignal(full.signal, context),
   );
+  const stopped =
+    !searched.ok && searched.error.code === "timeout"
+      ? `Search stopped after ${timeout}s. Narrow the path, or use rg in bash.`
+      : undefined;
+  if (!stopped && (!full.signal.aborted || context.abortSignal?.aborted))
+    getOrThrow(searched);
   const lines = output
     .slice(0, OUTPUT_BYTES)
     .split("\n")
@@ -129,16 +147,23 @@ async function remoteGrep(
         ? `${line.slice(0, LINE_CHARS)}… [line truncated]`
         : line,
     );
-  if (!lines.length) return text("No matches.");
-  const more = lines.length > limit || output.length >= OUTPUT_BYTES;
-  return text(
-    lines.slice(0, limit).join("\n") +
-      (more ? `\n(more matches; narrow the search)` : ""),
-  );
+  if (!lines.length) {
+    if (stopped) throw new Error(stopped);
+    if (searched.ok && searched.value.exitCode > 1)
+      throw new Error(errors.trim() || "grep failed");
+    return text("No matches.");
+  }
+  const more =
+    lines.length > limit || output.length >= OUTPUT_BYTES
+      ? "\n(more matches; narrow the search)"
+      : stopped
+        ? `\n${stopped}`
+        : "";
+  return text(lines.slice(0, limit).join("\n") + more);
 }
 
-/** find on a remote environment: a glob, or unordered terms, over listed paths. */
-async function remoteFind(
+/** find on `env`: a glob (of file names if it has no `/`), or unordered terms, over listed paths. */
+export async function plainFind(
   env: ExecutionEnv,
   args: Args,
   context: Context,
@@ -161,12 +186,13 @@ async function remoteFind(
     ),
   );
   const glob = /[*?[{]/u.test(pattern) ? new Bun.Glob(pattern) : null;
+  const whole = pattern.includes("/");
   const terms = pattern.toLowerCase().split(/\s+/u).filter(Boolean);
   const found: string[] = [];
   for (const { path } of listing.entries) {
     if (
       glob
-        ? glob.match(path)
+        ? glob.match(whole ? path : basename(path))
         : terms.every((term) => path.toLowerCase().includes(term))
     )
       found.push(path);
@@ -207,13 +233,12 @@ export function environmentTools(access: EnvironmentAccess) {
     async (args, api, context) => {
       const { environment, ...rest } = args as Args;
       const target = label(api, environment);
-      if (target === access.current(api.conversationId) && !remote)
-        return inner.execute(rest, api, context);
-      if (remote && target === LOCAL_ENVIRONMENT)
+      const search = target === LOCAL_ENVIRONMENT ? undefined : remote;
+      if (target === access.current(api.conversationId) && !search)
         return inner.execute(rest, api, context);
       const env = await access.env(target, api.conversationId, context);
-      return remote
-        ? remote(env, rest, context)
+      return search
+        ? search(env, rest, context)
         : inner.execute(rest, { ...api, env }, context);
     };
   const wrap = (name: string, remote?: Parameters<typeof onEnvironment>[1]) =>
@@ -317,14 +342,14 @@ export function environmentTools(access: EnvironmentAccess) {
     },
   });
   return defineExtension({
-    name: "recurse-environments",
+    name: "recurse-places",
     tools: [copy],
     wraps: [
       wrap("read"),
       wrap("write"),
       wrap("edit"),
-      wrap("grep", remoteGrep),
-      wrap("find", remoteFind),
+      wrap("grep", plainGrep),
+      wrap("find", plainFind),
       bash,
       chdir,
     ],

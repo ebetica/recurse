@@ -1,0 +1,8 @@
+{
+  "name": "model-clock",
+  "title": "Model clock",
+  "description": "Agents see when messages arrived and get time reminders during long tasks.",
+  "icon": "plugin",
+  "order": 120,
+  "default": true
+}

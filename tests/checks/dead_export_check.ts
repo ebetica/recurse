@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Reject exports with no cross-file consumer using TypeScript resolution.
+// Reject unused exports and changes to the modules shared with plugins.
 // Count type imports and re-exports. Opaque namespaces may use any export.
 import { dirname, resolve } from "node:path";
 import ts from "typescript";
@@ -14,10 +14,15 @@ type Module = {
   implementation?: Module;
 };
 
-/** Runtime entry names: launcher exec probe and sidebar loader. */
+/** Runtime entry names: launcher exec probe, sidebar loader and plugins. */
 const entryExports: Readonly<Record<string, ReadonlySet<string>>> = {
   "src/local.ts": new Set(["serveOnce"]),
   "web/sidebar/default_sidebar.js": new Set(["default"]),
+  "tests/mobile_browser/example_plugins/plain-rows/web.ts": new Set([
+    "default",
+  ]),
+  "tests/mobile_browser/example_plugins/stars/server.ts": new Set(["default"]),
+  "tests/mobile_browser/example_plugins/stars/web.ts": new Set(["default"]),
 };
 
 export async function checkDeadExports(
@@ -236,12 +241,24 @@ export async function checkDeadExports(
     for (const [, name] of shell.matchAll(/<svg data-icon="(\w+)"><\/svg>/g))
       icons.used.add(name!);
   }
-  const findings: string[] = [];
+  const findings = await sharedExports(root, texts, modules);
   for (const { source, exports, used } of modules.values()) {
     if (source.isDeclarationFile) continue;
     const file = source.fileName.slice(root.length + 1);
     for (const [name, symbol] of exports) {
       if (used.has(name) || entryExports[file]?.has(name)) continue;
+      const entry =
+        /^src\/extensions\/plugins\/([^/]+)\/(?:server|web|commands\/[a-z][a-z0-9-]*)\.ts$/.exec(
+          file,
+        );
+      if (
+        name === "default" &&
+        entry &&
+        (await Bun.file(
+          resolve(root, "src/extensions/plugins", entry[1]!, "plugin.json"),
+        ).exists())
+      )
+        continue;
       const declaration = symbol.declarations?.find(
         (node) => node.getSourceFile() === source,
       );
@@ -259,6 +276,52 @@ export async function checkDeadExports(
     `dead exports: ${findings.length} unused across ${modules.size} modules`,
   );
   return findings.length === 0;
+}
+
+async function sharedExports(
+  root: string,
+  texts: Map<string, string>,
+  modules: Map<string, Module>,
+): Promise<string[]> {
+  const manifest = texts.get(resolve(root, "package.json"));
+  if (!manifest) return [];
+  const approved: Record<string, string[]> = await Bun.file(
+    resolve(root, "tests/checks/shared_with_plugins.json"),
+  ).json();
+  const findings: string[] = [];
+  for (const [key, path] of Object.entries<string>(
+    JSON.parse(manifest).exports,
+  )) {
+    if (
+      /^\.\/src\/extensions\/plugins\/\*\/contract(?:\.server)?\.ts$/.test(path)
+    )
+      continue;
+    const shared = path.startsWith("./src/extensions/plugins/shared/");
+    if (!shared)
+      findings.push(
+        `${key}: shared plugin modules must be in src/extensions/plugins/shared/`,
+      );
+    const name = key.replace(/^\./, "recurse");
+    const entry = modules.get(resolve(root, path));
+    const actual = entry && [...entry.exports.keys()].sort();
+    const expected = approved[name];
+    if (shared && entry && expected)
+      for (const item of expected) entry.used.add(item);
+    if (
+      !actual ||
+      !expected ||
+      JSON.stringify(actual) !== JSON.stringify(expected)
+    )
+      findings.push(
+        `${name}: adding shared modules or names requires the user's approval. Check tests/checks/shared_with_plugins.json.\nExpected: ${expected?.join(", ") ?? "no module"}\nActual: ${actual?.join(", ") ?? "no module"}`,
+      );
+    delete approved[name];
+  }
+  for (const name of Object.keys(approved))
+    findings.push(
+      `${name}: no longer exported; remove it from tests/checks/shared_with_plugins.json`,
+    );
+  return findings;
 }
 
 function collectUses(

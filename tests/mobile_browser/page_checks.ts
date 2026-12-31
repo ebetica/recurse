@@ -32,24 +32,20 @@ export async function expectHitCorners(
     horizontalInset,
     verticalInset,
     exact = false,
-    hitSibling,
   }: {
     label?: string;
     scroll?: boolean;
     horizontalInset?: number;
     verticalInset?: number;
     exact?: boolean;
-    hitSibling?: string;
   } = {},
 ) {
   if (scroll) await control.scrollIntoViewIfNeeded();
   const hits = await control.evaluate(
-    (el, { horizontalInset, verticalInset, exact, hitSibling }) => {
+    (el, { horizontalInset, verticalInset, exact }) => {
       const r = el.getBoundingClientRect();
       const hitAt = (x: number, y: number) => {
         const hit = el.ownerDocument.elementFromPoint(x, y);
-        if (hitSibling)
-          return !!hit && hit === el.parentElement?.querySelector(hitSibling);
         return exact ? hit === el : el.contains(hit);
       };
       const dx = Math.min(horizontalInset ?? r.width / 4, r.width / 4);
@@ -61,7 +57,7 @@ export async function expectHitCorners(
         ...xs.flatMap((x) => ys.map((y) => hitAt(x, y))),
       ];
     },
-    { horizontalInset, verticalInset, exact, hitSibling },
+    { horizontalInset, verticalInset, exact },
   );
   expect(hits, label).toEqual([true, true, true, true, true]);
 }

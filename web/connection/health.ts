@@ -40,6 +40,7 @@ export class ConnectionHealth {
   private lastNow: number;
   private lastSuccessAt: number | null = null;
   private lastHealthRequest = 0;
+  private lastRequestBeforeOffline = 0;
   private nextRequest = 0;
   private readonly active = new Map<number, HealthRequest>();
   private coreUnavailable = false;
@@ -98,16 +99,16 @@ export class ConnectionHealth {
       return;
     }
     if (outcome === "success") {
-      // Invariant: Completion-time authenticated success overrides offline
-      // hints. Issue order and navigator.onLine alone cannot prove the HTTP
-      // path.
       this.lastHealthRequest = request.id;
-      this.lastSuccessAt = now;
-      this.onlineHint = true;
-      this.coreUnavailable = false;
-      this.authExpired = false;
-      this.suppressProbe = 0;
-      this.clearRetry(false);
+      // A reply already in transit cannot disprove a newer offline hint.
+      if (request.id > this.lastRequestBeforeOffline) {
+        this.lastSuccessAt = now;
+        this.onlineHint = true;
+        this.coreUnavailable = false;
+        this.authExpired = false;
+        this.suppressProbe = 0;
+        this.clearRetry(false);
+      }
     } else if (outcome === "auth-expired") {
       this.lastHealthRequest = request.id;
       this.authExpired = true;
@@ -122,6 +123,7 @@ export class ConnectionHealth {
   }
 
   setOnline(online: boolean): void {
+    if (!online) this.lastRequestBeforeOffline = this.nextRequest;
     if (this.onlineHint === online) return;
     this.onlineHint = online;
     // Invariant: A real outage already on screen must not be hidden by the hint

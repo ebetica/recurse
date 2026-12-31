@@ -46,8 +46,9 @@ export function syncPhoneScreen(): void {
   settings.classList.toggle("icon-btn", active);
   settings.classList.toggle("lg", active);
   if (can("operate")) {
-    if (active) listActions.append(settings);
-    else $("#agent-list-foot")!.prepend(settings);
+    const place = active ? listActions : $("#agent-list-foot")!;
+    // Inserting it again, even in the same place, would drop its focus.
+    if (settings.parentElement !== place) place.append(settings);
   }
   phoneScreenChanged.emit();
 }

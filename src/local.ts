@@ -9,6 +9,7 @@ import { ARTIFACT_PATHS } from "./build_stamp.cli";
 import { GitMissing } from "./git_available";
 import {
   RootError,
+  leaveAgentShell,
   preparePiAgentDir,
   resolveRoots,
   validateIsolatedEnvironment,
@@ -41,11 +42,8 @@ export const PREBUILT_ARTIFACTS = [
   "web/dist/app.js",
   "web/dist/app.css",
   "web/dist/katex.css",
-  "src/extensions/core/safety/index.ts",
+  "src/safety/index.ts",
   "src/extensions/core/environment/managed_tools.ts",
-  "src/extensions/extra/fff/fff_thread.worker.ts",
-  "src/extensions/extra/mcp/mcp.ts",
-  "src/extensions/extra/rtk/rtk.ts",
   ".recurse/ripgrep/bin/rg",
 
   "src/auth/anthropic_oauth.ts",
@@ -521,7 +519,10 @@ export async function main(
   try {
     if (args.once || args.prebuilt)
       await serveOnce(host, port, args.prebuilt, deps);
-    else await deps.supervise(host, port, dataDir);
+    else {
+      await leaveAgentShell();
+      await deps.supervise(host, port, dataDir);
+    }
   } finally {
     lock.close();
   }

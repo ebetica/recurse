@@ -325,6 +325,8 @@ test("an unreadable agent database makes membership incomplete and the sweep ret
     );
   });
   expect(app.instance.conversations.scanComplete()).toBe(false);
+  expect(app.instance.conversations.agentExists("unreadable")).toBe(null);
+  expect(app.instance.conversations.agentExists("deleted")).toBe(false);
   const kept = checkout(managed.dataDir, "unlisted", "unreadable");
   const sweep = Bun.spawn(
     [process.execPath, tool, "--root", managed.dataDir, "sweep"],

@@ -1,11 +1,8 @@
 // Remote rows open detail sheets; sign-in and status never expose keys.
-import { call } from "../api.js";
+import { call, PAGE_READ } from "../api.js";
 import type { ConnectedRemote } from "../../src/shared/api/index.js";
 import { lastSeen } from "../backends/tree.js";
 import { settingsSyncControl } from "./settings-sync.js";
-import { buildConnectedHomes } from "./backend-keys.js";
-import { buildApiKeys } from "./api-keys.js";
-import { buildShareLinks } from "./share-links.js";
 import { arrangeRows, holdsFocus, settingsDetail } from "./layout.js";
 
 function signInCode() {
@@ -31,9 +28,10 @@ function signInCode() {
 type Backend = ConnectedRemote;
 export function buildConnectedBackends(body: HTMLElement): void {
   body.dataset.themeProtected = "remote-sign-in";
-  body.className = "remotes-settings";
+  body.className = "remotes-settings settings-row-group";
   const list = document.createElement("div");
   list.className = "group";
+  list.hidden = true;
   const message = document.createElement("p");
   message.className = "msg";
   message.setAttribute("role", "status");
@@ -92,14 +90,7 @@ export function buildConnectedBackends(body: HTMLElement): void {
   fields.append(connect);
   add.append(form);
   const addDetail = settingsDetail(add, "Add a remote");
-  const incoming = document.createElement("div");
-  incoming.className = "remote-incoming";
-  const apiKeys = document.createElement("div");
-  const shareLinks = document.createElement("div");
-  body.append(list, message, add, incoming, apiKeys, shareLinks);
-  buildConnectedHomes(incoming);
-  buildApiKeys(apiKeys);
-  buildShareLinks(shareLinks);
+  body.append(list, message, add);
   const result = async <T>(
     response: Response & { json(): Promise<T> },
     needCode?: () => void,
@@ -209,6 +200,7 @@ export function buildConnectedBackends(body: HTMLElement): void {
       }
       drop(label);
     }
+    list.hidden = !rows.length;
     arrangeRows(
       list,
       rows.map((backend) => {
@@ -407,7 +399,7 @@ export function buildConnectedBackends(body: HTMLElement): void {
     const current = revision;
     const read = ++latestPoll;
     try {
-      const rows = await result(await call("GET /api/backends"));
+      const rows = await result(await call("GET /api/backends", {}, PAGE_READ));
       if (read === latestPoll && current === revision && active())
         reconcile(rows);
     } catch {

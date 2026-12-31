@@ -4,6 +4,7 @@
 // each holder's end rechecks it, so it is sent once (durable/report_holds.ts).
 import { lstat } from "node:fs/promises";
 import { cleanTitle } from "../../title_text";
+import { needsSafetyReview } from "../../shared/message_origins";
 import {
   WARNING,
   logException,
@@ -45,6 +46,7 @@ const TURN_TAIL_RETRY_SECONDS = 0.25;
 const TURN_TAIL_RETRY_MAX_SECONDS = 2.0;
 
 interface DurableDelivery {
+  readonly reviewDisabled?: boolean;
   owns(conv: JsonObject | null | undefined): boolean;
   /** The request id, or null when the conversation is being deleted. */
   send(
@@ -61,9 +63,11 @@ interface DurableDelivery {
   // Withdraw queued input by request ID; false once in the transcript.
   cancel(cid: string, requestId: string): Promise<boolean>;
   readonly reportHolds: Pick<ReportHolds, "holders">;
+  questions(cid: string): readonly { question: string }[];
 }
 
 interface DeliveryDeps {
+  messageNotes(cid: string, text: string): readonly string[];
   durable?: DurableDelivery;
   conversations: Pick<
     ConversationStore,
@@ -284,13 +288,14 @@ export class SupervisorDelivery {
       !conversations.projectionReady()
     )
       return null;
-    if (options.origin === "service") {
-      // Invariant: A service request never enters a turn launched with the
+    if (needsSafetyReview(options.origin ?? "")) {
+      // Invariant: Outside input never enters a turn launched with the
       // owner-only unreviewed-tools escape hatch.
       const refused = await configActions.withNodeGuard(cid, async () => {
         const conv = conversations.load(cid, { withPending: false });
         const active = conv?.active_turn;
         return (
+          this.deps.durable?.reviewDisabled ||
           !!conv?.safety_off ||
           (typeof active === "object" &&
             active !== null &&
@@ -341,7 +346,9 @@ export class SupervisorDelivery {
       !this.deps.nodes.existing(cid)?.pendingIntents().length &&
       !this.deps.nodes.existing(cid)?.turnTask
         ? null
-        : this.admit(cid, msg, { first: options.first ?? false }),
+        : options.origin === "app"
+          ? { id: null, replayed: false }
+          : this.admit(cid, msg, { first: options.first ?? false }),
     );
     if (selected === null && durable) {
       // Invariant: Durable admits the input itself; a repeated request id is
@@ -353,7 +360,7 @@ export class SupervisorDelivery {
       await this.applyUserModel(cid, msg);
       return durable.send(
         cid,
-        stampMessage({ ...msg, content: text }, cid, this.isSide(cid)),
+        this.stamp({ ...msg, content: text }, cid),
         `op:${origin}:${options.sender ?? ""}:${messageId}`,
         {
           note: options.nextTurnOnly === true,
@@ -458,11 +465,12 @@ export class SupervisorDelivery {
     const stamp = (requestId: string | undefined) =>
       /^op:([^:]*):([^:]*):/.exec(requestId ?? "") ?? [];
     const [, origin, sender] = stamp(report.requestId);
-    const counts = { user: 0, fromParent: 0, agent: 0 };
+    const counts = { user: 0, fromParent: 0, agent: 0, app: 0, plugin: 0 };
     for (const requestId of report.received) {
       const [, from, by] = stamp(requestId);
       if (by === parent) counts.fromParent += 1;
       else if (from === "operator") counts.user += 1;
+      else if (from === "app" || from === "plugin") counts[from] += 1;
       else if (from === "agent" || by) counts.agent += 1;
     }
     const created = conv.created;
@@ -488,8 +496,13 @@ export class SupervisorDelivery {
       },
       conv.title,
     );
+    const asked = this.deps.durable?.questions(cid) ?? [];
+    const waits = asked.map(
+      ({ question }) =>
+        `It waits for the user to answer: ${question} It continues by itself once they do.`,
+    );
     const finish = this.trackReport(cid);
-    const outcome = await this.upward(conv, content, {
+    const outcome = await this.upward(conv, [content, ...waits].join("\n\n"), {
       source: "report",
       sender: cid,
       clientMessageId: report.key,
@@ -504,6 +517,12 @@ export class SupervisorDelivery {
     const holders = this.deps.durable?.reportHolds.holders(cid, queued) ?? [];
     return holders.some(([other, state]) =>
       other === cid ? state === "turn" : this.below(other, cid),
+    );
+  }
+
+  private stamp(message: Record<string, unknown>, cid: string): string {
+    return stampMessage(message, cid, this.isSide(cid), (text) =>
+      this.deps.messageNotes(cid, text),
     );
   }
 
@@ -557,7 +576,7 @@ export class SupervisorDelivery {
           checkAbort(signal);
           const accepted = await durable.send(
             cid,
-            stampMessage(entry, cid, this.isSide(cid)),
+            this.stamp(entry, cid),
             `op:${origin}:${entry.from ?? ""}:${entry.id}`,
             {
               note: entry.next_turn_only === true,
@@ -569,8 +588,8 @@ export class SupervisorDelivery {
                 : [],
             },
           );
-          if (accepted === null && origin !== "service") return;
-          // Invariant: Service input refused at admission (review OFF or
+          if (accepted === null && !needsSafetyReview(origin)) return;
+          // Invariant: Outside input refused at admission (review OFF or
           // requested OFF) is dropped, never held ahead of later input.
           node.retireIntent(storeId);
         } catch (exc) {

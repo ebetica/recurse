@@ -55,7 +55,7 @@ export async function remoteSettings(world: RemoteWorld) {
   };
   await openSettingsPanel(page);
   const settingsNav = page.locator("#settings-nav button");
-  await browserExpect(settingsNav).toHaveCount(7);
+  await browserExpect(settingsNav).toHaveCount(5);
   await switchToRemote(await localUpdates.next());
   await page.locator("#settings-backend").selectOption("");
   await (await localUpdates.next()).fulfill(localStatus(true));
@@ -66,11 +66,7 @@ export async function remoteSettings(world: RemoteWorld) {
   expect(localUpdates.pending()).toBe(0);
   page.off("request", recordUpdateRead);
   await page.unroute(`${base}api/settings/update`);
-  await browserExpect(settingsNav).toHaveText([
-    "Providers",
-    "Models",
-    "Agents",
-  ]);
+  await browserExpect(settingsNav).toHaveText(["Models", "Plugins"]);
   const loginUrl = `${base}api/backends/Laptop/pi/auth/login-url`;
   let releaseLogin!: () => void;
   const loginHeld = new Promise<void>((resolve) => (releaseLogin = resolve));
@@ -82,7 +78,7 @@ export async function remoteSettings(world: RemoteWorld) {
     await loginHeld;
     await route.fulfill({ response });
   });
-  await settingsNav.getByText("Providers", { exact: true }).click();
+  await settingsNav.getByText("Models", { exact: true }).click();
   const claudeDetails = page.getByRole("region", {
     name: "Claude",
     exact: true,
@@ -101,7 +97,7 @@ export async function remoteSettings(world: RemoteWorld) {
   await page.unroute(loginUrl);
   await page.locator("#settings-backend").selectOption("Laptop");
   await settingsNav.getByText("Models", { exact: true }).click();
-  await page.getByRole("button", { name: /^Maximum context window / }).click();
+  await page.getByRole("button", { name: /^Maximum context window/ }).click();
   const windowDetails = page.getByRole("region", {
     name: "Maximum context window",
     exact: true,
@@ -120,11 +116,11 @@ export async function remoteSettings(world: RemoteWorld) {
       .maximum_context_window;
   expect(await windowOf(remoteApi)).toBe(123456);
   expect(await windowOf(homeApi)).not.toBe(123456);
-  await settingsNav.getByText("Agents", { exact: true }).click();
+  await settingsNav.getByText("Plugins", { exact: true }).click();
   await browserExpect(page.locator(".settings-section h3")).toHaveText([
     "MCP servers",
   ]);
-  await page.getByRole("button", { name: /^MCP servers / }).click();
+  await page.getByRole("button", { name: /^MCP servers/ }).click();
   const mcpDetails = page.getByRole("region", {
     name: "MCP servers",
     exact: true,
@@ -141,9 +137,9 @@ export async function remoteSettings(world: RemoteWorld) {
     (route: Route) => route.abort("failed"),
   ]) {
     await page.route(customKeysUrl, failure, { times: 1 });
-    await settingsNav.getByText("Agents", { exact: true }).click();
+    await settingsNav.getByText("Plugins", { exact: true }).click();
     const read = page.waitForRequest(customKeysUrl);
-    await settingsNav.getByText("Providers", { exact: true }).click();
+    await settingsNav.getByText("Models", { exact: true }).click();
     await read;
     const customKeys = page.locator('.customkeys[aria-busy="false"]');
     await customKeys.waitFor({ state: "attached" });
@@ -156,6 +152,6 @@ export async function remoteSettings(world: RemoteWorld) {
     await browserExpect(message).toBeVisible();
   }
   await page.locator("#settings-backend").selectOption("");
-  await browserExpect(settingsNav).toHaveCount(7);
+  await browserExpect(settingsNav).toHaveCount(5);
   await page.locator("#settings-close").click();
 }

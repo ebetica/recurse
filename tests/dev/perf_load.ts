@@ -54,7 +54,7 @@ import { parseArgs } from "node:util";
 import { openSseConnection } from "../../web/connection/sse-transport";
 import { toolHelp } from "../../tools/_help.ts";
 import { retire } from "../../src/utils/trash";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import {
   harness,
   startProvider,

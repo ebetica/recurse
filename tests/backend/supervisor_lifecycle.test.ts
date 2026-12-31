@@ -45,7 +45,7 @@ import {
 import { AgentStore } from "../../src/agents/storage/agent_store";
 import { LoopLag } from "../../src/observability/loop_lag";
 import { logger } from "../../src/observability/runtime_logging";
-import { startServer } from "../../src/server";
+import { startServer } from "../../src/http_server";
 
 const NOW = 1_700_000_000.0;
 const LEVELS: Record<number, string> = {

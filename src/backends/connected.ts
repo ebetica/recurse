@@ -15,7 +15,7 @@ import {
   type RemoteTiming,
 } from "./remote_client";
 import { SYNC_PATHS } from "./settings_sync";
-import { modelStep, modelTracing } from "../utils";
+import { AsyncMutex, modelStep, modelTracing } from "../utils";
 import { API_MAJOR, API_REVISION } from "../shared/api_v1_schema";
 
 interface RecordRow {
@@ -128,7 +128,7 @@ export class ConnectedBackends {
   private readonly revocations = new WeakMap<RecordRow, object>();
   private readonly versionChecks = new WeakMap<RecordRow, VersionCheck>();
   private readonly probed = new Map<string, number>();
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly queue = new AsyncMutex();
   private lastUser = 0;
   private lastHome = 0;
   private origin: string | null = null;
@@ -428,9 +428,7 @@ export class ConnectedBackends {
   }
   private serialized<T>(work: () => Promise<T>): Promise<T> {
     this.requireAvailable();
-    const task = this.queue.then(work);
-    this.queue = task.catch(() => {});
-    return task;
+    return this.queue.run(work);
   }
   private async save(rows: RecordRow[], onSaved?: () => void): Promise<void> {
     const text = JSON.stringify(rows);
@@ -610,6 +608,7 @@ export class ConnectedBackends {
     request: Request,
     longRunning: boolean,
     agent?: string,
+    person: string | null = null,
   ) {
     this.requireAvailable();
     const row = this.rows.find((r) => r.label === label);
@@ -655,6 +654,7 @@ export class ConnectedBackends {
         longRunning,
         agent,
         (fields) => this.callDiagnostic?.({ label, ...fields }),
+        person,
       );
       if (response.status === 401) await this.revoke(row);
       if (response.ok) this.contact(row);
@@ -945,7 +945,7 @@ export class ConnectedBackends {
             method: "DELETE",
           });
         } catch {
-          warning = `${label} could not be reached: its key stays valid until you revoke it in ${label}'s Settings → Remotes.`;
+          warning = `${label} could not be reached: its key stays valid until you revoke it in ${label}'s Settings → Access → Recurses with access here.`;
         }
         if (response && response.status !== 200 && response.status !== 401)
           throw new HttpError(

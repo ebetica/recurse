@@ -3,7 +3,11 @@
 // Explicit abort points bypass failure catches; interrupted receipts survive.
 // Empty queues await activity; startup/pending receipts and notices retry.
 import type { Moved } from "../shared/api/index";
-import { storedPermissions, type CreateStep } from "../permissions";
+import {
+  storedPermissions,
+  type CreateStep,
+  type Requested,
+} from "../permissions";
 import { lstat, opendir, stat, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { ModelCatalog } from "../models";
@@ -30,7 +34,11 @@ import {
   type ConversationRecord,
   type ConversationStore,
 } from "./storage";
-import { TreeLifecycleBusy, type TreeLifecycle } from "./lifecycle";
+import {
+  TreeLifecycleBusy,
+  type TreeLifecycle,
+  type LeaseToken,
+} from "./lifecycle";
 import { RetrySchedule } from "./lifecycle/retry";
 import { invalidateContextUsage } from "./runtime";
 import type { AgentNode, NodeStore } from "./runtime/agent_node";
@@ -118,7 +126,13 @@ export interface AgentTreeDeps {
   apiKeyExists?(id: string): Promise<boolean>;
   conversations: Pick<
     ConversationStore,
-    "load" | "save" | "allConvs" | "descendants" | "effectiveWorkdir"
+    | "load"
+    | "save"
+    | "allConvs"
+    | "descendants"
+    | "treeRoot"
+    | "effectiveWorkdir"
+    | "changePermissions"
   >;
   nodes: Pick<
     AgentNodes<AgentNode, NodeStore>,
@@ -381,11 +395,18 @@ export class AgentTree {
     return null;
   }
 
+  withAgentPatch<T>(
+    cid: string,
+    apply: (token: LeaseToken) => Promise<T>,
+  ): Promise<T> {
+    return this.deps.lifecycle.guardAsync("agent_patch", cid, apply);
+  }
+
   /** Validate a move and apply it as one direct edge write. */
   async requestReparent(
     cid: string,
     newParent: string | null,
-    _options: { by?: string | null } = {},
+    options: { by?: string | null; token?: LeaseToken } = {},
   ): Promise<MoveResult> {
     // Invariant: Validate, save and advance the topology under the tree
     // lifecycle, like create and reap, so concurrent moves cannot both pass
@@ -435,7 +456,36 @@ export class AgentTree {
         modelStep("AgentTree", "SaveMove", tree, { params: [p] });
         return { ok: true, from: oldParent, to: newParent, moved: true };
       },
-      undefined,
+      options.token,
+      { timeoutSeconds: 3 },
+    );
+  }
+
+  /** The agents of `cid`'s tree, side conversations included. */
+  members(cid: string): string[] {
+    const { conversations } = this.deps;
+    const root = conversations.treeRoot(cid);
+    return [root, ...conversations.descendants(root)];
+  }
+
+  /** Change the permissions of `cid`, or of every agent in its tree. */
+  changePermissions(
+    cid: string,
+    change: Parameters<ConversationStore["changePermissions"]>[1],
+    all = false,
+    token?: LeaseToken,
+  ): Promise<void> {
+    // Invariant: a create reads its creator's set and publishes its row in one
+    // lease (create.ts), so the child is changed here or copies the change.
+    return this.deps.lifecycle.guardAsync(
+      "permissions",
+      cid,
+      () =>
+        this.deps.conversations.changePermissions(
+          all ? this.members(cid) : [cid],
+          change,
+        ),
+      token,
       { timeoutSeconds: 3 },
     );
   }
@@ -664,6 +714,7 @@ export class AgentTree {
       muted: truthy(req.muted),
       ...(req.permission_grant !== undefined && {
         permissions: storedPermissions(req.permission_grant),
+        requestedBy: req.permission_request as Requested | undefined,
         permissionStep: req.permission_step as CreateStep | undefined,
       }),
       spawnRequestId: cid,

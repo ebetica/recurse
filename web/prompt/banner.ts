@@ -1,6 +1,7 @@
 // Per-conversation system-prompt disclosure: refetch on every reveal and
 // refresh during running turns, including refreshes scheduled during render.
 // The thread supplies repainting; read and refresh state stay here.
+import { PAGE_READ } from "../api.js";
 import { html, nothing, type TemplateResult } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor } from "../backends/backend.js";
@@ -23,9 +24,13 @@ const bannerLastStatus = new Map<string, string>();
 
 function fetchPrompt(cid: string): Promise<PromptView | null> {
   return backendFor(cid)
-    .call("GET /api/conversations/{cid}/prompt", {
-      params: { cid: parseConversationId(cid).cid },
-    })
+    .call(
+      "GET /api/conversations/{cid}/prompt",
+      {
+        params: { cid: parseConversationId(cid).cid },
+      },
+      PAGE_READ,
+    )
     .then((r) => (r.ok ? (r.json() as Promise<PromptView>) : null))
     .catch(() => null);
 }

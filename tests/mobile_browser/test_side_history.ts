@@ -68,9 +68,9 @@ export const tests: BrowserTest[] = [
     const boots: string[] = [];
     const cursors: (string | undefined)[] = [];
     let cachedCursor = "";
-    page.on("response", async (response) => {
-      if (response.url().endsWith(`/api/conversations/${id}/view?limit=100`)) {
-        const page = (await response.json()) as {
+    page.on("requestfinished", async (request) => {
+      if (request.url().endsWith(`/api/conversations/${id}/view?limit=100`)) {
+        const page = (await (await request.response())!.json()) as {
           instance_id: string;
           revision: number;
         };
@@ -161,10 +161,20 @@ export const tests: BrowserTest[] = [
     await page.route(`${base}api/tree`, async (route) => {
       if (holdWakeTree && route.request().frame() !== page.mainFrame()) {
         holdWakeTree = false;
-        const response = await route.fetch();
+        const response = await route.fetch({
+          headers: {
+            ...route.request().headers(),
+            "x-recurse-tree-base": "snapshot",
+          },
+        });
         sawWakeTree();
         await wakeTreeHeld;
-        await route.fulfill({ response });
+        const tree = (await response.json()) as {
+          id: string;
+          skill_context: string;
+        }[];
+        tree.find((node) => node.id === id)!.skill_context = "c".repeat(32);
+        await route.fulfill({ response, json: tree });
       } else await route.fallback();
     });
     for (let cycle = 0; cycle < 2; cycle++) {

@@ -79,7 +79,7 @@ export const tests: BrowserTest[] = [
         await hitCorners(page.locator("#brand > img"), false);
         await setAuthTime(now);
         await openSettingsPanel(page);
-        await page.locator('#settings-nav button[data-cat="account"]').click();
+        await page.locator('#settings-nav button[data-cat="access"]').click();
         await page
           .getByRole("button", { name: /^Two-factor sign-in / })
           .click();
@@ -197,7 +197,7 @@ export const tests: BrowserTest[] = [
         await page
           .getByRole("button", {
             name:
-              name === "phone" ? "Close Two-factor sign-in" : "Back to Account",
+              name === "phone" ? "Close Two-factor sign-in" : "Back to Access",
             exact: true,
           })
           .click();

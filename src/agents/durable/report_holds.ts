@@ -18,7 +18,7 @@ export class ReportHolds {
 
   constructor(
     private readonly rows: ReadonlyMap<string, LiveRow>,
-    private readonly clears: ReadonlyMap<string, unknown>,
+    private readonly clearing: (cid: string) => boolean,
     private readonly deleting: (cid: string) => boolean,
   ) {}
 
@@ -49,7 +49,7 @@ export class ReportHolds {
   // `queued`: the reporter saw `cid`'s next input before its row did. None
   // while `cid` waits for a clear, which needs its reports sent.
   holders(cid: string, queued = false): [string, Holding][] {
-    if (this.clears.has(cid)) return [];
+    if (this.clearing(cid)) return [];
     return [...this.rows.keys()].flatMap((other) => {
       const state = this.holding(other, other === cid && queued);
       return state === null ? [] : [[other, state] as [string, Holding]];

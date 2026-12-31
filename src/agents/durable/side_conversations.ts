@@ -25,6 +25,7 @@ import {
   type EntryRecord,
   type Extension,
   type Harness,
+  type JsonObject,
 } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -255,6 +256,9 @@ export async function copyFork(
   });
   const ids = new Map<EntryId, EntryId>();
   const callers = new Map<string, EntryId>();
+  const scriptResults = new Map<string, string>();
+  // A background script can finish before Pi appends its caller's result.
+  const earlyCalls = new Map<string, JsonObject>();
   const calls: Record<string, number> = {};
   const copied = (id: EntryId) => {
     const to = ids.get(id);
@@ -297,6 +301,13 @@ export async function copyFork(
           edits,
           ...rest
         } = entry;
+        if (entry.kind === "recurse.script-calls") {
+          const data = entry.data as JsonObject;
+          const key = String(data?.caller);
+          const caller = scriptResults.get(key);
+          if (!caller && data?.caller !== undefined) earlyCalls.set(key, data);
+          rest.data = caller ? { ...data, caller } : {};
+        }
         const draft = await tx.appendEntry(root.id, {
           ...rest,
           ...(entry.kind === "pi.compaction" && {
@@ -315,6 +326,19 @@ export async function copyFork(
         ids.set(id, draft.id);
         for (const call of toolCalls(entry)) callers.set(call, draft.id);
         const result = entry.model?.[0];
+        if (result?.role === "toolResult" && result.toolName === "codemode") {
+          const key = String(entry.byTaskId ?? `r${id}`);
+          const caller = `r${draft.id}`;
+          scriptResults.set(key, caller);
+          const early = earlyCalls.get(key);
+          if (early) {
+            await tx.appendEntry(root.id, {
+              kind: "recurse.script-calls",
+              data: { ...early, caller },
+            });
+            earlyCalls.delete(key);
+          }
+        }
         const caller =
           result?.role === "toolResult" && callers.get(result.toolCallId);
         if (caller) calls[String(draft.id)] = caller;

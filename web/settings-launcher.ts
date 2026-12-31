@@ -7,6 +7,7 @@ import {
 } from "./browser-history.js";
 import { $ } from "./dom.js";
 import { installFocusTrap, restoreFocus } from "./focus_trap.js";
+import { loadSettingsPlugins } from "./plugins.js";
 import { phoneQuery } from "./phone-nav.js";
 import type { Category } from "./settings/layout.js";
 
@@ -18,7 +19,11 @@ let returnFocus: HTMLElement | null = null;
 let screen: typeof import("./settings.js") | undefined;
 
 async function load() {
-  return (screen ??= await import("./settings.js"));
+  const [settings] = await Promise.all([
+    import("./settings.js"),
+    loadSettingsPlugins(),
+  ]);
+  return (screen ??= settings);
 }
 
 export function prefetchSettings(): void {

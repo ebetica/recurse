@@ -194,7 +194,6 @@ export async function skillHelp(
   }
 }
 
-/** Split Pi's exact leading `/skill:name [args]` command syntax. */
 export function splitSkillInvocation(text: string): [string, string] | null {
   if (!text.startsWith("/skill:")) return null;
   const space = text.indexOf(" ");

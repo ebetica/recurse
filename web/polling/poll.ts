@@ -2,6 +2,7 @@
 // and pending mute/title application. Focused reads own their live stream;
 // polling wakes it and handles its fallback.
 import {
+  findBackend,
   homeBackend,
   treeCanConfirmAbsence,
   treeOf,
@@ -17,6 +18,7 @@ import { refreshAgentMentionCache } from "../agent-finder/index.js";
 import { focusedPathReady } from "../background-work.js";
 import { previewDesktopPanes } from "../panes.js";
 import { conversationUiState } from "../conversation-ui-state/index.js";
+import { forgetAgentSends } from "../composer/index.js";
 import { resolveBootSelection } from "../deep-link.js";
 import {
   advancePollGeneration,
@@ -44,7 +46,11 @@ import { COLD_TREE, coldStage } from "../show-timing.js";
 import { renderSidebar } from "../sidebar.js";
 import { navigate, phoneScreenChanged } from "../navigation/index.js";
 import { refreshUpBtn } from "../agent-controls.js";
-import { bootAgentLink, finishBootLink } from "../agent-history.js";
+import {
+  agentForArtifact,
+  bootAgentLink,
+  finishBootLink,
+} from "../agent-history.js";
 import {
   applyPendingDeleteMasks,
   applyPendingReparentMasks,
@@ -57,13 +63,14 @@ import {
   embedded,
   embeddedFrameHidden,
   LAST_AGENT_KEY,
+  removedAgents,
   state,
   visibleAgent,
 } from "../state.js";
 import { reconcilePendingManualTitle } from "../title-actions.js";
 import { keepRepliedSafety } from "../safety-view.js";
 import {
-  requestArtifactsRefresh,
+  requestPluginRefresh,
   requestPrsRefresh,
   requestUiRefresh,
   treeMutationNeedsUiRefresh,
@@ -187,7 +194,9 @@ function restoreBootSelection(): void {
     visibleAgent,
     fallback,
     sharedTrees === null
-      ? Object.values(state.nodes).find((n) => n.parent === null)?.id || null
+      ? agentForArtifact(bootAgentLink().id) ||
+          Object.values(state.nodes).find((n) => n.parent === null)?.id ||
+          null
       : null,
   );
   if (boot.select)
@@ -215,13 +224,9 @@ function runPollUi(label: string, action: () => void): boolean {
     action();
     pollUiFailures.delete(label);
     return true;
-  } catch {
-    if (!pollUiFailures.has(label)) {
-      pollUiFailures.add(label);
-      console.warn(
-        `${label} could not update; the conversation remains available.`,
-      );
-    }
+  } catch (error) {
+    if (!pollUiFailures.has(label)) reportError(error);
+    pollUiFailures.add(label);
     return false;
   }
 }
@@ -256,9 +261,38 @@ function safetyDiffers(
       !!was &&
       (was.safety_off !== node.safety_off ||
         was.safety_off_active !== node.safety_off_active ||
+        was.safety_plugin_off !== node.safety_plugin_off ||
         was.safety_rev !== node.safety_rev)
     );
   });
+}
+
+// UI masks hide whole branches before the server confirms their removal.
+const rawTrees = new Map<
+  string,
+  { listed: Set<string>; missing: Set<string> }
+>();
+function observeRemovals(label: string, read: TreeRead): void {
+  const backend = findBackend(label);
+  if (!backend || treeOf(backend).status !== "connected") return;
+  const previous = rawTrees.get(label);
+  if (previous && !read.changed) {
+    for (const id of previous.missing) removedAgents.add(id);
+    previous.missing.clear();
+    return;
+  }
+  const listed = new Set<string>();
+  for (const { id } of read.nodes) {
+    listed.add(id);
+    removedAgents.delete(id);
+  }
+  const missing = new Set<string>();
+  if (previous) {
+    for (const id of previous.missing)
+      if (!listed.has(id)) removedAgents.add(id);
+    for (const id of previous.listed) if (!listed.has(id)) missing.add(id);
+  }
+  rawTrees.set(label, { listed, missing });
 }
 
 function commitTree(label: string, read: TreeRead | null): boolean {
@@ -270,6 +304,7 @@ function commitTree(label: string, read: TreeRead | null): boolean {
     }
     return false;
   }
+  observeRemovals(label, read);
   // Invariant: An unchanged remote snapshot has nothing to fold in, unless
   // it is counting the selected conversation's absence (one-snapshot grace)
   // or a row shows other safety fields (a safety reply cleared or kept them).
@@ -379,11 +414,14 @@ function commitTree(label: string, read: TreeRead | null): boolean {
     const previousNodes = state.nodes;
     const safetyMoved = safetyDiffers(previousNodes, arr);
     const nextIds = new Set(Object.keys(nextNodes));
+    const removedIds: string[] = [];
     for (const id of Array.from(missingUiOwners)) {
       if (labelOf(id) !== label) continue;
-      if (!nextIds.has(id)) conversationUiState.remove(id);
+      if (!nextIds.has(id)) removedIds.push(id);
       missingUiOwners.delete(id);
     }
+    for (const id of removedIds) conversationUiState.remove(id);
+    forgetAgentSends(removedIds);
     for (const id of Object.keys(previousNodes))
       if (id !== selectedId && !nextIds.has(id)) missingUiOwners.add(id);
     state.nodes = nextNodes;
@@ -395,14 +433,12 @@ function commitTree(label: string, read: TreeRead | null): boolean {
       window.dispatchEvent(new Event("recurse:tree-authoritative"));
     }
     for (const [id, node] of Object.entries(nextNodes)) {
-      if (treeMutationNeedsUiRefresh(previousNodes[id], node))
-        requestUiRefresh(id);
-      else if (
-        previousNodes[id] &&
-        previousNodes[id].artifacts_revision !== node.artifacts_revision
-      )
-        requestArtifactsRefresh(id);
       const prev = previousNodes[id];
+      if (treeMutationNeedsUiRefresh(prev, node)) requestUiRefresh(id);
+      else if (prev)
+        for (const [name, revision] of Object.entries(node.revisions ?? {}))
+          if (prev.revisions?.[name] !== revision)
+            requestPluginRefresh(id, name);
       if (prev && prev.prs_revision !== node.prs_revision)
         requestPrsRefresh(id);
       const moved = !!prev && prev.parent !== node.parent;
@@ -500,8 +536,10 @@ function commitTree(label: string, read: TreeRead | null): boolean {
         );
       if (!target && !Object.keys(state.nodes).length)
         runPollUi("Empty agent list", clearSelectionForEmptyList);
-      if (moved || !target)
+      if (moved || !target) {
         for (const id of removedUiOwners) conversationUiState.remove(id);
+        forgetAgentSends(removedUiOwners.filter((id) => !state.nodes[id]));
+      }
     }
     const h = JSON.stringify(arr) + state.selectedId + state.cursorId;
     if (h !== treeHashes.get(label) && runPollUi("Agent tree", renderSidebar))
@@ -587,9 +625,12 @@ async function runPoll(force: boolean): Promise<void> {
   // Invariant: Focused and tree reads race; warming waits for focused
   // completion. Catch at creation: navigation can leave the promise unawaited,
   // and render faults must not become unhandled rejections.
-  const earlyRead = bootRestorePending()
-    ? null
-    : refreshConv(generation).catch(() => false);
+  const readConv = () =>
+    refreshConv(generation).catch((error: unknown) => {
+      reportError(error); // From drawing: a failed request resolves to false.
+      return false;
+    });
+  const earlyRead = bootRestorePending() ? null : readConv();
   // Invariant: A poll dispatches its focused read before its tree reads.
   const homeTree = readTrees(force);
   const readFor = state.selectedId;
@@ -603,7 +644,7 @@ async function runPoll(force: boolean): Promise<void> {
     // until the next poll.
     conversationReadSucceeded = await (earlyRead && state.selectedId === readFor
       ? earlyRead
-      : refreshConv(generation));
+      : readConv());
     if (
       generation === pollGeneration &&
       treeReadSucceeded &&

@@ -207,7 +207,7 @@ export async function mockConversation(
         `retry: 100\n\n` +
         `id: ${instance}:${revision}\n` +
         "event: snapshot\n" +
-        `data: ${JSON.stringify({ status: "ready", instance_id: instance, revision, blocks: rows.slice(start, end), older: start > 0, newer: false })}\n\n`,
+        `data: ${JSON.stringify({ status: "ready", instance_id: instance, revision, blocks: rows.slice(start, end), older: start > 0, newer: false, pending: [] })}\n\n`,
     });
   });
 }

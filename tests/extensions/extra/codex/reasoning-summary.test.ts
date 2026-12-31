@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { detailedReasoningSummary } from "../../../../src/extensions/extra/codex/reasoning-summary.ts";
+import { detailedReasoningSummary } from "../../../../src/extensions/plugins/codex/reasoning-summary.ts";
 
 const codex = {
   model: "gpt-6.1-sol",

@@ -56,7 +56,6 @@ export function buildThemeSection(body: HTMLElement): void {
   cssBody.hidden = true;
   cssBody.innerHTML = `
     <label class="field">Custom CSS<textarea name="custom-css" rows="12" maxlength="50000" spellcheck="false"></textarea></label>
-    <p class="muted">Custom CSS pauses for protected controls and side conversations.</p>
     <div class="actions"><button type="button" class="primary">Save</button><button type="button" class="secondary">Cancel</button></div>`;
   const cssInput = cssBody.querySelector("textarea")!;
   const [cssSave, cssCancel] = cssBody.querySelectorAll("button");
@@ -76,7 +75,7 @@ export function buildThemeSection(body: HTMLElement): void {
   const appearanceDetail = settingsDetail(appearanceBody, "Appearance", () =>
     current
       ? current.appearance[0]!.toUpperCase() + current.appearance.slice(1)
-      : "Loading…",
+      : "",
   );
   const themeDetail = settingsDetail(
     themeBody,
@@ -84,7 +83,7 @@ export function buildThemeSection(body: HTMLElement): void {
     () =>
       current?.themes.find((theme) => theme.name === current?.theme)?.label ??
       current?.theme ??
-      "Loading…",
+      "",
   );
   const cssDetail = settingsDetail(cssBody, "Custom CSS");
   const cssControls = () => {
@@ -266,9 +265,13 @@ export function buildThemeSection(body: HTMLElement): void {
       if (ownRevision !== revision) return;
       let definitive = false;
       try {
-        const response = await call("POST /api/settings/theme", {
-          body: values,
-        });
+        const response = await call(
+          "POST /api/settings/theme",
+          {
+            body: values,
+          },
+          { timeoutMs: 30_000 },
+        );
         definitive = response.status >= 400 && response.status < 500;
         const data = await response.json();
         if (!response.ok)

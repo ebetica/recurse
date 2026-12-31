@@ -31,27 +31,23 @@ export function buildSidebarSection(body: HTMLElement): void {
   levels.className = "sidebar-card";
   render(
     html`<div class="group">
-        <label class="item"
-          ><span>Subagent levels shown automatically</span>
-          <select
-            id="sidebar-open-levels"
-            @change=${(event: Event) =>
-              setOpenLevels(Number((event.target as HTMLSelectElement).value))}
-          >
-            ${Array.from(
-              { length: MAX_OPEN_LEVELS + 1 },
-              (_, n) =>
-                html`<option value=${n} ?selected=${n === openLevels()}>
-                  ${n}
-                </option>`,
-            )}
-          </select></label
+      <label class="item"
+        ><span>Subagent levels shown automatically</span>
+        <select
+          id="sidebar-open-levels"
+          @change=${(event: Event) =>
+            setOpenLevels(Number((event.target as HTMLSelectElement).value))}
         >
-      </div>
-      <p class="hint">
-        The selected agent always lists its subagents. 0 shows only top-level
-        agents otherwise. On this device only.
-      </p>`,
+          ${Array.from(
+            { length: MAX_OPEN_LEVELS + 1 },
+            (_, n) =>
+              html`<option value=${n} ?selected=${n === openLevels()}>
+                ${n}
+              </option>`,
+          )}
+        </select></label
+      >
+    </div>`,
     levels,
   );
   const label = document.createElement("p");
@@ -63,15 +59,15 @@ export function buildSidebarSection(body: HTMLElement): void {
   script.className = "sidebar-card";
   script.append(label, editor);
   body.append(levels, script);
+  let message = "";
   const detail = settingsDetail(body, "Sidebar", () => {
     const settings = scriptState();
     return settings
       ? settings.script
         ? "Custom script"
         : "Built-in script"
-      : "Loading…";
+      : message && "Couldn't load";
   });
-  let message = "";
   let busy = false;
   const act = async (action: "undo" | "reset") => {
     [busy, message] = [true, ""];
@@ -89,7 +85,7 @@ export function buildSidebarSection(body: HTMLElement): void {
     const s: ScriptState | null = scriptState();
     detail.refresh();
     if (!s) {
-      render(html`<p class="hint">${message || "Loading…"}</p>`, editor);
+      render(html`<p class="hint">${message}</p>`, editor);
       return;
     }
     const script = s.script ?? s.default;
@@ -151,7 +147,6 @@ ${lines
             </button>
           </div>
         </div>
-        <p class="hint">Recurse updates may require editing the script.</p>
         ${message
           ? html`<p class="msg err" role="status">${message}</p>`
           : nothing}

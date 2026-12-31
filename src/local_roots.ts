@@ -3,7 +3,7 @@
 // Ignore close-on-exec descriptors: Bun internals cannot leak to child tools.
 
 import fs from "node:fs";
-import { homedir } from "node:os";
+import { getPriority, homedir, setPriority } from "node:os";
 import {
   dirname,
   isAbsolute,
@@ -596,6 +596,25 @@ export function validateLaunchEnvironment(environ: Environment): void {
   warnUnusedCodeHome(environ);
   validateIsolatedEnvironment(environ);
   resolveRoots(environ);
+}
+
+/** Drop what an agent's shell that started this process passed on: its launch id
+ * and, where the system allows it, its low priority. */
+export async function leaveAgentShell(): Promise<void> {
+  const launch = process.env.RECURSE_SHELL_LAUNCH;
+  delete process.env.RECURSE_SHELL_LAUNCH;
+  if (!launch) return;
+  await fs.promises.writeFile("/proc/self/autogroup", "0").catch(() => {});
+  try {
+    setPriority(0);
+    // Linux sets one thread at a time.
+    for (const thread of await fs.promises.readdir("/proc/self/task"))
+      setPriority(Number(thread), 0);
+  } catch {}
+  if (getPriority() > 0)
+    console.error(
+      "Recurse was started from an agent's command and still has its low priority, so it may be slow while the computer is busy. Restart it from your own terminal.",
+    );
 }
 
 /** Return a minimal child environment for a strict isolated launch. */

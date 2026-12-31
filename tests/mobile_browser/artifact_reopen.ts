@@ -3,7 +3,7 @@ import { expect as browserExpect } from "playwright/test";
 import { writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "playwright";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import {
   captureErrors,
   closeWithRoutes,
@@ -23,7 +23,7 @@ async function observeRevision(page: Page, owner: string): Promise<void> {
         const tree = await response.clone().json();
         const rows = Array.isArray(tree) ? tree : (tree.changed ?? []);
         const row = rows.find((node: any) => node.id === agentId);
-        if (row) win.__artifactTreeRevision = row.artifacts_revision;
+        if (row) win.__artifactTreeRevision = row.revisions?.artifacts;
       }
       return response;
     };
@@ -31,7 +31,7 @@ async function observeRevision(page: Page, owner: string): Promise<void> {
       if (event.detail?.agentId === agentId)
         win.__artifactEventRevision = win.__artifactTreeRevision;
     };
-    win.addEventListener("recurse:artifacts-refresh", changed);
+    win.addEventListener("recurse:revision:artifacts", changed);
     win.addEventListener("recurse:ui-refresh", changed);
   }, owner);
 }

@@ -7,15 +7,12 @@ import { lastSeen } from "../backends/tree.js";
 import { arrangeRows, holdsFocus, settingsDetail } from "./layout.js";
 
 export function buildConnectedHomes(body: HTMLElement): void {
-  const heading = document.createElement("h4");
-  heading.textContent = "Homes with access to this instance";
-  const description = document.createElement("p");
-  description.className = "remotes-description";
-  description.textContent = "These homes can view and message agents here.";
+  body.className = "remote-incoming";
+  const section = body.closest("section")!;
   const list = document.createElement("div");
   list.className = "group";
-  body.append(heading, list, description);
-  body.hidden = true;
+  body.append(list);
+  section.hidden = true;
   let current: AbortController | undefined;
   type Entry = {
     row: HTMLElement;
@@ -34,18 +31,15 @@ export function buildConnectedHomes(body: HTMLElement): void {
   const refocus = () => {
     if (!lostFocus) return;
     lostFocus = false;
-    const rows = body
+    body
       .closest(".settings-cat")
-      ?.querySelectorAll<HTMLElement>(".settings-row");
-    Array.from(rows ?? [])
-      .find((row) => row.getClientRects().length)
+      ?.querySelector<HTMLElement>(".remotes-settings .settings-row")
       ?.focus();
   };
   const refresh = async () => {
     current?.abort();
     const read = (current = new AbortController());
     list.setAttribute("aria-busy", "true");
-    if (!entries.size) list.textContent = "Loading connections…";
     try {
       const response = await call("GET /api/backend-keys", {
         init: { signal: read.signal },
@@ -58,7 +52,7 @@ export function buildConnectedHomes(body: HTMLElement): void {
       for (const node of Array.from(list.childNodes))
         if (!entries.has((node as HTMLElement).dataset?.id ?? ""))
           node.remove();
-      body.hidden = !homes.length;
+      section.hidden = !homes.length;
       arrangeRows(
         list,
         homes.map((home) => {
@@ -72,7 +66,7 @@ export function buildConnectedHomes(body: HTMLElement): void {
     } catch {
       if (read.signal.aborted) return;
       for (const id of Array.from(entries.keys())) drop(id);
-      body.hidden = false;
+      section.hidden = false;
       list.textContent =
         "Could not load incoming connections. Reopen Settings to retry.";
       list.setAttribute("aria-busy", "false");

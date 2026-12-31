@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { artifactVariables, themeStyle } from "../../src/artifacts/theme";
+import {
+  artifactVariables,
+  themeStyle,
+} from "../../src/extensions/plugins/artifacts/artifacts/theme";
 import {
   contrast,
   readTheme,
@@ -9,7 +12,7 @@ import {
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import { buildRoutesApp } from "./http_routes_app";
 
 test("all built-in chart sets are distinct and readable", () => {

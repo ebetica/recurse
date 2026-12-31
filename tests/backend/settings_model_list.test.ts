@@ -22,6 +22,13 @@ const LISTED = [
   },
   {
     provider: "anthropic",
+    id: "claude-opus-5-6",
+    name: "Claude Opus 5.6",
+    context_window: 1_000_000,
+    reasoning_levels: ["low", "medium", "high", "xhigh", "max"],
+  },
+  {
+    provider: "anthropic",
     id: "claude-sonnet-5",
     name: "Claude Sonnet 5",
     context_window: 1_000_000,
@@ -100,6 +107,13 @@ test("the Settings list holds only logged-in routes and custom providers, in rou
       {
         id: "anthropic/claude-opus-5-5",
         label: "Claude Opus 5.5",
+        route: "Claude",
+        context_window: 1_000_000,
+        reasoning_levels: ["low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        id: "anthropic/claude-opus-5-6",
+        label: "Claude Opus 5.6",
         route: "Claude",
         context_window: 1_000_000,
         reasoning_levels: ["low", "medium", "high", "xhigh", "max"],

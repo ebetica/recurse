@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { RemoteProcess } from "@earendil-works/pi-env";
 import {
   mkdtemp,
@@ -14,15 +16,36 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { FffWorker } from "../../../../src/extensions/extra/fff/fff_worker.ts";
-import { usableCpus } from "../../../../src/extensions/extra/fff/usable_cpus.ts";
-import { MAX_SEARCH_CPUS } from "../../../../src/extensions/extra/fff/child_bounds.ts";
-import { createFffExtension } from "../../../../src/extensions/extra/fff/fff.ts";
+import { FffWorker } from "../../../../src/extensions/plugins/search/fff_worker.ts";
+import { usableCpus } from "../../../../src/extensions/plugins/search/usable_cpus.ts";
+import { MAX_SEARCH_CPUS } from "../../../../src/extensions/plugins/search/child_bounds.ts";
 import { recordMessage } from "../../../../src/observability/runtime_logging.ts";
 import {
   fauxHost,
+  idle,
   until,
 } from "../../../backend/fixtures/durable_host/host.ts";
+
+import { findFiles } from "../../../../src/web/explorer";
+
+function searchHost(root: string) {
+  const agent = fauxHost(root);
+  let current = 0;
+  agent.host.deps.log = (event, fields) => {
+    if (event !== "plugin" || fields.plugin !== "search") return;
+    const message = String(fields.text);
+    const prefix = "file_search_usage: ";
+    if (message.startsWith(prefix))
+      current = JSON.parse(message.slice(prefix.length)).pid;
+  };
+  return {
+    ...agent,
+    pid: async (previous = 0) => {
+      await until(() => current !== 0 && current !== previous);
+      return current;
+    },
+  };
+}
 
 const repo = fileURLToPath(new URL("../../../..", import.meta.url));
 const ctx = (cwd: string) => ({ cwd }) as ExtensionToolContext;
@@ -30,6 +53,11 @@ const flags = (root: string, key: string) => ({
   "fff-frecency-db": path.join(root, `f-${key}`),
   "fff-history-db": path.join(root, `h-${key}`),
 });
+const clock = jest as unknown as {
+  useFakeTimers(): void;
+  advanceTimersByTime(ms: number): void;
+  useRealTimers(): void;
+};
 const threadOf = (service: FffWorker) =>
   (service as unknown as { child: RemoteProcess }).child;
 
@@ -76,19 +104,19 @@ test("warm and lazy host search Workers retain the host's pi-fff Settings", () =
     );
     try {
       for (const warm of [false, true]) {
-        const { host } = fauxHost(path.join(root, warm ? "warm" : "lazy"));
+        const { host, pid } = searchHost(
+          path.join(root, warm ? "warm" : "lazy"),
+        );
         try {
           if (warm) {
-            host.warmSearch();
-            await until(
-              () =>
-                !!(host as unknown as { searchWorker: FffWorker | null })
-                  .searchWorker,
-            );
+            await host.agentPlugins();
+            await pid();
           }
-          await expect(host.open("c1")).rejects.toThrow(
-            '\"followSymlinks\" must be a boolean',
-          );
+          await host.open("c1");
+          const plugins = await (await host.agentPlugins()).list();
+          expect(
+            plugins.find(({ name }) => name === "search")?.error,
+          ).toContain('"followSymlinks" must be a boolean');
         } finally {
           await host.close();
         }
@@ -107,6 +135,7 @@ test(
       await mkdir(other);
       await writeFile(path.join(root, "first.txt"), "first needle\n");
       await writeFile(path.join(other, "second.txt"), "second needle\n");
+      await writeFile(path.join(other, "third.txt"), "third\n");
       const service = new FffWorker();
       try {
         const first = await service.open(root, flags(root, "first"));
@@ -146,6 +175,89 @@ test(
           { type: "text", text: "second.txt\n 1: second needle" },
         ]);
         expect(threadOf(service)).toBe(thread);
+        const slow = await service.open(root, flags(root, "slow"));
+        const list = async (cursor?: string) =>
+          JSON.stringify(
+            (
+              await second.definitions
+                .find((tool) => tool.name === "find")!
+                .execute(
+                  "page",
+                  { pattern: "txt", limit: 1, cursor },
+                  undefined,
+                  undefined,
+                  ctx(other),
+                )
+            ).content,
+          );
+        const cursorOf = (page: string) =>
+          /cursor=\\?"([^"\\]+)/.exec(page)![1]!;
+        const cursor = cursorOf(await list());
+        expect(await list(cursor)).not.toBe(await list());
+        const search = (
+          bundle: typeof slow,
+          cwd: string,
+          signal?: AbortSignal,
+        ) =>
+          bundle.definitions
+            .find((tool) => tool.name === "grep")!
+            .execute(
+              "slow",
+              { pattern: "needle" },
+              signal,
+              undefined,
+              ctx(cwd),
+            );
+        process.kill(-thread.pid, "SIGSTOP");
+        clock.useFakeTimers();
+        const long = search(slow, root);
+        clock.advanceTimersByTime(1900);
+        const quick = search(second, other);
+        clock.advanceTimersByTime(1900);
+        clock.useRealTimers();
+        process.kill(-thread.pid, "SIGCONT");
+        await Promise.all([long, quick]);
+        expect(await list(cursor)).toContain("txt");
+        expect(threadOf(service)).toBe(thread);
+        process.kill(-thread.pid, "SIGSTOP");
+        const held = search(slow, root);
+        expect((await search(second, other)).content).toEqual([
+          { type: "text", text: "second.txt\n 1: second needle" },
+        ]);
+        expect(threadOf(service).pid).not.toBe(thread.pid);
+        expect(cursorOf(await list())).not.toBe(cursor);
+        await expect(list(cursor)).rejects.toThrow("search again");
+        process.kill(-thread.pid, "SIGCONT");
+        expect(JSON.stringify((await held).content)).toContain("first needle");
+        await thread.exited;
+        expect(() => process.kill(-thread.pid, 0)).toThrow();
+        await search(slow, root);
+        const { pid } = threadOf(service);
+        process.kill(-pid, "SIGSTOP");
+        const killed = search(slow, root);
+        await slow.hold(killed);
+        const neighbour = search(second, other);
+        process.kill(-pid, "SIGTERM");
+        process.kill(-pid, "SIGCONT");
+        await expect(killed).rejects.toThrow("File search crashed; retry");
+        expect((await neighbour).content).toEqual([
+          { type: "text", text: "second.txt\n 1: second needle" },
+        ]);
+        await slow.close();
+        const stuck = await service.open(root, flags(root, "stuck"));
+        const shared = threadOf(service);
+        process.kill(-shared.pid, "SIGSTOP");
+        const stop = new AbortController();
+        const stopped = search(stuck, root, stop.signal);
+        stop.abort();
+        await expect(stopped).rejects.toThrow("Operation aborted");
+        await stuck.close();
+        expect(threadOf(service)).toBe(shared);
+        expect((await search(second, other)).content).toEqual([
+          { type: "text", text: "second.txt\n 1: second needle" },
+        ]);
+        expect(threadOf(service)).not.toBe(shared);
+        const current = threadOf(service);
         let settled = false;
         const pending = second.definitions
           .find((tool) => tool.name === "grep")!
@@ -166,7 +278,7 @@ test(
           );
         let exits = 0;
         let settledAtExit = false;
-        void thread.exited.then(() => {
+        void current.exited.then(() => {
           exits++;
           settledAtExit = settled;
         });
@@ -175,7 +287,8 @@ test(
         await second.close();
         expect(settledAtExit).toBe(true);
         expect(exits).toBe(1);
-        expect(() => process.kill(-thread.pid, 0)).toThrow();
+        expect(() => process.kill(-current.pid, 0)).toThrow();
+        expect(() => process.kill(-shared.pid, 0)).toThrow();
         await expect(service.open(root, flags(root, "late"))).rejects.toThrow(
           "Search worker closed",
         );
@@ -185,6 +298,184 @@ test(
     }),
   60000,
 );
+
+// Feature: #4390 a slow search continues as a background shell the agent can wait for and stop.
+test("a search past the foreground window backgrounds, notifies, stops and survives a restart", () =>
+  fixture(async (root) => {
+    const { host, faux, records, work, pid: searchPid } = searchHost(root);
+    host.deps.shellConfig = { foregroundWaitMs: 300, killGraceMs: 100 };
+    records.side = { id: "side", side_of: "c1", backend: "durable" };
+    await writeFile(path.join(work, "first.txt"), "first needle\n");
+    const call = (name: string, args: Record<string, string>) =>
+      fauxAssistantMessage([fauxToolCall(name, args, { id: name })], {
+        stopReason: "toolUse",
+      });
+    const grep = () => call("grep", { pattern: "needle", path: "*.txt" });
+    const texts = async (current: typeof host, cid = "c1") =>
+      (
+        await (await current.open(cid)).conversation.context(context)
+      ).entries.map((entry) => JSON.stringify(entry.model ?? ""));
+    const has = (text: string, cid = "c1", current = host) =>
+      until(async () =>
+        (await texts(current, cid)).some((entry) => entry.includes(text)),
+      );
+    const freeze = async (previous = 0) => {
+      await host.open("c1");
+      await findFiles("c1", work, "first.txt", new AbortController().signal);
+      const pid = await searchPid(previous);
+      process.kill(-pid, "SIGSTOP");
+      return pid;
+    };
+    const shell = async () => {
+      await until(() => host.shells("c1").items.length === 1);
+      return host.shells("c1").items[0]! as { id: string; command: string };
+    };
+    const searching = (current: typeof host, cid = "c1") =>
+      until(
+        async () =>
+          (await current.live(cid))?.tools?.some(
+            (tool) => tool.name === "grep",
+          ) === true,
+      );
+    try {
+      let pid = await freeze();
+      faux.setResponses([
+        grep(),
+        call("wait", {}),
+        fauxAssistantMessage("saw matches"),
+      ]);
+      await host.send("c1", "search", "r1");
+      const { id, command } = await shell();
+      expect(command).toBe("grep needle in *.txt");
+      await has(`backgrounded as shell \`${id}\` (pid ${pid}, pgid ${pid})`);
+      await until(() => faux.state.callCount === 2);
+      process.kill(-pid, "SIGCONT");
+      await has("saw matches");
+      await until(idle(host));
+      await has("A backgrounded shell reported");
+      const notices = (await texts(host)).filter((text) =>
+        text.includes(`Shell \`${id}\` (grep`),
+      );
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain("exited 0");
+      expect(notices[0]).toContain("first.txt\\n 1: first needle");
+      expect(host.shells("c1").items).toEqual([]);
+
+      process.kill(-pid, "SIGSTOP");
+      faux.setResponses([
+        grep(),
+        fauxAssistantMessage("carried on"),
+        fauxAssistantMessage("saw kill"),
+      ]);
+      await host.send("c1", "search again", "r2");
+      await has("carried on");
+      process.kill(-pid, "SIGTERM");
+      process.kill(-pid, "SIGCONT");
+      await has("saw kill");
+      await has("killed by SIGTERM");
+      await until(idle(host));
+
+      pid = await freeze(pid);
+      faux.setResponses([
+        call("codemode", {
+          code: "return await tools.grep({pattern:'needle'})",
+        }),
+        fauxAssistantMessage("script started"),
+        fauxAssistantMessage("script finished"),
+      ]);
+      await host.send("c1", "script", "r3");
+      await has("script started");
+      expect((await shell()).command).toStartWith("codemode:");
+      process.kill(-pid, "SIGCONT");
+      await has("script finished");
+      expect((await texts(host)).at(-2)).toContain("1: first needle");
+      await until(idle(host));
+
+      process.kill(-pid, "SIGSTOP");
+      faux.setResponses([grep()]);
+      await host.send("side", "side search", "r4");
+      await searching(host, "side");
+      faux.setResponses([
+        grep(),
+        fauxAssistantMessage("main carried on"),
+        fauxAssistantMessage("saw both"),
+        fauxAssistantMessage("saw both"),
+      ]);
+      await host.send("c1", "main search", "r5");
+      await has("main carried on");
+      await shell();
+      process.kill(-pid, "SIGCONT");
+      await has("saw both");
+      await has("saw both", "side");
+      expect((await texts(host, "side")).at(-2)).toContain("1: first needle");
+      await until(() => host.runningCount() === 0);
+
+      process.kill(-pid, "SIGSTOP");
+      faux.setResponses([grep(), fauxAssistantMessage("left to be stopped")]);
+      await host.send("c1", "search once more", "r6");
+      await has("left to be stopped");
+      await shell();
+      await until(idle(host));
+      await host.stopProcesses("c1");
+      await until(() => host.shells("c1").items.length === 0);
+      process.kill(-pid, "SIGCONT");
+      await until(() => {
+        try {
+          process.kill(-pid, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+
+      pid = await freeze(pid);
+      faux.setResponses([grep(), fauxAssistantMessage("left running")]);
+      await host.send("c1", "search a last time", "r7");
+      await has("left running");
+      await shell();
+      await until(idle(host));
+    } finally {
+      await host.close();
+    }
+    const restarted = searchHost(root);
+    restarted.host.deps.shellConfig = { foregroundWaitMs: 60_000 };
+    restarted.faux.setResponses([fauxAssistantMessage("saw restart")]);
+    try {
+      await restarted.host.openLive();
+      await has("saw restart", "c1", restarted.host);
+      await has(
+        "was stopped because the server restarted",
+        "c1",
+        restarted.host,
+      );
+      await until(idle(restarted.host));
+      const pid = await restarted.pid();
+      process.kill(-pid, "SIGSTOP");
+      restarted.faux.setResponses([grep(), fauxAssistantMessage("not asked")]);
+      await restarted.host.send("c1", "search until stopped", "r8");
+      await searching(restarted.host);
+      expect(await restarted.host.stop("c1")).toBe(true);
+      await until(idle(restarted.host));
+      process.kill(-pid, "SIGCONT");
+      expect(restarted.host.shells("c1").items).toEqual([]);
+      expect((await texts(restarted.host)).join()).not.toContain("not asked");
+
+      process.kill(-pid, "SIGSTOP");
+      restarted.faux.setResponses([grep()]);
+      await restarted.host.send("c1", "search across a restart", "r9");
+      await searching(restarted.host);
+    } finally {
+      await restarted.host.close();
+    }
+    const resumed = fauxHost(root);
+    resumed.faux.setResponses([fauxAssistantMessage("turn resumed")]);
+    try {
+      await resumed.host.openLive();
+      await has("turn resumed", "c1", resumed.host);
+    } finally {
+      await resumed.host.close();
+    }
+  }));
 
 // Regression: #3025 filesystem churn must not wake idle native search indexes.
 test.skipIf(process.platform !== "linux")(
@@ -472,7 +763,7 @@ test.skipIf(process.platform !== "linux")(
           process.execPath,
           "--eval",
           `import { readFileSync, writeFileSync } from "node:fs";
-           import { FffWorker } from ${JSON.stringify(path.join(repo, "src/extensions/extra/fff/fff_worker.ts"))};
+           import { FffWorker } from ${JSON.stringify(path.join(repo, "src/extensions/plugins/search/fff_worker.ts"))};
            const workspace = ${JSON.stringify(workspace)};
            const service = new FffWorker();
            try {
@@ -526,7 +817,7 @@ test.each([
       [
         process.execPath,
         "--eval",
-        `import { FffWorker } from ${JSON.stringify(path.join(repo, "src/extensions/extra/fff/fff_worker.ts"))};
+        `import { FffWorker } from ${JSON.stringify(path.join(repo, "src/extensions/plugins/search/fff_worker.ts"))};
          const service = new FffWorker();
          try {
            const bundle = await service.open(${JSON.stringify(workspace)}, ${JSON.stringify(flags(root, "symlink"))});
@@ -579,8 +870,7 @@ test(
   () =>
     fixture(async (root) => {
       await writeFile(path.join(root, "first.txt"), "first needle\n");
-      const { host } = fauxHost(root);
-      const service = host.searchService(FffWorker);
+      const service = new FffWorker();
       try {
         const bundle = await service.open(root, flags(root, "crash"));
         const child = threadOf(service);
@@ -689,10 +979,10 @@ test(
           { type: "text", text: "first.txt\n 1: first needle" },
         ]);
         const finalChild = threadOf(service);
-        await host.close();
+        await service.close();
         expect(() => process.kill(-finalChild.pid, 0)).toThrow();
       } finally {
-        await host.close();
+        await service.close();
       }
     }),
   60000,
@@ -706,11 +996,7 @@ test(
       try {
         await service.warm();
         const warmed = threadOf(service);
-        const bundle = await createFffExtension(
-          service,
-          root,
-          flags(root, "w"),
-        );
+        const bundle = await service.open(root, flags(root, "w"));
         await bundle.close();
         expect(threadOf(service)).toBe(warmed);
         await service.close();
@@ -738,11 +1024,7 @@ test(
       const started = performance.now();
       try {
         for (let index = 0; index < 3; index++) {
-          const bundle = await createFffExtension(
-            service,
-            repo,
-            flags(temp, String(index)),
-          );
+          const bundle = await service.open(repo, flags(temp, String(index)));
           try {
             const result = await bundle.definitions
               .find((tool) => tool.name === "grep")!
@@ -784,16 +1066,10 @@ test.skipIf(process.platform !== "linux")(
       const content = "text line\n".repeat(100 * 1024);
       for (let i = 0; i < 64; i++)
         await writeFile(path.join(root, `file-${i}.txt`), content);
-      const { Connection, localDaemon } =
-        await import("@earendil-works/pi-env");
-      const environment = new Connection({ command: [localDaemon()] });
       const logs: { event: string; fields: Record<string, unknown> }[] = [];
-      const service = new FffWorker(process.env, {
-        environment: async () => environment,
-        log: (event, fields) => {
-          recordMessage(event, fields);
-          logs.push({ event, fields });
-        },
+      const service = new FffWorker(process.env, (event, fields) => {
+        recordMessage(event, fields);
+        logs.push({ event, fields });
       });
       try {
         const bundle = await service.open(root, {
@@ -812,7 +1088,9 @@ test.skipIf(process.platform !== "linux")(
         expect((await search()).details).toMatchObject({ totalMatched: 64 });
         const pid = threadOf(service).pid;
         const stat = await readFile(`/proc/${pid}/stat`, "utf8");
-        expect(stat.split(") ")[1]!.split(" ")[16]).toBe("10");
+        expect(Number(stat.split(") ")[1]!.split(" ")[16])).toBe(
+          Math.min(19, os.getPriority() + 10),
+        );
         const names = await Promise.all(
           (await readdir(`/proc/${pid}/task`)).map((tid) =>
             readFile(`/proc/${pid}/task/${tid}/comm`, "utf8").catch(() => ""),
@@ -864,7 +1142,6 @@ test.skipIf(process.platform !== "linux")(
         await bundle.close();
       } finally {
         await service.close();
-        environment.close();
       }
     }),
   60000,

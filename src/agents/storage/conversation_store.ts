@@ -9,13 +9,23 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ptr } from "bun:ffi";
 import {
+  KeyedMutex as CidMutex,
   flockExclusive,
   libc,
+  modelStep,
   openPinnedLockFile,
   readJson,
 } from "../../utils";
 import { AgentStore, AgentClosed } from "./agent_store";
 import { Config } from "../../config";
+import {
+  changedRecord,
+  loggedSet,
+  PERMISSIONS_TRACE,
+  storedPermissions,
+  type PermissionSet,
+  type PermissionRecord,
+} from "../../permissions";
 import { slowSpan } from "../../observability";
 import {
   applyTagChange,
@@ -36,6 +46,10 @@ import {
 } from "./token_usage";
 
 export type ConversationRecord = Record<string, unknown>;
+export interface AppErrorReport {
+  after: number | null;
+  errors: string[];
+}
 const isRecord = (value: unknown): value is ConversationRecord =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const IMPORT_REV_KEY = "_import_rev";
@@ -73,6 +87,7 @@ const DURABLE_METADATA_KEYS: ReadonlySet<string> = new Set([
   "prs",
   "created",
   "operator_message_at",
+  "app_error_reports",
   "replied_at",
   "replied_run",
   "reply_outcome",
@@ -165,6 +180,7 @@ export interface ConversationStorePaths {
   muteLockDir: string;
 }
 export interface ConversationStoreHooks {
+  events?: import("../../events").RecurseEvents;
   inbox(cid: string): ConversationRecord[];
   defaultSpawnWorkdir(): string;
   mayHaveUnreportedReply?(cid: string): boolean;
@@ -258,28 +274,7 @@ export async function assertNoUnimportedLegacyState(
     );
 }
 
-// Every async task queues, including children spawned under a holder. Never
-// inherit ownership implicitly: AsyncLocalStorage propagates to sibling tasks
-// and would let one bypass a parent's flock while it remains held. Nested
-// awaited operations must explicitly pass the holder's opaque guard token.
-class CidMutex {
-  private readonly tails = new Map<string, Promise<void>>();
-  async withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const prior = this.tails.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const next = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    this.tails.set(key, next);
-    await prior;
-    try {
-      return await fn();
-    } finally {
-      if (this.tails.get(key) === next) this.tails.delete(key);
-      release();
-    }
-  }
-}
+export { CidMutex };
 
 export type ConversationGuardToken = object;
 
@@ -308,7 +303,8 @@ export class ConversationStore {
   // Retired agent databases whose record is not yet discarded.
   private readonly ended = new Set<string>();
   private readonly safetyRequests = new Map<string, SafetyRequest>();
-  private lastScanComplete = false;
+  // Agents whose database the last scan couldn't read; null until one finishes.
+  private unread: ReadonlySet<string> | null = null;
   private projectionReadyState = true;
   private readonly guardTokens = new WeakMap<
     ConversationGuardToken,
@@ -330,8 +326,8 @@ export class ConversationStore {
   async collectAgentMetadata(): Promise<Record<string, ConversationRecord>> {
     const snapshot: Record<string, ConversationRecord> = {};
     // Invariant: Membership reads stay incomplete until this scan finishes.
-    this.lastScanComplete = false;
-    let complete = true;
+    this.unread = null;
+    const unread = new Set<string>();
     for (const cid of await this.agentStore.allAgentIds()) {
       try {
         const [metadata] = await this.agentStore.loadPersistedAgent(cid);
@@ -354,7 +350,7 @@ export class ConversationStore {
           snapshot[cid] = row;
         }
       } catch (error) {
-        complete = false;
+        unread.add(cid);
         this.hooks.log?.("agent_metadata_scan_skipped", {
           conversation_id: cid,
           error_type:
@@ -362,7 +358,7 @@ export class ConversationStore {
         });
       }
     }
-    this.lastScanComplete = complete;
+    this.unread = unread;
     return snapshot;
   }
   private applyConvProjection(
@@ -433,7 +429,7 @@ export class ConversationStore {
   migrateModelChoices(): Promise<number> {
     return migrateConversationModelChoices({
       dataDir: this.paths.dataDir,
-      complete: this.lastScanComplete,
+      complete: this.scanComplete(),
       rows: this.projection,
       config: this.config,
       save: async (cid, row) => {
@@ -477,7 +473,7 @@ export class ConversationStore {
    * complete scan. null when the scan was incomplete or the projection stale.
    */
   neverCommitted(cid: string): boolean | null {
-    if (!this.projectionReadyState || !this.lastScanComplete) return null;
+    if (!this.projectionReadyState || !this.scanComplete()) return null;
     return (
       !this.projection.has(cid) &&
       !this.reservedRows.has(cid) &&
@@ -486,7 +482,14 @@ export class ConversationStore {
   }
   /** False when the last scan skipped any agent database. */
   scanComplete(): boolean {
-    return this.lastScanComplete;
+    return this.unread?.size === 0;
+  }
+  /** False once an agent was deleted; null while a scan runs or when its database couldn't be read. */
+  agentExists(cid: string): boolean | null {
+    if (this.convRowExists(cid)) return true;
+    return !this.projectionReadyState || !this.unread || this.unread.has(cid)
+      ? null
+      : false;
   }
 
   private enqueueDurableMetadata(
@@ -537,6 +540,8 @@ export class ConversationStore {
     const next = { ...current, ...fields };
     if (!this.enqueueDurableMetadata(cid, next)) return false;
     this.projection.set(cid, next);
+    if (current.title !== next.title)
+      this.hooks.events?.publish({ type: "agent.renamed", agent: cid });
     this.notifyRowsChanged(cid);
     return true;
   }
@@ -636,6 +641,35 @@ export class ConversationStore {
     this.notifyRowsChanged(cid);
     return true;
   }
+  /** Change the agents' own copies of their permission sets. */
+  async changePermissions(
+    cids: readonly string[],
+    change: ((set: PermissionSet) => PermissionSet) | PermissionRecord,
+  ): Promise<void> {
+    for (const cid of cids) {
+      const stored = this.projection.get(cid)?.permissions;
+      const { set } = storedPermissions(stored);
+      const next = typeof change === "function" ? change(set) : change.set;
+      if (typeof change === "function" && isDeepStrictEqual(next, set))
+        continue;
+      this.patch(cid, {
+        permissions:
+          typeof change === "function" ? changedRecord(stored, change) : change,
+      });
+      modelStep("Permissions", "UserChange", PERMISSIONS_TRACE, {
+        params: [cid, loggedSet(next)],
+      });
+    }
+    const saved = cids.map((cid) => this.agentStore.flush(cid));
+    if (!(await Promise.all(saved)).every(Boolean))
+      throw new Error("the permissions were not saved");
+  }
+  /** What the user allows the agent for its current run; never saved. */
+  allowOnce(cid: string, added: PermissionSet | null): void {
+    const { allowed_once: held, ...row } = this.projection.get(cid) ?? {};
+    if (!this.projection.has(cid) || (!held && !added)) return;
+    this.projection.set(cid, added ? { ...row, allowed_once: added } : row);
+  }
   /**
    * Persist the conversation's committed chdir directory; null drops it. Old
    * records without it fall back to `workdir` in toolCwd.
@@ -649,6 +683,14 @@ export class ConversationStore {
     if (!this.enqueueDurableMetadata(cid, next)) return;
     this.projection.set(cid, next);
     this.notifyRowsChanged(cid);
+  }
+  /** App error reports sent without the user, so a reload or restart repeats none. */
+  recordAppErrorReports(cid: string, reports: readonly AppErrorReport[]): void {
+    const current = this.projection.get(cid);
+    if (!current) return;
+    const next = { ...current, app_error_reports: reports };
+    if (!this.enqueueDurableMetadata(cid, next)) return;
+    this.projection.set(cid, next);
   }
   /** Record the agent's current environment (absent: the local environment). */
   recordEnvironment(cid: string, environment: string): void {
@@ -1090,6 +1132,7 @@ export class ConversationStore {
         // may supply initial tags. Stale snapshots never erase admitted values.
         for (const key of [
           "prs",
+          "app_error_reports",
           "replied_at",
           "replied_run",
           "reply_outcome",
@@ -1105,6 +1148,11 @@ export class ConversationStore {
           for (const key of ["safety_off", "safety_rev"])
             if (key in current) record[key] = current[key];
             else delete record[key];
+        // Invariant: only changePermissions and allowOnce change these.
+        for (const key of ["permissions", "allowed_once"])
+          if (current && key in current)
+            record[key] = structuredClone(current[key]);
+          else if (current) delete record[key];
         if (typeof current?.operator_message_at === "number")
           record.operator_message_at = current.operator_message_at;
         if (clearPending) delete record.pending_model;
@@ -1125,6 +1173,21 @@ export class ConversationStore {
         }
         if (reservation) this.reservedRows.delete(cid);
         this.projection.set(cid, structuredClone(record));
+        const events = this.hooks.events;
+        if (!current)
+          events?.publish({
+            type: record.revived_from ? "agent.restored" : "agent.created",
+            agent: cid,
+          });
+        else {
+          if ((current.parent ?? null) !== (record.parent ?? null))
+            events?.publish(
+              { type: "agent.moved", agent: cid },
+              typeof current.parent === "string" ? current.parent : undefined,
+            );
+          if ((current.title ?? null) !== (record.title ?? null))
+            events?.publish({ type: "agent.renamed", agent: cid });
+        }
         this.notifyRowsChanged(cid);
       },
       titleToken,
@@ -1236,6 +1299,10 @@ export class ConversationStore {
       return fn(token);
     }
     const key = `${kind}:${cid}`;
+    // Every async task queues, including children spawned under a holder. Never
+    // inherit ownership implicitly: AsyncLocalStorage propagates to sibling tasks
+    // and would let one bypass a parent's flock while it remains held. Nested
+    // awaited operations must explicitly pass the holder's opaque guard token.
     return this.mutex.withLock(key, async () => {
       const dir =
         kind === "title" ? this.paths.titleLockDir : this.paths.muteLockDir;

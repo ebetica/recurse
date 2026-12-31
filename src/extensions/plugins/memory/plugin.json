@@ -1,0 +1,8 @@
+{
+  "name": "memory",
+  "title": "Memory",
+  "description": "Agents see a list of their saved notes and how to add more. The notes are kept when this is off.",
+  "icon": "pen",
+  "order": 20,
+  "default": true
+}

@@ -18,5 +18,10 @@
     "noEmit": true,
     "isolatedModules": true
   },
-  "include": ["web/**/*.ts", "tests/web/**/*.ts"]
+  "include": [
+    "src/extensions/plugins/*/web.ts",
+    "src/extensions/plugins/*/web/**/*.ts",
+    "web/**/*.ts",
+    "tests/web/**/*.ts"
+  ]
 }

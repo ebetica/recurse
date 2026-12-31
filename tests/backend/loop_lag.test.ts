@@ -9,7 +9,7 @@ import {
   logger,
   type RuntimeLogRecord,
 } from "../../src/observability/runtime_logging";
-import { composeApp, startServer } from "../../src/server";
+import { composeApp, startServer } from "../../src/http_server";
 import { jsonResponse, Router } from "../../src/web/router";
 
 function sampler(

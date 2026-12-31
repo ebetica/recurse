@@ -19,10 +19,9 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { BackendKeys } from "../../src/auth/backend_keys";
 import { OwnerAuth } from "../../src/auth/session";
 import { ServiceAuth } from "../../src/auth/service";
-import { FffWorker } from "../../src/extensions/extra/fff/fff_worker";
 import { logger } from "../../src/observability/runtime_logging";
-import { composeApp, startServer } from "../../src/server";
-import { registerExplorerRoutes } from "../../src/web/explorer";
+import { composeApp, startServer } from "../../src/http_server";
+import { findFiles, registerExplorerRoutes } from "../../src/web/explorer";
 import {
   EXPLORER_CHUNK_BYTES,
   EXPLORER_EDIT_BYTES,
@@ -70,10 +69,9 @@ test("operator Explorer reads only the current folder with bounded pages and pre
         ? (await host.effectiveCwd(cid)) || String(records[cid]!.workdir)
         : (roots.get(cid) ?? null),
     search: async (cid, cwd, query, signal) => {
-      const found = await host
-        .searchService(FffWorker)
-        .fileNames(cid, cwd, query, signal);
-      nativeResults.set(query, found.paths);
+      await host.agentPlugins();
+      const found = await findFiles(cid, cwd, query, signal);
+      nativeResults.set(query, found);
       return found;
     },
   });
@@ -293,6 +291,7 @@ test("operator Explorer reads only the current folder with bounded pages and pre
     expect((await stat(join(work, "saved.env"))).mode & 0o777).toBe(0o600);
     const first = (await created.json()) as ExplorerPreview;
     expect((await put("path=saved.env", "again")).status).toBe(409);
+    expect((await put("path=saved.env", "API_KEY=one\n")).status).toBe(200);
     const racedCreates = await Promise.all(
       ["one", "two"].map((text) => put("path=raced.env", text)),
     );
@@ -322,6 +321,8 @@ test("operator Explorer reads only the current folder with bounded pages and pre
     expect(((await edited.json()) as ExplorerPreview).text).toBe(
       "API_KEY=two\n",
     );
+    expect((await put(stale, "API_KEY=two\n")).status).toBe(200);
+    expect((await put(stale, "API_KEY=six\n")).status).toBe(409);
     expect((await stat(join(work, "saved.env"))).mode & 0o777).toBe(0o640);
     expect((await put(stale + "&overwrite=true", "forced\n")).status).toBe(200);
     expect(await readFile(join(work, "saved.env"), "utf8")).toBe("forced\n");
@@ -556,7 +557,9 @@ test("operator Explorer reads only the current folder with bounded pages and pre
       "/api/conversations/repo/tree/search?q=explorer",
     );
     expect(repoSearch.bytes).toBeLessThan(20_000);
-    expect(repoSearch.data.results).toContain("web/explorer/viewer.ts");
+    expect(repoSearch.data.results).toContain(
+      "src/extensions/plugins/files/web/explorer/viewer.ts",
+    );
     faux.setResponses([
       fauxAssistantMessage(
         fauxToolCall("chdir", { directory: join(work, "src") }),

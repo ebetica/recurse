@@ -209,7 +209,7 @@ export class RelayInbox {
           .map((k) => describe(agent, { ...route, name: k.name, url: null }, k))
           .join(
             "; ",
-          )}; revoke all but one under Settings → Remotes → Homes with access to this instance and reconnect the others`,
+          )}; revoke all but one under Settings → Access → Recurses with access here and reconnect the others`,
       );
     if (
       [...this.rows.values()].filter((r) => r.address === route.address)

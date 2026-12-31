@@ -21,6 +21,8 @@ import {
   buildEnv,
   type LaunchEnvInputs,
 } from "../../src/coding_backend/launch";
+import { SLIDES_SKILL } from "../../src/extensions/plugins/artifacts";
+import { SETTINGS_SKILL } from "../../src/extensions/plugins/settings/server";
 import { listSkills } from "../../src/coding_backend/skills";
 
 type Case = { input: any };
@@ -151,7 +153,7 @@ describe("skill discovery", () => {
     expect(
       await listSkills(join(ROOT, "empty-agent"), {
         cwd: ROOT,
-        skillPaths: [skill],
+        builtIn: [skill, SETTINGS_SKILL, SLIDES_SKILL],
       }),
     ).toEqual([
       { name: "inspection", description: "Inspect a fixture" },

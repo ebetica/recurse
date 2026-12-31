@@ -1,8 +1,9 @@
-// Web Push for finished top-level/taken-over agents. VAPID keys and devices
+// Web Push for finished top-level/taken-over agents and any agent's question. VAPID keys and devices
 // live 0600 in Pi's credential dir. RFC 8291 encryption; RFC 8292 JWTs.
 // Sends are detached, bounded and timed out; 404/410 drops a device.
 // Visible main-conversation streams suppress sends, never received pushes.
 
+import { AsyncMutex } from "./utils";
 import {
   createECDH,
   createPrivateKey,
@@ -15,6 +16,8 @@ import {
 import { open, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { describeTurnFailure } from "./agents/view";
+import { Type as T } from "typebox";
+import { point } from "./shared/extension_points";
 
 const PUSH_FILE_NAME = "recurse-push.json";
 const MAX_DEVICES = 20;
@@ -40,6 +43,13 @@ interface Notice {
   title: string;
   body: string;
 }
+
+const chosenNotice = point("agent.notification", (notice) => notice, {
+  sync: true,
+  schema: T.Script("null | {cid:string, title:string, body:string}"),
+  error:
+    "Return a notification with cid, title and body, or null, not a promise.",
+});
 
 export class PushSubscriptionError extends Error {}
 
@@ -92,14 +102,23 @@ export function parseSubscription(value: unknown, origin: string): Device {
   return { endpoint, p256dh, auth, origin };
 }
 
+const clip = (text: string, size: number) =>
+  text.length > size ? `${text.slice(0, size - 1).trimEnd()}…` : text;
+
+function notice(cid: string, title: unknown, body: string): Notice {
+  const name = typeof title === "string" && title.trim() ? title.trim() : cid;
+  return { cid, title: clip(name, TITLE_CHARS), body: clip(body, BODY_CHARS) };
+}
+
+export const questionNotice = (cid: string, title: unknown, question: string) =>
+  notice(cid, title, `Asks: ${question}`);
+
 /** First line of the final message, or the failure, shortened. */
 export function finishedNotice(
   cid: string,
   title: unknown,
   report: { finalText: string | null; aborted: boolean; error: string | null },
 ): Notice {
-  const clip = (text: string, size: number) =>
-    text.length > size ? `${text.slice(0, size - 1).trimEnd()}…` : text;
   const line = (text: string) =>
     text
       .split("\n")
@@ -111,8 +130,7 @@ export function finishedNotice(
       : report.aborted
         ? "Stopped."
         : line(report.finalText ?? "") || "Finished.";
-  const name = typeof title === "string" && title.trim() ? title.trim() : cid;
-  return { cid, title: clip(name, TITLE_CHARS), body: clip(body, BODY_CHARS) };
+  return notice(cid, title, body);
 }
 
 /** RFC 8291: the aes128gcm body for one device. */
@@ -156,13 +174,14 @@ function encrypt(device: Device, payload: Uint8Array): Uint8Array<ArrayBuffer> {
 
 export class PushNotifications {
   private stored: Promise<Stored> | null = null;
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly queue = new AsyncMutex();
   private readonly viewers = new Map<string, number>();
 
   constructor(
     private readonly deps: {
       /** Pi's credential directory, prepared. */
       directory(): Promise<string>;
+      devicesChanged?(): void;
       spawn(name: string, work: (signal: AbortSignal) => Promise<void>): void;
       log(event: string, fields: Record<string, unknown>, warn?: boolean): void;
       fetch?: typeof fetch;
@@ -228,20 +247,23 @@ export class PushNotifications {
 
   /** Apply one change to the device list, one change at a time. */
   private change(update: (devices: Device[]) => Device[]): Promise<void> {
-    const task = this.queue.then(async () => {
+    return this.queue.run(async () => {
       const stored = await this.load();
       const devices = update(stored.devices);
       if (devices === stored.devices) return;
       await this.write({ ...stored, devices });
       stored.devices = devices;
+      this.deps.devicesChanged?.();
     });
-    this.queue = task.catch(() => {});
-    return task;
   }
 
   /** The VAPID public key browsers subscribe with. */
   async publicKey(): Promise<string> {
     return (await this.load()).public_key;
+  }
+
+  async hasDevices(): Promise<boolean> {
+    return (await this.load()).devices.length > 0;
   }
 
   subscribe(device: Device): Promise<void> {
@@ -282,8 +304,10 @@ export class PushNotifications {
   }
 
   /** Send `notice` to every device on a detached task; never throws. */
-  notify(notice: Notice): void {
-    if (this.hasViewer(notice.cid)) return;
+  notify(sent: Notice, current: () => boolean = () => true): void {
+    if (this.hasViewer(sent.cid)) return;
+    const notice = chosenNotice(sent);
+    if (!notice) return;
     this.deps.spawn(`agent-notification:${notice.cid}`, async (signal) => {
       let stored: Stored;
       try {
@@ -296,7 +320,8 @@ export class PushNotifications {
         );
         return;
       }
-      if (!stored.devices.length || this.hasViewer(notice.cid)) return;
+      if (!stored.devices.length || this.hasViewer(notice.cid) || !current())
+        return;
       this.deps.log("agent_notification", {
         cid: notice.cid,
         devices: stored.devices.length,

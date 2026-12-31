@@ -1,7 +1,9 @@
 // Startup inspects persisted live work without constructing a Harness. Reads
 // share the storage fence with history pages; uncertain stores open normally.
+// A child process reads the files first, only to warm them: a cold data-volume
+// read pauses the whole server, even from a Worker. The answer never uses it.
 import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import {
   createSession,
@@ -12,6 +14,7 @@ import {
   type Cursor,
 } from "@earendil-works/pi-durable";
 import type { DurableHost } from "../host";
+import { searchFile, STATE_FILE, type StartupReader } from "../../../search";
 import { ReportDoc } from "../report";
 import { ReviveDoc } from "../revive_doc";
 import { SideDoc } from "../side_conversations";
@@ -22,19 +25,56 @@ import { awaitedSpan, slowSpan } from "../../../observability/slow-span";
 export async function needsRecovery(
   host: DurableHost,
   cid: string,
+  reader?: StartupReader,
 ): Promise<boolean> {
-  return awaitedSpan("needs_recovery", cid, () => inspectRecovery(host, cid));
+  return awaitedSpan("needs_recovery", cid, async () => {
+    const needed = await inspectRecovery(host, cid, reader);
+    const path = host.storagePath(cid);
+    if (needed)
+      await warm(
+        host,
+        cid,
+        [join(path, "..", STATE_FILE), searchFile(path)],
+        reader,
+      );
+    return needed;
+  });
+}
+
+async function warm(
+  host: DurableHost,
+  cid: string,
+  paths: string[],
+  reader?: StartupReader,
+): Promise<void> {
+  if (!reader || reader.failed || host.closing) return;
+  const started = performance.now();
+  try {
+    const blocks = await awaitedSpan("store_warm", cid, () =>
+      reader.warm(paths),
+    );
+    host.deps.log("durable_store_warmed", {
+      cid,
+      files: paths.map((path) => basename(path)).join(),
+      blocks,
+      ms: Math.round(performance.now() - started),
+    });
+  } catch (error) {
+    if (!host.closing)
+      host.deps.log("durable_store_warm_failed", { cid, error: String(error) });
+  }
 }
 
 async function inspectRecovery(
   host: DurableHost,
   cid: string,
+  reader?: StartupReader,
 ): Promise<boolean> {
   const conv = slowSpan("recovery_load_record", cid, () => host.deps.load(cid));
   if (!conv || host.deleting(cid)) return false;
-  if (conv.promoting || host.clears.has(cid)) return true;
+  if (conv.promoting || host.owners.get(cid)?.clear) return true;
   if (typeof conv.side_of === "string") return false;
-  if (host.opened.has(cid) || host.rotating.has(cid)) return false;
+  if (host.hasSession(cid)) return false;
   const path = host.storagePath(cid);
   const finished = Promise.withResolvers<void>();
   const readers = host.storageReads.get(path) ?? new Set();
@@ -54,6 +94,8 @@ async function inspectRecovery(
       });
     if (await exists(join(path, "..", "..", "clear.json"))) return true;
     if (!(await exists(path))) return false;
+    await warm(host, cid, [path, `${path}-wal`], reader);
+    if (host.closing) return false;
     const rt = await runtime();
     const storage = await host.messageSearch.withStores([path], () =>
       rt.openWorkerSqliteStorage(

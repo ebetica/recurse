@@ -22,7 +22,7 @@ import {
   revealActivityBoundary,
   revealRowMessage,
 } from "./disclosure.js";
-import { $, msgsEl, scrollEl } from "../dom.js";
+import { $, msgsEl, questionDockEl, scrollEl } from "../dom.js";
 import { modelStep } from "../model-step/index.js";
 import { phoneNavigation } from "../phone-nav.js";
 import {
@@ -53,7 +53,6 @@ import {
   pendingMessageActions,
   pendingMessageDismissButton,
   pendingMessageRemoveButton,
-  pruneOptimistic,
   recordOptimisticPending,
   sendFailureCopy,
   visibleOptimisticEntries,
@@ -84,10 +83,16 @@ import { contextUsageKey } from "../context/tokens.js";
 import { conversationPainted } from "../show-timing.js";
 import { state } from "../state.js";
 import type * as ThreadRender from "../thread-render.js";
+import { announce } from "../sidebar/index.js";
 import {
   highlightCodeIn,
-  openCodeViewer,
-  userBubble,
+  forgetReplyToggles,
+  rememberReplyToggle,
+  restoreReplyToggles,
+  openBlockViewer,
+  namedBubble,
+  personMessage,
+  showQuestions,
 } from "../thread-render/index.js";
 import {
   clearStatusBar,
@@ -156,9 +161,9 @@ msgsEl.addEventListener("dragstart", (event) => {
 
 msgsEl.addEventListener("click", async (e) => {
   const target = e.target as HTMLElement;
-  const expand = target.closest<HTMLButtonElement>(".code-expand-btn");
-  const wrap = expand?.closest<HTMLElement>(".code-wrap");
-  if (expand && wrap) return openCodeViewer(wrap, expand);
+  rememberReplyToggle(target);
+  const expand = target.closest<HTMLButtonElement>(".block-expand-btn");
+  if (expand) return openBlockViewer(expand);
   const btn = target.closest<HTMLButtonElement>(".copy-btn");
   if (!btn) return;
   const code =
@@ -653,6 +658,9 @@ if (typeof ResizeObserver !== "undefined") {
   });
   bottomFollowResize.observe(msgsEl, { box: "content-box" });
   bottomFollowResize.observe(scrollEl, { box: "content-box" });
+  new ResizeObserver(([entry]) => {
+    questionDockEl.style.maxHeight = `${entry!.contentRect.height * 0.4}px`;
+  }).observe($("#main")!, { box: "content-box" });
 }
 
 function pendingBubble(conv: Conversation, m: Message): TemplateResult {
@@ -663,7 +671,7 @@ function pendingBubble(conv: Conversation, m: Message): TemplateResult {
     owner && canRemovePendingMessage(m)
       ? pendingMessageRemoveButton(cancel)
       : nothing;
-  const bubble = html`<div class="bubble">${userBubble(m.content)}</div>`;
+  const bubble = namedBubble(m.from_name, personMessage(m, conv.id));
   const failed = isFailedPending(m);
   // Invariant: Failed sends retain Retry under the same id and Dismiss, never
   // auto-resend. The cancellation × belongs only to queued rows.
@@ -720,14 +728,17 @@ function optimisticBubble(
   return o.id
     ? pendingBubble(conv, { role: "user", content: o.content, id: o.id })
     : html`<div class="msg user pending">
-        <div class="bubble">${userBubble(o.content)}</div>
+        <div class="bubble">${personMessage(o, conv.id)}</div>
       </div>`;
 }
 
 // A delivered bubble for an accepted send awaiting its committed row.
-function acceptedBubble(o: OptimisticEntry): TemplateResult {
+function acceptedBubble(
+  conv: Conversation,
+  o: OptimisticEntry,
+): TemplateResult {
   return html`<div class="msg user">
-    <div class="bubble">${userBubble(o.content)}</div>
+    <div class="bubble">${personMessage(o, conv.id)}</div>
   </div>`;
 }
 
@@ -737,7 +748,7 @@ function acceptedBubble(o: OptimisticEntry): TemplateResult {
 // built after the thread renders: it reads which thinking the thread shows.
 function threadTemplate(
   conv: Conversation,
-): [TemplateResult, TemplateResult | null] {
+): [TemplateResult, ReturnType<typeof runningStatusBarT> | null] {
   const running = conv.status === "running" || conv.status === "interrupting";
   // Invariant: A conversation the server is deleting has no Pi history to read
   // back: its session is already retired, so say what is happening instead of
@@ -777,7 +788,7 @@ function threadTemplate(
   const acceptedT = repeat(
     accepted,
     (o) => "acc:" + o.seq,
-    (o) => acceptedBubble(o),
+    (o) => acceptedBubble(conv, o),
   );
   // Invariant: An admitted send with no live run yet (cold start, head-of-line
   // queue, post-restart redrive) must not look dead: the queued status bar shows
@@ -814,7 +825,8 @@ function threadTemplate(
   )}
   ${acceptedBefore < 0 ? acceptedT : nothing}
   ${running ? nothing : shellUnavailableT(conv)} ${pendingActionT(conv)}
-  ${commentOutbox(conv.id, pending, loaded)} ${outboxBubbles(conv.id)}
+  ${commentOutbox(conv.id, pending, loaded)}
+  ${outboxBubbles(conv.id, pending, "before files")}
   ${repeat(
     pending,
     (m, i) => m.id ?? i,
@@ -824,11 +836,25 @@ function threadTemplate(
     visibleOptimisticEntries(optPending(conv.id)),
     (o) => "opt:" + o.seq,
     (o) => optimisticBubble(conv, o),
-  )}`;
+  )}
+  ${outboxBubbles(conv.id, pending, "from files")}`;
   return [thread, statusBar];
 }
 
+let shownQuestions = { agent: "", ids: new Set<string>() };
+
+/** Tell a screen reader about a question asked while its agent is open. */
+function announceQuestions({ id, questions = [] }: Conversation): void {
+  const asked = questions.filter((q) => !shownQuestions.ids.has(q.id));
+  if (asked.length && shownQuestions.agent === id)
+    announce(
+      `Waiting for your answer: ${asked.map((q) => q.question).join(" ")}`,
+    );
+  shownQuestions = { agent: id, ids: new Set(questions.map((q) => q.id)) };
+}
+
 export function paint(conv: Conversation): void {
+  announceQuestions(conv);
   const thread = rowThreads.get(conv.id);
   showModelResponse(conv.id, thread?.rows ?? [], thread?.sessionKey);
   if (toolDetailConversation && toolDetailConversation !== conv.id) {
@@ -842,6 +868,7 @@ export function paint(conv: Conversation): void {
   const replacingConversation = left || previousConversation !== conv.id;
   if (!replacingConversation && threadScrolledByReader()) releaseBottomFollow();
   if (replacingConversation) {
+    forgetReplyToggles();
     disclosureHold = null;
     saveThreadViewport();
     if (left) modelStep("ViewportHolds", "Return", "thread");
@@ -909,6 +936,8 @@ export function paint(conv: Conversation): void {
   // committed thinking step recorded while building the thread template.
   const [threadT, statusBar] = threadTemplate(conv);
   render(threadT, msgsEl);
+  restoreReplyToggles(msgsEl);
+  showQuestions(conv.id, conv.questions);
   renderStatusBar(statusBar);
   for (const image of msgsEl.querySelectorAll<HTMLImageElement>("img")) {
     const paused = pausedImages.get(image);
@@ -949,7 +978,7 @@ export function addOptimisticPending(
   if (state.currentConv && state.currentConv.id === cid) {
     // Invariant: Rows read before the send response returned may already hold
     // this message; prune against them so it never renders twice.
-    pruneOptimistic(state.currentConv, loaded);
+    reconcile(state.currentConv);
     state.openConvHash = "";
     paint(state.currentConv);
   }
@@ -984,6 +1013,7 @@ export function convHash(conv: Conversation): string {
     conv.status,
     conv.active_run,
     conv.running_hooks,
+    conv.questions,
     conv.retry_notice,
     ...contextUsageKey(conv),
     cachedContext !== undefined,
@@ -998,6 +1028,7 @@ export function convHash(conv: Conversation): string {
     conv.safety_off,
     conv.safety_off_active,
     conv.safety_unavailable,
+    conv.safety_plugin_off,
     conv.shells?.status,
     conv.shells?.agent_title,
     conv.shells?.active_count,
@@ -1031,6 +1062,7 @@ export function takeToolDetailConversation(): string | null {
   const current = toolDetailConversation;
   saveThreadViewport();
   toolDetailConversation = null;
+  showQuestions();
   clearStatusBar();
   renderStatusBar(null);
   return current;

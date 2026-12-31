@@ -2,6 +2,8 @@
 // characters, the length of a DNS label, so automated names such as Kubernetes
 // pod names (DNS labels themselves) fit unchanged. Chips show at most 6.
 
+export const LOCAL_ENVIRONMENT = "local";
+
 /** A label: 1-63 lowercase letters, digits or dashes, starting alphanumeric. */
 export const ENVIRONMENT_LABEL_PATTERN = "^[a-z0-9][a-z0-9-]{0,62}$";
 

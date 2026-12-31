@@ -97,7 +97,34 @@ export function jsonResponse(
   });
 }
 
-export function errorResponse(error: HttpError): Response {
+export function errorResponse(error: HttpError, path?: string): Response {
+  if (path?.startsWith("/api/v1/")) {
+    return jsonResponse(
+      {
+        detail:
+          typeof error.detail === "object" &&
+          error.detail &&
+          "message" in error.detail &&
+          typeof error.detail.message === "string"
+            ? error.detail.message
+            : error.message,
+        code:
+          (
+            {
+              401: "unauthorized",
+              403: "forbidden",
+              404: "not_found",
+              409: "conflict",
+              413: "too_large",
+              429: "rate_limited",
+              503: "not_ready",
+            } as Record<number, string>
+          )[error.status] ?? "invalid_request",
+      },
+      error.status,
+      { ...error.headers, "cache-control": "no-store" },
+    );
+  }
   if ([204, 304].includes(error.status) || error.status < 200)
     return new Response(null, { status: error.status, headers: error.headers });
   return jsonResponse({ detail: error.detail }, error.status, error.headers);
@@ -127,7 +154,7 @@ interface Route extends RouteOptions {
   readonly names: readonly string[];
 }
 
-function compile(path: string): { pattern: RegExp; names: string[] } {
+export function compile(path: string): { pattern: RegExp; names: string[] } {
   const names: string[] = [];
   let source = "";
   let last = 0;
@@ -300,6 +327,16 @@ export class Router {
     handler: (ex: ApiExchange<K>) => Promise<ApiReply<K> | ApiResult<K>>,
     options?: RouteOptions,
   ): void {
+    this.reply(key, handler, options);
+  }
+
+  /** Plugin routes have their own typed lists, but use the same HTTP replies. */
+  reply(
+    key: string,
+    handler: (ex: Exchange) => Promise<unknown>,
+    options?: RouteOptions,
+    listed = true,
+  ) {
     const { method, path } = apiRoute(key);
     this.add(
       [method],
@@ -309,7 +346,7 @@ export class Router {
         return reply instanceof Response ? reply : jsonResponse(reply);
       },
       options,
-      true,
+      listed,
     );
   }
 
@@ -359,7 +396,7 @@ export class Router {
     try {
       return await this.dispatch(ex);
     } catch (error) {
-      if (error instanceof HttpError) return errorResponse(error);
+      if (error instanceof HttpError) return errorResponse(error, ex.path);
       throw error;
     }
   };
@@ -367,6 +404,11 @@ export class Router {
   private async dispatch(ex: Exchange): Promise<Response> {
     const found = this.match(ex.request.method, ex.path);
     if (found === null) {
+      if (
+        ex.path.startsWith("/api/v1/") &&
+        ["DELETE", "PUT", "PATCH"].includes(ex.request.method)
+      )
+        throw new HttpError(404);
       if (ex.path !== "/") {
         const path = ex.path.endsWith("/")
           ? ex.path.replace(/\/+$/, "")
@@ -392,7 +434,11 @@ export class Router {
         allow: found.route.methods.join(", "),
       });
     const { values, errors } = parseQuery(found.route, ex.url);
-    if (errors.length) return jsonResponse({ detail: errors }, 422);
+    if (errors.length)
+      throw new HttpError(
+        422,
+        ex.path.startsWith("/api/v1/") ? "Invalid query parameters" : errors,
+      );
     ex.query = values;
     if (found.route.longRunning) ex.disableTimeout();
     return await found.route.handler(ex);

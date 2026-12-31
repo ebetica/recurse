@@ -451,7 +451,7 @@ test("native frontend build publishes all HTML and bundle assets", async () => {
       expect(bundleResponse.status, name).toBe(200);
       const bundle = await bundleResponse.text();
       for (const match of bundle.matchAll(
-        /["'`](\/static\/[^"'`\s]+\.(?:css|js|woff2?|ttf|svg|png|wasm|mjs))["'`]/g,
+        /["'`](\/static\/(?:(?!\$\{)[^"'`\s])+\.(?:css|js|woff2?|ttf|svg|png|wasm|mjs))["'`]/g,
       ))
         urls.add(match[1]!);
     }
@@ -468,14 +468,18 @@ test("native frontend build publishes all HTML and bundle assets", async () => {
 
 function fakeVendorAssets(root: string): void {
   cpSync(join(ROOT, "web/brand"), join(root, "web/brand"), { recursive: true });
-  for (const name of new Bun.Glob("**/*.css").scanSync({
-    cwd: join(ROOT, "web"),
+  const styles = new Set<string>(APP_CSS_SOURCES);
+  for (const name of new Bun.Glob("web/**/*.css").scanSync({
+    cwd: ROOT,
     onlyFiles: true,
   })) {
-    if (name.startsWith("dist/") || name.startsWith("vendor/")) continue;
-    const target = join(root, "web", name);
+    if (!name.startsWith("web/dist/") && !name.startsWith("web/vendor/"))
+      styles.add(name);
+  }
+  for (const name of styles) {
+    const target = join(root, name);
     mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(join(ROOT, "web", name), target);
+    copyFileSync(join(ROOT, name), target);
   }
   const dock = join(root, "node_modules/dockview/dist/styles");
   mkdirSync(dock, { recursive: true });

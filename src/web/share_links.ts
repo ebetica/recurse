@@ -13,7 +13,6 @@ import {
   type ShareLink,
   type ShareLinks,
 } from "../auth";
-import * as artifacts from "../artifacts";
 import { requireOwner } from "./backend_keys";
 import { guestOf, jsonDictBody } from "./request";
 import {
@@ -31,7 +30,7 @@ type Load = (id: string) => Record<string, unknown> | null;
 
 interface ShareLinkDeps {
   links: ShareLinks;
-  artifacts: artifacts.ArtifactContext;
+  item: import("../plugin").Points["share.item"];
   load: Load;
   /** Whether safety review is off for this agent. */
   safetyOff: (id: string) => boolean;
@@ -70,6 +69,7 @@ export function accessOf(ex: Exchange): ApiReply<"GET /api/access"> | null {
   const { link } = guest;
   return {
     role: "guest",
+    id: guest.guest_id,
     name: guest.name,
     link: {
       label: link.scope.artifact?.title ?? link.label,
@@ -164,24 +164,14 @@ export function registerShareLinkRoutes(
         !/^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$/.test(artifact)
       )
         throw new HttpError(422, "Expected one read-only Artifact");
-      try {
-        const { title } = await artifacts.get(deps.artifacts, id, artifact, {
-          version,
-        });
-        scope.artifact = { id: artifact, version, title };
-      } catch (error) {
-        if (
-          error instanceof artifacts.ArtifactNotFound ||
-          error instanceof artifacts.ArtifactInvalid
-        )
-          throw new HttpError(404, "Artifact not found");
-        throw error;
-      }
+      const item = await deps.item(id, { id: artifact, version });
+      if (!item) throw new HttpError(404, "Artifact not found");
+      scope.artifact = { id: artifact, version, title: item.title };
     }
     if (conv.status === "deleting" || conv.reap_deferred)
       throw new HttpError(422, "this agent is being deleted");
     if (canMessage) {
-      const unsafe = guestUnsafeReason(conv.permissions);
+      const unsafe = guestUnsafeReason(conv);
       if (unsafe !== null) throw new HttpError(422, unsafe);
       if (deps.safetyOff(id))
         throw new HttpError(

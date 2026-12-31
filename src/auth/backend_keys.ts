@@ -6,7 +6,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { open, rename, unlink, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { logEvent, WARNING, type RuntimeLogger } from "../observability";
-import { retire } from "../utils";
+import { AsyncMutex, retire } from "../utils";
 import { readRegularSnapshot } from "./service";
 import { SYNC_PATHS } from "../backends/settings_sync";
 
@@ -26,7 +26,7 @@ interface KeyRecord {
 
 export class BackendKeys {
   readonly path: string;
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly queue = new AsyncMutex();
   private readonly pending = new Set<string>();
   /** Client address of each key's latest request since this start. */
   private readonly clients = new Map<string, string>();
@@ -36,12 +36,6 @@ export class BackendKeys {
     private readonly trashDir = join(dataDir, "trash"),
   ) {
     this.path = join(dataDir, "backend-keys.json");
-  }
-
-  private serialized<T>(work: () => Promise<T>): Promise<T> {
-    const task = this.queue.then(work);
-    this.queue = task.catch(() => {});
-    return task;
   }
 
   private async read(
@@ -65,7 +59,7 @@ export class BackendKeys {
     } catch (error) {
       if (!(error instanceof SyntaxError || error instanceof TypeError))
         throw error;
-      if (mode === "read") return this.serialized(() => this.read("locked"));
+      if (mode === "read") return this.queue.run(() => this.read("locked"));
       const current = await stat(this.path);
       if (
         current.dev !== info.dev ||
@@ -108,7 +102,7 @@ export class BackendKeys {
   }
 
   private mutate<T>(work: (rows: KeyRecord[]) => T): Promise<T> {
-    return this.serialized(async () => {
+    return this.queue.run(async () => {
       const rows = await this.read("locked");
       const result = work(rows);
       const text = JSON.stringify(rows);
@@ -159,13 +153,15 @@ export class BackendKeys {
     }));
   }
 
-  revoke(id?: string): Promise<void> {
+  revoke(id?: string): Promise<boolean> {
     return this.mutate((rows) => {
       if (id === undefined) rows.length = 0;
       else {
         const at = rows.findIndex((r) => r.id === id);
-        if (at >= 0) rows.splice(at, 1);
+        if (at < 0) return false;
+        rows.splice(at, 1);
       }
+      return true;
     });
   }
 
@@ -240,7 +236,7 @@ export function backendAgentAllowed(method: string, path: string): boolean {
     return false;
   if (
     method === "POST" &&
-    /^\/api\/conversations\/[^/]+\/(safety|pin|promote)\/?$/.test(path)
+    /^\/api\/conversations\/[^/]+\/(safety|pin|promote|side)\/?$/.test(path)
   )
     return false;
   return (

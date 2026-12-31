@@ -89,10 +89,11 @@ async function send(
           clear: action.clear,
         },
       };
+      const limit = { timeoutMs: 30_000 };
       const response = await (
         backend.label
-          ? backend.call("POST /api/v1/agents/tags", change)
-          : backend.call("POST /api/sidebar/tags", change)
+          ? backend.call("POST /api/v1/agents/tags", change, limit)
+          : backend.call("POST /api/sidebar/tags", change, limit)
       ).catch(() => null);
       const body = response?.ok
         ? await response.json().catch(() => null)

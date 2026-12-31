@@ -155,13 +155,22 @@ test("a missing reply image starts one reviewed repair turn", async () => {
     expect(repairs).toHaveLength(1);
 
     const off = String(
-      (await create.create({ title: "Unreviewed", parent, workdir })).id,
+      (
+        await create.create({
+          title: "Unreviewed",
+          parent,
+          workdir,
+          permissions: { name: "custom", set: { tools: ["read"] } },
+        })
+      ).id,
     );
     await instance.nodes.node(off).setSafety(true, () => {});
     await delivery.deliver(off, "Draw without review", { origin: "operator" });
     await until(async () => (await platform(off)).length === 2);
     await until(() => settled(off));
-    expect((await platform(off))[1]).toBe(stamp(noteFor("off.png")));
+    expect((await platform(off))[1]).toBe(
+      stamp(`${listed("off.png")} Check the path or remove the reference.`),
+    );
     expect(repairs).toHaveLength(1);
 
     await instance.shutdown();

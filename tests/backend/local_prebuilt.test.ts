@@ -90,7 +90,9 @@ test("test_prebuilt_implies_once_and_preserves_admission", async () => {
   deps.resolveListenPort = async () => 8787;
   deps.buildCurrentGeneration = forbidden("buildCurrentGeneration");
   deps.supervise = forbidden("Supervisor");
-  deps.execve = async () => {
+  process.env.RECURSE_SHELL_LAUNCH = "agent-command";
+  deps.execve = async (_executable, _argv, env) => {
+    expect(env.RECURSE_SHELL_LAUNCH).toBe("agent-command");
     const inherited = process.env[LOCK_FD_ENV];
     delete process.env[LOCK_FD_ENV];
     try {

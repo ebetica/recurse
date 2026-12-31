@@ -103,6 +103,7 @@ export async function standalonePhone(base: string) {
     const context = browser.contexts()[0]!;
     await browserExpect.poll(() => context.pages().length).toBeGreaterThan(0);
     const page = context.pages()[0]!;
+    await page.goto(base);
     const session = await context.newCDPSession(page);
     await session.send("Emulation.setDeviceMetricsOverride", {
       width: 412,

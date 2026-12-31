@@ -2,6 +2,7 @@
 // day partitions. Never open live files, especially SQLite; refuse EXDEV.
 // Validate before paths change. Publication adds no file or directory fsync.
 // Serialize each conversation's publication; recover only its temporary files.
+import { KeyedMutex } from "../utils";
 import fs from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
@@ -85,7 +86,7 @@ export function archive(
 ): Promise<string> {
   validateArchiveInputs(cid, archiveDate, conversationKey);
   const publication = join(paths.historyDir, archiveDate, cid);
-  return serialize(publication, () =>
+  return publications.withLock(publication, () =>
     publish(
       cid,
       conversationPath,
@@ -163,7 +164,7 @@ export function archiveLiveRecord(
 ): Promise<string> {
   validateArchiveInputs(cid, archiveDate, conversationKey);
   const partition = join(paths.historyDir, archiveDate);
-  return serialize(join(partition, cid), async () => {
+  return publications.withLock(join(partition, cid), async () => {
     await ensureDirectory(partition);
     // Invariant: Another archive may be materializing in this partition.
     // Recover this conversation's residue only; others expire with the day.
@@ -198,16 +199,7 @@ async function removeTemporary(path: string): Promise<void> {
 }
 
 // Keep only queued publications, never a cache proportional to past archives.
-const publications = new Map<string, Promise<string>>();
-function serialize(path: string, run: () => Promise<string>): Promise<string> {
-  const work = (publications.get(path) ?? Promise.resolve("")).then(run, run);
-  publications.set(path, work);
-  const settled = () => {
-    if (publications.get(path) === work) publications.delete(path);
-  };
-  void work.then(settled, settled);
-  return work;
-}
+const publications = new KeyedMutex();
 
 function isMissing(error: unknown): boolean {
   return (

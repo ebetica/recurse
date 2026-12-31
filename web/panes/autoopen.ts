@@ -1,4 +1,4 @@
-// Published-pane attention and automatic Files opening. Artifacts only notify;
+// Published panes can open automatically or just notify. For notifications,
 // first discovery baselines existing artifacts silently, and attention survives
 // navigation in one record per live conversation.
 import { isTextEditorTarget } from "../../src/shared/keyboard_target.js";
@@ -36,21 +36,6 @@ const decision = (
   badged,
   announcement,
 });
-
-export function artifactGeneration(
-  artifacts: readonly {
-    id: string;
-    version: string | null;
-    updated_at: string;
-  }[],
-): string | null {
-  if (!artifacts.length) return null;
-  return JSON.stringify(
-    artifacts
-      .map((item) => [item.id, item.version || item.updated_at] as const)
-      .sort(([a], [b]) => a.localeCompare(b)),
-  );
-}
 
 export class ArtifactPaneAutoOpenPolicy {
   private agentId: string | null = null;
@@ -177,7 +162,6 @@ export class ArtifactPaneAutoOpenPolicy {
 }
 
 export const ARTIFACTS_PANE_ID = "report";
-const FILES_PANE_ID = "files";
 
 export function createPublishedPaneAttention({
   state,
@@ -194,13 +178,13 @@ export function createPublishedPaneAttention({
   announcerEl: HTMLElement | null;
   invalidate: () => void;
 }) {
-  const artifactAutoOpen = new ArtifactPaneAutoOpenPolicy(true);
+  const policies = new Map<string, ArtifactPaneAutoOpenPolicy>();
+  const marked = new Set<string>();
+  let choice: { agentId: string; openedId?: string } | undefined;
   window.addEventListener("recurse:tree-authoritative", () => {
-    artifactAutoOpen.retainAgents(new Set(Object.keys(state.nodes)));
+    const agents = new Set(Object.keys(state.nodes));
+    for (const policy of policies.values()) policy.retainAgents(agents);
   });
-  // The same policy opens Files for a file a settled turn published.
-  const filesAutoOpen = new ArtifactPaneAutoOpenPolicy();
-  let artifactsAttention = false;
   let announcementTimer = 0;
 
   function artifactAutoOpenGuards(): Pick<
@@ -233,17 +217,14 @@ export function createPublishedPaneAttention({
     };
   }
 
-  function clearArtifactAnnouncement(): void {
+  function clearAnnouncement(): void {
     clearTimeout(announcementTimer);
     announcementTimer = 0;
     if (announcerEl) announcerEl.textContent = "";
   }
 
-  function announceArtifacts(
-    kind: "opened" | "available",
-    title = "Artifacts",
-  ): void {
-    clearArtifactAnnouncement();
+  function announce(kind: "opened" | "available", title: string): void {
+    clearAnnouncement();
     const agentId = state.selectedId;
     announcementTimer = setTimeout(() => {
       announcementTimer = 0;
@@ -255,7 +236,7 @@ export function createPublishedPaneAttention({
   }
 
   function paneAttention(pane: PaneDef): boolean {
-    if (pane.id === ARTIFACTS_PANE_ID) return artifactsAttention;
+    if (marked.has(pane.id)) return true;
     try {
       return !!pane.attention?.();
     } catch {
@@ -264,24 +245,23 @@ export function createPublishedPaneAttention({
   }
 
   function clear(): void {
-    clearArtifactAnnouncement();
-    if (artifactsAttention) {
-      artifactsAttention = false;
+    clearAnnouncement();
+    if (marked.size) {
+      marked.clear();
       invalidate();
     }
   }
 
   function beginVisit(agentId: string): void {
-    artifactAutoOpen.beginVisit(agentId);
-    filesAutoOpen.beginVisit(agentId);
+    if (choice?.agentId !== agentId) choice = undefined;
+    for (const policy of policies.values()) policy.beginVisit(agentId);
   }
 
   function noteChoice(agentId: string, openedId?: string): void {
-    if (openedId === ARTIFACTS_PANE_ID)
-      artifactAutoOpen.noteArtifactsOpened(agentId);
-    else artifactAutoOpen.noteUserPaneChoice(agentId);
-    if (openedId === FILES_PANE_ID) filesAutoOpen.noteArtifactsOpened(agentId);
-    else filesAutoOpen.noteUserPaneChoice(agentId);
+    choice = { agentId, openedId };
+    for (const [id, policy] of policies)
+      if (openedId === id) policy.noteArtifactsOpened(agentId);
+      else policy.noteUserPaneChoice(agentId);
   }
 
   function observe(
@@ -290,11 +270,22 @@ export function createPublishedPaneAttention({
     open: ReadonlySet<string>,
     availIds: ReadonlySet<string>,
   ): string | null {
-    for (const [id, policy] of [
-      [ARTIFACTS_PANE_ID, artifactAutoOpen],
-      [FILES_PANE_ID, filesAutoOpen],
-    ] as const) {
-      const pane = registry.find((p) => p.id === id);
+    for (const id of policies.keys())
+      if (!registry.some((p) => p.id === id && p.autoOpenGeneration)) {
+        policies.delete(id);
+        marked.delete(id);
+      }
+    for (const pane of registry) {
+      if (!pane.autoOpenGeneration) continue;
+      const { id } = pane;
+      let policy = policies.get(id);
+      if (!policy) {
+        policy = new ArtifactPaneAutoOpenPolicy(pane.notifyOnly);
+        policies.set(id, policy);
+        policy.beginVisit(ctx.agentId);
+        if (choice?.agentId === ctx.agentId && choice.openedId !== id)
+          policy.noteUserPaneChoice(ctx.agentId);
+      }
       let generation: string | null | undefined;
       try {
         generation = pane?.autoOpenGeneration?.(ctx);
@@ -308,17 +299,18 @@ export function createPublishedPaneAttention({
         otherPaneOpen: isMobile() && [...open].some((other) => other !== id),
         ...artifactAutoOpenGuards(),
       });
-      if (id === ARTIFACTS_PANE_ID) {
-        if (artifactsAttention !== result.badged) {
-          artifactsAttention = result.badged;
-          invalidate();
-        }
-        if (result.announcement) announceArtifacts(result.announcement);
-      } else if (result.open && pane && availIds.has(id)) {
+      if (pane.notifyOnly && marked.has(id) !== result.badged) {
+        if (result.badged) marked.add(id);
+        else marked.delete(id);
+        invalidate();
+      }
+      if (result.open && availIds.has(id)) {
         pane.autoOpened?.(ctx);
-        announceArtifacts("opened", "Files");
+        announce("opened", pane.title || id);
         return id;
       }
+      if (pane.notifyOnly && result.announcement)
+        announce(result.announcement, pane.title || id);
     }
     return null;
   }

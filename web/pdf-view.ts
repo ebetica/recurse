@@ -3,14 +3,13 @@
 // Replacement/removal/failure aborts fetch and destroys the worker document.
 
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import type { CommentBox } from "./artifacts/artifact-state.js";
+import type { CommentBox } from "./comments/index.js";
 
 const MAX_PAGES = 100;
 const MAX_CANVAS_PIXELS = 1 << 23;
 const ASSETS = "/static/pdfjs/";
 
 let library: Promise<typeof import("pdfjs-dist")> | null = null;
-const views = new Map<HTMLElement, AbortController>();
 interface HeldDocument {
   doc: PDFDocumentProxy;
   pins: number;
@@ -79,16 +78,16 @@ function note(text: string): HTMLElement {
   return element;
 }
 
-/** Show the PDF at `url` in `container`, unless it already shows it. */
-export function mountPdf(container: HTMLElement, url: string): void {
-  if (container.dataset.pdfShown === url && views.has(container)) return;
-  views.get(container)?.abort();
+export function mountPdf(
+  container: HTMLElement,
+  url: string,
+  lifetime: AbortSignal,
+): void {
   const controller = new AbortController();
-  views.set(container, controller);
-  container.dataset.pdfShown = url;
+  const signal = AbortSignal.any([lifetime, controller.signal]);
   container.replaceChildren(note("Loading PDF…"));
-  void show(container, url, controller.signal).catch((error: unknown) => {
-    if (controller.signal.aborted) return;
+  void show(container, url, signal).catch((error: unknown) => {
+    if (signal.aborted) return;
     container.replaceChildren(
       note(
         error instanceof DOMException && error.name === "NotFoundError"
@@ -98,16 +97,6 @@ export function mountPdf(container: HTMLElement, url: string): void {
     );
     controller.abort();
   });
-}
-
-/** Stop every PDF view inside `root`, and every view no longer on the page. */
-export function releasePdfs(root?: Element): void {
-  for (const [container, controller] of views) {
-    if (container.isConnected && !root?.contains(container)) continue;
-    controller.abort();
-    views.delete(container);
-    delete container.dataset.pdfShown;
-  }
 }
 
 async function show(

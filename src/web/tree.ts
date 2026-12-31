@@ -14,7 +14,7 @@ import {
   type RuntimeLogger,
 } from "../observability/runtime_logging";
 import type { TranscriptQuery } from "../agents/durable/transcript";
-import { conditionalJson } from "./caching";
+import { conditionalJson } from "../http_caching";
 import { guestOf, jsonDictBody } from "./request";
 import { inScope } from "../auth";
 import { TEMP_ID_RE } from "./conversations";
@@ -299,7 +299,11 @@ export async function deliverStop(
   let stopId = body.stop_id;
   const observed = deps.loadConversation(cid) ?? {};
 
-  const [liveStatus, liveRun] = await deps.liveStatus(cid);
+  // A scoped Stop must reach the owner before a cold status read resumes Pi.
+  const [liveStatus, liveRun] =
+    observed.backend === "durable" && typeof expected === "string" && expected
+      ? [statusOf(observed), deps.activeRunId(observed)]
+      : await deps.liveStatus(cid);
   const context = {
     conversation_id: cid,
     run_id: typeof expected === "string" ? expected : null,
@@ -397,6 +401,21 @@ export async function deliverStop(
   });
 }
 
+export function withRevisions(
+  rows: Omit<ServedTreeRow, "artifacts_revision">[],
+  markers: Record<string, ReadonlyMap<string, string | null>>,
+): ServedTreeRow[] {
+  const entries = Object.entries(markers);
+  return rows.map((row) => ({
+    ...row,
+    // Tabs opened before the update still read this field.
+    artifacts_revision: markers.artifacts?.get(row.id) ?? null,
+    revisions: Object.fromEntries(
+      entries.map(([name, values]) => [name, values.get(row.id) ?? null]),
+    ),
+  }));
+}
+
 /** The rows under `scope`'s root, which is shown as a top-level agent. */
 function subtreeRows(
   rows: ServedTreeRow[],
@@ -407,11 +426,30 @@ function subtreeRows(
     (byId.get(id) as unknown as Record<string, unknown>) ?? null;
   return rows
     .filter((row) => inScope(scope, row.id, load))
-    .map((row) =>
-      row.id === scope.agents
-        ? { ...row, parent: null, agent: { ...row.agent, parent: null } }
-        : row,
-    );
+    .map((row) => ({
+      ...row,
+      // Folders the user allowed are paths on their computer.
+      ...(row.permissions && {
+        permissions: { ...row.permissions, set: undefined },
+      }),
+      ...(row.id === scope.agents && {
+        parent: null,
+        agent: { ...row.agent, parent: null },
+      }),
+    }));
+}
+
+export function reviveError(error: unknown): never {
+  if (error instanceof ReviveRefused)
+    throw new HttpError(error.status, {
+      message: error.message,
+      candidates: error.candidates,
+    });
+  if (error instanceof Error && error.name === "ArchiveImportRefused")
+    throw new HttpError(422, error.message);
+  if (error instanceof Error && error.name === "ValueError")
+    throw new HttpError(422, error.message);
+  throw error;
 }
 
 export function registerTreeRoutes(router: Router, deps: TreeRoutesDeps): void {
@@ -541,16 +579,7 @@ export function registerTreeRoutes(router: Router, deps: TreeRoutesDeps): void {
           : await revive.revive((target as string).trim(), parent, cap),
       );
     } catch (error) {
-      if (error instanceof ReviveRefused)
-        throw new HttpError(error.status, {
-          message: error.message,
-          candidates: error.candidates,
-        });
-      if (error instanceof Error && error.name === "ArchiveImportRefused")
-        throw new HttpError(422, error.message);
-      if (error instanceof Error && error.name === "ValueError")
-        throw new HttpError(422, error.message);
-      throw error;
+      reviveError(error);
     }
   });
 

@@ -3,6 +3,7 @@
 // Bound per-label calls through EOF/cancellation; offline calls queue nothing.
 // Validate paths; refuse redirects; sandbox remote apps under an opaque origin.
 import { requireRemotePermission } from "./permission_checks";
+import { personOf } from "./request";
 import { authMethod } from "./request_auth";
 import { validBackendLabel } from "../shared/backend_label";
 import { backendAgentAllowed, remoteSettingsRoute } from "../auth/backend_keys";
@@ -127,6 +128,7 @@ export function registerBackendProxy(
           request,
           longRunning,
           agent ?? undefined,
+          personOf(ex),
         );
         if (response.status === 401) {
           await response.body?.cancel();

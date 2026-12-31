@@ -453,7 +453,9 @@ export const testRecordedActivityLines: BrowserTest = async (browser, base) => {
         }),
       ];
       await page.reload();
-      const statusBar = page.locator(".status-bar-box");
+      const statusBar = page.locator("#status-details");
+      const statusToggle = page.locator(".status-bar-thinking-copy");
+      await statusToggle.click();
       await statusBar.waitFor();
       expect(await statusBar.innerText()).toContain("Drafting");
       expect(
@@ -463,6 +465,7 @@ export const testRecordedActivityLines: BrowserTest = async (browser, base) => {
       ).toBeTrue();
       thread.rows.at(-1)!.thinking_title = "Analyzing settings and artifacts";
       await page.reload();
+      await statusToggle.click();
       await statusBar.waitFor();
       expect(
         await statusBar.locator(".status-bar-thinking-title").innerText(),
@@ -488,17 +491,17 @@ export const testRecordedActivityLines: BrowserTest = async (browser, base) => {
       );
       thread.rows.at(-1)!.thinking_title = "Drafting";
       await page.reload();
-      await statusBar.waitFor();
+      await statusToggle.waitFor();
       expect(await page.locator(".status-bar-thinking-summary").count()).toBe(
         0,
       );
-      await statusBar.locator(".status-bar-thinking-copy").click();
+      await statusToggle.click();
       const liveSummary = page.locator(".status-bar-thinking-summary");
       await browserExpect(liveSummary).toBeVisible();
       await browserExpect
         .poll(() => liveSummary.innerText())
         .toBe("first live thought");
-      await statusBar.locator(".status-bar-thinking-copy").click();
+      await statusToggle.click();
       liveThinkingText =
         "**Drafting**\nThe model is gathering the latest repository context before it chooses the smallest safe change. This long paragraph has no internal newlines and should keep its newest sentence visible.\n\nIt then compares the focused browser behavior with the settled thread and records the latest checkpoint so the user can read what is happening now.";
       await page.reload();
@@ -525,8 +528,8 @@ export const testRecordedActivityLines: BrowserTest = async (browser, base) => {
       expect(await liveToggle.getAttribute("aria-expanded")).toBe("false");
       await liveToggle.click();
       expect(await liveToggle.getAttribute("aria-expanded")).toBe("true");
-      expect(await closedPill.innerText()).toContain("The model is gathering");
-      expect(await closedPill.innerText()).toContain("checkpoint");
+      expect(await statusBar.innerText()).toContain("The model is gathering");
+      expect(await statusBar.innerText()).toContain("checkpoint");
       await liveToggle.click();
       expect(await liveToggle.getAttribute("aria-expanded")).toBe("false");
       const pillBox = async () => {
@@ -570,7 +573,8 @@ export const testRecordedActivityLines: BrowserTest = async (browser, base) => {
         }),
       ];
       await page.reload();
-      const noTimePill = page.locator(".status-bar-box");
+      await statusToggle.click();
+      const noTimePill = statusBar;
       await noTimePill.waitFor();
       expect(await noTimePill.innerText()).toContain("Drafting");
       expect(await noTimePill.innerText()).not.toContain("0s");
@@ -586,9 +590,8 @@ export const testRecordedActivityLines: BrowserTest = async (browser, base) => {
       await page.reload();
       const titleChangeBox = await pillBox();
       expect(titleChangeBox).toEqual(initialBox);
-      expect(await page.locator(".status-bar-box").innerText()).toContain(
-        "Reviewing",
-      );
+      await statusToggle.click();
+      expect(await statusBar.innerText()).toContain("Reviewing");
       thread.rows = [
         row("untitled-user", "user", "continue"),
         row("untitled-thinking", "assistant", "", {

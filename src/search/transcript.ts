@@ -2,6 +2,7 @@
 import { dirname, join } from "node:path";
 
 export const SEARCH_FILE = "transcript.txt";
+export const STATE_FILE = "message-search-state.json";
 
 /** The transcript beside a store's session.sqlite. */
 export function searchFile(path: string): string {
@@ -172,7 +173,7 @@ function segments(row: TranscriptRow): Segment[] {
       const value = text.join("\n");
       const sender =
         role === "user"
-          ? /^\[recurse-origin: agent\]\n\[recurse-from: ([A-Za-z0-9_@.:-]+)\]/m.exec(
+          ? /^\[recurse-origin: (?:agent|app|plugin)\]\n\[recurse-from: ([A-Za-z0-9_@.:-]+)\]/m.exec(
               value,
             )?.[1]
           : undefined;

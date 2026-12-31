@@ -140,6 +140,7 @@ export class ConversationView {
   last_access = performance.now() / 1000;
   private feed: RowFeed;
   private pending = new Map<string, Pending>();
+  private pendingScriptCalls = new Map<string, JsonObject[]>();
   private entryIds = new Set<string>();
   private persistedIds = new Set<string>();
   private entryParents = new Map<string, string | null>();
@@ -154,7 +155,8 @@ export class ConversationView {
     string,
     { rowId: string; body: string; folded?: Block }
   >();
-  /** Published files per tool call, oldest first. */
+  readonly filesByRow = new Map<string, JsonObject[]>();
+  /** Last manifest scan per provider id, for merging incomplete reads. */
   attachments: Record<string, JsonObject[]> = Object.create(null);
 
   constructor(
@@ -183,6 +185,7 @@ export class ConversationView {
     this.session_key = sessionKey;
     this.feed = new RowFeed(randomUUID().slice(0, 16));
     this.pending.clear();
+    this.pendingScriptCalls.clear();
     this.entryIds.clear();
     this.persistedIds.clear();
     this.entryParents.clear();
@@ -193,6 +196,7 @@ export class ConversationView {
     this.compactionCuts.clear();
     this.notices.clear();
     this.attachments = Object.create(null);
+    this.filesByRow.clear();
     this.touch();
   }
 
@@ -210,7 +214,7 @@ export class ConversationView {
         (force.has(row.call_id) ||
           (!row.running &&
             publishesFiles(row) &&
-            !Object.hasOwn(this.attachments, row.call_id))) &&
+            !this.filesByRow.has(row.id))) &&
         !seen.has(row.call_id)
       ) {
         seen.add(row.call_id);
@@ -221,19 +225,36 @@ export class ConversationView {
   }
 
   attachFiles(attachments: Record<string, JsonObject[]>): void {
-    const additions: Record<string, JsonObject[]> = Object.create(null);
-    for (const [key, value] of Object.entries(attachments)) {
-      if (
-        !Object.hasOwn(this.attachments, key) ||
-        !isDeepStrictEqual(this.attachments[key], value)
-      )
-        additions[key] = value;
-    }
-    if (Object.keys(additions).length === 0) return;
-    Object.assign(this.attachments, additions);
-    for (const row of this.blocks) {
-      if (Object.hasOwn(additions, row.call_id || row.id))
-        this.feed.changed(row.id);
+    if (!Object.keys(attachments).length) return;
+    Object.assign(this.attachments, attachments);
+    const calls = this.blocks.filter(
+      (row) =>
+        row.result !== null &&
+        row.call_id !== null &&
+        Object.hasOwn(attachments, row.call_id),
+    );
+    for (const [id, uses] of Map.groupBy(calls, (row) => row.call_id!)) {
+      // A provider can reuse an id. Publications before the earliest loaded
+      // use may belong to an older page. If all predate it, keep legacy files
+      // whose manifests were written before their call was recorded.
+      const byUse = Map.groupBy(attachments[id]!, ({ created_at }) => {
+        const at =
+          typeof created_at === "number"
+            ? Math.round(created_at * 1000)
+            : Infinity;
+        return uses.findLast((row) => (row.callStartMs ?? -Infinity) <= at);
+      });
+      if (byUse.size === 1 && byUse.has(undefined))
+        byUse.set(uses[0]!, byUse.get(undefined)!);
+      for (const row of uses) {
+        const files = (byUse.get(row) ?? []).map(
+          ({ created_at: _, ...file }) => file,
+        );
+        if (!isDeepStrictEqual(this.filesByRow.get(row.id), files)) {
+          this.filesByRow.set(row.id, files);
+          this.feed.changed(row.id);
+        }
+      }
     }
   }
 
@@ -376,6 +397,16 @@ export class ConversationView {
       }
       this.pending.delete(identity);
     }
+    if (this.pendingScriptCalls.size) {
+      for (const row of this.blocks) {
+        if (row.name !== "codemode" || !row.artifact_id) continue;
+        const calls = this.pendingScriptCalls.get(row.artifact_id);
+        if (!calls) continue;
+        this.feed.replace(Object.freeze({ ...row, calls }));
+        this.pendingScriptCalls.delete(row.artifact_id);
+        applied++;
+      }
+    }
     return applied;
   }
 
@@ -505,6 +536,18 @@ export class ConversationView {
       messageValue.role === "toolResult"
     ) {
       return this.ingestToolResult(value, messageValue, identity, live);
+    }
+    if (
+      value.customType === "recurse.script-calls" &&
+      typeof value.artifactId === "string"
+    ) {
+      const calls = codemodeCalls(value.data);
+      if (calls) {
+        if (object(value.data) && object(value.data.overflow))
+          calls.push(value.data.overflow);
+        this.pendingScriptCalls.set(value.artifactId, calls);
+      }
+      return 0;
     }
     const projected = entryRows(identity[0], value);
     const firstKept = projected.firstKept;

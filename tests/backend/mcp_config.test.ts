@@ -17,8 +17,8 @@ import {
   isPiReference,
   readMaskedMcpConfig,
   saveMcpConfig,
-} from "../../src/mcp_config";
-import { mcpConfig } from "../../src/extensions/extra/mcp/status";
+} from "../../src/extensions/plugins/mcp/mcp_config";
+import { mcpConfig } from "../../src/extensions/plugins/mcp/status";
 
 let dir = "";
 beforeEach(() => {

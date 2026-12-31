@@ -165,6 +165,8 @@ export function turnTrigger(entry: Intent, parent: unknown): string {
   if ((origin === undefined || origin === null) && entry.from) origin = "agent";
   if (origin === "operator") return "(turn started by a user message)";
   if (origin === "agent") return "(turn started by an agent message)";
+  if (origin === "app") return "(turn started by an App message)";
+  if (origin === "plugin") return "(turn started by a plugin message)";
   return "(turn started by a system message)";
 }
 
@@ -910,7 +912,8 @@ export class AgentNode {
     if ((persisted || !off) && this.durableBackend())
       await this.deps.setSafetyReviewOff!(this.cid, off, request.rev, admits);
     if (!persisted) throw new Error("safety record flush failed");
-    if (!newest()) throw new ValueError(SUPERSEDED);
+    if (!newest())
+      throw Object.assign(new ValueError(SUPERSEDED), { superseded: true });
     const conv = this.withPending(this.safetyState()!);
     this.refreshRow();
     // A retried OFF whose earlier attempt failed changes only the effective

@@ -4,12 +4,14 @@
 // suppresses agent-finished pushes for that conversation.
 import { HttpError } from "./router";
 
+export const EVENT_STREAM = "text/event-stream";
+
 type Read = (cursor: string | null) => Promise<readonly [number, Uint8Array]>;
 
 async function streamEvents(
   cursor: string | null,
   read: Read,
-  subscribe: (wake: () => void) => () => void,
+  subscribe: (wake: () => boolean) => () => void,
   signal: AbortSignal,
   coalesceMs: number,
   maxAgeMs: number,
@@ -58,9 +60,13 @@ async function streamEvents(
     const frame = new TextDecoder().decode(body);
     const id = frame.match(/^id: (.+)$/m)?.[1];
     if (id) cursor = id;
-    const data = frame.match(/^data: (.+)$/m)?.[1];
+    const data = frame.match(/^data: ([^\r\n]+)$/m)?.[1];
     const page = data
-      ? (JSON.parse(data) as { active_run?: unknown; files_pending?: boolean })
+      ? (JSON.parse(data) as {
+          active_run?: unknown;
+          running?: boolean;
+          files_pending?: boolean;
+        })
       : null;
     if (!page?.files_pending) {
       clearTimeout(retryFiles);
@@ -82,7 +88,7 @@ async function streamEvents(
     if (comparable === lastFrame) return false;
     lastFrame = comparable;
     if (page) {
-      active = !!page.active_run;
+      active = !!page.active_run || page.running === true;
       scheduleHeartbeat();
     }
     return true;
@@ -123,6 +129,7 @@ async function streamEvents(
   unsubscribe = subscribe(() => {
     dirty = true;
     schedule();
+    return !controller || controller.desiredSize! > 0;
   });
   signal.addEventListener("abort", abort, { once: true });
   if (signal.aborted) abort();
@@ -162,7 +169,7 @@ async function streamEvents(
 export async function conversationEvents(
   cursor: string | null,
   read: Read,
-  subscribe: ((wake: () => void) => () => void) | null,
+  subscribe: ((wake: () => boolean) => () => void) | null,
   signal: AbortSignal,
   coalesceMs = 150,
   maxAgeMs = 0,
@@ -182,7 +189,7 @@ export async function conversationEvents(
       ...(!subscribe
         ? { "content-length": String((body as Uint8Array).byteLength) }
         : {}),
-      "content-type": "text/event-stream; charset=utf-8",
+      "content-type": `${EVENT_STREAM}; charset=utf-8`,
     },
   });
 }

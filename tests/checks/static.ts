@@ -38,6 +38,7 @@ import { checkFiles as svg } from "./svg_check.ts";
 import { checkFiles as layers } from "./z_check.ts";
 import { checkFiles as frontendBuilds } from "./frontend_build_check.ts";
 import { repoFiles } from "./repo_files.ts";
+import { heavySlot } from "../dev/heavy_slot.ts";
 
 /** Served with web/dock/style.css as /static/dockview.css. */
 const DOCKVIEW_CSS = "node_modules/dockview/dist/styles/dockview.css";
@@ -115,7 +116,11 @@ const BANS: Array<{
       "use real held turns for running conversations, not partial running-state route rewrites",
   },
   {
-    specs: ["web", "src/shared/artifacts/key_relay.ts"],
+    specs: [
+      "web",
+      "src/extensions/plugins/*/web/*",
+      "src/extensions/plugins/artifacts/protocol/key_relay.ts",
+    ],
     pattern:
       /\bisContentEditable\b|\bclosest\(\s*["'][^"']*(?:\binput\b|\btextarea\b|\[contenteditable)/,
     owners: ["web/conversation/thread.ts", "web/dock/host.ts"],
@@ -137,7 +142,6 @@ const BANS: Array<{
       "web/thread-scroll/scroll-ledger.ts",
       "web/dom.ts",
       "web/dock/desktop.ts",
-      "web/side-pane.ts",
     ],
     reason:
       "use the read-only scrollEl from web/dom.ts; only web/thread-scroll/scroll-ledger.ts moves the thread, so its holds can tell app scrolls from the reader's",
@@ -189,7 +193,11 @@ function styles(): string[] {
     .filter((file) => !/^web\/(?:dist|vendor)\//.test(file))
     .filter((file) => file !== "src/themes.ts")
     .map((file) => new StyleFile(file, readFileSync(file, "utf8")));
-  const web = files.filter(({ file }) => !file.startsWith("src/"));
+  const web = files.filter(
+    ({ file }) =>
+      file.startsWith("web/") ||
+      /^src\/extensions\/plugins\/[^/]+\/(?:web\/|style\.css$)/.test(file),
+  );
   return [
     ...colors(files),
     ...radii(files),
@@ -305,13 +313,18 @@ async function sourceChecks() {
 }
 
 async function runAll() {
+  await heavySlot("bun tests/checks/static.ts");
   const children: Array<[string, string[]]> = [
     ["source checks", ["bun", import.meta.path, "--sources"]],
     ...SCRIPTS,
   ];
   const running = children.map(([name, command]) => {
     const started = performance.now();
-    const run = Bun.spawn(command, { stdout: "pipe", stderr: "pipe" });
+    const run = Bun.spawn(command, {
+      env: process.env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     const result = Promise.all([
       new Response(run.stdout).text(),
       new Response(run.stderr).text(),

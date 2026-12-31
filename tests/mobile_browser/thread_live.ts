@@ -1116,7 +1116,7 @@ export const liveTests: BrowserTest[] = [
         expect(pinned.fromBottom).toBeGreaterThan(0);
         expect(pinned.jump).toBe(true);
         expect(pinned.bar!.top).toBeGreaterThanOrEqual(pinned.scroll!.bottom);
-        expect(pinned.bar!.bottom).toBeLessThanOrEqual(pinned.composer!.top);
+        expect(pinned.bar!.bottom).toBeLessThanOrEqual(pinned.composer!.bottom);
         if (device.touch) {
           const edges = () =>
             page.evaluate(() => {
@@ -1126,13 +1126,14 @@ export const liveTests: BrowserTest[] = [
                 barTop: box("#status-bar .status-bar-box").top,
                 bar: box("#status-bar .status-bar-box").bottom,
                 staged: box("#attachments"),
-                composer: box("#composer").top,
+                composer: box("#composer"),
               };
             });
-          await visibleAndUncovered(page, "#status-bar .status-bar-head");
+          await visibleAndUncovered(page, "#status-bar .status-bar-label");
           await visibleAndUncovered(page, "#input");
           const fused = await edges();
-          expect(fused.composer - fused.bar).toBeLessThanOrEqual(1);
+          expect(fused.barTop).toBeGreaterThan(fused.composer.top);
+          expect(fused.bar).toBeLessThan(fused.composer.bottom);
           await page.locator("#file-input").setInputFiles({
             name: "notes.txt",
             mimeType: "text/plain",
@@ -1147,10 +1148,10 @@ export const liveTests: BrowserTest[] = [
           expect(withAttachment.staged.bottom).toBeLessThanOrEqual(
             withAttachment.barTop,
           );
-          expect(
-            Math.abs(withAttachment.composer - withAttachment.bar),
-          ).toBeLessThanOrEqual(1);
-          await visibleAndUncovered(page, "#status-bar .status-bar-head");
+          expect(withAttachment.composer.bottom - withAttachment.bar).toBe(
+            fused.composer.bottom - fused.bar,
+          );
+          await visibleAndUncovered(page, "#status-bar .status-bar-label");
           await visibleAndUncovered(page, "#input");
           await page.locator("#attachments .attach-chip .rm").click();
           await page

@@ -1,7 +1,12 @@
 import { expect } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { expect as browserExpect, type Locator } from "playwright/test";
-import { captureErrors, postFixture, type BrowserTest } from "./harness";
+import {
+  captureErrors,
+  postFixture,
+  waitForJson,
+  type BrowserTest,
+} from "./harness";
 import { waitForLayout } from "./app_page";
 import {
   checkedTap,
@@ -11,12 +16,16 @@ import {
 import { expectActivityRowCorners } from "./test_activity_lines";
 
 export const tests: BrowserTest[] = [
-  // Regression: #3617 streamed thinking stays visible with running tools and clears when the turn ends.
+  // Regression: #3617 streamed thinking stays visible with running tools and clears when the turn ends; #4385 counters moved with the status word; #4401 the hidden context meter left a blank row.
   async function test_thinking_stays_visible_with_running_tools(browser, base) {
     const title =
       "I found the sample in the second results file. I’ll check its output against the reference before reporting any differences.";
     const detail = "I’ll compare the fields in the same order.";
-    for (const width of [412, 1280]) {
+    for (const [width, crowded] of [
+      [412, true],
+      [1280, true],
+      [1280, false],
+    ] as const) {
       const phone = width === 412;
       const page = await browser.newPage({
         viewport: { width, height: 800 },
@@ -26,7 +35,7 @@ export const tests: BrowserTest[] = [
       const { agent, commandGate, backgroundGate } = await postFixture(
         base,
         "seed-sticky-thinking",
-        { crowded: phone },
+        { crowded },
       );
       let child: string | undefined;
       const release = (gate?: string) =>
@@ -39,7 +48,15 @@ export const tests: BrowserTest[] = [
         const bar = page.locator("#status-bar .status-bar");
         const line = bar.locator(".status-bar-thinking-title");
         const copy = bar.locator(".status-bar-thinking-copy");
-        const summary = bar.locator(".status-bar-thinking-summary");
+        const summary = page.locator(".status-bar-thinking-summary");
+        const shot = async (mode: string) => {
+          const dir = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
+          if (dir)
+            await page.screenshot({
+              path: `${dir}/status-${page.viewportSize()!.width}-${mode}.png`,
+              animations: "disabled",
+            });
+        };
         const group = page.locator(".activity-group-toggle");
         const thought = page.locator(".turn-thinking");
         const thoughtToggle = thought.getByRole("button");
@@ -56,25 +73,31 @@ export const tests: BrowserTest[] = [
             /running \d+ (?:commands?|tools?)/i,
           );
           await browserExpect(bar.getByRole("button")).toHaveCount(
-            phone ? 3 : 1,
+            crowded ? 3 : 1,
           );
-          await browserExpect(line).toHaveText(title);
+          await browserExpect(copy).toHaveAttribute("title", title);
           await browserExpect(group).toContainText(/running \d+ commands?/i);
         };
         await browserExpect(line).toHaveText("Thinking");
-        await release("thinking-start");
-        await browserExpect(line).toHaveText(title);
-        await browserExpect(
-          bar.locator(".status-bar-thinking-head"),
-        ).toContainText("Thinking ·");
-        await tap(copy);
-        await browserExpect(summary).toHaveText(detail);
-        await tap(copy);
-        await release("thinking-tool");
-        await page
-          .getByText("I’ve checked the source file.", { exact: true })
-          .waitFor();
-        if (phone) {
+        const shellChip = bar.locator(".shell-chip");
+        const agentChip = bar.locator(".agent-chip");
+        const meter = page.locator("#context-control");
+        const expectCounterByMeter = async () => {
+          if (!crowded) return;
+          await browserExpect(agentChip).toBeVisible();
+          await waitForLayout(page);
+          const [counter, context] = await Promise.all(
+            [agentChip, meter].map(async (item) => (await item.boundingBox())!),
+          );
+          const gap = context!.x - counter!.x - counter!.width;
+          expect(gap).toBeGreaterThanOrEqual(0);
+          expect(gap).toBeLessThanOrEqual(8);
+          const right = counter!.x + counter!.width;
+          counterRight ??= right;
+          expect(right).toBeCloseTo(counterRight, 0);
+        };
+        let counterRight: number | undefined;
+        if (crowded) {
           ({ agent: child } = await postFixture(base, "seed-live-tools", {
             parent: agent,
           }));
@@ -85,18 +108,118 @@ export const tests: BrowserTest[] = [
             },
           );
           expect(delivery.ok()).toBeTrue();
-          await page.setViewportSize({ width: 320, height: 800 });
-          const shellChip = bar.locator(".shell-chip");
-          const agentChip = bar.locator(".agent-chip");
+        }
+        await release("thinking-start");
+        await browserExpect(copy).toHaveAttribute("title", title);
+        await browserExpect(line).toHaveText("Thinking");
+        await tap(copy);
+        await browserExpect(
+          page.locator(".status-bar-thinking-head"),
+        ).toContainText("Thinking ·");
+        await browserExpect(summary).toHaveText(detail);
+        await tap(copy);
+        await expectCounterByMeter();
+        if (phone) {
+          await browserExpect(
+            page.locator("#context-indicator"),
+          ).toBeDisabled();
+          for (const narrow of [220, 240, 260, 280, 300]) {
+            await page.setViewportSize({ width: narrow, height: 800 });
+            await waitForLayout(page);
+            const blank = await page
+              .locator("#conv-controls")
+              .evaluate((row) => {
+                const shown = [...row.children].filter(
+                  (item) =>
+                    getComputedStyle(item).visibility === "visible" &&
+                    item.getBoundingClientRect().height > 0,
+                );
+                return (
+                  row.getBoundingClientRect().bottom -
+                  Math.max(
+                    ...shown.map((item) => item.getBoundingClientRect().bottom),
+                  )
+                );
+              });
+            expect(
+              blank,
+              `empty space below the controls at ${narrow}px`,
+            ).toBeLessThanOrEqual(2);
+          }
+          await page.setViewportSize({ width, height: 800 });
+          await waitForLayout(page);
+        }
+        await release("thinking-tool");
+        await page
+          .getByText("I’ve checked the source file.", { exact: true })
+          .waitFor();
+        if (crowded) {
+          if (phone) await page.setViewportSize({ width: 320, height: 800 });
           await browserExpect(shellChip).toBeVisible();
           await browserExpect(agentChip).toBeVisible();
           await expectToolsInTranscript();
           await expectHitCorners(shellChip);
           await expectHitCorners(agentChip);
-          await page.setViewportSize({ width, height: 800 });
-        } else {
-          await expectToolsInTranscript();
-        }
+          for (const size of phone ? [360, width] : [width]) {
+            await page.setViewportSize({ width: size, height: 800 });
+            await waitForLayout(page);
+            await browserExpect(copy).toHaveText("Waiting");
+            const row = page.locator(
+              "#composer :is(#attach, .status-bar-label, .shell-chip, .agent-chip, #context-indicator, #model-trigger, #send)",
+            );
+            await browserExpect(row).toHaveCount(7);
+            await page.mouse.move(0, 0);
+            for (const item of await row.all()) await expectHitCorners(item);
+            if (phone)
+              expect(
+                await copy.evaluate((button) => {
+                  const { x, y, width, height } =
+                    button.getBoundingClientRect();
+                  return [-21, 21].every((dx) =>
+                    [-21, 21].every((dy) =>
+                      button.contains(
+                        document.elementFromPoint(
+                          x + width / 2 + dx,
+                          y + height / 2 + dy,
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ).toBeTrue();
+            const positions = () =>
+              row.evaluateAll((items) =>
+                items.map((item) => {
+                  const r = item.getBoundingClientRect();
+                  return [r.left, r.y + r.height / 2];
+                }),
+              );
+            const closed = await positions();
+            expect(
+              closed.every(
+                ([x, y], i) =>
+                  (!i || x > closed[i - 1][0]) &&
+                  Math.abs(y - closed[0][1]) <= 1,
+              ),
+            ).toBeTrue();
+            await shot("closed");
+            await tap(copy);
+            await browserExpect(summary).toHaveText(detail);
+            await browserExpect(
+              page.locator(".status-bar-thinking-head"),
+            ).toContainText("Waiting ·");
+            await browserExpect(copy).toHaveAttribute("aria-expanded", "true");
+            expect(await positions()).toEqual(closed);
+            await shot("open");
+            await tap(page.locator("#input"));
+            await browserExpect(page.locator("#input")).toBeFocused();
+            await browserExpect(summary).toHaveCount(0);
+            await tap(copy);
+            await page.keyboard.press("Escape");
+            await browserExpect(copy).toHaveAttribute("aria-expanded", "false");
+          }
+          await expectCounterByMeter();
+        } else await expectToolsInTranscript();
         await group.click();
         await tap(thoughtToggle, true);
         await browserExpect(thoughtToggle).toHaveAttribute(
@@ -125,10 +248,8 @@ export const tests: BrowserTest[] = [
         await browserExpect(summary).toHaveText(detail);
         await tap(copy);
         await writeFile(commandGate, "ready");
-        await browserExpect(
-          bar.locator(".status-bar-thinking-head"),
-        ).toContainText("Waiting ·");
-        await browserExpect(line).toHaveText(title);
+        await browserExpect(line).toHaveText("Waiting");
+        await browserExpect(copy).toHaveAttribute("title", title);
         await browserExpect(page.locator("#send.stop")).toBeVisible();
         await release();
         await page
@@ -139,12 +260,14 @@ export const tests: BrowserTest[] = [
             bar.locator(".is-waiting .status-bar-label"),
           ).toHaveText("Waiting…");
         else await browserExpect(bar).toHaveCount(0);
-        await browserExpect(line).toHaveCount(0);
+        await expectCounterByMeter();
+        await browserExpect(page.locator("#status-details")).toBeHidden();
+        await browserExpect(bar.locator(".is-thinking")).toHaveCount(0);
         const conversationUrl = `${base}api/conversations/${agent}`;
         const rows = `${conversationUrl}/view?**`;
         let holdRows = false;
         let gateReleased = false;
-        if (!phone) {
+        if (!crowded) {
           await page.route(`${conversationUrl}/events?**`, (route) =>
             route.abort(),
           );
@@ -163,20 +286,14 @@ export const tests: BrowserTest[] = [
           `${title} ${detail}`,
           { useInnerText: true },
         );
-        if (!phone) {
+        if (!crowded) {
           holdRows = true;
           await page.locator("#input").fill("Check another sample.");
-          const admitted = page.waitForResponse(async (response) => {
-            if (
-              !response.url().startsWith(`${conversationUrl}?`) ||
-              !response.ok()
-            )
-              return false;
-            const state = (await response.json()) as {
-              active_run_start?: number | null;
-            };
-            return state.active_run_start != null;
-          });
+          const admitted = waitForJson(
+            page,
+            (response) => response.url().startsWith(`${conversationUrl}?`),
+            (state) => state.active_run_start != null,
+          );
           await Promise.all([admitted, page.locator("#send").click()]);
           await browserExpect(line).toHaveText("Starting agent…");
           await browserExpect(page.locator(".status-bar")).toHaveCount(1);
@@ -252,21 +369,22 @@ export const tests: BrowserTest[] = [
         else await send.click();
         const panel = page.locator(".status-bar-box");
         const toggle = panel.getByRole("button", {
-          name: /Checking sample output/,
+          name: /^(?:Thinking|Waiting)/,
         });
-        const summary = panel.locator(".status-bar-thinking-summary");
+        const summary = page.locator(".status-bar-thinking-summary");
         const expectJoined = async () => {
           await waitForLayout(page);
-          const barBottom = await panel.evaluate(
-            (el) => el.getBoundingClientRect().bottom,
-          );
-          const boxTop = await page
-            .locator("#composer")
-            .evaluate((el) => el.getBoundingClientRect().top);
-          expect(
-            Math.abs(boxTop - barBottom),
-            "status bar touches the composer",
-          ).toBeLessThanOrEqual(1);
+          await browserExpect(
+            page.locator("#composer .status-bar-box"),
+          ).toBeVisible();
+          if (await summary.isVisible()) {
+            const gap = await summary.evaluate(
+              (el) =>
+                document.querySelector("#composer")!.getBoundingClientRect()
+                  .top - el.parentElement!.getBoundingClientRect().bottom,
+            );
+            expect(Math.abs(gap)).toBeLessThanOrEqual(1);
+          }
         };
         const screenshot = async (mode: string) => {
           if (screenshots) {
@@ -283,11 +401,15 @@ export const tests: BrowserTest[] = [
           const ariaExpanded = await label.getAttribute("aria-expanded");
           if (phone) await label.tap();
           else await label.click();
+          const strip = page.locator("#status-details");
+          await browserExpect(strip).toBeVisible();
           await browserExpect(summary).toHaveCount(0);
-          await browserExpect(panel).not.toContainText(
+          await browserExpect(strip).not.toContainText(
             "No additional thinking.",
           );
-          expect(ariaExpanded).toBeNull();
+          expect(ariaExpanded).toBe("false");
+          await browserExpect(label).toHaveAttribute("aria-expanded", "true");
+          await label.press("Escape");
         };
         await page
           .getByText("I will compare the samples.", { exact: true })
@@ -299,7 +421,7 @@ export const tests: BrowserTest[] = [
         );
         await release("thinking-title");
         await (await details).finished();
-        await browserExpect(label).toContainText("Checking");
+        await browserExpect(label).toHaveAttribute("title", /^Checking/);
         await expectStatusOnly();
         const interrupted = page.waitForEvent("requestfailed", (request) =>
           request.url().includes("/thinking?"),
@@ -311,7 +433,10 @@ export const tests: BrowserTest[] = [
         );
         await interrupted;
         await release("thinking-title-tail");
-        await browserExpect(label).toContainText("Checking sample output");
+        await browserExpect(label).toHaveAttribute(
+          "title",
+          "Checking sample output",
+        );
         await expectStatusOnly();
         await release("thinking-short");
         await toggle.waitFor();
@@ -453,7 +578,10 @@ export const tests: BrowserTest[] = [
             clearance,
             "keyboard outline clears the header text",
           ).toBeGreaterThan(0);
-          await page.keyboard.press("Tab");
+          await page.keyboard.press("Shift+Tab");
+          await page.keyboard.press("Shift+Tab");
+          await page.keyboard.press("Shift+Tab");
+          await page.keyboard.press("Shift+Tab");
           await browserExpect(summary).toBeFocused();
           await page.keyboard.press("Home");
         }
@@ -490,7 +618,7 @@ export const tests: BrowserTest[] = [
               { once: true },
             ),
           );
-          for (const expanded of [false, true]) {
+          for (const expanded of [true, false, true]) {
             await checkedTap(toggle);
             await browserExpect(toggle).toHaveAttribute(
               "aria-expanded",
@@ -502,7 +630,7 @@ export const tests: BrowserTest[] = [
             ).toBeFocused();
           }
           expect(await input.getAttribute("data-blurred")).toBeNull();
-        }
+        } else await toggle.click();
         await browserExpect(panel.locator(".shell-chip")).toBeVisible();
         await expectJoined();
         await browserExpect(label).toContainText("Waiting");
@@ -548,6 +676,14 @@ export const tests: BrowserTest[] = [
       await page.locator("#composer").waitFor();
       await page.request.post(`${base}api/conversations/${agent}/deliver`, {
         data: { content: "Read the file and run scripts." },
+      });
+      await page.getByText("The script is running.", { exact: true }).waitFor();
+      await browserExpect(
+        page.locator("#composer-card[data-turn-running]"),
+      ).toHaveCount(0);
+      await postFixture(base, "release", {
+        agent,
+        gate: "script-backgrounded",
       });
       await page
         .getByText("Script and read finished.", { exact: true })

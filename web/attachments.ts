@@ -17,13 +17,28 @@ import {
   attachmentOwnerForSelection,
   type AttachmentOwner,
   type AttachmentSelection,
+  type SendFile,
 } from "./attachment-flow.js";
-import { canSnapshotMessage } from "./composer/send.js";
+import {
+  dropBytes,
+  loadBytes,
+  newFileKey,
+  waitingFiles,
+} from "./waiting-files.js";
 import { setComposerSendState } from "./composer/index.js";
 import { conversationUiState } from "./conversation-ui-state/store.js";
 import { previewTargetFor } from "./image-preview.js";
+import { scopedAttachmentPreviewHref } from "./image-preview/index.js";
+import { keepSentImage, sentImageStyle } from "./sent-images.js";
 import { setDrawingUploadCapture } from "./image-preview/drawing.js";
-import { queueUpload, uploadBusy } from "./upload-queue.js";
+import { queueUpload } from "./upload-queue.js";
+import {
+  PartsUnsupported,
+  postParts,
+  postUpload,
+  UPLOAD_PART_BYTES,
+  UploadRefused,
+} from "./upload-request.js";
 
 // files.js registers the Files pane at import: a static import here would
 // evaluate it (via composer.ts) before diff.js and flip the pane rail
@@ -45,12 +60,22 @@ interface RecoverableAttachment extends ReadyAttachment {
 
 type UploadStatus = "uploading" | "failed" | "ready";
 
-/** The server's per-file upload cap (MAX_FILE_BYTES): 1 GiB. */
-const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
+const GB = 1024 * 1024 * 1024;
+/** The server's per-file upload cap (MAX_FILE_BYTES). */
+const MAX_UPLOAD_GB = 10;
+/** Every server without parts takes this much in one request. */
+const MAX_SINGLE_UPLOAD_GB = 1;
 /** Files up to the server's in-memory form cap keep the multipart format older backends accept. */
 const FORM_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
 
-interface StagedAttachment {
+/** Failed tries, while connected, before a sent message's upload gives up. */
+const MAX_TRIES = 8;
+
+export interface StagedAttachment {
+  /** Names the bytes in this browser, and an upload in parts on the server. */
+  key: string;
+  /** The server may hold part of this file. */
+  inParts: boolean;
   url: string | null;
   isImage: boolean;
   filename: string;
@@ -67,6 +92,50 @@ interface StagedAttachment {
   cancel: (() => void) | null;
   /** Queued behind other uploads or waiting out a busy server. */
   waiting: boolean;
+  /** Why the server turned the last try down. */
+  refused: string | null;
+  /** The upload in flight. */
+  done: Promise<void> | null;
+  /** Reserves the image's size in the chat. */
+  imageStyle: string;
+  /** Repaints the chat for a file whose message was sent. */
+  sent: (() => void) | null;
+}
+
+function stagedAttachment(
+  fields: Partial<StagedAttachment> &
+    Pick<StagedAttachment, "filename" | "isImage">,
+): StagedAttachment {
+  return {
+    key: newFileKey(),
+    inParts: false,
+    url: null,
+    preview: null,
+    file: null,
+    resolveOwner: null,
+    resolvedOwner: null,
+    status: "failed",
+    attempt: 0,
+    discarded: false,
+    progress: null,
+    cancel: null,
+    waiting: false,
+    refused: null,
+    done: null,
+    imageStyle: "",
+    sent: null,
+    ...fields,
+  };
+}
+
+function showLocalImage(entry: StagedAttachment): void {
+  if (!entry.isImage || !entry.file) return;
+  entry.preview = URL.createObjectURL(entry.file);
+  const image = new Image();
+  image.onload = () => {
+    entry.imageStyle = sentImageStyle(image.naturalWidth, image.naturalHeight);
+  };
+  image.src = entry.preview;
 }
 
 interface AttachmentOwnerState {
@@ -76,8 +145,6 @@ interface AttachmentOwnerState {
 }
 
 const attachEl = $("#attachments")!;
-const attachButton = $<HTMLButtonElement>("#attach")!;
-const fileInput = $<HTMLInputElement>("#file-input")!;
 let activeOwnerId = "";
 let attachmentInputBlocked = false;
 let attachmentError = "";
@@ -90,16 +157,18 @@ function revokePreview(entry: StagedAttachment): void {
 
 function createDraftToken(ownerId: string, backendLabel = ""): Promise<string> {
   const backend = backendFor(conversationId(backendLabel, "draft"));
-  return backend.call("POST /api/attachment-drafts").then(async (response) => {
-    if (!response.ok) throw new Error("attachment draft failed");
-    const token: string | undefined = (await response.json()).id;
-    if (!token) throw new Error("attachment draft missing id");
-    const id = conversationId(backend.label, token);
-    const ownerState = attachmentStates.get(ownerId);
-    if (ownerState) ownerState.draftToken = id;
-    else releaseDraftToken(id);
-    return id;
-  });
+  return backend
+    .call("POST /api/attachment-drafts", {}, { timeoutMs: 30_000 })
+    .then(async (response) => {
+      if (!response.ok) throw new Error("attachment draft failed");
+      const token: string | undefined = (await response.json()).id;
+      if (!token) throw new Error("attachment draft missing id");
+      const id = conversationId(backend.label, token);
+      const ownerState = attachmentStates.get(ownerId);
+      if (ownerState) ownerState.draftToken = id;
+      else releaseDraftToken(id);
+      return id;
+    });
 }
 
 function releaseDraftToken(token: string): void {
@@ -112,7 +181,10 @@ function releaseDraftToken(token: string): void {
 
 function releaseAttachmentUrl(url: string, owner: AttachmentOwner): void {
   const aid = attachmentIdFromUrl(url);
-  if (!aid) return;
+  if (aid) releaseAttachment(aid, owner);
+}
+
+function releaseAttachment(aid: string, owner: AttachmentOwner): void {
   void ownerBackend(owner)
     .call("DELETE /api/attachments/{name}", {
       params: { name: aid },
@@ -133,6 +205,8 @@ function discard(entry: StagedAttachment): void {
   revokePreview(entry);
   if (entry.url && entry.resolvedOwner)
     releaseAttachmentUrl(entry.url, entry.resolvedOwner);
+  else if (entry.inParts && entry.resolvedOwner)
+    releaseAttachment(entry.key, entry.resolvedOwner);
   entry.file = null;
   entry.resolveOwner = null;
 }
@@ -158,6 +232,7 @@ function rerenderOwner(ownerId: string): void {
 }
 
 function rerenderEntry(ownerId: string, entry: StagedAttachment): void {
+  if (entry.sent) return entry.sent();
   if (ownerId === activeOwnerId || attachments().includes(entry))
     rerenderOwner(activeOwnerId);
 }
@@ -319,21 +394,15 @@ export function restoreStagedAttachments(
   for (const item of items) {
     const id = ownerId(item);
     const ownerState = grouped.get(id) || { entries: [], draftToken: null };
-    ownerState.entries.push({
-      url: item.url,
-      isImage: item.isImage,
-      filename: item.filename,
-      preview: null,
-      file: null,
-      resolveOwner: null,
-      resolvedOwner: { ...item.owner },
-      status: "ready",
-      attempt: 0,
-      discarded: false,
-      progress: null,
-      cancel: null,
-      waiting: false,
-    });
+    ownerState.entries.push(
+      stagedAttachment({
+        url: item.url,
+        isImage: item.isImage,
+        filename: item.filename,
+        resolvedOwner: { ...item.owner },
+        status: "ready",
+      }),
+    );
     if (item.owner.kind === "draft") ownerState.draftToken = item.owner.id;
     grouped.set(id, ownerState);
   }
@@ -351,125 +420,130 @@ export function transferStagedAttachmentOwner(
   rerenderOwner(activeOwnerId);
 }
 
+/** Whether Send must wait for the agent being created: nothing may overtake a
+ * first message's files, and later files have nowhere to upload yet. */
+export function awaitsAgent(staged: readonly StagedAttachment[]): boolean {
+  const creator = state.draft?.creator;
+  return (
+    !!creator &&
+    (!!creator.files || staged.some((entry) => entry.status !== "ready"))
+  );
+}
+
 export function refreshAttachmentSendState(): void {
   const staged = attachments();
   setComposerSendState(
     inputEl.value.length > 0 || staged.length > 0,
-    !attachmentInputBlocked && canSnapshotMessage(inputEl.value, staged),
+    !attachmentInputBlocked &&
+      !awaitsAgent(staged) &&
+      (!!inputEl.value.trim() || staged.length > 0),
+    !attachmentInputBlocked && !!activeOwnerId,
   );
 }
 
-function refreshAttachmentInputAvailability(): void {
-  const unavailable = attachmentInputBlocked || !activeOwnerId;
-  attachButton.disabled = unavailable;
-  fileInput.disabled = unavailable;
+function notifyAttachmentAvailability(): void {
   document.dispatchEvent(new Event("recurse:attachment-availability"));
 }
 
 export function setAttachmentInputBlocked(blocked: boolean): void {
   attachmentInputBlocked = blocked;
-  refreshAttachmentInputAvailability();
+  notifyAttachmentAvailability();
   renderAttachments();
   refreshAttachmentSendState();
 }
 
-// XMLHttpRequest, not fetch: only it reports upload progress. Rejects on a
-// non-2xx answer, a network failure or cancellation.
-function sendWithProgress(
-  url: string,
-  body: Blob | FormData,
-  entry: StagedAttachment,
-  changed: () => void,
-  recheck: () => Promise<unknown>,
-): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", url);
-    xhr.responseType = "json";
-    if (!(body instanceof FormData))
-      xhr.setRequestHeader("content-type", "application/octet-stream");
-    let shown = 0;
-    xhr.upload.onprogress = (event) => {
-      if (!event.lengthComputable || !event.total) return;
-      entry.progress = event.loaded / event.total;
-      if (entry.progress - shown < 0.01 && entry.progress < 1) return;
-      shown = entry.progress;
-      changed();
-    };
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) return resolve(xhr.response);
-      // Invariant: An expired session or revoked remote key is reported
-      // through the API client, which owns the expiry reload and health.
-      if (xhr.status === 401 || xhr.status === 424)
-        void recheck().catch(() => {});
-      if (xhr.status === 429)
-        return reject(uploadBusy(xhr.getResponseHeader("retry-after")));
-      reject(new Error("upload failed"));
-    };
-    xhr.onerror = () => reject(new Error("upload failed"));
-    xhr.onabort = () => reject(new Error("upload cancelled"));
-    entry.cancel = () => xhr.abort();
-    xhr.send(body);
-  });
+function uploadEntry(ownerId: string, entry: StagedAttachment): Promise<void> {
+  if (entry.status === "uploading") return entry.done!;
+  return (entry.done = runUpload(ownerId, entry));
 }
 
-async function uploadEntry(
+async function runUpload(
   ownerId: string,
   entry: StagedAttachment,
 ): Promise<void> {
-  if (
-    entry.discarded ||
-    !entry.file ||
-    !entry.resolveOwner ||
-    entry.status === "uploading"
-  )
-    return;
+  if (entry.discarded || !entry.file || !entry.resolveOwner) return;
   const attempt = ++entry.attempt;
   entry.status = "uploading";
+  entry.refused = null;
   rerenderEntry(ownerId, entry);
-  let uploaded: { url: string; is_image?: boolean; filename?: string } | null =
-    null;
+  let uploaded: { url: string; is_image?: boolean; filename?: string };
   let owner: AttachmentOwner | null = null;
   try {
     owner = entry.resolvedOwner || (await entry.resolveOwner());
     if (entry.discarded || attempt !== entry.attempt) return;
     entry.resolvedOwner = owner;
     const cid = parseConversationId(owner.id).cid;
+    const file = entry.file;
     // The query owner lets request auth scope a guest's upload.
     let url = apiPath("POST /api/attachments", {
       query: { [owner.kind]: cid },
     });
-    let body: Blob | FormData = entry.file;
-    if (entry.file.size <= FORM_UPLOAD_MAX_BYTES) {
+    let body: Blob | FormData = file;
+    if (file.size <= FORM_UPLOAD_MAX_BYTES) {
       body = new FormData();
-      body.append("file", entry.file);
+      body.append("file", file);
       body.append(owner.kind, cid);
     } else {
       url = apiPath("POST /api/attachments", {
-        query: { [owner.kind]: cid, filename: entry.file.name || "file" },
+        query: { [owner.kind]: cid, filename: file.name || "file" },
       });
     }
     entry.progress = 0;
     rerenderEntry(ownerId, entry);
     const target = owner;
-    uploaded = (await queueUpload(
-      () => {
-        if (entry.discarded || attempt !== entry.attempt)
-          return Promise.reject(new Error("upload cancelled"));
-        return sendWithProgress(
-          ownerBackend(target).url(url),
-          body,
-          entry,
-          () => rerenderEntry(ownerId, entry),
-          () => ownerBackend(target).api("/api/status"),
-        );
-      },
-      (waiting) => {
-        if (entry.waiting === waiting) return;
-        entry.waiting = waiting;
+    const backend = ownerBackend(target);
+    let shown = 0;
+    const watch = {
+      stops: () => !!entry.sent,
+      started: (cancel: () => void) => (entry.cancel = cancel),
+      progress: (fraction: number) => {
+        entry.progress = fraction;
+        if (Math.abs(fraction - shown) < 0.01 && fraction < 1) return;
+        shown = fraction;
         rerenderEntry(ownerId, entry);
       },
-    )) as { url: string; is_image?: boolean; filename?: string };
+    };
+    const waiting = (isWaiting: boolean) => {
+      if (entry.waiting === isWaiting) return;
+      entry.waiting = isWaiting;
+      rerenderEntry(ownerId, entry);
+    };
+    const inOneRequest = () =>
+      queueUpload(() => {
+        if (entry.discarded || attempt !== entry.attempt)
+          return Promise.reject(new Error("upload cancelled"));
+        return postUpload(backend, url, body, entry.filename, watch);
+      }, waiting) as Promise<{ url: string }>;
+    const inParts = () => {
+      entry.inParts = true;
+      const path = (offset: number | null) =>
+        apiPath("PUT /api/attachments/{name}", {
+          params: { name: entry.key },
+          query: {
+            [target.kind]: cid,
+            filename: file.name || "file",
+            size: String(file.size),
+            ...(offset === null ? {} : { offset: String(offset) }),
+          },
+        });
+      return postParts(backend, path, file, entry.filename, {
+        ...watch,
+        // Stopping costs little here: the next try continues.
+        stops: () => true,
+        // Between its parts a started upload keeps showing its progress.
+        waiting: (isWaiting) => waiting(isWaiting && !entry.progress),
+      }).catch((error) => {
+        if (!(error instanceof PartsUnsupported)) throw error;
+        entry.inParts = false;
+        if (file.size <= MAX_SINGLE_UPLOAD_GB * GB) return inOneRequest();
+        const refusal = `Not attached: ${entry.filename} is larger than ${MAX_SINGLE_UPLOAD_GB} GB, the largest file ${backend.label || "this server"} can take.`;
+        if (!entry.sent && ownerId === activeOwnerId) attachmentError = refusal;
+        throw new UploadRefused(refusal);
+      });
+    };
+    uploaded = await (file.size > UPLOAD_PART_BYTES
+      ? inParts()
+      : inOneRequest());
     if (entry.discarded || attempt !== entry.attempt) {
       releaseAttachmentUrl(uploaded.url, owner);
       return;
@@ -483,14 +557,18 @@ async function uploadEntry(
     entry.file = null;
     entry.resolveOwner = null;
     if (owner?.kind === "owner") invalidateOwnedFiles(owner.id);
-    revokePreview(entry);
-  } catch {
-    if (!entry.discarded && attempt === entry.attempt) entry.status = "failed";
+    if (!entry.sent) revokePreview(entry);
+  } catch (error) {
+    if (entry.discarded || attempt !== entry.attempt) return;
+    entry.status = "failed";
+    if (error instanceof UploadRefused) entry.refused = error.message;
   } finally {
-    entry.progress = null;
-    entry.cancel = null;
-    entry.waiting = false;
-    rerenderEntry(ownerId, entry);
+    if (attempt === entry.attempt) {
+      entry.progress = entry.status === "ready" ? 1 : null;
+      entry.cancel = null;
+      entry.waiting = false;
+      rerenderEntry(ownerId, entry);
+    }
   }
 }
 
@@ -504,7 +582,21 @@ setDrawingUploadCapture(() => {
   };
 });
 
-function addFiles(files: FileList | File[] | null): boolean {
+/** Where picked files go, captured before any wait. */
+const pickTarget = () => ({
+  ownerId: activeOwnerId,
+  selection: {
+    selectedId: state.selectedId,
+    draft: state.draft,
+  } satisfies AttachmentSelection,
+  backendLabel: state.draft?.backendLabel,
+});
+
+export function addFiles(
+  files: readonly File[],
+  { ownerId, selection, backendLabel } = pickTarget(),
+  keys?: Map<File, string>,
+): boolean {
   if (!files?.length) return false;
   if (!activeOwnerId) {
     attachmentError =
@@ -514,14 +606,6 @@ function addFiles(files: FileList | File[] | null): boolean {
   }
   if (attachmentInputBlocked) return false;
   attachmentError = "";
-  const ownerId = activeOwnerId;
-  // Invariant: Capture the saved id or live draft object once. Retrying later
-  // must never consult whichever conversation happens to be selected then.
-  const selection: AttachmentSelection = {
-    selectedId: state.selectedId,
-    draft: state.draft,
-  };
-  const backendLabel = state.draft?.backendLabel;
   let ownerState = attachmentStates.get(ownerId);
   if (!ownerState) {
     ownerState = { entries: [], draftToken: null };
@@ -530,66 +614,213 @@ function addFiles(files: FileList | File[] | null): boolean {
   const tooLarge: string[] = [];
   for (const file of files) {
     if (!file) continue;
-    if (file.size > MAX_UPLOAD_BYTES) {
+    if (file.size > MAX_UPLOAD_GB * GB) {
       tooLarge.push(file.name || "file");
       continue;
     }
     const isImage = !!(file.type && file.type.startsWith("image/"));
-    const entry: StagedAttachment = {
-      url: null,
+    const entry = stagedAttachment({
+      key: keys?.get(file) ?? newFileKey(),
       isImage,
       filename: file.name || "file",
-      preview: isImage ? URL.createObjectURL(file) : null,
       file,
       resolveOwner: () =>
         attachmentOwnerForSelection(selection, () =>
           createDraftToken(ownerId, backendLabel),
         ),
-      resolvedOwner: null,
-      status: "failed",
-      attempt: 0,
-      discarded: false,
-      progress: null,
-      cancel: null,
-      waiting: false,
-    };
+    });
+    showLocalImage(entry);
     ownerState.entries.push(entry);
     void uploadEntry(ownerId, entry);
   }
   if (tooLarge.length)
-    attachmentError = `Not attached: ${tooLarge.join(", ")} ${tooLarge.length === 1 ? "is" : "are"} larger than 1 GB, the largest file you can attach.`;
+    attachmentError = `Not attached: ${tooLarge.join(", ")} ${tooLarge.length === 1 ? "is" : "are"} larger than ${MAX_UPLOAD_GB} GB, the largest file you can attach.`;
   rerenderOwner(ownerId);
   return tooLarge.length < files.length;
 }
 
-// Returns this owner's send-safe snapshot, then clears without release: these
-// stable URLs are about to become message content and are no longer unsent.
-export function takeAttachmentsForSend(
-  consume = true,
-): ReadyAttachment[] | null {
+// Returns this owner's files, then clears without release: they are about to
+// become message content and are no longer unsent.
+export function takeAttachmentsForSend(consume = true): StagedAttachment[] {
   const ownerState = attachmentStates.get(activeOwnerId);
-  const entries = ownerState?.entries || [];
-  if (entries.some((entry) => entry.status !== "ready" || !entry.url))
-    return null;
-  const ready = entries.map((entry) => ({
-    url: entry.url!,
-    isImage: entry.isImage,
-    filename: entry.filename,
-  }));
-  if (!consume) return ready;
+  const entries = [...(ownerState?.entries ?? [])];
+  if (!consume) return entries;
   // Invariant: A text-only draft may already hold an empty upload lease after
   // its last chip was removed. Sending consumes that lease too; an empty send
   // does not.
   if (entries.length || (ownerState?.draftToken && inputEl.value.trim()))
     attachmentStates.take(activeOwnerId);
-  for (const entry of entries) {
-    revokePreview(entry);
-    entry.file = null;
-    entry.resolveOwner = null;
-  }
   renderAttachments();
   refreshAttachmentSendState();
-  return ready;
+  return entries;
+}
+
+/** Follow sent files in the chat instead of the composer. */
+export function followSent(entries: StagedAttachment[], sent: () => void) {
+  for (const entry of entries) {
+    entry.sent = sent;
+    waitingFiles.set(entry.key, entry);
+    void readStored(entry);
+  }
+}
+
+/** Load a waiting file's bytes after a reload or in another tab. */
+async function readStored(entry: StagedAttachment): Promise<void> {
+  if (entry.status === "ready" || entry.file) return;
+  const file = await loadBytes(entry.key);
+  if (!file || entry.file || entry.discarded) return;
+  entry.file = file;
+  showLocalImage(entry);
+  entry.sent?.();
+}
+
+/** A waiting message's file, read back from this browser's storage. */
+export function storedAttachment(
+  { key, name, isImage, url }: SendFile,
+  convId: string,
+): StagedAttachment {
+  const owner = { kind: "owner", id: convId } as const;
+  return stagedAttachment({
+    key,
+    filename: name,
+    isImage,
+    url: url ?? null,
+    status: url ? "ready" : "failed",
+    resolvedOwner: owner,
+    resolveOwner: () => Promise.resolve(owner),
+  });
+}
+
+/** Point a sent draft's files at the agent it created; `null` only stops them. */
+export function moveToAgent(
+  entries: StagedAttachment[],
+  convId: string | null,
+): void {
+  const owner = convId ? ({ kind: "owner", id: convId } as const) : null;
+  for (const entry of entries) {
+    // Until then the draft's token still deletes what has arrived.
+    if (owner) entry.resolvedOwner = owner;
+    if (entry.status === "ready") continue;
+    entry.attempt++;
+    entry.cancel?.();
+    entry.cancel = null;
+    entry.status = "failed";
+    entry.progress = null;
+    entry.waiting = false;
+    entry.resolveOwner = owner && (() => Promise.resolve(owner));
+  }
+}
+
+/** Upload a sent file, retrying quietly; throws UploadRefused to give up. */
+async function uploadSentFile(
+  entry: StagedAttachment,
+  convId: string,
+): Promise<void> {
+  await readStored(entry);
+  if (entry.status !== "ready" && !entry.file && !entry.discarded)
+    throw new UploadRefused(
+      `${entry.filename} isn't saved in this browser. Retry in the tab you sent it from, or choose Edit and attach it again.`,
+    );
+  for (let tries = 0, failures = 0; ; tries++) {
+    if (entry.status !== "ready") await uploadEntry(convId, entry);
+    // Uploading may have finished while this tab waited.
+    if ((entry.status as UploadStatus) === "ready" || entry.discarded) return;
+    if (backendFor(convId).connectionHealth.snapshot().phase === "connected")
+      failures++;
+    // An upload in parts has already tried again on its own.
+    if (entry.refused || failures >= (entry.inParts ? 1 : MAX_TRIES))
+      throw new UploadRefused(
+        entry.refused ?? `Couldn't upload ${entry.filename}.`,
+      );
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(30_000, 1000 * 2 ** tries)),
+    );
+  }
+}
+
+export async function uploadSent(
+  entries: StagedAttachment[],
+  convId: string,
+): Promise<void> {
+  const results = await Promise.allSettled(
+    entries.map((entry) => uploadSentFile(entry, convId)),
+  );
+  for (const result of results)
+    if (result.status === "rejected") throw result.reason;
+}
+
+/** Stop following a message's files. Only the tab that linked or removed them
+ * deletes their stored bytes, after saving that. */
+export function releaseSent(
+  entries: StagedAttachment[],
+  by: "linked" | "removed" | "another tab",
+): void {
+  const removed = by === "removed";
+  for (const entry of entries) {
+    waitingFiles.delete(entry.key);
+    if (by !== "another tab") dropBytes(entry.key);
+    const image = entry.url && scopedAttachmentPreviewHref(entry.url);
+    const owner = entry.resolvedOwner;
+    if (!removed && image && owner && entry.preview && entry.imageStyle) {
+      keepSentImage(
+        image,
+        resolveUrl(ownerBackend(owner), image),
+        entry.preview,
+        entry.imageStyle,
+      );
+      entry.preview = null;
+    }
+    // Another tab may have sent the message, so only removal deletes a file.
+    if (!removed) {
+      entry.url = null;
+      entry.inParts = false;
+    }
+    discard(entry);
+  }
+}
+
+/** Put an undelivered message's files back in the composer. */
+export async function returnToComposer(
+  entries: StagedAttachment[],
+): Promise<void> {
+  const target = pickTarget();
+  const { ownerId } = target;
+  const missing: string[] = [];
+  // The same key continues what the server already has.
+  const files = new Map<File, string>();
+  for (const entry of entries) {
+    waitingFiles.delete(entry.key);
+    if (entry.status === "ready") {
+      dropBytes(entry.key);
+      continue;
+    }
+    const file = entry.file ?? (await loadBytes(entry.key));
+    if (file) {
+      files.set(file, entry.key);
+      entry.inParts = false;
+    } else missing.push(entry.filename);
+    dropBytes(entry.key);
+    discard(entry);
+  }
+  const ready = entries.filter((entry) => entry.status === "ready");
+  if (ready.length) {
+    const ownerState = attachmentStates.get(ownerId) ?? {
+      entries: [],
+      draftToken: null,
+    };
+    for (const entry of ready) {
+      entry.sent = null;
+      revokePreview(entry);
+      if (entry.resolvedOwner?.kind === "draft")
+        ownerState.draftToken = entry.resolvedOwner.id;
+    }
+    ownerState.entries.unshift(...ready);
+    attachmentStates.set(ownerId, ownerState);
+  }
+  addFiles([...files.keys()], target, files);
+  if (missing.length)
+    attachmentError = `No longer in this browser, attach again: ${missing.join(", ")}.`;
+  rerenderOwner(ownerId);
 }
 
 export function abandonStagedAttachments(ownerId = activeOwnerId): void {
@@ -597,69 +828,37 @@ export function abandonStagedAttachments(ownerId = activeOwnerId): void {
   rerenderOwner(ownerId);
 }
 
-attachButton.addEventListener("click", () => {
-  if (!attachmentInputBlocked) fileInput.click();
-});
-fileInput.addEventListener("change", () => {
-  if (!attachmentInputBlocked) addFiles(fileInput.files);
-  fileInput.value = "";
-});
-
-$("#composer")!.addEventListener("paste", (event) => {
-  if (attachmentInputBlocked) return;
-  const items = (event as ClipboardEvent).clipboardData?.items;
-  const files: File[] = [];
-  if (items) {
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (item.kind !== "file") continue;
-      const file = item.getAsFile();
-      if (file) files.push(file);
-    }
-  }
-  if (files.length) {
+for (const name of ["paste", "drop"] as const)
+  $("#composer-shell")!.addEventListener(name, (event) => {
+    // Handle early files after the picker, before the dock cancels drops.
+    if (
+      event.defaultPrevented ||
+      attachmentInputBlocked ||
+      !$("#composer-preview")
+    )
+      return;
+    const files = (
+      "clipboardData" in event ? event.clipboardData : event.dataTransfer
+    )?.files;
+    if (!files?.length || !$("#composer")?.contains(event.target as Node))
+      return;
     event.preventDefault();
-    addFiles(files);
-  }
-});
+    addFiles([...files]);
+  });
 
-const composerEl = $("#composer")!;
-let dragDepth = 0;
-const dragHasFiles = (event: DragEvent): boolean =>
-  !!event.dataTransfer && [...event.dataTransfer.types].includes("Files");
-composerEl.addEventListener("dragenter", (event: DragEvent) => {
-  if (attachmentInputBlocked || !dragHasFiles(event)) return;
-  event.preventDefault();
-  dragDepth++;
-  composerEl.classList.add("dragover");
-});
-composerEl.addEventListener("dragover", (event: DragEvent) => {
-  if (attachmentInputBlocked || !dragHasFiles(event)) return;
-  event.preventDefault();
-});
-composerEl.addEventListener("dragleave", () => {
-  if (--dragDepth <= 0) {
-    dragDepth = 0;
-    composerEl.classList.remove("dragover");
-  }
-});
-composerEl.addEventListener("drop", (event: DragEvent) => {
-  if (attachmentInputBlocked) return;
-  const files = event.dataTransfer?.files;
-  if (!files?.length) return;
-  event.preventDefault();
-  dragDepth = 0;
-  composerEl.classList.remove("dragover");
-  addFiles(files);
-});
+for (const name of ["dragover", "drop"] as const)
+  document.addEventListener(name, (event) => {
+    // A dropped file must not navigate away from a draft, even without a picker.
+    if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+  });
 
 document.addEventListener("recurse:composer-state-restored", (event) => {
   const ownerId = (event as CustomEvent<{ ownerId?: unknown }>).detail?.ownerId;
   if (typeof ownerId !== "string") return;
   if (activeOwnerId && ownerId !== activeOwnerId) attachmentError = "";
   activeOwnerId = ownerId;
-  refreshAttachmentInputAvailability();
+  notifyAttachmentAvailability();
   renderAttachments();
   refreshAttachmentSendState();
 });
-refreshAttachmentInputAvailability();
+notifyAttachmentAvailability();

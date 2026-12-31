@@ -1,0 +1,79 @@
+/* One embedded view of the chosen side conversation fills the pane. */
+.pane-body[data-pane="side"] { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.side-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg); }
+.side-notice { margin: var(--space-3) var(--space-4); color: var(--muted); }
+.side-list { display: none; flex-direction: column; gap: var(--space-3); min-height: 0; padding: var(--space-4); overflow: auto; }
+.pane-body.side-browsing > .side-list { display: flex; }
+.pane-body.side-browsing > .side-frame { display: none; }
+.side-list-item { text-align: start; }
+.side-list-item.pane-item-cursor { background: var(--panel-2); outline: none; }
+.pane-powerbar :is(.side-picker-box, .side-rename) { flex: 1; width: 0; min-width: 0; font-size: 0.84375rem; }
+/* The picker's chevron fills an icon button's box, so it is spaced like the
+   buttons beside it. */
+.side-picker-box { position: relative; display: flex; --side-chevron-box: 32px; }
+.pane-powerbar .side-picker { flex: 1; width: 0; overflow: hidden; white-space: nowrap; font-size: 0.84375rem;
+  appearance: none; padding-inline-end: var(--side-chevron-box); }
+.side-picker-chevron { position: absolute; top: 0; bottom: 0; inset-inline-end: 0; width: var(--side-chevron-box);
+  display: flex; align-items: center; justify-content: center; color: var(--muted); pointer-events: none; }
+.side-picker-chevron svg { width: 16px; height: 16px; }
+
+@media (max-width: 700px) {
+  .side-picker-box { --side-chevron-box: 44px; }
+  .side-bubble-area { position: fixed; pointer-events: none; z-index: var(--z-chrome); --composer-top: 0px; --height: .25;
+    top: calc(var(--mobile-shell-height) + var(--space-3));
+    left: max(var(--space-6), env(safe-area-inset-left)); right: max(var(--space-6), env(safe-area-inset-right));
+    height: calc(var(--composer-top) - var(--mobile-shell-height) - 2 * var(--space-3)); container-type: size; }
+  .side-bubble { position: absolute; right: 0; top: calc((100% - 56px) * var(--height));
+    width: 56px; height: 56px; padding: 0; border: none; background: transparent;
+    display: grid; place-items: center; color: var(--accent); pointer-events: auto;
+    touch-action: none; user-select: none; cursor: grab; }
+  .side-bubble::before { content: ""; position: absolute; inset: 0; border-radius: 50%;
+    background: var(--panel); border: 2px solid var(--accent); box-shadow: var(--menu-shadow); }
+  .side-bubble svg { position: relative; width: 26px; height: 26px; pointer-events: none; }
+  .side-bubble.running::before { border: 4px solid transparent;
+    background: linear-gradient(var(--panel),var(--panel)) padding-box,
+      conic-gradient(from var(--composer-shimmer-angle),var(--running) 70%, var(--panel), var(--running)) border-box;
+    animation: composer-border-shimmer 2.4s linear infinite; }
+  @media (prefers-reduced-motion: reduce) { .side-bubble.running::before { animation: none; } }
+  .side-bubble.unread::after { content: "1"; position: absolute; top: 0; right: 0; border-radius: 50%;
+    width: 20px; line-height: 20px; font-weight: 700; font-size: .78125rem; background: var(--text); color: var(--bg); }
+  .side-bubble:focus-visible { outline: 2px solid var(--accent); outline-offset: var(--space-1); }
+  .side-bubble-area.left .side-bubble { left: 0; }
+  .side-bubble[aria-expanded=true] { top: 0; }
+  .side-bubble-remove.btn { position: absolute; top: var(--space-2); left: 0; min-height: 44px; pointer-events: auto; background: var(--panel); }
+  .left .side-bubble-remove { left: auto; right: 0; }
+  .side-bubble-target { display: none; position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
+    background: var(--panel); color: var(--text); padding: var(--space-5); white-space: nowrap;
+    border-radius: 999px; border: 2px solid var(--border); box-shadow: var(--menu-shadow); }
+  .side-bubble-target.over { border-color: var(--accent); color: var(--accent); }
+  .dragging .side-bubble-target { display: block; }
+  .pane-col:has(.side-bubble-area.dragging) :is(.pane-head, .pane-body) { visibility: hidden; }
+  .dragging .side-bubble-remove, #main:has(~ #panes.on) .side-bubble-area { display: none; }
+  @container (height < 56px) { #main .side-bubble { display: none; } }
+  #panes.on.overlay:has(.pane-col.mobile-active[data-pane="side"]) {
+    --side-card-top: calc(var(--mobile-shell-height) + 72px);
+    --side-card-bottom: max(var(--space-2), env(safe-area-inset-bottom));
+    inset: var(--side-card-top) max(var(--space-2), env(safe-area-inset-right))
+      auto max(var(--space-2), env(safe-area-inset-left));
+    height: calc(var(--visible-height) - var(--side-card-top) - var(--side-card-bottom));
+    width: auto; box-sizing: border-box; overflow: hidden;
+    border: 2px solid color-mix(in srgb, var(--accent) 60%, var(--border)); border-radius: 14px;
+    background: var(--bg); box-shadow: var(--menu-shadow); }
+  #panes.on.overlay:has(.pane-col.mobile-active[data-pane="side"] .side-bubble-area.short) {
+    --side-card-top: var(--mobile-shell-height); --bubble-clearance: calc(44px + var(--space-6)); }
+  #panes .side-bubble-area { height: calc(var(--visible-height) - var(--mobile-shell-height)
+    - var(--space-3) - var(--side-card-bottom)); }
+  #panes .side-bubble-area.short { top: calc(var(--mobile-shell-height) + var(--space-2));
+    z-index: calc(var(--z-chrome) + 1); }
+  #panes .short .side-bubble { width: 44px; height: 44px; }
+  #panes .short .side-bubble-remove { display: none; }
+  #panes .pane-col:has(.side-bubble-area.short:not(.left)) .pane-head { margin-right: var(--bubble-clearance); }
+  #panes .pane-col:has(.side-bubble-area.short.left) .pane-head { margin-left: var(--bubble-clearance); }
+  #panes.overlay .pane-col.mobile-active[data-pane="side"] { display: flex; flex-direction: column;
+    height: 100%; overflow: hidden; }
+  #panes.overlay .pane-col[data-pane="side"] .pane-head { position: static; margin-top: 0; }
+  #panes.overlay .pane-body[data-pane="side"] { flex: 1; height: auto; min-height: 0;
+    padding-bottom: 0; }
+  body:has(#panes.overlay .pane-col.mobile-active[data-pane="side"]) #pane-backdrop.on {
+    background: color-mix(in srgb, var(--shadow) 25%, transparent); }
+}

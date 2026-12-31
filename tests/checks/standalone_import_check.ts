@@ -32,7 +32,10 @@ const ENTRIES = new Map<string, readonly string[]>([
   ["src/release.ts", []],
   ["scripts/release.ts", []],
   ["src/build_stamp.cli.ts", []],
-  ["src/launcher/frontend_assets.ts", ["src/launcher/hashed_chunk.ts"]],
+  [
+    "src/launcher/frontend_assets.ts",
+    ["src/launcher/hashed_chunk.ts", "src/plugin_bundle.ts"],
+  ],
   ["src/launcher/dependencies.ts", ["tools/worktree.ts", ...WORKTREE]],
   [
     "src/launch_cli.ts",
@@ -43,6 +46,7 @@ const ENTRIES = new Map<string, readonly string[]>([
       "src/launcher/build.cli.ts",
       "src/launcher/environment.ts",
       "src/launcher/frontend_assets.ts",
+      "src/plugin_bundle.ts",
       "src/launcher/hashed_chunk.ts",
       "src/launcher/system.ts",
       "src/local_dependencies.ts",

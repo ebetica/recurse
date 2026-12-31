@@ -1,0 +1,9 @@
+{
+  "name": "side-chats",
+  "title": "Side chats",
+  "description": "Ask something without interrupting the agent.",
+  "icon": "side",
+  "order": 60,
+  "default": true,
+  "guests": true
+}

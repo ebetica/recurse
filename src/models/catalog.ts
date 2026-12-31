@@ -1,5 +1,5 @@
 // Model and reasoning choices from Pi's list, custom providers and logins.
-// The catalog rebuilds only when one of its three stored inputs changes.
+// Rebuild when a stored input or a provider plugin changes.
 import {
   isObject,
   valueError,
@@ -51,12 +51,12 @@ type CatalogInputs = StoredPiModelList & {
 };
 
 // Built-in routes follow Pi's list; custom providers follow them.
-const DEFAULT_CHAT_MODEL = "anthropic/claude-opus-5-5";
+const DEFAULT_CHAT_MODEL = "anthropic/claude-opus-5-6";
 
 /** Recurse's suggested conversation reasoning for model families. */
 const SUGGESTED_EFFORTS: readonly [RegExp, Thinking][] = [
-  [/.*sonnet.*5$/iu, "xhigh"],
-  [/.*opus.*5$/iu, "medium"],
+  [/.*sonnet.*5(?:-6)?$/iu, "xhigh"],
+  [/.*opus.*5(?:-6)?$/iu, "medium"],
   [/.*fable.*5-[12]$/iu, "low"],
   [/.*fable.*5$/iu, "medium"],
   [/.*gpt-5\.6-sol$/iu, "high"],
@@ -155,6 +155,14 @@ export class ModelCatalog {
     return { ...this.catalogInputs().efforts };
   }
 
+  private pluginRevision = 0;
+  private extend?: (providers: Record<string, ProviderSpec>) => void;
+  pluginProviders(extend?: (providers: Record<string, ProviderSpec>) => void) {
+    if (!this.extend && !extend) return;
+    this.extend = extend;
+    this.pluginRevision++;
+  }
+
   private catalogInputs(): CatalogInputs {
     const providers = this.settingsFiles.versioned(
       this.paths.MODEL_PROVIDERS_FILE,
@@ -163,12 +171,14 @@ export class ModelCatalog {
       this.paths.DEFAULT_EFFORTS_FILE,
     );
     const pi = this.settingsFiles.versioned(this.paths.PI_MODEL_LIST_FILE);
-    const revision = providers.revision + efforts.revision + pi.revision;
+    const revision =
+      providers.revision + efforts.revision + pi.revision + this.pluginRevision;
     if (this.catalogCache?.revision === revision)
       return this.catalogCache.value;
     const [parsedProviders, defaultRaw] = readProvidersDocument(
       providers.value,
     );
+    this.extend?.(parsedProviders);
     const listed = readPiModelList(pi.value, this.warn);
     if (listed.pi && Object.hasOwn(parsedProviders, "google"))
       delete listed.pi.google;
@@ -475,7 +485,10 @@ export class ModelCatalog {
       Object.entries(providers)
         .filter(
           ([name, provider]) =>
-            stored.has(name) || Boolean(this.env[provider.env_key]),
+            provider.plugin?.configured() ||
+            ((!provider.plugin || provider.plugin.settings) &&
+              stored.has(name)) ||
+            Boolean(provider.env_key && this.env[provider.env_key]),
         )
         .map(([name]) => name),
     );

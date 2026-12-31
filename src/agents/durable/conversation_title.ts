@@ -37,7 +37,7 @@ export async function nameConversation(input: {
   settings(): [string, string];
   signal: AbortSignal;
   log(event: string, fields: Record<string, unknown>): void;
-  apply(title: string): void;
+  apply(title: string): Promise<void>;
 }): Promise<void> {
   let attempted = false;
   await input.conversation.commit(async (tx) => {
@@ -105,7 +105,7 @@ export async function nameConversation(input: {
     const title = suggestedTitle(reply);
     if (!title) throw new Error("Naming model returned an empty title");
     input.signal.throwIfAborted();
-    input.apply(title);
+    await input.apply(title);
   } finally {
     scope.abort();
     await stream?.result().catch(() => {});

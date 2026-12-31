@@ -34,7 +34,7 @@ import {
 } from "@codemirror/search";
 import { showMinimap } from "@replit/codemirror-minimap";
 import { indentationMarkers } from "@replit/codemirror-indentation-markers";
-import { loadExplorerStyle } from "../explorer-style.js";
+import { loadFileStyle } from "../file-styles.js";
 import { language } from "./language.js";
 import { attachComments, highlightCode, decorations } from "./decorations.js";
 import { findPanel } from "./search.js";
@@ -52,7 +52,7 @@ interface FileEditor {
 }
 
 export function mountCode(root: HTMLElement, file: FileEditor) {
-  loadExplorerStyle();
+  loadFileStyle("code-editor");
   const { path, text, signal, phone } = file;
   const mode = language(path, text);
   const status = document.createElement("div");

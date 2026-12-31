@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { modelActions } from "../checks/model_steps.ts";
-import { usableCpus } from "../../src/extensions/extra/fff/usable_cpus.ts";
+import { usableCpus } from "../../src/extensions/plugins/search/usable_cpus.ts";
 
 type Step = {
   action: string;
@@ -256,6 +256,109 @@ const MODELS: Record<string, Traced> = {
       };
     },
   },
+  AgentOwner: {
+    spec: "specs/tla/owner/AgentOwner.tla",
+    restart: "Crash",
+    hidden: 0,
+    invariants:
+      "TypeOK OneOpenStore OpenStoreIsLive NothingAfterDelete NoMessageLost NoMessageTwice StopHolds",
+    async record(dir) {
+      await run(
+        "agent close, retry and clear",
+        [
+          "bun",
+          "test",
+          "--timeout",
+          "30000",
+          "tests/backend/durable_host.test.ts",
+          "tests/backend/durable_deliver.test.ts",
+          "tests/backend/durable_open_phases.test.ts",
+          "tests/backend/web_app.test.ts",
+          "tests/backend/durable_restart.test.ts",
+          "tests/backend/tree_lifecycle.test.ts",
+          "-t",
+          "Stop during startup|rotation write retry|stall logs identify overlapping open phases|unfinished open closes|a failed clear close keeps|retire joins an idle close|concurrent rotation checks|during the replacement open|retire keeps the storage|deletion pauses on a damaged task page",
+        ],
+        { RECURSE_MODEL_TRACE_DIR: dir },
+      );
+    },
+    translate(steps) {
+      const lines: Step[] = [];
+      let messages = 0,
+        queued = 0,
+        stopping = false;
+      for (const { action } of steps) {
+        if (action === "AskShutdown") {
+          if (queued && steps.some((step) => step.action === "AskStop")) {
+            lines.push({ action: "Promote", params: [1] });
+            queued--;
+          }
+          stopping = true;
+        }
+        if (stopping && (action === "OpenStart" || action === "AskDelete")) {
+          lines.push({ action: "Exit" }, { action: "Restart" });
+          stopping = false;
+        }
+        const send = action === "SendCommit" || action === "SendHold";
+        if (send) lines.push({ action: "AskSend", params: [++messages] });
+        if (action === "ClearRequest") lines.push({ action: "AskClear" });
+        if (action === "IdleClose") lines.push({ action: "IdleTimer" });
+        if (send || action === "ClearRequest" || action === "IdleClose")
+          lines.push({ action: "LineReady" });
+        if (action === "SendCommit" || action === "SubmitHeld") queued++;
+        if (action === "ClearCheck") {
+          while (queued > 0) {
+            lines.push(
+              { action: "Promote", params: [1] },
+              { action: "RunEnd", params: [1] },
+            );
+            queued--;
+          }
+        }
+        lines.push({ action });
+        if (send) lines.push({ action: "SendAnswer" });
+      }
+      return {
+        lines,
+        constants: [
+          `  Msgs = {${Array.from({ length: messages }, (_, i) => i + 1).join(",")}}`,
+          "  Clears = 1",
+          "  Crashes = 1",
+          "  Fails = 3",
+          "  Hangs = TRUE",
+          "  CanStop = TRUE",
+          "  CanDelete = TRUE",
+          "  RepeatShutdown = TRUE",
+          "  CanIdle = TRUE",
+          "  CanBreak = TRUE",
+          "  Demand = TRUE",
+          "  RetryAcrossClear = FALSE",
+          '  Bug = "none"',
+        ].join("\n"),
+      };
+    },
+    negative: {
+      name: "B1: reopen after a failed clear close without retrying it",
+      async record(dir) {
+        const lines = [
+          "OpenStart",
+          "OpenPrepare",
+          "OpenAttach",
+          "OpenReady",
+          "ClearRequest",
+          "ClearCheck",
+          "ClearStart",
+          "CloseFails",
+          "OpenStart",
+        ];
+        mkdirSync(join(dir, "AgentOwner"), { recursive: true });
+        writeFileSync(
+          join(dir, "AgentOwner", "lost.jsonl"),
+          lines.map((action) => JSON.stringify({ action })).join("\n"),
+        );
+      },
+    },
+  },
   AgentTree: {
     spec: "specs/tla/tree/AgentTree.tla",
     hidden: 0,
@@ -475,7 +578,7 @@ const MODELS: Record<string, Traced> = {
           "tests/extensions/core/shells/durable.test.ts",
           "tests/extensions/core/shells/recovery.test.ts",
           "-t",
-          "wakes the idle conversation exactly once|a monitor delivers output lines|stop processes then stops them|posted exactly once when the host dies|recorded with current-owner die|sends TERM, then KILLs|eviction removes old terminated records",
+          "wakes the idle conversation exactly once|a monitor delivers output lines|stop processes then stops them|posted exactly once when the host dies|recorded with current-owner die|sends TERM, then KILLs|eviction removes old terminated records|programs a command leaves running",
         ],
         env,
       );
@@ -486,7 +589,7 @@ const MODELS: Record<string, Traced> = {
           "test",
           "--timeout",
           "30000",
-          "tests/backend/durable_host.test.ts",
+          "tests/backend/durable_restart.test.ts",
           "-t",
           "a server killed with a running background shell",
         ],
@@ -508,6 +611,7 @@ const MODELS: Record<string, Traced> = {
           "  ReadPinBug = FALSE",
           "  FlushBug = FALSE",
           "  CompletionHandoffBug = FALSE",
+          "  UntrackedBug = FALSE",
           `  MaxReaders = ${most}`,
         ].join("\n"),
       };
@@ -555,7 +659,13 @@ const MODELS: Record<string, Traced> = {
         { RECURSE_MODEL_TRACE_DIR: dir },
       );
     },
-    translate(steps) {
+    translate(logged) {
+      // tool_search only loads a tool that a set allows, so sets never name it.
+      const steps = logged.filter(
+        ({ action, params }) =>
+          action !== "ToolCall" ||
+          (params as unknown[] | undefined)?.[1] !== "tool_search",
+      );
       type Logged = {
         tools: string[] | null;
         environments: string[] | null;
@@ -623,9 +733,11 @@ const MODELS: Record<string, Traced> = {
             Move: [0, 1, 2],
             Revive: [0, 1, 2],
             Reap: [0],
+            UserChange: [0],
           }[action] ?? [];
         for (const index of at) list[index] = id(list[index]);
         if (action === "EditDefinition") list[2] = set(list[2] as Logged);
+        if (action === "UserChange") list[1] = set(list[1] as Logged);
         if (action === "UserCreate") list[3] = set(list[3] as Logged);
         if (action === "AgentCreate") {
           list[4] = set(list[4] as Logged);
@@ -649,29 +761,45 @@ const MODELS: Record<string, Traced> = {
           }),
         };
       });
+      const tla = (values: unknown[]) =>
+        `{${values.map((value) => JSON.stringify(value)).join(", ")}}`;
+      const record = (x: ReturnType<typeof set>) =>
+        `[tools |-> ${tla(x.tools)}, environments |-> ${tla(x.environments)}, messages |-> ${x.messages}, sub |-> ${x.sub}, settings |-> ${tla(x.settings)}]`;
       const catalog = new Set<string>(["ReadOnly"]);
       for (const { action, params } of lines) {
-        const at = { EditDefinition: 2, UserCreate: 3, AgentCreate: 4 }[action];
+        const at = {
+          EditDefinition: 2,
+          UserChange: 1,
+          UserCreate: 3,
+          AgentCreate: 4,
+        }[action];
         const value = at === undefined ? undefined : params[at];
         if (
           !value ||
           (action !== "EditDefinition" &&
+            action !== "UserChange" &&
             params[action === "AgentCreate" ? 3 : 2] !== "custom")
         )
           continue;
-        const x = value as ReturnType<typeof set>;
-        const names = (list: string[]) =>
-          `{${list.map((item) => JSON.stringify(item)).join(", ")}}`;
-        catalog.add(
-          `[tools |-> ${names(x.tools)}, environments |-> ${names(x.environments)}, messages |-> ${x.messages}, sub |-> ${x.sub}, settings |-> ${names(x.settings)}]`,
-        );
+        catalog.add(record(value as ReturnType<typeof set>));
       }
+      // Trying every value of every parameter on each line takes minutes, so
+      // Next tries only those a logged step names.
+      const tried = lines.map(({ params }) => {
+        const of = (type: string) =>
+          tla(params.filter((value) => typeof value === type));
+        const values = params.filter(sets) as unknown[] as ReturnType<
+          typeof set
+        >[];
+        return `Steps(${of("number")}, ${of("string")}, {${values.map(record).join(", ")}})`;
+      });
       return {
         lines,
-        module: `TraceCatalog == {${[...catalog].join(",\n  ")}}`,
+        module: `TraceCatalog == {${[...catalog].join(",\n  ")}}\nTraceNext ==\n  \\/ ${[...new Set(tried)].join("\n  \\/ ")}`,
         constants: [
           '  Bug = "none"',
           "  Catalog <- TraceCatalog",
+          "  Next <- TraceNext",
           `  Agents = ${agents.set()}`,
           `  Tools = {${[...tools].map((tool) => JSON.stringify(tool)).join(", ")}}`,
           `  Environments = {${[...environments].map((environment) => JSON.stringify(environment)).join(", ")}}`,
@@ -680,6 +808,22 @@ const MODELS: Record<string, Traced> = {
           "  Bounded = FALSE",
         ].join("\n"),
       };
+    },
+    negative: {
+      name: "a tool call outside the agent's set",
+      async record(dir) {
+        const limited = { tools: ["read"], messages: null, settings: [] };
+        const lines = [
+          { action: "UserCreate", params: ["a", null, "custom", limited] },
+          { action: "ToolCall", params: ["a", "read", "local"] },
+          { action: "ToolCall", params: ["a", "bash", "local"] },
+        ];
+        mkdirSync(join(dir, "Permissions"), { recursive: true });
+        writeFileSync(
+          join(dir, "Permissions", "permissions.jsonl"),
+          lines.map((line) => JSON.stringify(line)).join("\n"),
+        );
+      },
     },
   },
   StoreLifecycle: {

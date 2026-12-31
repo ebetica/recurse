@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type Fixture, type Routes, type Json } from "../fixture";
-import { closeHarness } from "../../../../src/agents/durable/host/close.ts";
 import { noGitPath } from "../../../backend/fixtures/no_git_path";
 
 export function routes(fx: Fixture): Routes {
@@ -120,13 +119,11 @@ exec ${Bun.$.escape(realGit)} "$@"
         }),
       ]);
       const { durable } = instance;
-      durable.idle.forget(cid);
-      await closeHarness(durable, cid, durable.opened.get(cid));
-      durable.opened.delete(cid);
+      await durable.owner(cid).close();
       return { cid };
     },
     "durable-opened": async (body) => ({
-      opened: instance.durable.opened.has(String(body.cid)),
+      opened: instance.durable.hasSession(String(body.cid)),
     }),
     "seed-cross-repo-references": async () => {
       const root = await mkdtemp(

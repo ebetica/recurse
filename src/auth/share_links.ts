@@ -9,7 +9,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { join } from "node:path";
-import { allowsTool, storedPermissions } from "../permissions";
+import { allowsTool, currentPermissions, listsPlugin } from "../permissions";
 import { PrivateJsonFile } from "./private_json";
 
 export const GUEST_COOKIE = "recurse_guest";
@@ -125,18 +125,21 @@ export function linkLive(link: ShareLink, load: Load, now: number): boolean {
 }
 
 /** Why visitors may not message this agent (it reaches host files or shell), or null. */
-export function guestUnsafeReason(permissions: unknown): string | null {
-  const { set } = storedPermissions(permissions);
+export function guestUnsafeReason(
+  conv: Record<string, unknown>,
+): string | null {
+  const { set } = currentPermissions(conv);
   const offHost =
     set.environments !== undefined && !set.environments.includes("local");
   const hostTools = ["read", "write", "edit", "grep", "find", "copy", "bash"];
   if (
     (set.messages === "family" || set.messages === "tree") &&
     set.subagents === "none" &&
+    !listsPlugin(set) &&
     (offHost || !hostTools.some((tool) => allowsTool(set, tool)))
   )
     return null;
-  return "a link that lets visitors message needs an agent whose permission set limits messages to family or tree, allows no subagents, and either has no file or shell tools or excludes the local environment";
+  return "a link that lets visitors message needs an agent whose permission set limits messages to family or tree, allows no subagents, lists no plugins, and either has no file or shell tools or excludes the local environment";
 }
 
 const ANIMALS = [

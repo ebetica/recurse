@@ -17,6 +17,7 @@ type UserMessage = {
   content: string;
   client_message_id?: string;
   attachment_ids?: string[];
+  reader?: string;
 };
 
 /** Start foreground work only after applying the recipient's scroll policy. */
@@ -39,22 +40,27 @@ export function sendUserMessage(
   );
 }
 
-/** Transport for existing composer jobs and persisted comment attempts only. */
+/** Transport for existing composer jobs and persisted comment attempts only.
+ * A time limit grows with the message, by the time it takes at 10 KB/s: a
+ * retry starts from zero, so on a slow line a fixed limit never delivers. */
 export function deliverQueuedUserMessage(
   recipient: string,
   body: UserMessage,
   options?: DeliveryOptions,
 ): Promise<Response> {
+  const timeoutMs =
+    options?.timeoutMs &&
+    options.timeoutMs + Math.ceil(new Blob([JSON.stringify(body)]).size / 10);
   return backendFor(recipient).call(
     "POST /api/conversations/{cid}/deliver",
     {
       params: { cid: parseConversationId(recipient).cid },
       body,
-      ...(options?.timeoutMs
-        ? { init: { signal: AbortSignal.timeout(options.timeoutMs) } }
+      ...(timeoutMs
+        ? { init: { signal: AbortSignal.timeout(timeoutMs) } }
         : {}),
     },
-    options,
+    { ...options, timeoutMs },
   );
 }
 

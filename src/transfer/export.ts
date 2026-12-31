@@ -10,6 +10,7 @@ import { agentTempLeaf, AGENT_TEMP_KEY_RE, statePaths } from "../state_paths";
 import { readRelease, releaseLabel } from "../release";
 import { retirePath } from "../utils/trash-sweep";
 import {
+  CID_RE,
   copyTree,
   FORMAT,
   FORMAT_VERSION,
@@ -50,6 +51,7 @@ interface ExportOptions {
   dataDir: string;
   out: string;
   name: string;
+  log?: (line: string) => void;
 }
 
 /** Write the archive and return its manifest. */
@@ -57,6 +59,7 @@ export async function exportInstance(
   options: ExportOptions,
 ): Promise<Manifest> {
   const { dataDir } = options;
+  const log = options.log ?? (() => {});
   const paths = statePaths(
     {
       ...process.env,
@@ -151,32 +154,38 @@ export async function exportInstance(
           join(root, "hooks", cid),
         )
       ).length;
+    }
+    // Artifacts outlive their agent, so an owner may have no agent record.
+    for (const cid of await names(paths.ARTIFACTS_DIR)) {
+      if (!CID_RE.test(cid)) continue;
       for (const artifact of await names(join(paths.ARTIFACTS_DIR, cid))) {
         const repo = join(paths.ARTIFACTS_DIR, cid, artifact);
         if (!(await exists(join(repo, ".git")))) continue;
         const dir = join(root, "artifacts", cid);
         await mkdir(dir, { recursive: true, mode: 0o700 });
-        const title = await run([
-          "git",
-          "-C",
-          repo,
-          "config",
-          "--get",
-          "recurse.title",
-        ]).catch(() => "");
-        const refs = (
-          await run(["git", "-C", repo, "for-each-ref", "--format=%(refname)"])
-        ).trim();
-        if (refs)
-          await run([
-            "git",
-            "-C",
-            repo,
-            "bundle",
-            "create",
-            join(dir, `${artifact}.bundle`),
-            "--all",
-          ]);
+        const bundle = join(dir, `${artifact}.bundle`);
+        // Named outright: from a damaged one, Git would search the folders above.
+        const git = (...args: string[]) =>
+          run(["git", "--git-dir", join(repo, ".git"), ...args]);
+        const title = await git("config", "--get", "recurse.title").catch(
+          () => "",
+        );
+        try {
+          if ((await git("for-each-ref", "--format=%(refname)")).trim())
+            await git("bundle", "create", bundle, "--all");
+        } catch (error) {
+          if (!(error instanceof TransferError)) throw error;
+          const which = `Artifact ${cid}/${artifact} (${title.trim() || "no title"})`;
+          if (owners.has(cid))
+            throw new TransferError(
+              `${which} couldn't be read, so nothing was exported: ${error.message}`,
+            );
+          log(
+            `Warning: left out ${which}. Its agent was deleted and it couldn't be read: ${error.message}`,
+          );
+          await rm(bundle, { force: true });
+          continue;
+        }
         await writeFile(
           join(dir, `${artifact}.json`),
           JSON.stringify({ title: title.trim() || null }),

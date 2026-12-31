@@ -1,0 +1,8 @@
+{
+  "name": "worktrees",
+  "title": "Worktree help",
+  "description": "Agents are told how to make their own checkout of a Git project. The command works even when this is off.",
+  "icon": "branch",
+  "order": 40,
+  "default": true
+}

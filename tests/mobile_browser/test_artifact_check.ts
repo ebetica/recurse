@@ -14,7 +14,7 @@ import {
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { createShells } from "../../src/extensions/core/shells/shells";
-import { rtkExtension } from "../../src/extensions/extra/rtk/rtk";
+import { fauxHost } from "../backend/fixtures/durable_host/host";
 import {
   mkdir,
   mkdtemp,
@@ -27,8 +27,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { chromium } from "playwright";
-import * as artifacts from "../../src/artifacts";
-import { ArtifactCheck, checkPage } from "../../src/artifacts/check";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
+import {
+  ArtifactCheck,
+  checkPage,
+} from "../../src/extensions/plugins/artifacts/artifacts/check";
+import { retireTemp } from "../backend/fixtures/retire_temp";
 import { runBrowserTests, type BrowserTest } from "./harness";
 
 const BROKEN_APP: Record<string, string> = {
@@ -116,12 +120,18 @@ export const tests: BrowserTest[] = [
     const models = createModels();
     models.setProvider(faux.provider);
     const registry = createRegistry();
+    const { host } = fauxHost(root);
+    await Bun.write(
+      join(root, ".recurse/.rtk-status"),
+      `ready:test:${Bun.which("rtk")}`,
+    );
+    await host.agentPlugins();
     const shells = createShells({
       scope,
+      baseEnv: { ...env, RECURSE_SRC: root },
       stateDir: join(root, "shells"),
     });
     registry.install(shells.extension);
-    registry.install(rtkExtension(scope, Bun.which("rtk") ?? undefined, env));
     const sandbox = new CodemodeSandbox({
       memoryLimitBytes: 256 * 1024 * 1024,
     });
@@ -203,6 +213,7 @@ export const tests: BrowserTest[] = [
     } finally {
       await harness.close(context);
       await shells.shutdown();
+      await host.close();
       await sandbox.close();
       await rm(root, { recursive: true, force: true });
     }
@@ -338,7 +349,7 @@ export const tests: BrowserTest[] = [
       const script = join(root, "run.ts");
       await writeFile(
         script,
-        `import { checkPage } from ${JSON.stringify(join(import.meta.dir, "../../src/artifacts/check"))};\n` +
+        `import { checkPage } from ${JSON.stringify(join(import.meta.dir, "../../src/extensions/plugins/artifacts/artifacts/check"))};\n` +
           `await checkPage(Buffer.from("<p>x</p>"), null, ${JSON.stringify(join(root, "check"))})` +
           ".then(() => console.log('ran'), (e) => console.log(e.name, e.message));\n",
       );
@@ -389,7 +400,7 @@ export const tests: BrowserTest[] = [
       const script = join(root, "run.ts");
       await writeFile(
         script,
-        `import { checkPage } from ${JSON.stringify(join(import.meta.dir, "../../src/artifacts/check"))};\n` +
+        `import { checkPage } from ${JSON.stringify(join(import.meta.dir, "../../src/extensions/plugins/artifacts/artifacts/check"))};\n` +
           `await checkPage(Buffer.from("<p>x</p>"), null, ${JSON.stringify(join(root, "check"))})` +
           ".then(() => console.log('ran'), (e) => console.log(e.name, e.message));\n",
       );
@@ -513,6 +524,95 @@ export const tests: BrowserTest[] = [
       expect(document.lines[0].checking).toBeUndefined();
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  },
+  // Feature: #4386 An agent's deck commit reports cut-off and overlapping text and saves slide pictures.
+  async function test_slide_commit_reports_layout_problems() {
+    const text = (id: string, value: string, y: number, h: number) => ({
+      id,
+      type: "text",
+      text: value,
+      x: 80,
+      y,
+      w: 600,
+      h,
+      style: { size: 40 },
+    });
+    const slides = [
+      {
+        id: "counts",
+        elements: [text("list", "Marsh\n\nStream\n\nForest", 80, 120)],
+      },
+      {
+        id: "sites",
+        elements: [
+          text("heading", "Three habitats", 80, 400),
+          text("caption", "Counted at dawn", 90, 60),
+          text("footer", "Wetlands team", 300, 60),
+        ],
+      },
+      {
+        id: "summary",
+        elements: [
+          {
+            id: "panel",
+            type: "shape",
+            shape: "rect",
+            fill: "surface",
+            x: 60,
+            y: 60,
+            w: 700,
+            h: 300,
+          },
+          text("result", "Forest grew", 80, 60),
+        ],
+      },
+    ];
+    const { root, repo, id } = await app({
+      "slides.json": JSON.stringify({
+        format: "recurse-slides/1",
+        theme: "GitHub Light",
+        slides,
+      }),
+    });
+    try {
+      await Bun.$`git -C ${repo} add -A`.quiet();
+      const commit = await Bun.$`git -C ${repo} commit -qm Deck`
+        .env({ ...process.env, TMPDIR: root } as Record<string, string>)
+        .quiet();
+      const [published, check] = commit.stderr
+        .toString()
+        .trim()
+        .split(/\n(?=\{)/)
+        .map((record) => JSON.parse(record));
+      expect(published.checking).toBe(true);
+      const picture = join(root, `artifact-check-${id}`, "slides-1.png");
+      for (const issue of check.issues)
+        issue.message = issue.message.replace(/up to \d+ px/, "up to N px");
+      expect(check).toEqual({
+        command: "check",
+        id,
+        version: published.version,
+        ok: false,
+        issues: [
+          {
+            level: "warning",
+            message: "text is cut off: it needs 236 px, its box is 120 px high",
+            at: ["slide 1 (counts): list"],
+          },
+          {
+            level: "warning",
+            message: "texts are drawn over each other, by up to N px",
+            at: ["slide 2 (sites): heading, caption"],
+          },
+        ],
+        screenshots: { "slides 1-3": picture },
+      });
+      expect([
+        ...new Uint8Array(await Bun.file(picture).slice(0, 4).arrayBuffer()),
+      ]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    } finally {
+      await retireTemp(root);
     }
   },
 ];

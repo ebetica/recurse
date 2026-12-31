@@ -1,6 +1,8 @@
 // Plain-text user bubbles and safe upload controls; fences stay literal code.
 import { html, nothing, type TemplateResult } from "lit";
+import { point } from "../../src/shared/extension_points/index.js";
 import { backendFor, homeBackend, resolveUrl } from "../backends/backend.js";
+import { personName } from "../access.js";
 import { state } from "../state.js";
 import {
   INLINE_IMAGE_STYLE,
@@ -8,6 +10,8 @@ import {
   isAllowedInlineImageSrc,
   scopedAttachmentPreviewHref,
 } from "../image-preview/inline.js";
+import { sentImage } from "../sent-images.js";
+import { answeredQuestion } from "./answered-question.js";
 
 const PI_IMAGE_RESIZE_NOTE =
   /^\[Image: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by \d+\.\d{2} to map to original image\.\]$/u;
@@ -117,27 +121,56 @@ function fencedUserText(text: string): TemplateResult | typeof nothing {
 const renderingBackend = () =>
   state.currentConv ? backendFor(state.currentConv.id) : homeBackend;
 
+/** A user bubble, under its sender's name when that isn't this browser's. */
+export function namedBubble(
+  name: string | null | undefined,
+  content: unknown,
+): TemplateResult {
+  const bubble = html`<div class="bubble">${content}</div>`;
+  return name && name !== personName()
+    ? html`<div class="named-bubble">
+        <div class="msg-sender">${name}</div>
+        ${bubble}
+      </div>`
+    : bubble;
+}
+
+/** An uploaded or local image. */
+export function bubbleImage(
+  src: string,
+  alt: string,
+  style = "",
+): TemplateResult {
+  return html`<span class="thread-image"
+    ><img
+      src=${src}
+      alt=${alt}
+      loading="lazy"
+      decoding="async"
+      style=${INLINE_IMAGE_STYLE + style}
+    /><span class="image-filename">Image</span></span
+  >`;
+}
+
 export function userBubble(
   content: string,
   attachmentsOnly = false,
 ): TemplateResult {
+  const answered = answeredQuestion(content);
+  if (answered) return answered;
   const { text, images, files } = userBubbleParts(content);
   const visibleText = attachmentsOnly ? nothing : fencedUserText(text);
   // Invariant: Keep the interpolations flush against each other: the bubble is
   // `white-space: pre-wrap`, so template whitespace would create a gap after
   // the prose and before the upload previews.
-  return html`${visibleText}${images.map(
-    ({ url, alt }) =>
-      html`<span class="thread-image"
-        ><img
-          src=${resolveUrl(renderingBackend(), url)}
-          alt=${alt || "image.png"}
-          loading="lazy"
-          decoding="async"
-          style=${INLINE_IMAGE_STYLE}
-        /><span class="image-filename">Image</span></span
-      >`,
-  )}${files.map(
+  return html`${visibleText}${images.map(({ url, alt }) => {
+    const sent = sentImage(url);
+    return bubbleImage(
+      sent?.local ?? resolveUrl(renderingBackend(), url),
+      alt || "image.png",
+      sent?.style,
+    );
+  })}${files.map(
     (f) =>
       html`<a
         href=${resolveUrl(renderingBackend(), f.url)}
@@ -147,3 +180,15 @@ export function userBubble(
       >`,
   )}`;
 }
+
+type PageMessage = Readonly<{ id?: string; content: string }>;
+/** What plugins get of a message, with an id only once that stays. */
+export const forPlugins = ({ id = "", content }: PageMessage): PageMessage =>
+  id && !/^(op|row:live):/.test(id) ? { id, content } : { content };
+
+const bubbleContent = point("message.user", ({ content }) =>
+  userBubble(content),
+);
+/** The content of a bubble for a message a person sent. */
+export const personMessage: typeof bubbleContent = (message, agent) =>
+  bubbleContent(forPlugins(message), agent);

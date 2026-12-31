@@ -1,11 +1,151 @@
 import { expect } from "bun:test";
 import { join } from "node:path";
 import { expect as browserExpect } from "playwright/test";
-import { captureErrors, runBrowserTests, type BrowserTest } from "./harness";
+import {
+  addServerCookie,
+  startServer,
+  stopServer,
+  captureErrors,
+  screenshot,
+  runBrowserTests,
+  type BrowserTest,
+} from "./harness";
 import { gotoRoot, openSettingsPanel } from "./app_page";
 import { startOAuthMcpServer } from "../backend/fixtures/mcp_oauth_server";
 
 export const tests: BrowserTest[] = [
+  // Feature: #4344 owners can sign in to MCP from chat without exposing the request to guests.
+  async function test_mcp_chat_sign_in(browser) {
+    const server = await startServer({ auth: true });
+    const { base } = server;
+    try {
+      for (const width of [1280, 412]) {
+        const oauth = startOAuthMcpServer();
+        const page = await browser.newPage({
+          viewport: { width, height: 915 },
+          hasTouch: width === 412,
+        });
+        const errors = captureErrors(page);
+        try {
+          await addServerCookie(page.context(), server);
+          const configured = await page.request.put(
+            `${base}api/settings/mcp-servers`,
+            {
+              data: {
+                text: JSON.stringify({
+                  mcpServers: { tracker: { url: oauth.url } },
+                }),
+              },
+            },
+          );
+          expect(configured.ok()).toBeTrue();
+          const requestAccess = async () => {
+            const { agent } = await (
+              await page.request.post(`${base}__browser-test/seed-mcp-sign-in`)
+            ).json();
+            await page.goto("about:blank");
+            await page.goto(`${base}#agent=${agent}`);
+            await page
+              .locator("#input:enabled")
+              .fill("Check my tracker account.");
+            await page.locator("#send").click();
+            await page.getByText("Please sign in.", { exact: true }).waitFor();
+            return agent;
+          };
+          const refused = await requestAccess();
+          const card = page.locator("#question-dock .question-card");
+          await card.getByRole("button", { name: "Not now" }).click();
+          await page.getByText("Went on without it.").waitFor();
+          await browserExpect(card).toHaveCount(0);
+          const other = await requestAccess();
+          const agent = await requestAccess();
+          await browserExpect(card).toContainText(
+            "Sign in to the MCP server tracker?",
+          );
+          const view = `${base}api/conversations/${agent}/view`;
+          const details = `${base}api/conversations/${agent}`;
+          for (const url of [view, details])
+            expect(await (await page.request.get(url)).text()).toContain(
+              "signInTo",
+            );
+          const link = await page.request.post(
+            `${base}api/settings/share-links`,
+            { data: { label: "Review tracker", agent } },
+          );
+          expect(link.ok()).toBeTrue();
+          const guest = await browser.newPage({
+            viewport: { width, height: 915 },
+          });
+          try {
+            await guest.goto(new URL((await link.json()).path, base).href);
+            await guest.getByText("Please sign in.", { exact: true }).waitFor();
+            await browserExpect(guest.locator(".question-card")).toHaveCount(0);
+            for (const url of [view, details]) {
+              const guestView = await guest.request.get(url);
+              expect(guestView.ok()).toBeTrue();
+              expect(await guestView.text()).not.toContain("signInTo");
+            }
+          } finally {
+            await guest.close();
+          }
+          await page.reload();
+          await browserExpect(card).toContainText(new URL(oauth.url).host);
+          const shots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
+          if (shots)
+            await page.screenshot({ path: `${shots}/mcp-${width}.png` });
+          const activate = async (name: string) => {
+            const button = card.getByRole("button", { name, exact: true });
+            await browserExpect(
+              page.locator("#question-dock.moved"),
+            ).toHaveCount(0);
+            await browserExpect(button).toBeEnabled();
+            await button.scrollIntoViewIfNeeded();
+            expect(
+              await button.evaluate((el) => {
+                const { left, right, top, bottom } = el.getBoundingClientRect();
+                return [left + 8, right - 8].every((x) =>
+                  [top + 8, bottom - 8].every((y) =>
+                    el.contains(el.ownerDocument.elementFromPoint(x, y)),
+                  ),
+                );
+              }),
+            ).toBeTrue();
+            if (width === 412) await button.tap();
+            else await button.press("Enter");
+          };
+          oauth.denyNext();
+          await activate("Sign in");
+          await browserExpect(card).toContainText("Sign-in cancelled");
+          await activate("Try again");
+          await page.getByText("Checked account.", { exact: true }).waitFor();
+          await browserExpect(card).toHaveCount(0);
+          await page.reload();
+          await page.getByText("Checked account.", { exact: true }).waitFor();
+          const history = await (await page.request.get(view)).json();
+          expect(
+            history.blocks.filter(
+              (row: { role: string; text: string }) =>
+                row.role === "user" && row.text.includes("Answer: Signed in"),
+            ),
+          ).toHaveLength(1);
+          await page.goto(`${base}#agent=${other}`);
+          await page.getByText("Checked account.", { exact: true }).waitFor();
+          await browserExpect(card).toHaveCount(0);
+          expect(oauth.calls).toEqual(["whoami", "whoami"]);
+          await page.goto(`${base}#agent=${refused}`);
+          await page.getByText("Went on without it.").waitFor();
+          await browserExpect(card).toHaveCount(0);
+          expect(oauth.grants).toEqual(["authorization_code"]);
+          expect(errors).toEqual([]);
+        } finally {
+          await page.close();
+          await oauth.stop();
+        }
+      }
+    } finally {
+      await stopServer(server);
+    }
+  },
   // Regression: #3539 typed MCP servers JSON survives the settings load.
   async function test_real_mcp_checks_show_safe_status_without_a_conversation(
     browser,
@@ -53,13 +193,13 @@ export const tests: BrowserTest[] = [
         await route.fallback();
       });
       await page.locator("#settings-btn").click();
-      await page.locator('#settings-nav button[data-cat="agents"]').click();
-      await page.getByRole("button", { name: /^MCP servers / }).click();
+      await page.locator('#settings-nav button[data-cat="plugins"]').click();
+      await page.getByRole("button", { name: "Servers None" }).click();
       await page
-        .getByRole("region", { name: "MCP servers", exact: true })
+        .getByRole("region", { name: "Servers", exact: true })
         .waitFor();
       const section = page.getByRole("region", {
-        name: "MCP servers",
+        name: "Servers",
         exact: true,
       });
       const callback = page.getByRole("textbox", {
@@ -115,12 +255,18 @@ export const tests: BrowserTest[] = [
         "connection refused",
       );
       expect(await row("closed_http").innerText()).not.toContain("Retry");
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Servers 2 failed" }).click();
       await row("tracker")
         .getByRole("button", { name: "Check tracker", exact: true })
         .click();
       await row("tracker")
         .getByText("Needs sign-in", { exact: true })
         .waitFor();
+      await page.keyboard.press("Escape");
+      await page
+        .getByRole("button", { name: "Servers 1 needs sign-in" })
+        .click();
       await Promise.all([
         page.waitForURL((url) => url.href === new URL("/", base).href),
         row("tracker")
@@ -130,10 +276,10 @@ export const tests: BrowserTest[] = [
       expect(oauth.grants).toEqual(["authorization_code"]);
       await page.locator(".agent").first().waitFor();
       await page.locator("#settings-btn").click();
-      await page.locator('#settings-nav button[data-cat="agents"]').click();
-      await page.getByRole("button", { name: /^MCP servers / }).click();
+      await page.locator('#settings-nav button[data-cat="plugins"]').click();
+      await page.getByRole("button", { name: /^Servers/ }).click();
       await page
-        .getByRole("region", { name: "MCP servers", exact: true })
+        .getByRole("region", { name: "Servers", exact: true })
         .waitFor();
       await row("tracker").getByText("Connected", { exact: true }).waitFor();
       expect(await row("tracker").innerText()).toContain("1 tools");
@@ -155,7 +301,7 @@ export const tests: BrowserTest[] = [
       expect(await status.innerText()).not.toContain(process.execPath);
       await page.setViewportSize({ width: 412, height: 915 });
       await browserExpect(
-        page.getByRole("button", { name: "Close MCP servers", exact: true }),
+        page.getByRole("button", { name: "Close Servers", exact: true }),
       ).toBeVisible();
       await row("healthy").scrollIntoViewIfNeeded();
       const box = await row("healthy").boundingBox();
@@ -165,7 +311,7 @@ export const tests: BrowserTest[] = [
         .getByRole("button", { name: "Check healthy", exact: true })
         .click();
       await page
-        .getByRole("button", { name: "Close MCP servers", exact: true })
+        .getByRole("button", { name: "Close Servers", exact: true })
         .click();
       await page.locator("#settings-close").click();
       await page.waitForFunction(async () => {
@@ -216,7 +362,12 @@ export const tests: BrowserTest[] = [
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          text: JSON.stringify({ mcpServers: { paste: { url: oauth.url } } }),
+          text: JSON.stringify({
+            mcpServers: {
+              paste: { url: oauth.url },
+              tracker: { url: oauth.url },
+            },
+          }),
         }),
       });
       expect(configured.status).toBe(200);
@@ -228,8 +379,8 @@ export const tests: BrowserTest[] = [
         ),
       ).toBe(true);
       await openSettingsPanel(page);
-      await page.locator('#settings-nav button[data-cat="agents"]').click();
-      await page.getByRole("button", { name: /^MCP servers/ }).click();
+      await page.locator('#settings-nav button[data-cat="plugins"]').click();
+      await page.getByRole("button", { name: /^Servers/ }).click();
       expect(
         await page
           .getByRole("textbox", { name: "OAuth callback URL" })
@@ -293,6 +444,44 @@ export const tests: BrowserTest[] = [
       await row.getByText("Connected", { exact: true }).waitFor();
       expect(oauth.grants).toEqual(["authorization_code"]);
       expect(await answer.count()).toBe(0);
+      const seeded = await fetch(`${base}__browser-test/seed-mcp-sign-in`, {
+        method: "POST",
+      });
+      const { agent } = (await seeded.json()) as { agent: string };
+      await page.goto("about:blank");
+      await page.goto(`${remote}#agent=${agent}`);
+      await page.locator("#input:enabled").fill("Check my tracker account.");
+      await page.locator("#send").tap();
+      const card = page.locator("#question-dock .question-card");
+      await browserExpect(card).toContainText(new URL(oauth.url).host);
+      await screenshot(page, "mcp-card/asked-390");
+      await card.getByRole("button", { name: "Sign in", exact: true }).tap();
+      const [approval] = await Promise.all([
+        context.waitForEvent("page"),
+        card.getByRole("link", { name: "Open tracker sign-in" }).tap(),
+      ]);
+      await approval.waitForURL(/^http:\/\/127\.0\.0\.1\/mcp-oauth-callback\?/);
+      const pasted = card.getByRole("textbox");
+      await pasted.fill(
+        `http://127.0.0.1/somewhere-else${new URL(approval.url()).search}`,
+      );
+      await card.getByRole("button", { name: "Finish sign-in" }).tap();
+      await browserExpect(card).toContainText("Paste the full address");
+      await screenshot(page, "mcp-card/paste-390");
+      await page.route(
+        "**/api/settings/mcp-servers/status",
+        (route) => route.abort(),
+        { times: 1 },
+      );
+      await page.evaluate(() =>
+        document.dispatchEvent(new Event("visibilitychange")),
+      );
+      await browserExpect(card).toContainText("Couldn’t check MCP sign-in");
+      await browserExpect(pasted).toHaveValue(/somewhere-else/);
+      await pasted.fill(approval.url());
+      await card.getByRole("button", { name: "Finish sign-in" }).tap();
+      await page.getByText("Checked account.", { exact: true }).waitFor();
+      await browserExpect(card).toHaveCount(0);
       expect(errors).toEqual([]);
     } finally {
       await context.close();

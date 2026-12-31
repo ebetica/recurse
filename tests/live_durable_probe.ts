@@ -32,10 +32,8 @@ import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { systemBeforeUserHook } from "../src/agents/durable/system_order.ts";
 import { Prompts, type PromptsDeps } from "../src/agents/runtime/prompts";
 import { AgentTools, type AgentToolsDeps } from "../src/agents/tools";
-import {
-  captureMemorySnapshot,
-  renderMemoryPrompt,
-} from "../src/agents/runtime/memory_snapshot";
+import { captureMemorySnapshot } from "../src/extensions/plugins/memory/snapshot";
+import { renderMemoryPrompt } from "../src/extensions/plugins/memory/server";
 import { projectStatuses } from "../src/agents/tree_view";
 import { escapeReminderMarkers } from "../src/reminder_text";
 import {
@@ -146,8 +144,6 @@ async function recurseSections(
   };
   const agentTools = await AgentTools.create({
     config,
-    gitReady: () => true,
-    targetIsGitRepo: () => true,
   } as unknown as AgentToolsDeps);
   const prompts = new Prompts({
     displayName: "Recurse",
@@ -158,15 +154,16 @@ async function recurseSections(
       agentTools.conversationEffortLine(conv),
     projectStatuses,
     effectiveWorkdir: () => repo,
-    memoryPrompt: async (id: string) =>
-      renderMemoryPrompt(await captureMemorySnapshot(id, dataDir), dataDir),
     now: () => NOW,
   } as unknown as PromptsDeps);
   const convs = [parent, self, ...children];
   return {
     recurse_agent: escapeReminderMarkers(prompts.buildContextBlock(self)),
     recurse_memory: escapeReminderMarkers(
-      await prompts.captureMemoryPrompt(self),
+      renderMemoryPrompt(
+        await captureMemorySnapshot(String(self.id), dataDir),
+        dataDir,
+      ),
     ),
     recurse_runtime: escapeReminderMarkers(
       prompts.runtimeContextBlock(self, repo),

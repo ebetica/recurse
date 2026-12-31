@@ -1,4 +1,5 @@
 // Markdown rendering shared by the browser thread and server-side text checks.
+export { checkMarkdown, matchMarkdownQuote } from "./check.js";
 export {
   escapedHtml,
   MATH_PLACEHOLDER_ATTR,

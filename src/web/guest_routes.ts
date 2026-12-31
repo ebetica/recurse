@@ -1,7 +1,10 @@
-// Routes a share-link guest may call: one Artifact or subtree reads, plus messages, uploads,
-// comments and edits on messaging links. Default deny: request auth refuses routes not named
-// here and checks the named agent (`{cid}`, or the `agent`/`owner` query) is in
-// the link's subtree before any handler runs.
+// Base share-link policy: subtree reads and messaging-link writes. Plugins can
+// change it, but only after authentication. Request auth applies the selected
+// scope and checks the named agent before any handler runs.
+
+import type { ShareLink } from "../auth";
+import { isGuestPermission, type GuestPermission } from "../plugin";
+import type { Points } from "../shared/extension_points";
 
 /** The share-link pages themselves; public, and they read a guest cookie. */
 export const sharedLinkPath = (path: string): boolean =>
@@ -12,21 +15,20 @@ type GuestScope = "none" | "cid" | "agent" | "owner";
 const CID = "/api/conversations/([^/]+)";
 type Write = "json" | "any";
 type Route = [readonly string[], RegExp, GuestScope, Write?];
-const ARTIFACT_ROUTES: readonly Route[] = [
+const ROUTES: readonly Route[] = [
   [["GET"], /^\/$/, "none"],
   [["GET"], /^\/static\/.+$/, "none"],
   [["GET"], /^\/api\/access$/, "none"],
-  [
-    ["GET"],
-    /^\/api\/artifacts(?:\/([^/]+)\/(?:file|page|comments))?$/,
-    "agent",
-  ],
-];
-const ROUTES: readonly Route[] = [
-  ...ARTIFACT_ROUTES,
-  [["GET"], /^\/api\/artifacts\/(?:revision|[^/]+\/versions)$/, "agent"],
+  [["GET"], /^\/api\/v1\/agents\/([^/]+)\/files$/, "cid"],
+  [["GET", "HEAD"], /^\/api\/v1\/agents\/([^/]+)\/files\/.+$/s, "cid"],
+  [["PUT"], /^\/api\/v1\/agents\/([^/]+)\/files\/.+$/s, "cid", "any"],
   [["GET"], /^\/api\/(?:version|status|tree|tree\/events)$/, "none"],
   [["GET"], /^\/c\/([^/]+)$/, "cid"],
+  [
+    ["GET"],
+    /^\/api\/v1\/agents\/([^/]+)\/(?:events|prompt|usage|tool-calls\/[^/]+)$/,
+    "cid",
+  ],
   [
     ["GET"],
     new RegExp(
@@ -41,33 +43,71 @@ const ROUTES: readonly Route[] = [
     ),
     "cid",
   ],
+  [["GET", "POST"], /^\/name$/, "none", "any"],
   [["POST"], new RegExp(`^${CID}/deliver$`), "cid", "json"],
   [["PATCH"], new RegExp(`^${CID}/diff/base$`), "cid", "json"],
   [["PUT"], new RegExp(`^${CID}/tree/file$`), "cid", "any"],
   [["GET"], new RegExp(`^${CID}/attachment-crops$`), "cid", "any"],
   [["DELETE"], new RegExp(`^${CID}/attachment-crops/[^/]+$`), "cid", "any"],
-  [["POST"], /^\/api\/artifacts\/[^/]+\/comments$/, "agent", "json"],
-  [["PUT"], /^\/api\/artifacts\/[^/]+\/comments\/[^/]+$/, "agent", "json"],
-  [["DELETE"], /^\/api\/artifacts\/[^/]+\/comments\/[^/]+$/, "agent", "any"],
   [["POST"], /^\/api\/attachments$/, "owner", "any"],
-  [["DELETE"], /^\/api\/attachments\/[^/]+$/, "owner", "any"],
+  [["PUT", "DELETE"], /^\/api\/attachments\/[^/]+$/, "owner", "any"],
 ];
 
-/**
- * How a guest may make this request: the agent the subtree check reads, and
- * the messaging-link write kind (`json` refuses cross-site form bodies).
- */
-export function guestRoute(
+export const guestPolicy: Points["request.guest"] = (
+  link,
+  { method, path },
+) => {
+  if (link.kind !== "tree") return false;
+  for (const [methods, pattern, scope, write] of ROUTES) {
+    const match = methods.includes(method) ? pattern.exec(path) : null;
+    if (match)
+      return { scope, cid: scope === "cid" ? match[1] : undefined, write };
+  }
+  return false;
+};
+
+// The policy can change guest access, not access to the owner's account or plugin management.
+const protectedRoute =
+  /^\/(?:plugins|access|api\/(?:plugins-tool|plugins|backend-keys|backends|v1\/(?:access|plugins|providers|settings|remotes|update)))(?:\/|$)/;
+// These actions can create an unrestricted agent, execute commands or publish arbitrary paths.
+const protectedPost =
+  /^\/api\/(?:conversations(?:\/spawn)?|v1\/agents(?:\/[^/]+\/(?:shells|files\/show))?)\/?$/;
+export async function guestRoute(
+  decide: Points["request.guest"],
+  link: ShareLink,
   method: string,
   path: string,
-  artifact?: string,
-): { scope: GuestScope; cid: string | null; write: Write | null } | null {
-  const routes = artifact === undefined ? ROUTES : ARTIFACT_ROUTES;
-  for (const [methods, pattern, scope, write = null] of routes) {
-    const match = methods.includes(method) ? pattern.exec(path) : null;
-    if (artifact !== undefined && match?.[1] && match[1] !== artifact)
-      return null;
-    if (match) return { scope, cid: scope === "cid" ? match[1]! : null, write };
+  query: URLSearchParams,
+  params: (method: string, path: string) => Record<string, string>,
+): Promise<Exclude<GuestPermission, boolean> | null> {
+  if (
+    protectedRoute.test(path) ||
+    (method === "POST" && protectedPost.test(path))
+  )
+    return null;
+  const { agents, artifact } = link.scope;
+  try {
+    const rule = await decide(
+      {
+        kind: link.kind,
+        canMessage: link.can_message,
+        scope: {
+          agents,
+          artifact: artifact
+            ? { id: artifact.id, version: artifact.version }
+            : undefined,
+        },
+      },
+      {
+        method,
+        path,
+        query: new URLSearchParams(query),
+        params: params(method, path),
+      },
+    );
+    if (rule === true) return { scope: "none" };
+    return isGuestPermission(rule) && rule ? rule : null;
+  } catch {
+    return null;
   }
-  return null;
 }

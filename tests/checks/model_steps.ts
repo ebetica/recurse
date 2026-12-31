@@ -6,7 +6,8 @@
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
-/** Actions of a spec's Next, and those it lists as environment actions. */
+/** Actions of a spec's Next (or of the one operator it is a call of), and those
+ * it lists as environment actions. */
 export function modelActions(source: string): {
   all: string[];
   environment: string[];
@@ -29,7 +30,9 @@ export function modelActions(source: string): {
       ([word]) => !seen.has(word) && bodies.has(word) && primed(word, seen),
     );
   };
-  const next = (bodies.get("Next") ?? "").replace(/^Next\s*==/, "");
+  const body = bodies.get("Next") ?? "";
+  const called = /^Next\s*==\s*(\w+)\([^()]*\)\s*$/.exec(body)?.[1];
+  const next = (called ? bodies.get(called)! : body).replace(/^.*?==/, "");
   const all = [
     ...new Set(
       [...next.matchAll(/\b(\w+)\b/g)]

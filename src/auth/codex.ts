@@ -25,8 +25,6 @@ import {
   truthy,
 } from "./oauth";
 
-export { accountId } from "./codex_cli";
-
 const defaultRandom = (size: number): Uint8Array =>
   new Uint8Array(randomBytes(size));
 

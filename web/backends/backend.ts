@@ -15,6 +15,8 @@ export class Backend {
   readonly base: string;
   readonly connectionHealth: ConnectionHealth;
   apiVersion: number | null = null;
+  /** Its server returns the same agent when a create is sent again. */
+  createTakesId = false;
   compatibility: "incompatible" | "unknown" = "unknown";
   directUrl = "";
   readonly api: ReturnType<typeof createApiClient>["api"];

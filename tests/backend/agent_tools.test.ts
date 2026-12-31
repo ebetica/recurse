@@ -24,7 +24,7 @@ test("live CLI help and prompt budget match across checkout paths", async () => 
   const trash = await mkdtemp(join(tmpdir(), "recurse-prompt-budget-trash-"));
   try {
     await mkdir(join(relocated, "tools"));
-    await mkdir(join(relocated, ".git"));
+    await Bun.$`git init -q ${relocated}`;
     await cp(join(repo, ".agents"), join(relocated, ".agents"), {
       recursive: true,
     });

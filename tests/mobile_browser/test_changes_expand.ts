@@ -1,6 +1,7 @@
 import { expect } from "bun:test";
 import { openPhonePane } from "./pane_layout";
 import type { Page } from "playwright";
+import { expect as browserExpect } from "playwright/test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import pythonDiff from "./fixtures/diff-highlight.json";
@@ -486,5 +487,34 @@ const highlightingTests: BrowserTest[] = [1280, 412].map(
     },
 );
 tests.push(...highlightingTests);
+
+tests.push(
+  // Regression: #4479 Changes claimed to show a last loaded version when its first read never answered.
+  async function test_changes_first_read_that_never_answers(browser, base) {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+    });
+    try {
+      const page = await context.newPage();
+      const errors = captureErrors(page);
+      const { pane } = await openChanges(page, base, false);
+      let held = 0;
+      await page.route("**/api/conversations/*/diff*", () => {
+        held++;
+      });
+      await page.clock.install();
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await pane.getByText("Loading changes…", { exact: true }).waitFor();
+      await browserExpect.poll(() => held).toBeGreaterThan(0);
+      await page.clock.runFor(31_000);
+      await browserExpect(pane.locator(".diff-empty")).toHaveText(
+        "Couldn’t load changes.",
+      );
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  },
+);
 
 if (import.meta.main) await runBrowserTests([["changes-expand", tests]]);

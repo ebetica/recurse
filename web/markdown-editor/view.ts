@@ -341,6 +341,21 @@ export function mountEditor(
       return true;
     },
     handleDOMEvents: {
+      mousedown(view, event) {
+        // With no browser selection, ProseMirror takes any press for a drag of
+        // its remembered text, and the new selection misses its first letters.
+        const { selection, tr } = view.state;
+        if (
+          event.button === 0 &&
+          selection instanceof TextSelection &&
+          !selection.empty &&
+          !document.getSelection()?.rangeCount
+        )
+          view.dispatch(
+            tr.setSelection(TextSelection.create(tr.doc, selection.anchor)),
+          );
+        return false;
+      },
       paste(_, event) {
         const file = event.clipboardData?.files[0];
         if (

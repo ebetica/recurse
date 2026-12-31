@@ -63,6 +63,8 @@ const timeout = setTimeout(
 );
 const deadline = stopping.signal;
 const SERVER_IDLE_ALLOWANCE = 120;
+// Bun collects garbage in every thread for about 40 seconds after work ends.
+const GC_AFTER_WORK_MS = 45_000;
 async function until(check: () => Promise<boolean>, label: string) {
   while (!(await check())) {
     deadline.throwIfAborted();
@@ -216,7 +218,7 @@ try {
     return [
       "list_pi_models",
       "cleanup_retired_tool_details",
-      "recover_artifact_deletions",
+      "server_ready_plugins",
     ].every((step) => log.includes(`[startup] step=${step} `));
   }, "startup background work finished");
   const runtimeStart = (
@@ -303,6 +305,11 @@ try {
     const state = await api(`/api/conversations/${cid}`);
     return state.status === "idle" && !state.active_run;
   }, "no running turn before request-free idle window");
+  const lastRequest = Date.now();
+  await until(
+    async () => Date.now() - lastRequest >= GC_AFTER_WORK_MS,
+    "garbage collection after the last request had time to finish",
+  );
   const serverQuiet = await quiet(deadline, "server idle", server.pid);
   const windows = [];
   const indexed = join(data, "repo");

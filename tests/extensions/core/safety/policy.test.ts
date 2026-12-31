@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { buildReviewerSystemPrompt } from "../../../../src/extensions/core/safety/policy.ts";
-import { buildReviewSystemPrompt } from "../../../../src/extensions/core/safety/review.ts";
+import { buildReviewerSystemPrompt } from "../../../../src/extensions/plugins/safety-review/policy.ts";
+import { buildReviewSystemPrompt } from "../../../../src/extensions/plugins/safety-review/review.ts";
 import recorded from "./fixtures/acting-agent.json";
 
 describe("reviewer prompt", () => {

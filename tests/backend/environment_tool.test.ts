@@ -31,7 +31,9 @@ test("native env set, unset, list, and file load reach the next bash call", asyn
     { action: "set", name: "SET_VAR", value: "it's set" },
     { action: "set", name: "__proto__", value: "retained" },
     { action: "set", name: "RECURSE_WORKSPACE_ROOT", value: "/" },
-    { action: "load", path: "protected.env" },
+    { action: "set", name: "HOME", value: world.work },
+    { action: "load", path: "~/protected.env" },
+    { action: "unset", names: ["HOME"] },
     { action: "unset", names: ["GONE", "ABSENT"] },
     { action: "list" },
   ];
@@ -62,7 +64,7 @@ test("native env set, unset, list, and file load reach the next bash call", asyn
   ]);
   const opened = await world.host.open("c1");
   const safety = await import(
-    new URL("../../src/extensions/core/safety/durable.ts", import.meta.url).href
+    new URL("../../src/safety/durable.ts", import.meta.url).href
   );
   await safety.setSafetyReviewOff(opened.conversation, true, context);
   await world.host.send("c1", "set variables", "r1");
@@ -75,10 +77,10 @@ test("native env set, unset, list, and file load reach the next bash call", asyn
   expect(outputs[3]).toContain(
     "RECURSE_WORKSPACE_ROOT is set by Recurse and cannot be overridden.",
   );
-  expect(outputs[4]).toContain(
+  expect(outputs[5]).toContain(
     "PI_SAFETY_OFF is set by Recurse and cannot be overridden.",
   );
-  expect(outputs.slice(5)).toEqual([
+  expect(outputs.slice(7)).toEqual([
     "Unset GONE.\nABSENT had no override. An ambient default may still remain.",
     "FROM_FILE=***\nMULTI=***\nSET_VAR=***\n__proto__=***",
   ]);
@@ -120,13 +122,20 @@ test("a PATH override sends a read-only bash command to review instead of runnin
   await mkdir(bin);
   await writeFile(join(bin, "ls"), `#!/bin/sh\ntouch ${marker}\n`);
   await chmod(join(bin, "ls"), 0o755);
+  const probe = crypto.randomUUID();
+  await writeFile(
+    join(reviewed.work, "first.env"),
+    `PATH=${bin}:/usr/bin:/bin\nPROBE_VAR=${probe}\n`,
+  );
+  let review = "";
+  let result = "";
   const before = reviewed.faux.state.callCount;
   reviewed.faux.setResponses([
     fauxAssistantMessage(
       [
         fauxToolCall(
           "env_vars",
-          { action: "set", name: "PATH", value: `${bin}:/usr/bin:/bin` },
+          { action: "load", path: "first.env" },
           { id: "path" },
         ),
       ],
@@ -134,11 +143,25 @@ test("a PATH override sends a read-only bash command to review instead of runnin
     ),
     fauxAssistantMessage("OK"),
     fauxAssistantMessage(
-      [fauxToolCall("bash", { command: "ls" }, { id: "ls" })],
-      {
-        stopReason: "toolUse",
-      },
+      [
+        fauxToolCall("env_vars", {
+          action: "load",
+          path: "$PROBE_VAR/second.env",
+        }),
+      ],
+      { stopReason: "toolUse" },
     ),
+    (request) => {
+      review = JSON.stringify(request.messages);
+      return fauxAssistantMessage("OK");
+    },
+    (request) => {
+      result = JSON.stringify(request.messages.at(-1));
+      return fauxAssistantMessage(
+        [fauxToolCall("bash", { command: "ls" }, { id: "ls" })],
+        { stopReason: "toolUse" },
+      );
+    },
     fauxAssistantMessage("DENY: test refusal"),
     fauxAssistantMessage([fauxText("done")]),
   ]);
@@ -146,7 +169,11 @@ test("a PATH override sends a read-only bash command to review instead of runnin
   await reviewed.host.send("c1", "list files", "r2");
   await opened.conversation.waitForIdle(context);
   expect(existsSync(marker)).toBe(false);
-  expect(reviewed.faux.state.callCount - before).toBe(5);
+  expect(reviewed.faux.state.callCount - before).toBe(7);
+  for (const text of [review, result]) {
+    expect(text.includes(probe)).toBe(false);
+    expect(text).toContain("$PROBE_VAR/second.env");
+  }
   await reviewed.host.close();
 }, 30_000);
 

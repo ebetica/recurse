@@ -225,18 +225,7 @@ describe("comment policy", () => {
       expect(
         (
           await captureFixture(
-            [
-              "git",
-              "add",
-              "src/local.ts",
-              "tools",
-              "src/extensions",
-              "web/a.jsx",
-              "web/a.css",
-              "src/a.tsx",
-              "tests/a.js",
-              headerBaseline,
-            ],
+            ["git", "add", ...missingHeaders, "tests/a.js", headerBaseline],
             { cwd },
           )
         ).exitCode,

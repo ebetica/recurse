@@ -31,7 +31,8 @@
       <button id="new-list" class="icon-btn lg" title="New top-level agent" aria-label="New top-level agent"></button>
     </div>
   </div>
-  <div id="sidebar-script-notice" hidden></div>
+  <div id="sidebar-script-notice" class="sidebar-notice" hidden></div>
+  <div id="plugin-notice" class="sidebar-notice" hidden></div>
   <nav id="agent-list" aria-label="Agent tree" role="tree"></nav>
   <div id="sidebar-foot">
     <details id="shortcut-pane">
@@ -104,6 +105,7 @@
 </div>
 <span id="connection-announcement" class="sr-only" role="status"
   aria-live="polite" aria-atomic="true"></span>
+<div id="page-status" class="menu menu-note" role="status" hidden></div>
 <main id="main">
   <span id="tree-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></span>
   <div id="topbar">
@@ -120,13 +122,17 @@
       <span id="conv-title">Agents</span>
       <span id="title-copied" aria-live="polite">Copied ID</span>
       <span class="chip badge accent" id="chip-kids"></span>
-      <span class="chip badge" id="chip-permissions"></span>
+      <button class="chip badge" id="chip-permissions" type="button" popovertarget="permissions-panel"></button>
+      <div id="permissions-panel" class="menu" popover aria-label="Permissions"></div>
       <span class="chip badge environment-chip" id="chip-environment"></span>
       <span class="chip badge warn" id="chip-queued" role="img">
         <span class="queue-count" aria-hidden="true"></span>
         <svg data-icon="MESSAGE_ICON"></svg>
       </span>
       <span class="chip badge warn" id="chip-state" role="img"><svg data-icon="ALERT_ICON"></svg></span>
+      <button id="people-here" type="button" popovertarget="people-here-list" aria-haspopup="menu"
+        aria-expanded="false" hidden></button>
+      <div id="people-here-list" class="menu" popover role="menu" aria-label="Who's here"></div>
     </div>
     <span id="key-mode" role="status" aria-live="polite">Normal</span>
     <div id="top-actions" role="group" aria-label="Agent actions">
@@ -153,9 +159,10 @@
     <button id="scroll-btn" aria-label="Scroll to latest">
       <svg data-icon="SCROLL_DOWN_ICON"></svg>
     </button>
+    <div id="question-dock"></div>
     <div id="attachments"></div>
     <div id="composer-card">
-      <div id="status-bar" role="group" aria-label="Status bar" hidden></div>
+      <div id="status-details" hidden></div>
       <div id="composer-shell">
         <div id="pane-finder" class="menu composer-popup" data-pane-finder role="group" aria-label="Pane finder">
           <label class="sr-only" for="pane-finder-query">Open a pane</label>
@@ -174,48 +181,45 @@
         </div>
         <div id="composer" class="composer-box">
           <div id="skill-menu" class="menu composer-popup" role="listbox" aria-label="Commands and skills"></div>
-          <input id="file-input" type="file" multiple hidden>
           <textarea id="input" rows="1" maxlength="100000" autocomplete="off" placeholder="Message this agent…" class="composer-input"
             aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false"></textarea>
-          <button id="attach" class="btn quiet" type="button" title="Attach file" aria-label="Attach file">
-            <svg data-icon="ATTACH_ICON"></svg>
-          </button>
+          <span id="composer-start"><span id="composer-preview" class="choice-pill" aria-hidden="true"><svg data-icon="NEW_ICON"></svg></span></span>
           <div id="conv-controls">
+            <div id="model-row">
+              <button id="model-trigger" class="choice-pill" type="button" popovertarget="model-menu" aria-keyshortcuts="e Shift+M"
+                aria-expanded="false" title="Choose effort level (e or Shift+M)" aria-label="Choose effort level"><span class="model-name"></span></button>
+              <div id="model-menu" class="menu" popover="auto" tabindex="-1" role="dialog" aria-label="Effort level">
+                <div id="effort-slider"><input id="effort-range" type="range" step="1" aria-label="Effort level"></div>
+                <p id="effort-model" role="status" aria-live="polite"></p>
+                <div id="safety-row">
+                  <button id="safety-btn" type="button" role="switch" aria-checked="true" aria-label="Safety review, on">
+                    <span class="track"><span class="knob"></span></span>
+                    <span class="lbl">Safety review</span>
+                  </button>
+                  <p id="safety-reason" hidden></p>
+                </div>
+              </div>
+            </div>
             <button id="safety-warning" type="button" popovertarget="model-menu" aria-haspopup="dialog" hidden>
               <svg data-icon="SAFETY_OFF_ICON"></svg>
             </button>
             <button id="downgrade-chip" type="button" popovertarget="downgrade-popover" aria-label="Model downgraded — details" title="Model downgraded — details" hidden><span aria-hidden="true">!</span></button>
             <div id="downgrade-popover" class="menu form" popover="auto" tabindex="-1" role="dialog" aria-label="Provider model downgrade"></div>
-            <div id="model-controls">
-              <div id="context-control">
-                <span id="context-mini" role="meter" aria-valuemin="0"></span>
-                <button id="context-indicator" type="button" aria-haspopup="dialog"
-                  aria-controls="context-surface" aria-expanded="false" aria-keyshortcuts="Shift+C" disabled></button>
-              </div>
-              <div id="model-row">
-                <button id="model-trigger" class="choice-pill" type="button" popovertarget="model-menu" aria-keyshortcuts="e Shift+M"
-                  aria-expanded="false" title="Choose effort level (e or Shift+M)" aria-label="Choose effort level"><span class="model-name"></span></button>
-                <div id="model-menu" class="menu" popover="auto" tabindex="-1" role="dialog" aria-label="Effort level">
-                  <div id="effort-slider"><input id="effort-range" type="range" step="1" aria-label="Effort level"></div>
-                  <p id="effort-model" role="status" aria-live="polite"></p>
-                  <div id="safety-row">
-                    <button id="safety-btn" type="button" role="switch" aria-checked="true" aria-label="Safety review, on">
-                      <span class="track"><span class="knob"></span></span>
-                      <span class="lbl">Safety review</span>
-                    </button>
-                    <p id="safety-reason" hidden></p>
-                  </div>
-                </div>
-              </div>
+            <span id="composer-actions"></span>
+            <div id="status-bar" role="group" aria-label="Status bar" hidden></div>
+            <div id="context-control">
+              <span id="context-mini" role="meter" aria-valuemin="0"></span>
+              <button id="context-indicator" type="button" aria-haspopup="dialog"
+                aria-controls="context-surface" aria-expanded="false" aria-keyshortcuts="Shift+C" disabled></button>
             </div>
           </div>
           <button id="send" class="btn primary composer-send" type="button" title="Send" aria-controls="send-menu" disabled>
             <svg data-icon="SEND_ICON"></svg>
           </button>
           <div id="send-menu" class="menu" popover="manual" role="menu" aria-label="Send options">
-            <button id="send-btw" class="menu-item" type="button" role="menuitem" aria-labelledby="send-btw-label" aria-describedby="send-btw-description">
-              <span id="send-btw-label">Ask in side chat</span>
-              <span id="send-btw-description" hidden></span>
+            <button id="send-alternate" class="menu-item" type="button" role="menuitem" aria-labelledby="send-alternate-label" aria-describedby="send-alternate-description">
+              <span id="send-alternate-label"></span>
+              <span id="send-alternate-description" hidden></span>
             </button>
           </div>
         </div>

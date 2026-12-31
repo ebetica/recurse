@@ -1,5 +1,6 @@
+import { pluginApi } from "../durable_host/plugin_api";
 /** A DurableHost over one Durable conversation "c1" with a faux model. */
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { Config } from "../../../../src/config";
@@ -29,6 +30,7 @@ export function testDeps(
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
   return {
     dataDir,
+    pluginApi,
     trashDir: join(dataDir, "trash"),
     piAgentDir: dataDir,
     load,
@@ -43,7 +45,6 @@ export function testDeps(
     promptSnapshot: async () => ({
       foreword: "You are a test agent.",
       recurse_agent: "agent",
-      recurse_memory: "memory",
       recurse_runtime: "runtime",
       recurse_tree: "tree",
       recurse_tools: "tools",
@@ -100,6 +101,55 @@ export function fauxHost(
     focusWaitMs,
   );
   return { faux, host, records, work };
+}
+
+export const rows = async (host: DurableHost, cid: string) =>
+  (await host.view(cid, { limit: 50 })).blocks.map((b) => [
+    b.role,
+    b.kind === "tool_call" ? `${String(b.name)}:${String(b.result)}` : b.text,
+  ]);
+
+function* procStats() {
+  for (const name of readdirSync("/proc")) {
+    if (!/^\d+$/.test(name)) continue;
+    let stat: string;
+    try {
+      stat = readFileSync(`/proc/${name}/stat`, "utf8");
+    } catch {
+      continue;
+    }
+    const comm = stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    if (fields[0] !== "Z")
+      yield {
+        pid: Number(name),
+        comm,
+        parent: Number(fields[1]),
+        group: Number(fields[2]),
+      };
+  }
+}
+
+export function daemonsOf(parent: number): number[] {
+  const found: number[] = [];
+  for (const proc of procStats())
+    if (proc.comm === "pi-env" && proc.parent === parent) found.push(proc.pid);
+  return found;
+}
+
+export function processAlive(pid: number): boolean {
+  try {
+    return !readFileSync(`/proc/${pid}/stat`, "utf8")
+      .slice(-80)
+      .includes(") Z ");
+  } catch {
+    return false;
+  }
+}
+
+export function groupAlive(pgid: number): boolean {
+  for (const proc of procStats()) if (proc.group === pgid) return true;
+  return false;
 }
 
 /** Poll `check` every 10 ms until it holds; throws after `ms`. */
@@ -229,6 +279,7 @@ export async function switchoverWorld(sink: LogSink = { write: () => {} }) {
     config: new Config({ env }),
     sink,
   });
+  instance.durable.deps.pluginApi = pluginApi;
   // Drive the maintenance owner directly, without a background watcher.
   instance.lifecycle.importFinal = true;
   const faux = fauxProvider({ tokensPerSecond: 20000 });

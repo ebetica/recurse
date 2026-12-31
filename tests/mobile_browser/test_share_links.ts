@@ -14,7 +14,8 @@ import { gotoRoot, openSettingsPanel, showAgentList } from "./app_page";
 import { openPhonePane } from "./pane_layout";
 import { expectHitCorners, themeColors } from "./page_checks";
 import { generateTheme, themePalettes } from "../../src/themes";
-import { addComment } from "../../src/artifacts/index";
+import { get, publish } from "../../src/extensions/plugins/artifacts";
+import { addComment } from "../../src/extensions/plugins/artifacts/artifacts/index";
 import { closeDetails, showCategory } from "./settings_support";
 
 const git = async (cwd: string, ...args: string[]) => {
@@ -209,8 +210,13 @@ export const tests: BrowserTest[] = [
       });
       try {
         await page.goto(`${server.base}${link.path.slice(1)}`);
-        await page.waitForURL(/#agent=/);
-        const attach = page.getByRole("button", { name: "Attach file" });
+        await page.waitForURL(/\/name#agent=/);
+        await page.getByLabel("Your name").fill("Visitor");
+        await page.getByRole("button", { name: "Continue" }).click();
+        await page.waitForURL(/\/#agent=/);
+        const attach = page.getByRole("button", {
+          name: "Add photos and files",
+        });
         await browserExpect(attach).toBeDisabled();
         tree.resolve();
         const [chooser] = await Promise.all([
@@ -247,6 +253,18 @@ export const tests: BrowserTest[] = [
         await screenshot(page, "share-links/guest-message-390");
         await browserExpect(page.locator("#model-trigger")).toHaveCount(0);
         await browserExpect(page.locator("#send-menu")).toHaveCount(0);
+        await page.getByRole("button", { name: "Back to agents" }).click();
+        const rename = page.getByRole("link", {
+          name: "Visitor, change your name",
+        });
+        await expectHitCorners(rename);
+        await screenshot(page, "share-links/guest-list-390");
+        await rename.click();
+        await page.getByLabel("Your name").fill("Owner");
+        await page.getByRole("button", { name: "Save" }).click();
+        await browserExpect(page.locator("#brand-name")).toHaveText(
+          "Shared link · Owner",
+        );
         expect(refused).toEqual([]);
         expect(errors).toEqual([]);
       } finally {
@@ -274,9 +292,17 @@ export const tests: BrowserTest[] = [
       const { agent, id } = (await (
         await ownerRequest("__browser-test/seed-artifact-sections", {
           markdown:
-            "# Shared report\n\nOnly this report is shared.\n\n## Field checks\n\n- [x] Record counts\n- [ ] Review results\n\n| Site | Count |\n| --- | ---: |\n| Lake | 12 |\n| Marsh | 8 |\n",
+            "# Shared report\n\nOnly this report is shared.\n\n## Field checks\n\n- [x] Record counts\n- [ ] Review results\n\n| Site | Count |\n| --- | ---: |\n| Lake | 12 |\n| Marsh | 8 |\n\n[Counts](counts.txt) and [Notes](notes.md)\n",
         })
       ).json()) as { agent: string; id: string };
+      const dirs = {
+        artifactsDir: join(server.data, "data", "artifact_repos"),
+        trashDir: join(server.data, "data", "trash"),
+      };
+      const repo = String((await get(dirs, agent, id)).repo_path);
+      await Bun.write(join(repo, "counts.txt"), "Lake: 12");
+      await Bun.write(join(repo, "notes.md"), "# Field notes");
+      await publish(dirs, agent, id);
       const owner = await openPage(browser, {
         viewport: { width: 1280, height: 844 },
         permissions: ["clipboard-read", "clipboard-write"],
@@ -423,37 +449,13 @@ export const tests: BrowserTest[] = [
         },
       ]);
       const version = listed[0]!.version;
-      const comments = `${server.base}api/artifacts/${id}/comments`;
-      const asked = (await (
-        await ownerRequest(`api/artifacts/${id}/comments?agent=${agent}`, {
-          version,
-          quote: "Only this report is shared.",
-          text: "Check the counts",
-        })
-      ).json()) as { id: string };
-      expect(
-        (
-          await fetch(`${comments}/${asked.id}?agent=${agent}`, {
-            method: "PUT",
-            headers: {
-              cookie: server.cookie,
-              "content-type": "application/json",
-              origin: server.base.slice(0, -1),
-            },
-            body: JSON.stringify({ rev: 1, status: "sent" }),
-          })
-        ).ok,
-      ).toBeTrue();
       await ownerRequest(`api/artifacts/${id}/comments?agent=${agent}`, {
         version,
-        quote: "Field checks",
-        text: "Unsent owner note",
+        quote: "Only this report is shared.",
+        text: "Check the counts",
       });
       await addComment(
-        {
-          artifactsDir: join(server.data, "data", "artifact_repos"),
-          trashDir: join(server.data, "data", "trash"),
-        },
+        dirs,
         agent,
         id,
         {
@@ -467,34 +469,11 @@ export const tests: BrowserTest[] = [
           quote: "Only this report is shared.",
           text: "Counts checked",
         },
-        "sent",
       );
       const landing = `${server.base}#agent=${agent}&artifact=${id}&view=artifact&version=${version}`;
       const { context, page, errors } = await openPage(browser, {
         viewport: { width: 1280, height: 844 },
       });
-      await page.addInitScript(
-        ([key, batch]) => localStorage.setItem(key, batch),
-        [
-          "recurse-unmarked-comments-v1",
-          JSON.stringify([
-            {
-              until: Date.now() + 60_000,
-              items: [
-                {
-                  agent,
-                  artifact: id,
-                  id: "0123456789abcdef",
-                  replacement: "fedcba9876543210",
-                  rev: 1,
-                  text: "Owner's unmarked comment",
-                  anchor: { version, quote: "Only this report is shared." },
-                },
-              ],
-            },
-          ]),
-        ],
-      );
       const writes: string[] = [];
       page.on("request", (request) => {
         if (request.method() !== "GET" && request.url().includes("/comments"))
@@ -505,7 +484,7 @@ export const tests: BrowserTest[] = [
         await browserExpect(
           page.locator(".report-doc").getByText("Only this report is shared."),
         ).toBeVisible();
-        const cards = page.locator(".report-comment-sent");
+        const cards = page.locator(".comment-thread");
         await browserExpect(cards.locator(".report-comment-body")).toHaveText([
           "Check the counts",
           "Counts checked",
@@ -515,7 +494,7 @@ export const tests: BrowserTest[] = [
           "Owner · Agent",
         ]);
         await browserExpect(
-          page.getByRole("button", { name: /^Resolve/ }),
+          page.getByRole("button", { name: /^(Resolve|Reply)/ }),
         ).toHaveCount(0);
         await browserExpect(
           page.getByText(/couldn’t be marked sent/),
@@ -612,6 +591,8 @@ export const tests: BrowserTest[] = [
         await browserExpect(report).toContainText(
           "Only this report is shared.",
         );
+        await Bun.write(join(repo, "counts.txt"), "Later count");
+        await Bun.write(join(repo, "notes.md"), "# Later notes");
         const later = (await (
           await ownerRequest("__browser-test/publish-review-artifact", {
             agent,
@@ -635,6 +616,21 @@ export const tests: BrowserTest[] = [
           "naturalWidth",
           224,
         );
+        for (const [name, path, text] of [
+          ["Notes", "notes.md", "Field notes"],
+          ["Counts", "counts.txt", "Lake: 12"],
+        ] as const) {
+          const link = report.getByRole("link", { name, exact: true });
+          await browserExpect(link).toHaveAttribute("target", "_blank");
+          const opened = page.waitForEvent("popup");
+          await link.click();
+          const tab = await opened;
+          await browserExpect(tab.locator("body")).toContainText(text);
+          const url = new URL(tab.url());
+          expect(url.searchParams.get("path")).toBe(path);
+          expect(url.searchParams.get("version")).toBe(version);
+          await tab.close();
+        }
         for (const hash of [
           `agent=${agent}`,
           `agent=${agent}&artifact=${other.id}`,
@@ -765,18 +761,15 @@ export const tests: BrowserTest[] = [
           .filter({ hasText: `Shared ${width}` })
           .waitFor();
         await openSettingsPanel(page);
-        await showCategory(page, "remotes");
+        await showCategory(page, "access");
         const section = page.locator(".share-links");
-        await browserExpect(section).toContainText(
-          "Links created here share all messages from the selected agent and its subagents.",
-        );
         await section.getByRole("button", { name: /^Create link/ }).click();
         const sheet = page.getByRole("region", { name: "Create link" });
         await sheet
           .getByLabel("Label", { exact: true })
           .fill(`Friend ${width}`);
         await sheet
-          .getByLabel("Agent", { exact: true })
+          .getByLabel("Agent to share, with its messages and subagents")
           .selectOption({ label: `Shared ${width}` });
         await browserExpect(sheet.getByLabel("7 days")).toBeChecked();
         await sheet.getByLabel("30 days").check();

@@ -25,6 +25,20 @@ const access = read();
 /** The share-link guest using this page, or null for the owner. */
 export const guest: Guest | null = access?.role === "guest" ? access : null;
 
+/** Whose comments this page writes; the same id the server stores as their author. */
+export const reader = guest ? `guest.${guest.id}` : "operator";
+
+/** The name the signed-in person typed in this browser, now; another tab may change it. */
+export function personName(): string | null {
+  if (guest || typeof document === "undefined") return null;
+  const value = /(?:^|; )recurse_name=([^;]+)/.exec(document.cookie ?? "")?.[1];
+  try {
+    return value ? decodeURIComponent(value) : null;
+  } catch {
+    return null;
+  }
+}
+
 export const sharedArtifact = guest?.link.artifact;
 
 /**

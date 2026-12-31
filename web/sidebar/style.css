@@ -8,6 +8,7 @@
   padding: var(--space-5) var(--space-5) var(--space-3); }
 #brand, .backend-heading strong { font-weight: 600; font-size: 0.84375rem; color: var(--text); }
 .backend-heading strong { color: color-mix(in srgb, var(--text) 70%, var(--muted)); }
+#brand-name a { color: var(--accent); }
 #brand img { width: 24px; height: 24px; flex: none; }
 
 #agent-list { flex: 1; min-width: 0; min-height: 0; max-width: 100%;
@@ -239,6 +240,7 @@
   #sidebar #brand { min-height: calc(48px + env(safe-area-inset-top));
     box-sizing: border-box; padding: env(safe-area-inset-top) var(--space-3) 0; }
   #brand-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #brand-name a { display: inline-block; min-width: 44px; line-height: 44px; }
   #agent-list-actions { display: flex; flex: none; margin-left: auto; }
   #agent-list .agent, .tree-section-toggle { min-height: 44px; }
   .tree-section-toggle { align-items: center; }
@@ -317,17 +319,17 @@
   .tree-section-header:not(:has(:focus-visible)) .section-actions,
   .agent:not(:focus-visible):not(:has(:focus-visible)) .row-actions { display: none; }
 }
-/* The sidebar script's failure banner and the notice after an agent's change. */
-#sidebar-script-notice[hidden] { display: none; }
-#sidebar-script-notice > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2);
+/* A failing plugin or sidebar script, and an agent's change to the script. */
+.sidebar-notice[hidden] { display: none; }
+.sidebar-notice > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2);
   margin: var(--space-2) var(--space-3) 0; padding: var(--space-2) var(--space-3); border-radius: 10px;
   font-size: 0.78125rem; background: var(--panel-2); }
-#sidebar-script-notice > .sidebar-script-error { color: var(--danger); border: 1px solid var(--danger);
+.sidebar-notice > .sidebar-notice-error { color: var(--danger); border: 1px solid var(--danger);
   background: color-mix(in srgb, var(--danger) 8%, transparent); }
-#sidebar-script-notice span { flex: 1 1 10em; min-width: 0; max-height: 6em; overflow: auto; overflow-wrap: anywhere; }
-#sidebar-script-notice button { min-height: 32px; padding: 0 var(--space-2); border: 0; border-radius: 6px;
+.sidebar-notice span { flex: 1 1 10em; min-width: 0; max-height: 6em; overflow: auto; overflow-wrap: anywhere; }
+.sidebar-notice button { min-height: 32px; padding: 0 var(--space-2); border: 0; border-radius: 6px;
   background: none; color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; }
-@media (hover: none) { #sidebar-script-notice button { min-height: 44px; min-width: 44px; } }
+@media (hover: none) { .sidebar-notice button { min-height: 44px; min-width: 44px; } }
 #hold-menu { position: fixed; z-index: var(--z-toast); display: flex; flex-direction: column;
   align-items: center; -webkit-user-select: none; user-select: none; }
 #hold-menu[hidden] { display: none; }

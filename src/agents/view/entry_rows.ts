@@ -2,6 +2,7 @@
 // Legacy notices retain text but never acquire live state or navigation.
 
 import type { ModelResponse } from "../../shared/conversation_view";
+import { MESSAGE_ORIGINS } from "../../shared/message_origins";
 import { modelResponse } from "./model_response";
 import {
   describeTurnFailure,
@@ -14,6 +15,9 @@ import {
   providerUsage,
   toolCallDetails,
   toolStat,
+  CODEMODE_CALLS_MAX,
+  codemodeText,
+  codemodeOverflow,
   truncateToolDetail,
   validCostScope,
   validUsageCost,
@@ -31,6 +35,7 @@ export interface Block {
   readonly text: string;
   /** Bounded latest bold heading; full thinking is lazy-loaded by offset. */
   readonly thinking?: string | null;
+  /** The same for a live reply and the stored one that replaces it. */
   readonly thinking_key?: string;
   readonly has_thinking?: true;
   readonly thinking_start_ms?: number;
@@ -44,6 +49,7 @@ export interface Block {
   readonly usage: JsonObject | null;
   readonly stat: ToolStat | null;
   readonly call_id: string | null;
+  readonly callStartMs?: number;
   readonly artifact_id?: string;
   readonly order: number;
   readonly offset: number;
@@ -131,7 +137,7 @@ const BG_SHELL_NOTICE_BODY_MAX = 8000;
 const BG_SHELL_COMMAND_MAX = 80;
 const BG_SHELL_LABEL_MAX = 160;
 const BG_SHELL_SINGLE_RE =
-  /^Shell `([^`]+)` \((.*)\) (exited (\S+)|killed by (\S+)) after (\S+)/u;
+  /^Shell `([^`]+)` \((.*)\) (exited (\S+)|killed by \S+|lost its connection; .*) after (\S+)/u;
 const BG_SHELL_FAILED_RE = /^Shell `([^`]+)` failed to start:(.*)$/su;
 const BG_SHELL_BATCH_RE = /^(\d+) background commands completed/u;
 const COMPACTION_NOTICE_CUSTOM_TYPE = "recurse.compaction-notice";
@@ -267,8 +273,8 @@ function originOf(value: string, role: string, content?: unknown): string {
     if (!line.startsWith("[recurse-origin:") || !line.endsWith("]")) continue;
     const claimed = pythonStrip(line.slice("[recurse-origin:".length, -1));
     if (claimed === "user") return "operator";
-    if (claimed === "operator" || claimed === "agent") return claimed;
-    if (["service", "scheduled", "platform"].includes(claimed)) return claimed;
+    if ((MESSAGE_ORIGINS as readonly string[]).includes(claimed))
+      return claimed;
   }
   return "user";
 }
@@ -336,8 +342,6 @@ export function displayToolArgs(
   return value;
 }
 
-const CODEMODE_CALLS_MAX = 100;
-const CODEMODE_TEXT_MAX = 300;
 const CODEMODE_STATUSES = new Set(["running", "ok", "error", "cancelled"]);
 
 /** The arguments a `tool_call` hook changed the call to, from its result's
@@ -366,10 +370,6 @@ export function hookEnvironmentLines(details: unknown): string | null {
 /** Bound a codemode result's details.calls to plain one-line display fields. */
 export function codemodeCalls(details: unknown): JsonObject[] | null {
   if (!object(details) || !Array.isArray(details.calls)) return null;
-  const text = (value: unknown): string =>
-    typeof value === "string"
-      ? truncateToolDetail(oneLine(value), CODEMODE_TEXT_MAX)
-      : "";
   const calls: JsonObject[] = [];
   for (const call of details.calls.slice(0, CODEMODE_CALLS_MAX)) {
     if (!object(call)) continue;
@@ -377,8 +377,8 @@ export function codemodeCalls(details: unknown): JsonObject[] | null {
       ? (call.status as string)
       : "running";
     const entry: JsonObject = {
-      name: text(call.name) || "tool",
-      args: text(call.args),
+      name: codemodeText(call.name) || "tool",
+      args: codemodeText(call.args),
       status,
       stat: toolStat(
         typeof call.name === "string" ? call.name : null,
@@ -388,7 +388,7 @@ export function codemodeCalls(details: unknown): JsonObject[] | null {
     };
     if (typeof call.durationMs === "number" && call.durationMs >= 0)
       entry.durationMs = Math.round(call.durationMs);
-    const error = text(call.error).replace(
+    const error = codemodeText(call.error).replace(
       /^Tool call blocked: (?=\[pi-safety\])/,
       "",
     );
@@ -400,41 +400,8 @@ export function codemodeCalls(details: unknown): JsonObject[] | null {
     typeof details.omitted_calls === "number" && details.omitted_calls > 0
       ? Math.floor(details.omitted_calls)
       : 0;
-  const omitted =
-    Math.max(0, details.calls.length - CODEMODE_CALLS_MAX) + alreadyOmitted;
-  if (omitted > 0) {
-    const summary = new Map<string, JsonObject>();
-    for (const call of details.calls.slice(CODEMODE_CALLS_MAX)) {
-      if (!object(call)) continue;
-      const stat = toolStat(text(call.name), call.args, null);
-      const name = text(call.name) || "tool";
-      const key = JSON.stringify([name, stat.kind, stat.action]);
-      const counted = summary.get(key) ?? {
-        name,
-        stat: { kind: stat.kind, action: stat.action },
-        count: 0,
-      };
-      counted.count = Number(counted.count) + 1;
-      const totals = counted.stat as JsonObject;
-      for (const field of ["added", "removed"])
-        if (typeof stat[field] === "number")
-          totals[field] = Number(totals[field] ?? 0) + Number(stat[field]);
-      summary.set(key, counted);
-    }
-    if (alreadyOmitted)
-      summary.set("omitted", {
-        name: "tool",
-        stat: { kind: "other" },
-        count: alreadyOmitted,
-      });
-    calls.push({
-      name: "",
-      args: "",
-      status: "omitted",
-      omitted,
-      summary: [...summary.values()],
-    });
-  }
+  const overflow = codemodeOverflow(details.calls, alreadyOmitted);
+  if (overflow) calls.push(overflow);
   return calls;
 }
 
@@ -558,15 +525,14 @@ function bgShellNotice(entry: JsonObject): [string, string] | null {
   const single = BG_SHELL_SINGLE_RE.exec(body);
   if (single !== null) {
     const command = oneLineBounded(single[2]!, BG_SHELL_COMMAND_MAX);
-    const outcome =
-      single[4] !== undefined ? `exit ${single[4]}` : `killed by ${single[5]}`;
+    const outcome = single[4] !== undefined ? `exit ${single[4]}` : single[3]!;
     return [
       "Background shell finished · `" +
         command +
         "` · " +
         outcome +
         " · " +
-        single[6],
+        single[5],
       body,
     ];
   }
@@ -818,11 +784,9 @@ export function entryRows(entryId: string, entry: JsonObject): EntryRows {
         : {}),
       ...(modelTime === null ? {} : { model_time_ms: modelTime }),
       ...(thinking === null ? {} : { thinking }),
+      ...(entry.thinkingKey ? { thinking_key: String(entry.thinkingKey) } : {}),
       ...(info?.hasThinking || entry.hasThinking === true
-        ? {
-            has_thinking: true,
-            thinking_key: String(entry.thinkingKey ?? "") || undefined,
-          }
+        ? { has_thinking: true }
         : {}),
       ...(typeof entry.thinkingStartMs === "number"
         ? { thinking_start_ms: entry.thinkingStartMs }
@@ -853,6 +817,7 @@ export function entryRows(entryId: string, entry: JsonObject): EntryRows {
           name: typeof name === "string" && name ? name : "tool",
           args: displayToolArgs(name, args),
           call_id: callId,
+          callStartMs: messageEpochMs(messageValue.timestamp) ?? undefined,
           input:
             typeof name === "string" &&
             ["bash", "shell"].includes(name.toLowerCase())

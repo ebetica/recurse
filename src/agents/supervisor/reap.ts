@@ -52,6 +52,7 @@ import {
 import type { AgentNodes } from "../runtime/agent_nodes";
 import type { ConfigActions } from "../runtime/config_actions";
 import type { CropOperation } from "../runtime/attachments/crop";
+import type { UploadPart } from "../runtime/attachments";
 import type { UploadSource } from "../runtime/attachments/publish";
 
 /** Seconds one agent-store close may take inside a reap. */
@@ -164,6 +165,7 @@ export interface ReapDeps {
       filename: string,
       options?: {
         crop?: CropOperation;
+        part?: UploadPart;
         held?: <T>(work: () => Promise<T>) => Promise<T>;
       },
     ): Promise<Record<string, unknown>>;
@@ -186,15 +188,14 @@ export interface ReapDeps {
   /** tool_details.retire_conversation (swallows its own OSError). */
   retireToolDetails(cid: string): void | Promise<void>;
   /** Preserve live Artifacts and receipts; prune empty owner storage. */
-  pruneArtifactOwner?(cid: string): Promise<unknown>;
+  deleted?(cid: string): void;
+  cleanup?(agent: string): Promise<void>;
   /** prompts._drop_turn_system_prompt(conv, drop_capture=True). */
   dropTurnSystemPrompt(
     conv: ConversationRecord,
     dropCapture: boolean,
   ): Promise<void>;
   viewCache: { drop(cid: string): unknown };
-  /** After agents were deleted: each environment retires worktrees they held. */
-  afterReap?(): void;
   /** SupervisorDelivery.deliver. */
   deliver(
     cid: string,
@@ -438,7 +439,7 @@ export class SupervisorReap {
   /** Retire cid-keyed files for a conversation with no record. */
   async retireOrphanFiles(d: string): Promise<void> {
     await this.deps.retireToolDetails(d);
-    await this.deps.pruneArtifactOwner?.(d);
+    await this.deps.cleanup?.(d);
     await this.retireReviewerJournal(d);
     await this.deps.serviceBindings.unbindServiceConversation(d);
     await this.retireLedgerResidue(d);
@@ -604,7 +605,7 @@ export class SupervisorReap {
           return [true, null, [conv, protectedIds, protectedFiles], tempEntry];
         },
       );
-      if (outcome[0]) await this.deps.pruneArtifactOwner?.(d);
+      if (outcome[0]) await this.deps.cleanup?.(d);
       return outcome;
     } finally {
       await this.unlinkLockFiles(d);
@@ -895,6 +896,7 @@ export class SupervisorReap {
     job = 0,
   ): string[] {
     const deletedSet = new Set(deletedIds);
+    for (const id of deletedSet) this.deps.deleted?.(id);
     for (const d of doomed) {
       if (!deletedSet.has(d)) continue;
       this.deps.nodes.dropNode(d);
@@ -1102,14 +1104,14 @@ export class SupervisorReap {
     owner: string | null,
     data: UploadSource,
     filename: string,
-    crop?: CropOperation,
+    options: { crop?: CropOperation; part?: UploadPart } = {},
   ): Promise<Record<string, unknown>> {
     if (!owner) throw new KeyError("attachment owner not found");
     const saved = await this.deps.agentTemp.addConversationUpload(
       owner,
       data,
       filename,
-      { crop, held: (work) => this.withFileOp(owner, work) },
+      { ...options, held: (work) => this.withFileOp(owner, work) },
     );
     if (saved === null || typeof saved !== "object" || Array.isArray(saved))
       throw new RuntimeError(`upload worker returned ${typeof saved}`);
@@ -1223,7 +1225,6 @@ export class SupervisorReap {
     await fenced(() => this.cleanupAgentTemps(cleanup), signal);
     if (deleted.length) {
       agentTemp.markTrashDrainDue();
-      this.deps.afterReap?.();
     }
     for (const deletedId of deleted)
       logEvent(this.deps.log, INFO, "agent_reaped", {

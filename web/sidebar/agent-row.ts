@@ -2,6 +2,7 @@
 // last activity and the draft placeholder. The agent list and the
 // active-agent dialog share it; click behaviour is passed in.
 import { html, nothing, type TemplateResult } from "lit";
+import { point } from "../../src/shared/extension_points/index.js";
 import { html as staticHtml, unsafeStatic } from "lit/static-html.js";
 import { styleMap } from "lit/directives/style-map.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
@@ -10,6 +11,7 @@ import { environmentRowChip } from "../environments.js";
 import {
   presentAgentState,
   queuedDescription,
+  QUESTION_DESCRIPTION,
   queuedLabel,
 } from "../agent-status.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
@@ -142,55 +144,72 @@ export function agentRowT(
     @dblclick=${open ? nothing : onDbl}
   >
     <div class="row1">
-      <span
-        class="agent-state ${agentState.key}"
-        role="img"
-        aria-label=${agentState.description}
-        title=${agentState.description}
-      >
-        <span class="state-mark" aria-hidden="true"></span>
-      </span>
-      ${n.safety_off ? SAFETY_OFF_TAG : nothing}
-      <span class="title">${n.title}</span>
-      ${environmentRowChip(n.id, n.machine)}
-      ${
-        n.children
-          ? html`<span
-              class="badge accent kids"
-              title=${`${n.children} subagent${n.children > 1 ? "s" : ""}`}
-              >${unsafeHTML(kidsBadge(n.children))}</span
-            >`
-          : nothing
-      }
-      ${Object.keys(shownTags(n.id, Date.now() / 1000))
-        .filter((name) => !["pinned", "snoozed", "archived"].includes(name))
-        .map(
-          (name) =>
-            html`<span class="badge" title=${`Tag: ${name}`}>${name}</span>`,
-        )}
-      ${showTakeoverTag ? TAKEN_OVER_TAG : nothing}
-      ${
-        n.queued
-          ? html`<span
-              class="badge warn queue-badge"
-              role="img"
-              aria-label=${queuedDescription(n.queued)}
-              title=${queuedDescription(n.queued)}
-            >
-              <span aria-hidden="true">${queuedLabel(n.queued)}</span>
-              ${unsafeHTML(MESSAGE_ICON)}
-            </span>`
-          : nothing
-      }
-      ${
-        e.actions
-          ? rowButtons(e.actions, n.id, n.title, n.id === state.cursorId)
-          : nothing
-      }
-      <span class="time" title="Last activity ${relTime(n.updated)}">
-        <span class="time-label">${relTime(n.updated)}</span>
-        ${n.unread ? html`<span class="agent-unread" role="img" aria-label=${`${n.title} — new reply, not yet viewed`} title="New reply, not yet viewed"></span>` : nothing}
-      </span>
+      ${point(
+        "sidebar.row",
+        (n) => html`
+          <span
+            class="agent-state ${agentState.key}"
+            role="img"
+            aria-label=${agentState.description}
+            title=${agentState.description}
+          >
+            <span class="state-mark" aria-hidden="true"></span>
+          </span>
+          ${n.safety_off ? SAFETY_OFF_TAG : nothing}
+          <span class="title">${n.title}</span>
+          ${environmentRowChip(n.machine)}
+          ${n.children
+            ? html`<span
+                class="badge accent kids"
+                title=${`${n.children} subagent${n.children > 1 ? "s" : ""}`}
+                >${unsafeHTML(kidsBadge(n.children))}</span
+              >`
+            : nothing}
+          ${Object.keys(shownTags(n.id, Date.now() / 1000))
+            .filter((name) => !["pinned", "snoozed", "archived"].includes(name))
+            .map(
+              (name) =>
+                html`<span class="badge" title=${`Tag: ${name}`}
+                  >${name}</span
+                >`,
+            )}
+          ${showTakeoverTag ? TAKEN_OVER_TAG : nothing}
+          ${n.queued
+            ? html`<span
+                class="badge warn queue-badge"
+                role="img"
+                aria-label=${queuedDescription(n.queued)}
+                title=${queuedDescription(n.queued)}
+              >
+                <span aria-hidden="true">${queuedLabel(n.queued)}</span>
+                ${unsafeHTML(MESSAGE_ICON)}
+              </span>`
+            : nothing}
+          ${n.question
+            ? html`<span
+                class="badge warn"
+                role="img"
+                aria-label=${QUESTION_DESCRIPTION}
+                title=${QUESTION_DESCRIPTION}
+                ><span aria-hidden="true">?</span></span
+              >`
+            : nothing}
+          ${e.actions
+            ? rowButtons(e.actions, n.id, n.title, n.id === state.cursorId)
+            : nothing}
+          <span class="time" title="Last activity ${relTime(n.updated)}">
+            <span class="time-label">${relTime(n.updated)}</span>
+            ${n.unread
+              ? html`<span
+                  class="agent-unread"
+                  role="img"
+                  aria-label=${`${n.title} — new reply, not yet viewed`}
+                  title="New reply, not yet viewed"
+                ></span>`
+              : nothing}
+          </span>
+        `,
+      )(n)}
     </div>
   </${tag}>`;
 }

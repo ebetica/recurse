@@ -2,6 +2,7 @@ export {
   requestTiming,
   timed,
   timingDetail,
+  timingFailure,
   timingId,
   withRequestTiming,
 } from "./request_timing";

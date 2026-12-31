@@ -946,13 +946,12 @@ export const tests: BrowserTest[] = [
     const { context, page, errors } = await openPage(browser, {
       viewport: { width: 1280, height: 800 },
     });
+    await postFixture(base, "seed-context-viewer");
+    const tree = await page.request.get(base + "api/tree");
+    await page.route(base + "api/tree", (route) =>
+      route.fulfill({ response: tree }),
+    );
     await gotoRoot(page, base);
-    await page.locator(".agent").first().waitFor();
-    expect(
-      (
-        await page.request.post(base + "__browser-test/seed-context-viewer")
-      ).ok(),
-    ).toBeTrue();
     const other = page.locator('.agent[data-id="context-other"]');
     const root = page.locator(`.agent[data-id="${cid}"]`);
     const viewUrl = `${base}api/conversations/${cid}/view`;
@@ -1015,37 +1014,22 @@ export const tests: BrowserTest[] = [
       label: string,
       many = false,
     ): Promise<string> => {
-      let marker = "";
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const response = await page.request.post(base + endpoint);
-        expect(response.ok(), endpoint).toBeTrue();
-        marker = ((await response.json()) as { marker: string }).marker;
-        const view = (await (await page.request.get(viewUrl)).json()) as {
-          blocks?: Array<{ text?: string }>;
-        };
-        if (
-          (view.blocks ?? []).some((block) =>
-            (block.text ?? "").includes(marker),
+      await other.click();
+      const response = await page.request.post(base + endpoint);
+      expect(response.ok(), endpoint).toBeTrue();
+      const { marker } = await response.json();
+      await root.click();
+      await browserExpect
+        .poll(() => staleRow(marker).count(), commandPoll(label, 8_000))
+        .toBe(1);
+      if (many)
+        await browserExpect
+          .poll(
+            () => page.locator(".msg").count(),
+            commandPoll(`${label} (full snapshot)`, 8_000),
           )
-        ) {
-          await other.click();
-          await root.click();
-          try {
-            await browserExpect
-              .poll(() => staleRow(marker).count(), commandPoll(label, 8_000))
-              .toBe(1);
-            if (many)
-              await browserExpect
-                .poll(
-                  () => page.locator(".msg").count(),
-                  commandPoll(`${label} (full snapshot)`, 8_000),
-                )
-                .toBeGreaterThanOrEqual(50);
-            return marker;
-          } catch {}
-        }
-      }
-      throw new Error(`snapshot never rebuilt: ${label}`);
+          .toBeGreaterThanOrEqual(50);
+      return marker;
     };
     const bulk = await seedSnapshot(
       "__browser-test/seed-bulk-thread",
@@ -1087,7 +1071,6 @@ export const tests: BrowserTest[] = [
     expect(await staleRow(small).count()).toBe(1);
     clearMode = "pass";
     viewMode = "grow";
-    await other.click();
     const race = await seedSnapshot(
       "__browser-test/seed-bulk-thread",
       "race",

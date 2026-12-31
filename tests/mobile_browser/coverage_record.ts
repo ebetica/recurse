@@ -1,7 +1,10 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, normalize, relative } from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright";
-import { APP_CSS_SOURCES } from "../../src/launcher/frontend_assets";
+import {
+  APP_CSS_SOURCES,
+  PREVIEW_CSS_SOURCES,
+} from "../../src/launcher/frontend_assets";
 import {
   cssRules,
   decodeMappings,
@@ -17,8 +20,8 @@ const CSS_SOURCES: Record<string, readonly string[]> = {
     "node_modules/dockview/dist/styles/dockview.css",
     "web/dock/style.css",
   ],
-  "/static/diff.css": ["web/diff/style.css"],
-  "/static/files.css": ["web/files/style.css"],
+  "/static/previews.css": PREVIEW_CSS_SOURCES,
+  "/static/code-editor.css": ["web/code-editor/style.css"],
   "/static/excalidraw/index.css": ["web/image-preview/style.css"],
   "/static/pane-powerbar.css": ["web/panes/powerbar.css"],
 };

@@ -2,6 +2,10 @@
 // A vertical wheel zooms about the pointer, 1.2x per notch either way, so
 // scrolling back undoes it; a horizontal or Shift wheel pans once zoomed and
 // navigates at fit. Arrow keys pan once zoomed. Touch gestures are unchanged.
+import { SLOP_PX } from "../touch-hold.js";
+
+const editableBox = 'mark.report-cbox[role="button"]';
+
 export function imageCommentHint(pointer?: string): string {
   if (pointer ? pointer !== "mouse" : matchMedia("(pointer: coarse)").matches)
     return "Hold to comment";
@@ -135,6 +139,7 @@ export function installFrameZoom(
     x = Math.max(-limitX, Math.min(limitX, x));
     y = Math.max(-limitY, Math.min(limitY, y));
     frame.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+    frame.style.setProperty("--image-scale", String(scale));
     viewport.dataset.zoomed = String(scale > 1);
     if (!controls) reset.hidden = scale === 1;
   };
@@ -221,8 +226,11 @@ export function installFrameZoom(
     if (pointers.size > 1) {
       pinched = true;
       tap.time = 0;
+      for (const id of pointers.keys()) viewport.setPointerCapture(id);
+      return;
     }
-    viewport.setPointerCapture(event.pointerId);
+    const box = (event.target as Element).closest(editableBox);
+    (box ?? viewport).setPointerCapture(event.pointerId);
   });
   viewport.addEventListener("pointermove", (event) => {
     const old = pointers.get(event.pointerId);
@@ -230,6 +238,14 @@ export function installFrameZoom(
     const next = { x: event.clientX, y: event.clientY };
     const dx = next.x - old.x,
       dy = next.y - old.y;
+    const onBox = (event.target as Element).matches(editableBox);
+    if (
+      pointers.size === 1 &&
+      (onBox || (!moved && event.pointerType !== "mouse")) &&
+      Math.hypot(dx, dy) <= SLOP_PX
+    )
+      return;
+    if (onBox) viewport.setPointerCapture(event.pointerId);
     if (Math.hypot(dx, dy) > 1) moved = true;
     if (pointers.size === 2) {
       const other = [...pointers.entries()].find(
@@ -264,6 +280,7 @@ export function installFrameZoom(
       event.pointerType !== "mouse" &&
       !moved &&
       !pinched &&
+      !(event.target as Element).matches(editableBox) &&
       !frame.hasPointerCapture(event.pointerId)
     ) {
       // Invariant: Taps are timed by when they happened, so a busy page

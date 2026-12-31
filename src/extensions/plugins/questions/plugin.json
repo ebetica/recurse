@@ -1,0 +1,8 @@
+{
+  "name": "questions",
+  "title": "Questions",
+  "description": "Answer an agent above the message box.",
+  "default": true,
+  "icon": "plugin",
+  "guests": true
+}

@@ -2,38 +2,11 @@
 // owns modes and chords; app.ts runs the DOM actions. In Normal, Shift+J/K and
 // Page Down/Up scroll visible Chat by half a page without moving focus from
 // the agents list.
+import { point, type Shortcut } from "../src/shared/extension_points/index.js";
 import type { PaneNavigation } from "./types.js";
 import type { WindowCommand } from "./dock/commands.js";
 
 const CHORD_TIMEOUT_MS = 1600;
-
-export type SlideCommand = "previous" | "next" | "first" | "last" | "exit";
-export function slideCommand(
-  event: KeyStroke,
-  presenting: boolean,
-  stageFocused: boolean,
-): SlideCommand | null {
-  if (
-    event.defaultPrevented ||
-    event.isComposing ||
-    event.keyCode === 229 ||
-    event.metaKey ||
-    event.ctrlKey ||
-    event.altKey ||
-    event.shiftKey
-  )
-    return null;
-  if (event.key === "ArrowRight") return "next";
-  if (event.key === "ArrowLeft") return "previous";
-  if (!presenting) return null;
-  if (event.key === "Escape") return "exit";
-  if (event.key === "PageDown" || (stageFocused && event.key === " "))
-    return "next";
-  if (event.key === "PageUp") return "previous";
-  if (event.key === "Home") return "first";
-  if (event.key === "End") return "last";
-  return null;
-}
 
 export type KeyboardMode =
   | "normal"
@@ -97,6 +70,8 @@ interface KeyResult {
   state: KeymapState;
   command: KeyCommand | null;
   handled: boolean;
+  /** A plugin's shortcut. */
+  run?: () => void;
 }
 
 export interface KeyStroke {
@@ -226,6 +201,11 @@ const NORMAL_BINDINGS: readonly Binding[] = [
   },
 ];
 
+const normalBindings = point(
+  "page.shortcuts",
+  () => NORMAL_BINDINGS,
+) as () => (Binding & Pick<Shortcut, "run">)[];
+
 const PANE_BINDINGS: readonly Binding[] = [
   { keys: ["j"], command: "pane-next", description: "next item / scroll down" },
   {
@@ -351,12 +331,14 @@ interface ShortcutGroup {
 }
 
 // Help-only transitions complement action entries projected from dispatch maps.
-export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
+export const shortcutGroups = (
+  alternate?: string,
+): readonly ShortcutGroup[] => [
   {
     id: "normal",
     title: "When not typing",
     items: [
-      ...NORMAL_BINDINGS.map(({ keys, command, description }) => ({
+      ...normalBindings().map(({ keys, command, description }) => ({
         keys,
         command,
         description,
@@ -386,11 +368,15 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
     title: "While typing",
     items: [
       { keys: ["Enter"], description: "send (desktop)" },
-      {
-        keys: ["Enter"],
-        platform: "modifier",
-        description: "ask in side chat (btw, desktop)",
-      },
+      ...(alternate
+        ? [
+            {
+              keys: ["Enter"],
+              platform: "modifier" as const,
+              description: alternate,
+            },
+          ]
+        : []),
       { keys: ["Shift+Enter"], description: "new line" },
       {
         keys: ["Escape"],
@@ -495,8 +481,8 @@ const action = (
   mode: KeyboardMode = "normal",
 ): KeyResult => result(initialKeymapState(mode), command, true);
 
-function normalBinding(key: string): Binding | undefined {
-  return NORMAL_BINDINGS.find((binding) => binding.keys.includes(key));
+function normalBinding(key: string) {
+  return normalBindings().find((binding) => binding.keys.includes(key));
 }
 
 function prefixBinding(key: string): Binding | undefined {
@@ -797,6 +783,11 @@ export function reduceKeymap(
   }
   const binding = normalBinding(event.key);
   if (!binding) return result(state, null, false);
+  if (binding.run)
+    return {
+      ...result(state, null, true),
+      run: event.repeat ? undefined : () => binding.run!(),
+    };
   if (binding.command === "open-pane-finder" && !context.paneAvailable)
     return result(state, null, true);
   const chatScroll =

@@ -438,11 +438,14 @@ export const tests: BrowserTest[] = [
         },
         { owner, expected, maximized, minChatWidth },
       );
-    const joinExplorer = async () => {
+    const joinChat = async (id: string) => {
       const bounds = (await chatTab.boundingBox())!;
-      await explorerTab.dragTo(chatTab, {
+      await tab(id).dragTo(chatTab, {
         targetPosition: { x: bounds.width - 2, y: bounds.height / 2 },
       });
+    };
+    const joinExplorer = async () => {
+      await joinChat("explorer");
       await waitLayout(tabbedLayout);
       await chatTab.locator(".dock-tab-icon").click();
     };
@@ -891,6 +894,26 @@ export const tests: BrowserTest[] = [
     await focused("#scroll");
     await chatTab.waitFor();
     expect(await input.inputValue()).toBe(finderDraft);
+
+    const doc = await postFixture(base, "seed-artifact-sections", {
+      markdown: "# Docked review\n\nCheck this text.",
+    });
+    await page.goto(`${base}#agent=${doc.agent}&artifact=${doc.id}`);
+    const text = page.locator(".report-doc").getByText("Check this text.");
+    await text.waitFor();
+    await joinChat("report");
+    await tab("report").locator(".dock-tab-icon").click();
+    await text.click({ clickCount: 3 });
+    const editor = page.locator("#report-selection-comment");
+    await editor.fill("A draft in a hidden tab");
+    await chatTab.locator(".dock-tab-icon").click();
+    await browserExpect(text).toBeHidden();
+    await browserExpect(editor).toBeHidden();
+    await tab("report").locator(".dock-tab-icon").click();
+    await page.getByRole("button", { name: "Next comment" }).click();
+    await browserExpect(page.locator(".comment-thread")).toContainText(
+      "A draft in a hidden tab",
+    );
     await context.close();
   },
   // Regression: #3354 A closed desktop Chat must have a visible way back. (also Feature #3372 closed windows reopen where they were.)

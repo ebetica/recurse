@@ -1,6 +1,7 @@
 // Durable context keeps installed extension names and snapshots the Settings
 // cap at open; the model stays live. Only the host commits conversation
 // documents. Detached compaction notices outlive the compact tool.
+import { KeyedMutex } from "../../../utils";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
@@ -19,6 +20,7 @@ import {
 
 interface ContextOptions {
   models: Models;
+  summary: DurableCompactionHost["summary"];
   maximumContextWindow(): number;
   currentModel(): { provider: string; modelId: string };
   conversation(
@@ -55,70 +57,61 @@ export function createContext(options: ContextOptions) {
     const ref = options.currentModel();
     return models.getModel(ref.provider, ref.modelId)?.contextWindow;
   };
-  const admissions = new Map<Conversation["id"], Promise<unknown>>();
+  const admissions = new KeyedMutex<Conversation["id"]>();
   const compact = (
     harness: Harness,
     conversation: Conversation,
     context: Context,
     idleAllowed?: () => boolean,
   ): Promise<string> => {
-    const next = (admissions.get(conversation.id) ?? Promise.resolve()).then(
-      async () => {
-        const live = await harness.snapshot(LiveDoc, conversation.id, context);
-        if (idleAllowed && !idleAllowed()) return "Compaction cancelled.";
-        if (live?.compactions?.length)
-          return "Compaction already running; continue.";
-        const taskId =
-          idleAllowed === undefined
-            ? await conversation.compact(undefined, context)
-            : await conversation.commit(async (tx) => {
-                if (!idleAllowed()) return undefined;
-                const live = await tx.doc(LiveDoc, conversation.id);
-                if (!idleAllowed() || live.run || live.compactions?.length)
-                  return undefined;
-                const taskId = await createCompaction(tx, conversation.id, {
-                  reason: "threshold",
-                });
-                (await tx.doc(IdleCompactionDoc, taskId)).idle = true;
-                return taskId;
-              }, context);
-        if (taskId === undefined) return "Compaction cancelled.";
-        harness.resume();
-        void harness
-          .waitForTask(taskId, context)
-          .then(async ({ state: { outcome } }) => {
-            const text =
-              outcome.status === "failed"
-                ? `Compaction failed: ${outcome.error.message}. Retry with /compact after finishing the current step.`
-                : outcome.status === "completed" &&
-                    outcome.result.entryId === undefined &&
-                    outcome.result.submissionId === undefined
-                  ? "Nothing to compact yet."
-                  : null;
-            const current = options.conversation(conversation.id);
-            if (text === null || current === null) return;
-            await current.conversation.submit(
-              {
-                type: "write",
-                requestId: `compact-result:${String(taskId)}`,
-                entry: { kind: "recurse.compaction-notice", data: { text } },
-              },
-              context,
-            );
-          })
-          .catch((error: unknown) =>
-            options.report("durable_compaction_result_failed", String(error)),
+    return admissions.withLock(conversation.id, async () => {
+      const live = await harness.snapshot(LiveDoc, conversation.id, context);
+      if (idleAllowed && !idleAllowed()) return "Compaction cancelled.";
+      if (live?.compactions?.length)
+        return "Compaction already running; continue.";
+      const taskId =
+        idleAllowed === undefined
+          ? await conversation.compact(undefined, context)
+          : await conversation.commit(async (tx) => {
+              if (!idleAllowed()) return undefined;
+              const live = await tx.doc(LiveDoc, conversation.id);
+              if (!idleAllowed() || live.run || live.compactions?.length)
+                return undefined;
+              const taskId = await createCompaction(tx, conversation.id, {
+                reason: "threshold",
+              });
+              (await tx.doc(IdleCompactionDoc, taskId)).idle = true;
+              return taskId;
+            }, context);
+      if (taskId === undefined) return "Compaction cancelled.";
+      harness.resume();
+      void harness
+        .waitForTask(taskId, context)
+        .then(async ({ state: { outcome } }) => {
+          const text =
+            outcome.status === "failed"
+              ? `Compaction failed: ${outcome.error.message}. Retry with /compact after finishing the current step.`
+              : outcome.status === "completed" &&
+                  outcome.result.entryId === undefined &&
+                  outcome.result.submissionId === undefined
+                ? "Nothing to compact yet."
+                : null;
+          const current = options.conversation(conversation.id);
+          if (text === null || current === null) return;
+          await current.conversation.submit(
+            {
+              type: "write",
+              requestId: `compact-result:${String(taskId)}`,
+              entry: { kind: "recurse.compaction-notice", data: { text } },
+            },
+            context,
           );
-        return "Compaction running in the background; continue.";
-      },
-    );
-    const tail = next.catch(() => undefined);
-    admissions.set(conversation.id, tail);
-    void tail.then(() => {
-      if (admissions.get(conversation.id) === tail)
-        admissions.delete(conversation.id);
+        })
+        .catch((error: unknown) =>
+          options.report("durable_compaction_result_failed", String(error)),
+        );
+      return "Compaction running in the background; continue.";
     });
-    return next;
   };
   const live = (id: Conversation["id"]) => {
     const current = options.conversation(id);
@@ -135,6 +128,7 @@ export function createContext(options: ContextOptions) {
     extensions: [
       createDurableCompaction({
         models: options.models,
+        summary: options.summary,
         idleCompactionCacheMiss: options.idleCompactionCacheMiss,
         conversation: async (_context, id) => live(id).conversation,
         contextWindow: async () => windowNow(),

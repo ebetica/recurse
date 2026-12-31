@@ -4,16 +4,12 @@ import type { Config } from "../config";
 import { EFFORT_LEVELS, isEffortLevel } from "../shared/effort_levels";
 import { findGit, gitMissing } from "../git_available";
 import { skillHelp, type SkillContext } from "../skill_context";
-const CORE_TOOLS = ["subagent", "worktree"] as const;
 
 type Conv = Record<string, unknown>;
 
 export interface AgentToolsDeps {
   config: Config;
   skills: SkillContext;
-  /** workdir_git.ready() and workdir_git.target_is_git_repo(). */
-  gitReady(): Promise<boolean> | boolean;
-  targetIsGitRepo(): Promise<boolean> | boolean;
   /** conversation_store.load / effective_workdir. */
   loadConversation(cid: string): Promise<Conv | null>;
   effectiveWorkdir(conv: Conv): string;
@@ -24,27 +20,26 @@ export interface AgentToolsDeps {
     cwd: string;
     cid: string;
     agentTmpdir: string;
-    skillPaths: readonly string[];
   }): Promise<unknown[]>;
 }
 
 export class AgentTools {
   private constructor(
     private readonly deps: AgentToolsDeps,
-    private readonly help: ReadonlyMap<string, string>,
+    private readonly subagentHelp: string,
   ) {}
 
   /** Load the core tool docstrings once, then serve per-compose sections. */
   static async create(deps: AgentToolsDeps): Promise<AgentTools> {
-    const help = new Map<string, string>();
     const toolsDir = deps.config.paths.TOOLS_DIR;
-    for (const name of CORE_TOOLS) {
-      let text = `Run \`${name}.ts --help\`.`;
-      if (toolsDir !== null)
-        text = await skillHelp(join(toolsDir, `${name}.ts`), text);
-      help.set(name, text);
-    }
-    return new AgentTools(deps, help);
+    if (toolsDir === null) return new AgentTools(deps, "");
+    return new AgentTools(
+      deps,
+      await skillHelp(
+        join(toolsDir, "subagent.ts"),
+        "Run `subagent.ts --help`.",
+      ),
+    );
   }
 
   private get config(): Config {
@@ -63,7 +58,6 @@ export class AgentTools {
       cwd: workdir,
       cid,
       agentTmpdir: tmpdir,
-      skillPaths: [],
     });
     return [skills, context];
   }
@@ -168,7 +162,7 @@ export class AgentTools {
     item(
       "$RECURSE_SRC/tools/subagent.ts …",
       withPermissionsLine(
-        this.help.get("subagent")!,
+        this.subagentHelp,
         this.config.permissions.promptNames(),
       ),
     );
@@ -176,20 +170,9 @@ export class AgentTools {
       "Name agents in short kebab-case; put task details in the prompt.",
     );
     out.push("");
-    out.push(
-      "Settings: read the recurse-settings skill, then use recurse_settings.",
-      "",
-      ...this.effortBlockLines(),
-    );
+    out.push(...this.effortBlockLines());
     out.push("");
     const git = (await findGit()) !== null;
-    if (
-      git &&
-      (await this.deps.gitReady()) &&
-      (await this.deps.targetIsGitRepo())
-    )
-      item("$RECURSE_SRC/tools/worktree.ts", this.help.get("worktree")!);
-    out.push("");
     out.push(
       "bun $RECURSE_SRC/tools/hooks.ts list|run — agent TypeScript hooks: $CHAT_DATA_DIR/hooks/agents/<id>/*.ts.",
       "  Hooks run on events like tool calls (which they can block or change), model requests and run ends; see --help.",

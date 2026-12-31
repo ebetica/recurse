@@ -19,11 +19,55 @@ const only = (
 const dimension = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value > 0;
 
+type GridNode = SerializedDockview["grid"]["root"];
+function groups(node: GridNode): GridNode[] {
+  return Array.isArray(node.data) ? node.data.flatMap(groups) : [node];
+}
+
+/** Keep hidden tabs in their group when the user rearranges the visible ones. */
+export function keepHidden(
+  layout: SerializedDockview,
+  saved: SerializedDockview,
+  hidden: Set<string>,
+) {
+  const root = layout.grid.root;
+  if (!Array.isArray(root.data)) return;
+  const visible = groups(root);
+  let room = MAX_GROUPS - Object.keys(layout.panels).length;
+  let tabs =
+    MAX_OPEN_FILE_TABS -
+    Object.values(layout.panels).filter((panel) => panel.params).length;
+  for (const { data, size } of groups(saved.grid.root)) {
+    if (Array.isArray(data)) continue;
+    const views = data.views.filter((id) => {
+      if (!room || !hidden.has(id) || Object.hasOwn(layout.panels, id))
+        return false;
+      if (saved.panels[id]!.params) {
+        if (!tabs) return false;
+        tabs--;
+      }
+      room--;
+      return true;
+    });
+    if (!views.length) continue;
+    for (const id of views) layout.panels[id] = saved.panels[id]!;
+    const group = visible.find(
+      (node) => !Array.isArray(node.data) && node.data.id === data.id,
+    )?.data;
+    if (group && !Array.isArray(group)) {
+      for (const id of views) group.views.splice(data.views.indexOf(id), 0, id);
+    } else {
+      root.data.push({
+        type: "leaf",
+        size,
+        data: { id: data.id, views, activeView: views[0] },
+      });
+    }
+  }
+}
+
 /** Validate bounded native layouts using only supported fields. */
-export function validWindowLayout(
-  value: unknown,
-  known: (id: string, parameters?: unknown) => boolean,
-): SerializedDockview | null {
+export function validWindowLayout(value: unknown): SerializedDockview | null {
   try {
     value = jsonClone(value, MAX_WINDOW_LAYOUT_CHARS);
     if (!object(value) || !only(value, ["grid", "panels", "activeGroup"]))
@@ -71,7 +115,6 @@ export function validWindowLayout(
       if ((id.startsWith("file:") || panel.params !== undefined) && !descriptor)
         return null;
       if (descriptor && ++files > MAX_OPEN_FILE_TABS) return null;
-      if (!known(id, panel.params)) return null;
     }
     const seen = new Set<string>();
     const groups = new Set<string>();

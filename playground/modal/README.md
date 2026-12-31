@@ -38,7 +38,8 @@ Failed startup leaves a receipt if Bun never spawned. Otherwise,
 [`Web.stop`](modal_app.py) writes the receipt once `_stop_web` proves
 Bun's process group is gone, even after forced cleanup. The same Dict update
 records exit and commit timings in `last_stop` and the final commit outcome:
-`ok`, `timeout`, `error: …` or `skipped` (forced kill or nonzero exit).
+`ok`, `timeout`, `error: …` or `skipped` (forced kill, or a nonzero exit during
+the stop; after a crash the commit still runs).
 
 If the writer leaves no receipt, a replacement writes a `lost:` receipt five
 minutes after the last renewal, takes over and logs a warning: **writes after
@@ -164,8 +165,10 @@ receipts are ignored; nothing reads or repairs them.
 
 Fresh Durable work markers, unfinished intents and fresh running-shell records
 keep the app warm through HTTP. Durable refreshes its marker once a minute while
-tasks, queued input or reports remain, and removes it when idle; an open session
-or recent SQLite/WAL writes alone do not keep the app warm. Bounded scans skip invalid files and include legacy
+tasks, queued input or reports remain, and removes it when idle. A clean stop
+with unfinished work keeps the marker, so the next poke starts the server again
+however long that takes. An open session or recent SQLite/WAL writes alone do not
+keep the app warm. Bounded scans skip invalid files and include legacy
 `data/pi_bg_shell_state` (or `PI_BG_SHELL_STATE_DIR`). Old records expire; restart
 recovery resumes or retires intents. Each keepalive poke logs its reason and
 matching file path. Warmth never decides ownership.

@@ -7,7 +7,6 @@ import {
   localDaemon,
   RemoteExecutionEnv,
 } from "@earendil-works/pi-env";
-import { asConnection, type EnvironmentClient } from "../../../environments";
 
 /** The file namespace of the local environment. */
 const LOCAL_ID = "pi-env:local";
@@ -27,16 +26,15 @@ export function localFiles(
 
 /** The agent's files on remote environment `label`, in `cwd` or else its folder there. */
 export async function remoteFiles(
-  connection: ReturnType<EnvironmentClient["connection"]>,
+  connection: Connection,
   label: string,
   cwd: string | undefined,
   shellEnv: Record<string, string>,
 ): Promise<RemoteExecutionEnv> {
-  const piEnv = asConnection(connection);
   return new RemoteExecutionEnv({
-    connection: piEnv,
+    connection,
     id: `pi-env:machine:${label}`,
-    cwd: cwd ?? (await piEnv.info()).cwd,
+    cwd: cwd ?? (await connection.info()).cwd,
     shellEnv,
   });
 }

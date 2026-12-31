@@ -3,11 +3,12 @@
 // The usual loaders still own snapshots, errors, and stale-read fencing; polls
 // remain the fallback for disconnected streams and older servers.
 import {
-  openSseConnection,
+  openSharedStream,
   type SseConnection,
 } from "../../connection/index.js";
 import { apiPath } from "../../../src/shared/api/index.js";
 import { refreshTheme } from "../../live-theme/index.js";
+import { PLUGINS_CHANGED } from "../../ui-events.js";
 import { embedded } from "../../state.js";
 import { backends, findBackend, treeOf, type ApplyTree } from "../index.js";
 import { refreshChangedRemoteTrees } from "./discovery.js";
@@ -30,15 +31,24 @@ export function startTreeEvents(apply: (label: string) => ApplyTree): void {
     }
     let initial = !catchUp;
     catchUp = false;
-    stream = openSseConnection(
+    stream = openSharedStream(
       apiPath("GET /api/tree/events", {
-        query: { backend: labels.filter(Boolean) },
+        query: {
+          backend: labels.filter(Boolean),
+          version: document.body.dataset.version,
+        },
       }),
       {},
       {
         onEvent: (kind, _id, data) => {
           if (kind === "theme") {
             void refreshTheme(JSON.parse(data)).catch(() => {});
+            return;
+          }
+          if (kind === "page-plugins") {
+            window.dispatchEvent(
+              new CustomEvent(PLUGINS_CHANGED, { detail: JSON.parse(data) }),
+            );
             return;
           }
           if (kind !== "changed") return;

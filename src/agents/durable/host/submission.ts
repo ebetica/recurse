@@ -4,6 +4,7 @@ import type { SubmissionDraft } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { Opened } from "./open.ts";
 import type { DurableHost } from "./host.ts";
+import { needsSafetyReview } from "../../../shared/message_origins";
 import { runtime } from "./load.ts";
 
 export interface Held {
@@ -44,21 +45,21 @@ export async function submitInput(
   item: Held,
   existing: boolean,
 ) {
-  // Service notes and their input each pass the review check in their own
-  // admission commit. A refusal never acknowledges the Doc batch.
-  const service = item.requestId.startsWith("op:service:");
+  // Outside input and its notes each pass the review check in their own
+  // admission commit. A refusal never acknowledges pending notes.
+  const reviewed = needsSafetyReview(item.requestId.split(":")[1] ?? "");
   const admit = async (entry: Held) =>
-    service
+    reviewed
       ? (await runtime()).submitReviewed(
           conversation,
           draft(entry),
-          () => host.safetyRequestedOff(cid),
+          () => host.reviewDisabled || host.safetyRequestedOff(cid),
           context,
         )
       : (await conversation.submit(draft(entry), context)).id;
   const acknowledge =
     !item.note && !existing
-      ? await host.deps.deliverDocEdits?.(
+      ? await host.deps.deliverNotes?.(
           cid,
           async (text, id) =>
             (await admit({

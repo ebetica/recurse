@@ -10,6 +10,10 @@ import type {
   TurnSegment,
   TurnSummary,
 } from "../types.js";
+import {
+  MESSAGE_ORIGINS,
+  ORIGIN_STAMP,
+} from "../../src/shared/message_origins.js";
 import { summaryLine } from "./turn-summary.js";
 import { namedToolSummary } from "./tool_activity.js";
 
@@ -42,10 +46,8 @@ export function isAgentActivityMessage(entry: MessageEntry): boolean {
   // stamped user row and hide user prose.
   if (origin !== "" || source !== "")
     return (
-      origin === "agent" ||
-      origin === "scheduled" ||
-      origin === "platform" ||
-      origin === "service" ||
+      (origin !== "operator" &&
+        (MESSAGE_ORIGINS as readonly string[]).includes(origin)) ||
       source === "cron"
     );
   // Invariant: Structured provenance stays authoritative. Only unstamped rows
@@ -60,8 +62,9 @@ const BG_REMINDER_HEAD = /^Background shells still running \(\d+\):\s*$/;
 const BG_REMINDER_ITEM = /^-\s+\S+\s+\((?:running|stopping),[^()\n]*\)/;
 const BG_REMINDER_TAIL = /^… and \d+ more\s*$/;
 // Unquoted origin tags mark backend chrome; user tags preserve mixed rows.
-const CONTENT_ORIGIN =
-  /\[recurse-origin: (user|operator|agent|scheduled|platform|service)\]/;
+const CONTENT_ORIGIN = new RegExp(
+  String.raw`\[recurse-origin: (${ORIGIN_STAMP})\]`,
+);
 function parsedContentOrigin(content: unknown): string | null {
   if (typeof content !== "string" || !content.includes("[recurse-origin:"))
     return null;
@@ -74,13 +77,15 @@ function parsedContentOrigin(content: unknown): string | null {
   return found;
 }
 // Surviving tag-only envelopes are leaked backend chrome, never user prose.
-const ENVELOPE_LINE =
-  /^\[recurse-origin(?:-quoted)?: (?:user|operator|agent|scheduled|platform|service)\]\s*$/;
+const ENVELOPE_LINE = new RegExp(
+  String.raw`^\[recurse-origin(?:-quoted)?: (?:${ORIGIN_STAMP})\]\s*$`,
+);
 // Surviving sender-only lines are leaked attribution stripped by the backend.
 const SENDER_LINE = /^\[recurse-from(?:-name)?(?:-quoted)?: [^\n\]]*\]\s*$/;
 // Quoted inner envelopes mark twice-forwarded fragments, not authored prose.
-const QUOTED_ENVELOPE =
-  /\[recurse-origin-quoted: (?:user|operator|agent|scheduled|platform|service)\]/;
+const QUOTED_ENVELOPE = new RegExp(
+  String.raw`\[recurse-origin-quoted: (?:${ORIGIN_STAMP})\]`,
+);
 const QUOTED_ENVELOPE_GLOBAL = new RegExp(QUOTED_ENVELOPE.source, "g");
 // Bracketed notices beside envelope chrome are backend text, not prose.
 const BRACKETED_LINE = /^\[.*\]$/;
@@ -101,7 +106,7 @@ const REMINDER_BLOCK =
 
 // Strips only turn-report framing: a known trigger with optional "; …" notes.
 const TURN_TRIGGER =
-  /\(turn started by (?:your message|an agent message|a user message|an operator message|a system message)(?:; [^()\n]+)?\)/u;
+  /\(turn started by (?:your message|an agent message|an App message|a plugin message|a user message|an operator message|a system message)(?:; [^()\n]+)?\)/u;
 const TURN_REPORT = new RegExp(
   `^(.* ended) ${TURN_TRIGGER.source} (with no final message\\.)`,
   "u",
@@ -265,6 +270,8 @@ export function agentMessageHeader(
   let relationship = "agent";
   if (remoteLabel) relationship = `remote agent · ${remoteLabel}`;
   else if (senderId.startsWith("guest.")) relationship = "shared link visitor";
+  else if (senderId.startsWith("app.")) relationship = "App";
+  else if (senderId.startsWith("plugin.")) relationship = "plugin";
   else if (!node) relationship = "removed agent";
   else if (senderId === current.parent) relationship = "parent agent";
   else if (node.parent === current.id) relationship = "child agent";
@@ -520,9 +527,11 @@ export function toolHeader(entry: ToolEntry): ToolHeaderView {
     KIND_LABEL[stat.kind] ||
     (name === "recurse_settings"
       ? "Recurse settings"
-      : name
-        ? upperFirst(name)
-        : "Tool");
+      : name === "tool_search"
+        ? "Load tool"
+        : name
+          ? upperFirst(name)
+          : "Tool");
   const full = entry.input_full || entry.input || "";
   const stale = entry.status === "stale";
   let note = statNote(stat);

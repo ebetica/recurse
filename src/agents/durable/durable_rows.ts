@@ -14,7 +14,10 @@ import type {
 } from "@earendil-works/pi-durable";
 import { InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import { serverCompactionSource } from "../../extensions/core/context/server-compaction";
+import {
+  serverCompactionSource,
+  SUMMARY_PREFIX,
+} from "../../extensions/core/context/server-compaction";
 import { SERVER_COMPACTION_MARKER } from "../../shared/server_compaction_marker";
 import { ReportDoc } from "./report";
 import { ReplyTimesDoc } from "./reply_times";
@@ -45,8 +48,6 @@ const PAGE = 100;
 /** New-entry pages one read follows before it reloads the newest page. */
 const CATCH_UP_PAGES = 10;
 const THINKING_MAX_CHARS = 8000;
-const SUMMARY_PREFIX =
-  "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
 const SUMMARY_SUFFIX = "\n</summary>";
 
 const record = (value: unknown): value is Rec =>
@@ -242,6 +243,14 @@ export function projectionEntries(
           : entry.kind === "pi.tool-result" && !imported
             ? { artifactId: `${artifactPrefix}-r${String(entry.id)}` }
             : {}),
+      });
+    } else if (entry.kind === "recurse.script-calls" && record(entry.data)) {
+      out.push({
+        ...base,
+        type: "custom",
+        customType: entry.kind,
+        artifactId: `${artifactPrefix}-${String(entry.data.caller)}`,
+        data: entry.data,
       });
     } else if (entry.kind === "recurse.cache-warm" && record(entry.data)) {
       out.push({

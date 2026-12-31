@@ -1,4 +1,7 @@
 // Browser image load/decode boundary for Artifact placeholders.
+/** Fired from an image's failure notice once it replaces the image. */
+export const IMAGE_FAILED_EVENT = "recurse:image-failed";
+
 interface ArtifactImageElement {
   src: string;
   complete: boolean;

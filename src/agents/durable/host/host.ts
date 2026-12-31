@@ -2,32 +2,36 @@
 // One Harness per conversation; runs outlive HTTP. Keep handles, live rows and
 // per-conversation order. Settings owns auth.
 // Reap, clear and recovery verify group cleanup before retiring.
+import type { PermissionSet } from "../../../permissions";
 import type { ThinkingText, TurnPrompt } from "../../../shared/inspector_types";
 import type { ViewPage } from "../../../shared/conversation_view";
 import type { QueuedAction } from "../../../shared/api/index";
 import {
   AgentArchive,
   archivedAgent,
-  IdleHarnesses,
   ReportHolds,
   RequestCaptureWorker,
   runStateClock,
   type ArchivedAgent,
   type ArchiveReason,
 } from "../index.ts";
-import { escapeOriginMarkers } from "../../runtime";
+import { checkMarkdown } from "../../../shared/markdown";
+import type { PluginServer } from "../../../plugin";
 import { ServerStoppingError } from "../stopping_error";
 import { needsRecovery } from "./recovery";
 import { Promotions, type PromotionRecord } from "./promotion";
 import type { AbortScope } from "../../../utils/tasks";
-import { modelStep, withTimeout } from "../../../utils";
+import { Places } from "./places";
+import { modelStep } from "../../../utils";
 import { join } from "node:path";
 import { pendingUserFields, unavailable } from "../../view";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { ImageContent, MutableModels } from "@earendil-works/pi-ai";
 import type { ProviderSpec } from "../../../models";
 import type { Config } from "../../../config";
-import { Hooks, type RunningHook } from "../../../extensions/extra/hooks";
+import { providerFetch } from "./provider_fetch";
+import { OwnPlugins } from "../../../extensions/plugins/own";
+import { PluginWork, type RunningHook } from "./plugin_work";
 import type { SidebarScript } from "../../../sidebar_script";
 import type { EntryId, LiveState } from "@earendil-works/pi-durable";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
@@ -39,34 +43,36 @@ import type {
 import type { PromptSnapshot } from "../prompt_sections.ts";
 import type { SqliteWorker } from "../sqlite_worker.ts";
 import type { ReviveState } from "../revive_doc.ts";
-import type { FffWorker } from "../../../extensions/extra/fff/fff_worker.ts";
 import type { TranscriptQuery } from "../transcript.ts";
 import type {
   PromptResources,
   PromptResourcesWorker,
 } from "../prompt_resources.ts";
 import type { DurableReport, ReportOutcome } from "../report.ts";
-import type { ConnectedBackends } from "../../../backends/connected";
 import type { EnvironmentContext } from "../../runtime/prompts";
-import {
-  LOCAL_ENVIRONMENT,
-  type ConfiguredEnvironments,
-} from "../../../environments";
-import { Home } from "./home";
+import { LOCAL_ENVIRONMENT } from "../../../shared/environment_label";
+import { Home, pluginServices } from "./home";
 import type { Connection } from "@earendil-works/pi-env";
 import type { EnvironmentChange } from "../../../extensions/core/environment/managed_tools.ts";
-import type { UsageLimits } from "../../../extensions/extra/usage-limits/usage-limits.ts";
+import type { WorkdirGit } from "../../../workdir_git";
 import type { LiveRow } from "../follow.ts";
-import { ERROR, timed, timingDetail, WARNING } from "../../../observability";
-import { MessageSearch, searchFile, type SearchTarget } from "../../../search";
+import { timed, timingDetail, WARNING } from "../../../observability";
+import {
+  MessageSearch,
+  searchFile,
+  type SearchTarget,
+  type StartupReader,
+} from "../../../search";
 import type { PiImportOptions, PiImportResult } from "../import_pi_session";
 import { runtime, type Runtime } from "./load.ts";
-import { openHarness, openSide, type Opened } from "./open.ts";
-import { CONTEXT_RETENTION_MS } from "./registry.ts";
+import type { Opened } from "./open";
+import { AgentOwner } from "./owner";
+import { pluginTasks } from "./plugin_tasks";
 import { cancel, send, type SendOptions } from "./send.ts";
-import { requestClear, maybeRotate, type ClearState } from "./clear.ts";
-import { forgetFork, retire } from "./delete.ts";
-import { closeAll, closeHarness } from "./close.ts";
+import type { OpenQuestion } from "../../../shared/conversation_view";
+import { requestClear } from "./clear.ts";
+import { forgetFork } from "./delete.ts";
+import { closeAll } from "./close.ts";
 import { importArchive, importPi, supportsImport } from "./import.ts";
 import {
   contextUsage,
@@ -84,7 +90,12 @@ const RETIRE_CLOSE_MS = 5000;
 type Rec = Record<string, unknown>;
 
 export interface DurableHostDeps extends PromotionRecord {
+  events?: import("../../../events").RecurseEvents;
   dataDir: string;
+  /** In-process routes when running without the web application. */
+  pluginApi?(
+    host: DurableHost,
+  ): (path: string, init: RequestInit) => Promise<Response>;
   /** The instance's settings, restricted by the native settings adapter. */
   config?: Config;
   /** The sidebar script the settings tool views and changes. */
@@ -102,10 +113,18 @@ export interface DurableHostDeps extends PromotionRecord {
     text: string,
     attachmentIds: readonly string[],
   ): Promise<[string, readonly ImageContent[]]>;
+  /** A child process that warms stores for openLive; omitted, none does. */
+  startupReader?(): StartupReader;
   /** Ids of every live conversation record, deepest in the tree first. */
   liveIds(): string[];
   /** Protect a managed checkout before a cwd change commits. */
   claimWorkdir?(cid: string, cwd: string, signal?: AbortSignal): Promise<void>;
+  /** Save what the owner always allows this agent, or its whole tree. */
+  allowAlways?(cid: string, added: PermissionSet, tree: boolean): Promise<void>;
+  /** Replace what the owner allows this agent for its current run. */
+  allowOnce?(cid: string, added: PermissionSet | null): void;
+  /** Whether the agent's tree has other agents. */
+  inTree?(cid: string): boolean;
   /** Record the chdir cwd (null after clear) for reads that skip the runtime. */
   cwdChanged?(cid: string, cwd: string | null): void;
   /** Record the agent's current environment after a chdir to another environment. */
@@ -127,6 +146,10 @@ export interface DurableHostDeps extends PromotionRecord {
     cwd: string,
     environment?: EnvironmentContext,
   ): Promise<PromptSnapshot>;
+  /** The project new agents work in, for the plugins that ask about it. */
+  workdirGit?: Pick<WorkdirGit, "ready" | "targetIsGitRepo">;
+  /** The top agent of the conversation's tree; omitted, itself. */
+  treeRoot?(cid: string): string;
   /** Monotonic milliseconds for open diagnostics. */
   openClock?(): number;
   /** Wall-clock milliseconds model requests are stamped with; Date.now. */
@@ -139,6 +162,12 @@ export interface DurableHostDeps extends PromotionRecord {
   rowChanged?(cid: string): void;
   /** A tool call printed the URLs of pull requests it created. */
   prsCreated?(cid: string, urls: string[], since: number): void;
+  sideReply?(cid: string, key: string): Promise<void>;
+  /** The user has a question to answer. */
+  questionAsked?(cid: string, question: string): void;
+  /** Deliver the answer to question `id` as a message; safe to repeat. */
+  answered?(cid: string, id: string, text: string): Promise<unknown>;
+  admitReply?(cid: string): Promise<boolean>;
   /** A final reply was committed; `report` names its unreadable images. */
   replyFinished?(
     cid: string,
@@ -152,7 +181,7 @@ export interface DurableHostDeps extends PromotionRecord {
   applyTitle?(cid: string, title: string): void;
   /** Add one committed reply's provider usage to the agent's lifetime total. */
   usageRecorded?(cid: string, usage: Rec): void;
-  deliverDocEdits?(
+  deliverNotes?(
     owner: string,
     send: (text: string, messageId: string) => Promise<boolean>,
   ): Promise<false | void | (() => Promise<void>)>;
@@ -162,21 +191,15 @@ export interface DurableHostDeps extends PromotionRecord {
   returnToMain?(from: string, message: string): Promise<string | null>;
   /** Deliver one settled run's report to the parent (report.ts). */
   report?(cid: string, report: DurableReport): Promise<ReportOutcome>;
-  /** Delete a published Artifact and notify an owner other than the actor. */
-  removeArtifact?(
-    id: string,
-    actor: string,
-    signal?: AbortSignal,
-  ): Promise<{ complete: boolean }>;
   /** Delete side conversations before clearing their parent's storage. */
   clearingSides?(cid: string): void;
   /** The Settings cap on a model's context window. */
   maximumContextWindow?(): number;
   models?: MutableModels;
-  /** ArtifactContext.markdownCheckWorker for this host's artifact tool. */
+  /** A substitute Markdown validator for tests of the server loop. */
   markdownCheckWorker?: string;
-  /** Records the subscription usage limits that model responses report. */
-  usageLimits?: Pick<UsageLimits, "login" | "record">;
+  mutateStorage?: PluginServer["mutate"];
+  platformNote?(agent: string, text: string): Promise<unknown>;
   /** Settings' custom providers (model-providers.json), from Config's cache. */
   customProviders?(): Record<string, ProviderSpec>;
   /** The server environment's value of a custom provider's own env_key. */
@@ -186,7 +209,7 @@ export interface DurableHostDeps extends PromotionRecord {
   /** How long a latest request stays in memory before it moves to its file. */
   captureIdleMs?: number;
   /** Inject the warming scheduler; other Durable clocks stay real. */
-  warmingClock?: import("../../../extensions/extra/cache-warm/cache-warm").WarmingClock;
+  warmingClock?: import("./cache-deadline").WarmingClock;
   /** How long an unused Harness stays open after its last activity. */
   harnessIdleMs?: number;
   /** Shell registry settings over the defaults, such as the foreground window. */
@@ -199,20 +222,82 @@ export interface DurableHostDeps extends PromotionRecord {
  * exclude two processes opening the same conversation storage. Members
  * without `private` are shared with the host lifecycle operations. */
 export class DurableHost {
-  /** Shared connection operations, installed by the app before runs start. */
-  remoteSettings?: Pick<ConnectedBackends, "request" | "listForAgents">;
-  /** The environments agents run on, installed by the app before runs start. */
-  environments?: ConfiguredEnvironments;
+  /** The user's own plugins, installed by the app before runs start. */
+  ownPlugins?: OwnPlugins;
+  private sourceStart?: Promise<void>;
+  plugins(
+    request?: (path: string, init: RequestInit) => Promise<Response>,
+    mutate: PluginServer["mutate"] = this.deps.mutateStorage ??
+      ((work) => work()),
+  ) {
+    const dataDir = this.deps.dataDir;
+    return {
+      services: {
+        ...pluginServices(this),
+        agents: (): ReturnType<PluginServer["agents"]> => null,
+        agentRequest: async () => new Response(null, { status: 503 }),
+        environmentSupplier: (label: string) => this.places.supplier(label),
+        environmentsChanged: (_connected?: string) => this.places.changed(),
+        tasks: (cid: string) => pluginTasks(this, cid),
+        trashDir: this.deps.trashDir,
+        withQuestions: () => ({
+          agents: [...this.liveRows.keys()].filter(
+            (cid) => this.questions(cid).length > 0,
+          ),
+          complete: this.allOpened,
+        }),
+        providerFetch: providerFetch((provider) =>
+          this.providerToken(provider),
+        ),
+        mutate,
+        agentDir: this.deps.piAgentDir,
+        instanceDir: dataDir,
+        checkMarkdown: (bytes: ArrayLike<number>) =>
+          checkMarkdown(bytes, this.deps.markdownCheckWorker),
+        activity: this.hooks.activity,
+      },
+      events: this.deps.events,
+      request,
+      dataDir,
+    };
+  }
+  async agentPlugins() {
+    if (!this.ownPlugins) {
+      const config =
+        this.deps.config ??
+        (await runtime()).createConfig({
+          env: { CHAT_DATA_DIR: this.deps.dataDir },
+        });
+      this.ownPlugins ??= new OwnPlugins({
+        ...this.plugins(this.deps.pluginApi?.(this)),
+        config,
+        trashDir: this.deps.trashDir,
+        env: process.env,
+        ready: () => true,
+        message: async (_name, _title, agent, text, note) => {
+          if (note === "platform" && this.deps.platformNote) {
+            await this.deps.platformNote(agent, text);
+            return;
+          }
+          throw new Error("No message service");
+        },
+        pageVersion: async () => "",
+        log: (event, fields, said) =>
+          this.deps.log(event, fields, said ? undefined : WARNING),
+      });
+      this.sourceStart ??= this.ownPlugins.startSources();
+    }
+    await this.sourceStart;
+    return this.ownPlugins;
+  }
+  readonly places = new Places(() => this.ownPlugins);
   /** The environment holding the data folder; top-level agents start there. */
   defaultEnvironment = LOCAL_ENVIRONMENT;
   #home: Home | null = null;
   private worker: SqliteWorker | null = null;
   private images: Promise<ImageProcessor> | null = null;
-  private searchWorker: FffWorker | null = null;
   /** The local pi-env daemon hooks and search run on; it dies with us. */
   private localEnvironment: Promise<Connection> | null = null;
-  /** A search thread a failed warm-up dropped; shutdown waits for it. */
-  private retiredSearch: Promise<void> = Promise.resolve();
   private promptWorker: PromptResourcesWorker | null = null;
   readonly captureWorker = new RequestCaptureWorker();
   /** Focused opens in flight, with their conversation ids. */
@@ -222,14 +307,16 @@ export class DurableHost {
     string,
     { scope: AbortScope; done: Promise<void> }
   >();
-  /** Each conversation's open handle, or the open or rotation making it. */
-  readonly opened = new Map<string, Promise<Opened>>();
-  private readonly readyOpened = new WeakMap<Promise<Opened>, Opened>();
-  readonly idle: IdleHarnesses<Opened>;
+  readonly owners = new Map<string, AgentOwner>();
+  hasSession(cid: string) {
+    const owner = this.owners.get(cid);
+    return !!owner && owner.phase.is !== "closed";
+  }
+  owner(cid: string) {
+    return this.owners.get(cid) ?? new AgentOwner(this, cid);
+  }
   /** Side conversations' promotions to subagents (promotion.ts). */
   readonly promotions: Promotions;
-  /** Verified closes after idle or a failed session; opens wait for them. */
-  readonly recovering = new Map<string, Promise<void>>();
   private modelsValue: MutableModels | null = null;
   private catalogRefresh: Promise<unknown> | null = null;
   private syncCustom:
@@ -237,13 +324,20 @@ export class DurableHost {
     | null = null;
   /** Synchronous reads share the row owned by each open handle. */
   readonly liveRows = new Map<string, LiveRow>();
-  readonly cacheWarmers = new Set<ReturnType<Runtime["createCacheWarm"]>>();
+  /** Whether openLive opened every agent with unfinished work. */
+  private allOpened = false;
+  private startupReader: StartupReader | undefined;
+  readonly cacheWarmers = new Set<ReturnType<Runtime["createCacheDeadline"]>>();
 
   /** Warming includes shells and descendants; compaction checks own input. */
   cacheWarmBusy(cid: string, includeBackground = true): boolean {
     for (const [other, row] of this.liveRows) {
       if (!includeBackground && other !== cid) continue;
-      if (!row.runId && !row.queued && !(includeBackground && row.shells.size))
+      if (
+        !row.runId &&
+        !row.queued &&
+        !(includeBackground && this.shells(other).awaited_count)
+      )
         continue;
       let id: string | undefined = other;
       const seen = new Set<string>();
@@ -275,27 +369,20 @@ export class DurableHost {
   }
   private readonly viewListeners = new Map<string, Set<() => void>>();
   views: DurableViews | null = null;
-  /** Harness closes started by retire(), awaited again by a retry. */
-  readonly retiring = new Map<string, Promise<unknown>>();
-  /** Requested clears, mirrored in conversations/<cid>/clear.json. */
-  readonly clears = new Map<string, ClearState>();
-  /** Parent reports waiting for working conversations. */
-  readonly reportHolds = new ReportHolds(this.liveRows, this.clears, (cid) =>
-    this.deleting(cid),
+  readonly reportHolds = new ReportHolds(
+    this.liveRows,
+    (cid) => !!this.owners.get(cid)?.clear,
+    (cid) => this.deleting(cid),
   );
-  /** Conversations whose storage is being replaced by a clear. */
-  readonly rotating = new Set<string>();
   /** Each conversation's sends and clear requests, in order. */
   private readonly chains = new Map<string, Promise<unknown>>();
-  /** Each conversation's clear.json writes, in order. */
-  readonly clearWrites = new Map<string, Promise<unknown>>();
   closing = false;
   private closingTask: Promise<void> | null = null;
   /** Stores kept at reap and clear, for revive. */
   readonly archive: AgentArchive;
   readonly messageSearch: MessageSearch;
   /** Global hook files and the hooks running now. */
-  readonly hooks: Hooks;
+  readonly hooks = new PluginWork(this);
   readonly storageReads = new Map<
     string,
     Set<{
@@ -310,15 +397,6 @@ export class DurableHost {
     readonly deps: DurableHostDeps,
     readonly focusWaitMs = FOCUS_WAIT_MS,
   ) {
-    this.hooks = new Hooks({
-      dir: join(deps.piAgentDir, "hooks"),
-      agentsDir: join(deps.dataDir, "hooks", "agents"),
-      enabled: () => deps.config?.runHooks() ?? true,
-      environment: () => this.environment(),
-      log: (event, fields) => deps.log(event, fields),
-      changed: (cid) => this.viewChanged(cid),
-      quote: escapeOriginMarkers,
-    });
     this.messageSearch = new MessageSearch(
       deps.log,
       async (target) =>
@@ -340,26 +418,6 @@ export class DurableHost {
       },
       models: () => this.models(),
       forget: (cid, main) => forgetFork(this, main, cid),
-    });
-    this.idle = new IdleHarnesses({
-      idleMs: () => deps.harnessIdleMs ?? CONTEXT_RETENTION_MS,
-      get: (cid) => this.opened.get(cid),
-      blocked: (cid) =>
-        this.closing ||
-        this.deleting(cid) ||
-        this.clears.has(cid) ||
-        this.rotating.has(cid) ||
-        this.recovering.has(cid),
-      naming: (cid) => this.titleTasks.has(cid),
-      serial: (cid, step) => this.serial(cid, step),
-      close: async (cid, opened) => {
-        // Invariant: Opens and sends wait for verified close.
-        const closing = this.recoverClose(cid, opened, "idle");
-        await closing;
-        if (this.recovering.get(cid) === closing) this.recovering.delete(cid);
-      },
-      failed: (cid, error) =>
-        deps.log("durable_idle_close_failed", { cid, error: String(error) }),
     });
     this.archive = new AgentArchive(
       join(deps.dataDir, "agent-archive"),
@@ -494,7 +552,7 @@ export class DurableHost {
     if (this.modelsValue === null) {
       const rt = await runtime();
       if (this.modelsValue === null) {
-        const models =
+        this.modelsValue =
           this.deps.models ??
           rt.durableModels(
             this.deps.piAgentDir,
@@ -507,10 +565,6 @@ export class DurableHost {
             () => Object.keys(this.deps.customProviders?.() ?? {}),
             this.deps.config?.env,
           );
-        const { usageLimits } = this.deps;
-        this.modelsValue = usageLimits
-          ? rt.observeUsageLimits(models, usageLimits)
-          : models;
       }
       this.syncCustom ??= rt.customProviderSync(this.modelsValue, (provider) =>
         this.deps.customProviderEnvValue?.(provider),
@@ -617,84 +671,20 @@ export class DurableHost {
     return timed("conversation_open_wait", () => opened);
   }
 
-  private recoverClose(
-    cid: string,
-    opened: Promise<Opened> | undefined,
-    reason: "idle" | "retry" | "failed",
-  ): Promise<void> {
-    const closing = closeHarness(this, cid, opened, reason !== "idle").then(
-      () => {
-        if (this.opened.get(cid) === opened) this.opened.delete(cid);
-        if (reason === "idle") this.deps.log("durable_idle_close", { cid });
-        else if (reason === "failed" || this.recovering.get(cid) === closing)
-          this.recovering.delete(cid);
-      },
-    );
-    this.recovering.set(cid, closing);
-    return closing;
-  }
-
-  private getOpened(cid: string, background = false): Promise<Opened> {
+  getOpened(cid: string, background = false): Promise<Opened> {
     if (this.closing)
       return Promise.reject(new ServerStoppingError("server is stopping"));
     if (this.deleting(cid))
       return Promise.reject(new Error(`conversation is being deleted: ${cid}`));
-    const recovery = this.recovering.get(cid);
-    if (recovery)
-      return recovery.then(
-        () => this.getOpened(cid, background),
-        () => {
-          if (this.recovering.get(cid) === recovery) {
-            this.recoverClose(cid, this.opened.get(cid), "retry");
-          }
-          return this.recovering
-            .get(cid)!
-            .then(() => this.getOpened(cid, background));
-        },
-      );
-    let opened = this.opened.get(cid);
-    if (opened === undefined) {
-      const parent = this.deps.load(cid, ["side_of"])?.side_of;
-      opened =
-        typeof parent === "string"
-          ? openSide(this, cid, parent)
-          : openHarness(this, cid, background);
-      this.opened.set(cid, opened);
-      this.watchFailure(cid, opened);
-      opened.catch((error) => {
-        this.opened.delete(cid);
-        this.deps.log(
-          "durable_open_failed",
-          { cid, error: String(error) },
-          ERROR,
-        );
-      });
-    }
-    this.idle.retain(cid);
-    return opened;
+    return this.owner(cid).open(background);
   }
 
-  watchFailure(cid: string, opened: Promise<Opened>): void {
-    void opened.then(
-      (handle) => {
-        this.readyOpened.set(opened, handle);
-        void handle.harness.closed.then((end) => {
-          if (end.kind !== "failed" || this.opened.get(cid) !== opened) return;
-          this.deps.log("durable_session_failed", {
-            cid,
-            error: String(end.error),
-          });
-          const cleanup = this.recoverClose(cid, opened, "failed");
-          void cleanup.catch((error) =>
-            this.deps.log("durable_recovery_failed", {
-              cid,
-              error: String(error),
-            }),
-          );
-        });
-      },
-      () => {},
-    );
+  private async closeStartupReader(): Promise<void> {
+    await this.startupReader
+      ?.close()
+      .catch((error) =>
+        this.deps.log("durable_store_warm_failed", { error: String(error) }),
+      );
   }
 
   /** Resume unfinished Durable work; idle conversations open on demand. */
@@ -702,20 +692,38 @@ export class DurableHost {
     const cids = this.deps
       .liveIds()
       .filter((cid) => this.owns(this.deps.load(cid, ["backend"])));
-    for (const cid of cids) {
-      if (this.closing) break;
-      try {
-        if ((await needsRecovery(this, cid)) && !this.closing)
-          await this.getOpened(cid, true);
-        this.promotions.resume(cid);
-      } catch (error) {
-        this.deps.log(
-          "durable_open_live_failed",
-          { cid, error: String(error) },
-          WARNING,
-        );
+    let failed = false;
+    const reader = (this.startupReader = this.deps.startupReader?.());
+    try {
+      for (const cid of cids) {
+        if (this.closing) return;
+        try {
+          if ((await needsRecovery(this, cid, reader)) && !this.closing)
+            await this.getOpened(cid, true);
+          this.promotions.resume(cid);
+        } catch (error) {
+          failed = true;
+          this.deps.log(
+            "durable_open_live_failed",
+            { cid, error: String(error) },
+            WARNING,
+          );
+        }
       }
+    } finally {
+      await this.closeStartupReader();
     }
+    this.allOpened = !failed;
+    const plugins = await this.agentPlugins();
+    plugins.onChange((started) => {
+      for (const [cid, row] of this.liveRows) {
+        if (!row.questions?.refresh()) continue;
+        this.deps.rowChanged?.(cid);
+        this.viewChanged(cid);
+      }
+      if (started) void plugins.calls.notify({ type: "agents.ready" });
+    });
+    await plugins.calls.notify({ type: "agents.ready" });
   }
 
   /**
@@ -780,13 +788,9 @@ export class DurableHost {
     return requestClear(this, cid);
   }
 
-  maybeRotate(cid: string, reported = false): Promise<void> {
-    return maybeRotate(this, cid, reported, () => openHarness(this, cid));
-  }
-
   /** Queued rows, then the rows a clear holds. */
   pendingRows(cid: string): Rec[] {
-    const held = (this.clears.get(cid)?.held ?? []).map((item) => ({
+    const held = (this.owners.get(cid)?.clear?.held ?? []).map((item) => ({
       id: item.requestId,
       role: "user",
       ...pendingUserFields(item.content),
@@ -800,7 +804,7 @@ export class DurableHost {
 
   /** ["clear"] while a requested clear waits. */
   pendingActions(cid: string): string[] {
-    return this.clears.has(cid) ? ["clear"] : [];
+    return this.owners.get(cid)?.clear ? ["clear"] : [];
   }
 
   async live(cid: string): Promise<Readonly<LiveState> | undefined> {
@@ -818,18 +822,36 @@ export class DurableHost {
     expectedRun?: string,
     expected?: Opened,
   ): Promise<boolean> {
-    const opened = await this.open(cid);
-    if (expected !== undefined && opened !== expected) return false;
-    const { harness, conversation } = opened;
+    const opening = this.open(cid);
+    const owner = this.owners.get(cid);
+    const waiting = !expected && owner?.phase.is === "opening";
+    const note: { run?: string; stopped?: boolean } = { run: expectedRun };
+    if (waiting) {
+      owner.stops.add(note);
+      modelStep("AgentOwner", "AskStop", owner.trace);
+    }
+    try {
+      const opened = await opening;
+      if (expected && expected !== opened) return false;
+      return note.stopped ?? this.abortRun(cid, opened, expectedRun);
+    } catch (error) {
+      if (waiting) modelStep("AgentOwner", "StopEnds", owner.trace);
+      throw error;
+    } finally {
+      if (waiting) owner.stops.delete(note);
+    }
+  }
+
+  async abortRun(cid: string, { harness, row }: Opened, expectedRun?: string) {
     this.invalidatePromptCache(cid);
-    const { LiveDoc } = await runtime();
-    const run = (await harness.snapshot(LiveDoc, conversation.id, context))
-      ?.run;
-    if (run === undefined) return false;
-    if (expectedRun !== undefined && String(run.taskId) !== expectedRun)
-      return false;
-    await harness.abortTask(run.taskId, context);
-    return true;
+    const scope = expectedRun ?? row.runId;
+    while (row.runId === scope && row.runTaskId !== undefined) {
+      const task = row.runTaskId;
+      if ((await harness.abortTask(task, context)) === "marked") return true;
+      // The generation handed over before the abort reached Pi.
+      if (row.runTaskId === task) break;
+    }
+    return false;
   }
 
   // The user's /compact: start a manual compaction, which summarizes while
@@ -876,8 +898,8 @@ export class DurableHost {
 
   /** Authoritative run status for Stop, independent of the deferred tracker. */
   async stopStatus(cid: string): Promise<[string | null, string | null]> {
-    const run = (await this.live(cid))?.run;
-    return run === undefined ? [null, null] : ["running", String(run.taskId)];
+    const run = (await this.open(cid)).row.runId;
+    return run === undefined ? [null, null] : ["running", run];
   }
 
   isRunning(cid: string): boolean {
@@ -890,20 +912,59 @@ export class DurableHost {
     return run === undefined ? [null, null] : ["running", run];
   }
 
+  private openQuestions(cid: string) {
+    const row = this.owners.get(cid)?.clear
+      ? undefined
+      : this.liveRows.get(cid);
+    return [...(row?.questions?.listed.values() ?? [])];
+  }
+
+  /** The questions the user can still answer, oldest first. */
+  questions(cid: string): OpenQuestion[] {
+    return this.openQuestions(cid).flatMap(({ card, hidden }) =>
+      hidden ? [] : [card],
+    );
+  }
+
+  /** An open question, also of an agent that is not open yet. */
+  async question(cid: string, id: unknown): Promise<OpenQuestion | undefined> {
+    await this.open(cid);
+    return this.openQuestions(cid).find(({ card }) => card.id === id)?.card;
+  }
+
+  /** Answer one question; false when it was answered or withdrawn before. */
+  async answer(
+    cid: string,
+    id: string,
+    answer: string | null,
+  ): Promise<boolean> {
+    if (!this.liveRows.has(cid)) await this.open(cid);
+    const question = this.openQuestions(cid).find(({ card }) => card.id === id);
+    return question ? question.answer(cid, id, answer) : false;
+  }
+
+  /** Withdraw every open question. */
+  async cancelQuestions(cid: string): Promise<void> {
+    await Promise.all(
+      this.openQuestions(cid).map(({ card, answer }) =>
+        answer(cid, card.id, null),
+      ),
+    );
+  }
+
   /** Reap: close with verified cleanup, then retire storage (delete.ts). */
-  retire(cid: string, timeoutMs = RETIRE_CLOSE_MS): Promise<boolean> {
-    return retire(this, cid, timeoutMs);
+  async retire(cid: string, timeoutMs = RETIRE_CLOSE_MS): Promise<boolean> {
+    if (this.closing) return false;
+    if (!this.hasSession(cid) && !this.owns(this.deps.load(cid, ["backend"])))
+      return true;
+    return this.owner(cid).delete(timeoutMs);
   }
 
   /** The remote default environment's files; null when home is this computer. */
   home(): Home | null {
-    if (this.defaultEnvironment === LOCAL_ENVIRONMENT || !this.environments)
-      return null;
+    if (this.defaultEnvironment === LOCAL_ENVIRONMENT) return null;
     if (this.#home?.label !== this.defaultEnvironment)
-      this.#home = new Home(
-        this.defaultEnvironment,
-        this.environments.client(this.defaultEnvironment),
-      );
+      this.#home = new Home(this.defaultEnvironment, this.places);
     return this.#home;
   }
 
@@ -915,26 +976,26 @@ export class DurableHost {
   }
 
   /** Where a conversation's shell records live. */
-  shellState(cid: string) {
+  shellState(cid: string, watch = true) {
     return {
+      recoverRemote: watch
+        ? (id: string, work: () => Promise<boolean>) =>
+            this.places.recover(`${cid}:${id}`, async () => {
+              try {
+                return await work();
+              } catch (error) {
+                this.deps.log("remote_recovery_failed", {
+                  cid,
+                  error: String(error),
+                });
+                return false;
+              }
+            })
+        : undefined,
       stateDir: join(this.storagePath(cid), "..", "shells"),
-      stopRemote: (label: string, pgid: number) =>
-        this.stopRemoteGroup(label, pgid),
+      stopRemote: (label: string, pgid: number, pairing?: string) =>
+        this.places.stopRemote(label, pgid, cid, pairing),
     };
-  }
-
-  /** Ask environment `label` to stop a group an earlier server left there; it
-   * acts only on this server's own running commands. True once answered or
-   * when the environment was removed (which stopped its commands); false while
-   * it is not connected. */
-  private async stopRemoteGroup(label: string, pgid: number): Promise<boolean> {
-    if (!this.environments?.has(label)) return true;
-    const client = this.environments.client(label);
-    if (client.state.state !== "connected") return false;
-    return withTimeout(() => client.stopGroup(pgid), 15_000).then(
-      () => true,
-      () => false,
-    );
   }
 
   /** The latest captured request, for the inspector (host/reads.ts). */
@@ -985,18 +1046,15 @@ export class DurableHost {
    * before that environment ever connected. */
   async environmentCwd(cid: string): Promise<string | null> {
     const label = this.currentEnvironment(cid);
-    if (label === LOCAL_ENVIRONMENT || !this.environments?.has(label))
-      return null;
+    if (!this.places.place(label)) return null;
     const { conversation, harness } = await this.open(cid);
     const { EnvironmentsDoc: EnvironmentsDoc } = await runtime();
     const moved = (
       await harness.snapshot(EnvironmentsDoc, conversation.id, context)
     )?.cwds[label];
     if (moved) return moved;
-    const state = this.environments.client(label).state;
-    return state.state === "connected" && state.welcome.agents
-      ? join(state.welcome.agents, cid)
-      : null;
+    const agents = this.places.place(label)?.state().agents;
+    return agents ? join(agents, cid) : null;
   }
 
   /** Durable's persisted chdir cwd, also used in runtime prompts. */
@@ -1048,6 +1106,10 @@ export class DurableHost {
     );
   }
 
+  get reviewDisabled() {
+    return this.ownPlugins?.access.reviewDisabled ?? false;
+  }
+
   /** Whether the record's newest safety request is OFF. */
   safetyRequestedOff(cid: string): boolean {
     return this.deps.load(cid, ["safety_off"])?.safety_off === true;
@@ -1094,45 +1156,6 @@ export class DurableHost {
     return environment;
   }
 
-  searchService(Worker: typeof FffWorker): FffWorker {
-    return (this.searchWorker ??= new Worker(process.env, {
-      environment: () => this.environment(),
-      log: (event, fields, warning) =>
-        this.deps.log(event, fields, warning ? WARNING : undefined),
-    }));
-  }
-
-  /** Start the search child and import pi-fff in it, so the first open
-   * waits for neither. Best-effort: on failure it logs, drops that child,
-   * and the next open starts one the lazy way. */
-  warmSearch(): void {
-    let worker: FffWorker | undefined;
-    void runtime()
-      .then(({ FffWorker }) => {
-        if (this.closing) return;
-        worker = this.searchService(FffWorker);
-        return worker.warm();
-      })
-      .catch((error: unknown) => {
-        this.deps.log(
-          "durable_search_warm_failed",
-          { error: String(error) },
-          WARNING,
-        );
-        if (!worker || this.searchWorker !== worker || this.closing) return;
-        this.searchWorker = null;
-        this.retiredSearch = worker
-          .close()
-          .catch((closeError: unknown) =>
-            this.deps.log(
-              "durable_search_close_failed",
-              { error: String(closeError) },
-              WARNING,
-            ),
-          );
-      });
-  }
-
   /** How many Durable conversations have a run in progress. */
   runningCount(): number {
     return this.runningConversations().length;
@@ -1158,8 +1181,7 @@ export class DurableHost {
     cid: string,
     callIds: readonly string[],
   ): ReturnType<PublishedFiles> {
-    const { filesForCalls } =
-      await import("../../runtime/attachments/published.ts");
+    const { filesForCalls } = await import("../../runtime/attachments");
     const conv = this.deps.load(cid)!;
     const path = this.deps.collectionPath
       ? this.deps.collectionPath(conv)
@@ -1171,11 +1193,11 @@ export class DurableHost {
   async promptResources(
     cwd: string,
     agentDir: string,
-    skillPaths: string[],
     home?: string,
   ): Promise<PromptResources> {
     const { PromptResourcesWorker, loadPromptResources } =
       await import("../prompt_resources.ts");
+    const skillPaths = this.ownPlugins?.skillPaths(true) ?? [];
 
     if (this.closing)
       return loadPromptResources(cwd, agentDir, skillPaths, home);
@@ -1193,15 +1215,9 @@ export class DurableHost {
   async view(cid: string, options: PageOptions = {}): Promise<ViewPage> {
     if (this.closing) throw new ServerStoppingError("server is stopping");
     if (this.deleting(cid)) return unavailable();
-    const pending = this.opened.get(cid);
-    const opened =
-      pending &&
-      !this.recovering.has(cid) &&
-      !this.rotating.has(cid) &&
-      !this.clears.has(cid)
-        ? this.readyOpened.get(pending)
-        : undefined;
-    if (opened) this.idle.retain(cid);
+    const owner = this.owners.get(cid);
+    const opened = owner?.clear ? undefined : owner?.handle;
+    if (opened) owner!.used();
     const files = (callIds: readonly string[]) =>
       this.publishedFiles(cid, callIds);
     const { view } = await import("./view");
@@ -1215,6 +1231,7 @@ export class DurableHost {
     active_run_start: number | null;
     run_state_clock: [string, number];
     running_hooks?: RunningHook[];
+    questions?: OpenQuestion[];
     pending: Rec[];
     pending_actions: string[];
     safety_off_active: boolean;
@@ -1226,6 +1243,7 @@ export class DurableHost {
     const hooks = this.hooks.running(cid);
     return {
       ...(hooks.length && { running_hooks: hooks }),
+      ...(row?.questions?.listed.size && { questions: this.questions(cid) }),
       status: run === null ? "idle" : "running",
       active_run: run,
       active_run_start: row?.runFirstEntry ?? null,
@@ -1239,8 +1257,10 @@ export class DurableHost {
 
   // Live shells from open Harness tasks, newest first, without I/O.
   // Include tasks still stopping groups not yet proven gone.
-  shells(cid: string, nowMs = Date.now()) {
-    const items = [...(this.liveRows.get(cid)?.shells.values() ?? [])]
+  shells(cid: string, nowMs = Date.now(), includeSilent = true) {
+    const inputs = [...(this.liveRows.get(cid)?.shells.values() ?? [])];
+    const items = inputs
+      .filter((input) => includeSilent || !input.silent)
       .map((input) => ({
         id: input.shellId,
         pid: input.pid,
@@ -1250,6 +1270,7 @@ export class DurableHost {
         status: "running" as const,
         started_at: input.startedAt / 1000,
         elapsed_seconds: Math.max(0, (nowMs - input.startedAt) / 1000),
+        left: input.left,
       }))
       .sort((a, b) => b.started_at - a.started_at);
     return {
@@ -1257,6 +1278,9 @@ export class DurableHost {
       items,
       truncated: false,
       active_count: items.length,
+      // Without what finished commands left running, which nothing waits for.
+      awaited_count: inputs.filter((shell) => !shell.left && !shell.silent)
+        .length,
       background_count: items.length,
     };
   }
@@ -1301,6 +1325,7 @@ export class DurableHost {
 
   private async shutdown(): Promise<void> {
     const failures = await closeAll(this);
+    await this.closeStartupReader();
     await this.waitStorageReads();
     await this.messageSearch.close();
     await this.archive
@@ -1309,8 +1334,7 @@ export class DurableHost {
         this.deps.log("durable_archive_close_failed", { error: String(error) }),
       );
     await this.worker?.close();
-    await this.searchWorker?.close();
-    await this.retiredSearch;
+    if (this.sourceStart) await this.ownPlugins?.close();
     (await this.localEnvironment?.catch(() => null))?.close();
     await this.promptWorker?.close();
     await this.captureWorker.close();

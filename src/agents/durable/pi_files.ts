@@ -14,6 +14,7 @@ import type {
 } from "@earendil-works/pi-ai";
 import { resolveConfigValue } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/resolve-config-value.js";
 import { raceWithAbortSignal } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/utils/abort.js";
+import { atomicJson, pyResolve } from "../../utils";
 
 type Options = { signal?: AbortSignal };
 type Locked<T> = { result: T; next?: string };
@@ -30,6 +31,8 @@ async function acquire(
     signal?.throwIfAborted();
     try {
       const release = await lockfile.lock(path, {
+        // Bun's realpath can append " (deleted)" during a concurrent rename.
+        realpath: false,
         retries: 0,
         stale: STALE_MS,
         onCompromised,
@@ -55,7 +58,7 @@ async function acquire(
 }
 
 /** Pi's FileAuthStorageBackend.withLockAsync without synchronous file I/O; reads (`create` false) never create a missing file. */
-async function withFileLock<T>(
+export async function withFileLock<T>(
   path: string,
   fn: (current: string | undefined) => Promise<Locked<T>>,
   options?: Options,
@@ -63,6 +66,7 @@ async function withFileLock<T>(
 ): Promise<T> {
   const signal = options?.signal;
   signal?.throwIfAborted();
+  path = await pyResolve(path);
   if (create) {
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(path, "{}", { ...WRITE, flag: "wx" }).catch((error) => {
@@ -92,7 +96,7 @@ async function withFileLock<T>(
     const { result, next } = await fn(current);
     check();
     signal?.throwIfAborted();
-    if (next !== undefined) await writeFile(path, next, WRITE);
+    if (next !== undefined) await atomicJson(path, next);
     check();
     return result;
   } finally {
@@ -218,6 +222,14 @@ export class FileSignIns implements CredentialStore {
         ? { result: data[provider] }
         : { result: next, next: { ...data, [provider]: next } };
     }, options);
+  }
+
+  deletePrefix(prefix: string) {
+    return this.file.update(async (data) => {
+      const ids = Object.keys(data).filter((id) => id.startsWith(prefix));
+      for (const id of ids) delete data[id];
+      return { result: undefined, next: ids.length ? data : undefined };
+    });
   }
 
   delete(provider: string, options?: Options) {

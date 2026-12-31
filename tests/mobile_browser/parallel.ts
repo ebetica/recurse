@@ -1,4 +1,4 @@
-import { usableCpus } from "../../src/extensions/extra/fff/usable_cpus";
+import { usableCpus } from "../../src/extensions/plugins/search/usable_cpus";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { runBrowserTests, type BrowserTest } from "./harness";
@@ -136,7 +136,7 @@ export async function runBrowserGroups(
         "1",
         ...bucket.map(([name]) => name),
       ],
-      { stdout: "pipe", stderr: "pipe" },
+      { env: process.env, stdout: "pipe", stderr: "pipe" },
     );
     console.log(`[worker ${index + 1}] pid=${child.pid} ${last}`);
     progress();

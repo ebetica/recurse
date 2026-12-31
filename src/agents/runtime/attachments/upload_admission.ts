@@ -1,5 +1,5 @@
 // Upload admission: a free-disk floor and a cap on uploads streaming at once.
-// Uploads stream up to 1 GiB to disk, so a few of them can fill the data
+// Uploads stream up to 10 GB to disk, so a few of them can fill the data
 // folder's filesystem or hold many descriptors; both limits refuse early with
 // a clear status instead of failing half-written.
 import { statfs } from "node:fs/promises";

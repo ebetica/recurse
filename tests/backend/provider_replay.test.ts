@@ -24,10 +24,25 @@ for (const name of ["openai-codex-sse", "openai-codex-auto", "anthropic-sse"]) {
       `${import.meta.dir}/fixtures/provider_replay/${name}.json`,
     ).json();
     const anthropic = recording.model.provider === "anthropic";
-    const turns = name.endsWith("auto") ? 3 : anthropic ? 2 : 1;
+    const websocket = name.endsWith("auto");
+    const turns = websocket ? 5 : anthropic ? 2 : 1;
     for (let turn = 1; turn < turns; turn++)
       recording.exchanges.push(structuredClone(recording.exchanges[0]!));
-    const replay = replayProvider(recording, { timeScale: 0 });
+    const compression: boolean[] = [];
+    let hold: (() => Promise<void>) | undefined;
+    const replay = replayProvider(recording, {
+      timeScale: 0,
+      beforeUpgrade: () => hold?.(),
+      verifyHeaders: (headers) => {
+        if (websocket)
+          compression.push(
+            !!headers
+              .get("sec-websocket-extensions")
+              ?.includes("permessage-deflate"),
+          );
+      },
+    });
+    const image = websocket ? "A".repeat(3 * 1024 * 1024) : "";
     const sessionId = `recorded-parser-${name}`;
     const request = recording.exchanges[0]!.request;
     const context: Context = {
@@ -72,9 +87,8 @@ for (const name of ["openai-codex-sse", "openai-codex-auto", "anthropic-sse"]) {
           },
         },
       });
-      let previousResponseId: string | undefined;
-      for (let turn = 0; turn < turns; turn++) {
-        const stream = models.stream(
+      const requestTurn = (turn: number, context: Context) =>
+        models.stream(
           {
             ...recording.model,
             ...(anthropic
@@ -112,6 +126,9 @@ for (const name of ["openai-codex-sse", "openai-codex-auto", "anthropic-sse"]) {
               : {}),
           },
         );
+      let previousResponseId: string | undefined;
+      for (let turn = 0; turn < turns; turn++) {
+        const stream = requestTurn(turn, context);
         const deltas: string[] = [];
         for await (const event of stream)
           if (event.type === "text_delta") deltas.push(event.delta);
@@ -129,19 +146,30 @@ for (const name of ["openai-codex-sse", "openai-codex-auto", "anthropic-sse"]) {
         );
         expect(deltas.join("")).toBe("RECORDED_PROVIDER_OK");
         expect(replay.requests).toHaveLength(turn + 1);
-        if (turn === 2)
+        if (turn === 2 || turn === 4)
           expect(replay.requests[turn]!.previous_response_id).toBe(
             previousResponseId,
           );
         previousResponseId = result.responseId;
         context.messages.push(result, {
           role: "user",
-          content: "Reply with the same public marker again.",
+          content:
+            turn === 2
+              ? [{ type: "image", mimeType: "image/png", data: image }]
+              : "Reply with the same public marker again.",
           timestamp: turn + 1,
         });
       }
-      if (turns === 3) {
-        expect(replay.websocketConnections).toBe(1);
+      if (websocket) {
+        expect(compression).toEqual([true, true, true, false, false]);
+        expect(replay.websocketConnections).toBe(2);
+        expect(replay.requests[3]!.previous_response_id).toBeUndefined();
+        const full = replay.requests[3]!.input as Record<string, unknown>[];
+        const previous = replay.requests[1]!.input as Record<string, unknown>[];
+        expect(full.slice(0, previous.length)).toEqual(previous);
+        expect(full.at(-1)!.content).toMatchObject([
+          { type: "input_image", image_url: `data:image/png;base64,${image}` },
+        ]);
         expect(replay.requests[0]!.previous_response_id).toBeUndefined();
         expect(replay.requests[1]!.previous_response_id).toBeUndefined();
         expect(replay.requests[2]!.previous_response_id).toEqual(
@@ -153,6 +181,30 @@ for (const name of ["openai-codex-sse", "openai-codex-auto", "anthropic-sse"]) {
           ),
         ).toEqual(["developer", "developer", "user", "assistant", "user"]);
         expect((replay.requests[2]!.input as unknown[]).length).toBe(1);
+
+        recording.exchanges.push(...recording.exchanges.slice(0, 3));
+        const connecting = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        hold = () => {
+          hold = undefined;
+          connecting.resolve();
+          return resume.promise;
+        };
+        const side = requestTurn(0, {
+          ...context,
+          messages: context.messages.slice(0, 1),
+        }).result();
+        await connecting.promise;
+        const first = await requestTurn(0, context).result();
+        resume.resolve();
+        expect(first.stopReason).toBe("stop");
+        expect((await side).stopReason).toBe("stop");
+        expect((await requestTurn(0, context).result()).stopReason).toBe(
+          "stop",
+        );
+        expect(replay.websocketConnections).toBe(4);
+        cleanupSessionResources(sessionId);
+        await until(() => replay.server.pendingWebSockets === 0);
       }
       if (anthropic) {
         expect(
@@ -168,7 +220,7 @@ for (const name of ["openai-codex-sse", "openai-codex-auto", "anthropic-sse"]) {
     } finally {
       rmSync(agentDir, { recursive: true, force: true });
       cleanupSessionResources(sessionId);
-      if (turns === 3 && replay.websocketConnections)
+      if (websocket && replay.websocketConnections)
         await replay.websocketClosed;
       await replay.server.stop(true);
     }

@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
-import { rootAgentId, screenshot } from "../harness";
+import { rootAgentId, screenshot, waitForJson } from "../harness";
 import { focusComposer } from "../app_page";
 import { answerDialog, checkedHitPoint } from "../page_checks";
 import { holdRoutes } from "../route_queue";
@@ -332,17 +332,14 @@ export async function remoteClearAndDelete(world: RemoteWorld) {
 export async function remoteKeyboardStop(world: RemoteWorld) {
   const { base, page, remoteApi, stopped } = world;
   await page.goto(`${base}#agent=Laptop/${stopped.agent}`);
-  const runningTree = page.waitForResponse(async (response) => {
-    if (!response.url().endsWith("/api/backends/Laptop/tree") || !response.ok())
-      return false;
-    const nodes = (await response.json()) as {
-      id: string;
-      status: string;
-    }[];
-    return nodes.some(
-      (node) => node.id === stopped.agent && node.status === "running",
-    );
-  });
+  const runningTree = waitForJson(
+    page,
+    (response) => response.url().endsWith("/api/backends/Laptop/tree"),
+    (nodes: { id: string; status: string }[]) =>
+      nodes.some(
+        (node) => node.id === stopped.agent && node.status === "running",
+      ),
+  );
   await page.locator("#input").fill("Run until stopped");
   await page.locator("#send").click();
   await page.locator(".working.status-bar").waitFor();

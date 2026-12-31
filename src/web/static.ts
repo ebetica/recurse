@@ -3,15 +3,17 @@
 // Hashed chunks are immutable; other disk assets support conditional/ranges.
 // Async refresh serves last-good snapshots; entries get off-loop Brotli copies.
 
+import { askForName, dropAnswered } from "./person_name";
+import { requireOwner } from "./backend_keys";
 import { guestOf } from "./request";
 import { createHash, randomBytes } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
 
 import { concatBytes, negotiateAcceptEncoding } from "../http_transport";
-import { htmlEscape } from "../auth/session";
+import { htmlEscape } from "../shared/html_escape";
 import {
   BRAND_ICON_NAMES,
   brandingFile,
@@ -28,15 +30,18 @@ import {
   conditionalBytes,
   conditionalJson,
   ifNoneMatchMatches,
-} from "./caching";
+} from "../http_caching";
 import {
   HttpError,
   jsonResponse,
   sendReply,
+  type Exchange,
   type Handler,
   type Router,
 } from "./router";
 import { API_MAJOR, API_REVISION } from "../shared/api_v1_schema";
+import type { PersonHere } from "../shared/presence";
+import { changedPageFor, withPlugins, type PagePlugins } from "./plugin_page";
 import { accessOf } from "./share_links";
 
 /** Content types for the static frontend assets served at /static. */
@@ -101,12 +106,26 @@ function frontendGenerationBytes(
  * Names the desktop windows chunk that app.js imports in the shell's
  * desktop-only preload, or drops the preload when no build names one.
  */
-function preloadWindows(shell: string, app: Uint8Array | undefined): string {
+async function preloadWindows(
+  shell: string,
+  assets: Map<string, Uint8Array>,
+  staticDir: string,
+): Promise<string> {
+  const app = assets.get("app.js");
   const chunk = app
     ? /import\("\.\/(host-[A-Za-z0-9]+\.js)"\)/u.exec(
         new TextDecoder().decode(app),
       )?.[1]
     : undefined;
+  if (chunk && HASHED_CHUNK.test(chunk)) {
+    const file = join(staticDir, chunk);
+    try {
+      if ((await lstat(file)).isFile())
+        assets.set(chunk, await readBytes(file));
+    } catch {
+      // A missed preload still has the ordinary disk route.
+    }
+  }
   return shell.replace(
     /<link rel="modulepreload" href="\/static\/__WINDOWS_CHUNK__"[^>]*>\n?/u,
     (link) => (chunk ? link.replace("__WINDOWS_CHUNK__", chunk) : ""),
@@ -267,13 +286,14 @@ export class FrontendCache {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
     }
+    shell = await preloadWindows(shell, assets, this.staticDir);
     const after = await this.signatureNow();
     if (before !== after)
       throw new GenerationChanged(
         "frontend generation changed while being read",
       );
     for (const bytes of assets.values()) brotliCopy(bytes);
-    return [preloadWindows(shell, assets.get("app.js")), assets, after];
+    return [shell, assets, after];
   }
 
   async snapshot(): Promise<FrontendSnapshot> {
@@ -651,6 +671,19 @@ interface StaticRoutesDeps {
   /** supervisor.readiness_snapshot: the one readiness authority. */
   readinessSnapshot(): unknown;
   sleepCheckUrl?: string;
+  /** The user's plugins that change the page. */
+  readonly plugins?: () => PagePlugins;
+  /** Records the tab asking and returns who else is here; never throws. */
+  readonly peopleHere?: (ex: Exchange) => PersonHere[];
+}
+
+export async function pageVersion(
+  ex: Exchange,
+  frontend: StaticRoutesDeps["frontend"],
+  plugins?: PagePlugins,
+) {
+  const [, , own] = await frontend.snapshot();
+  return (await changedPageFor(ex, plugins)) ?? own;
 }
 
 export function registerStaticRoutes(
@@ -658,6 +691,8 @@ export function registerStaticRoutes(
   deps: StaticRoutesDeps,
 ): void {
   router.get("/", async (ex) => {
+    const ask = askForName(ex);
+    if (ask !== null) return ask;
     // Invariant: Derive the version from the same shell bytes that are served.
     const [shell, assets, version] = await deps.frontend.snapshot();
     const theme = await readTheme(deps.themesFile);
@@ -676,7 +711,12 @@ export function registerStaticRoutes(
     // Invariant: the app knows at first paint whether it is the owner or a
     // guest; `<` is escaped so the JSON cannot end the script element.
     const access = JSON.stringify(accessOf(ex)).replace(/</g, "\\u003c");
-    const page = shell
+    const own = deps.plugins?.();
+    await own?.refreshPages();
+    const changed = await changedPageFor(ex, own);
+    const guest = !!guestOf(ex);
+    const plugins = own?.forPages(guest) ?? [];
+    const page = withPlugins(shell, plugins, changed, guest)
       .replace("<html ", embed ? "<html data-embed " : "<html ")
       .replace(
         'id="brand-name"',
@@ -706,7 +746,7 @@ export function registerStaticRoutes(
       page.replace(
         "</head>",
         () =>
-          `<script type="application/json" id="access">${access}</script></head>`,
+          `<script type="application/json" id="access">${access}</script>${dropAnswered(ex)}</head>`,
       ),
       "text/html",
       PRIVATE_REVALIDATE,
@@ -742,17 +782,20 @@ export function registerStaticRoutes(
   });
 
   router.api("GET /api/version", async (ex) => {
-    const [, , version] = await deps.frontend.snapshot();
+    const version = await pageVersion(ex, deps.frontend, deps.plugins?.());
+    const people = deps.peopleHere?.(ex) ?? [];
     const reply = {
       version,
       api: API_MAJOR,
       api_revision: API_REVISION,
+      create_takes_id: true,
       display_name:
         (await readBrand(brandingFile(dirname(deps.themesFile)))).name ??
         deps.displayName,
       release: deps.release,
       theme: (await readTheme(deps.themesFile)).version,
       ...(deps.sleepCheckUrl ? { check_url: deps.sleepCheckUrl } : {}),
+      ...(people.length ? { people } : {}),
     };
     return sendReply(ex, reply, (data) => conditionalJson(ex.request, data));
   });
@@ -792,15 +835,26 @@ export function registerStaticRoutes(
   const staticHandler: Handler = async (ex) => {
     // Invariant: Resolve only inside staticDir.
     const path = ex.params.path ?? ex.path.slice("/static/".length);
+    if (path.startsWith("plugins/")) {
+      const guest = !!guestOf(ex);
+      if (!guest) requireOwner(ex);
+      const file = await deps.plugins?.().pageFile(path, guest);
+      if (!file || !(await Bun.file(file).exists())) throw new HttpError(404);
+      return fileResponse(ex.request, file, "application/javascript", {
+        "cache-control": IMMUTABLE_YEAR,
+        vary: "Cookie",
+      });
+    }
     const requested = ex.query.v ?? null;
     const [, cachedAssets, current] = await deps.frontend.snapshot();
     const cached = path.startsWith("brand/")
       ? undefined
       : cachedAssets.get(path);
     const ext = suffix(path);
-    if (cached !== undefined) {
+    const hashed = HASHED_CHUNK.test(path);
+    if (cached !== undefined && !(hashed && ex.request.headers.has("range"))) {
       const media = STATIC_TYPES[ext] ?? "application/octet-stream";
-      if (ext === ".js" && requested !== current)
+      if (ext === ".js" && !hashed && requested !== current)
         return reloadResponse(current);
       const brotli = acceptsBrotli(ex.request.headers)
         ? brotliCopy(cached)
@@ -809,7 +863,7 @@ export function registerStaticRoutes(
         ex.request,
         brotli ?? cached,
         media,
-        requested === current ? IMMUTABLE_YEAR : PRIVATE_REVALIDATE,
+        hashed || requested === current ? IMMUTABLE_YEAR : PRIVATE_REVALIDATE,
         brotli ? { "content-encoding": "br" } : {},
       );
     }
@@ -822,7 +876,12 @@ export function registerStaticRoutes(
     } catch {
       throw new HttpError(404);
     }
-    if (full !== base && !full.startsWith(base + sep)) throw new HttpError(404);
+    if (
+      !full.startsWith(base + sep) ||
+      full.startsWith(join(base, "plugins") + sep) ||
+      full === join(base, ".build-outputs.json")
+    )
+      throw new HttpError(404);
     const info = await stat(full).catch(() => null);
     if (!info?.isFile()) throw new HttpError(404);
     const name = basename(full);

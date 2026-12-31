@@ -147,26 +147,62 @@ export function formatStillRunningShell(
   return `Shell \`${shell.id}\` (${middleElide(shell.command, maxCommandChars)}) still running \u2014 pid ${shell.pid}, pgid ${pgid}, ${fmtElapsed(shell.elapsedMs)} elapsed.\nStop it (whole group): kill -- -${pgid}\nLog: ${logRef(shell)}\nLast: ${shell.lastLine}`;
 }
 
-/** Completion notice: exit status, elapsed time, pid/pgid, log and output. */
+type ShellExit = {
+  exitCode: number | null;
+  signal: string | null;
+  interrupted?: boolean;
+};
+
+export function exitDescription(shell: ShellExit, signal = shell.signal) {
+  if (shell.interrupted)
+    return "lost its connection; if it is still running there, Recurse stops it when the environment is back";
+  return signal ? `killed by ${signal}` : `exited ${shell.exitCode}`;
+}
+
+/** Completion notice: how it ended, elapsed time, pid/pgid, log and output. */
 export function formatShellCompletion(
   shell: Pick<
     StillRunningShell,
     "id" | "command" | "pid" | "pgid" | "logPath" | "remote"
-  > & {
-    exitCode: number | null;
-    signal: string | null;
-    startedAt: number;
-    endedAt?: number;
-  },
+  > &
+    ShellExit & {
+      /** Set when it is not the command but what it left running that ended. */
+      left?: string;
+      startedAt: number;
+      endedAt?: number;
+    },
   output: string,
 ): string {
-  const how = shell.signal
-    ? `killed by ${shell.signal}`
-    : `exited ${shell.exitCode}`;
+  const how =
+    shell.left && !shell.interrupted
+      ? "— what it left running has ended"
+      : exitDescription(shell);
   const elapsed = fmtElapsed(
     (shell.endedAt ?? shell.startedAt) - shell.startedAt,
   );
   return `Shell \`${shell.id}\` (${middleElide(shell.command, COMMAND_CHARS_IN_MESSAGES)}) ${how} after ${elapsed} (was pid ${shell.pid ?? "?"}, pgid ${shell.pgid ?? "?"}).\nLog: ${logRef(shell)}\n${output}`;
+}
+
+/** What a finished command left running, and how it ends. */
+export function formatLeftovers(
+  shell: {
+    id: string;
+    logPath: string;
+    left?: "notify" | "quiet";
+    environment?: { label: string };
+  },
+  running: readonly { pid: number; pgid: number; name: string }[],
+): string {
+  const names = running
+    .slice(0, 5)
+    .map(({ name, pid }) => `${name} (pid ${pid})`);
+  if (running.length > names.length)
+    names.push(`${running.length - names.length} more`);
+  const on = shell.environment
+    ? ` with environment: "${shell.environment.label}"`
+    : "";
+  const groups = [...new Set(running.map(({ pgid }) => `-${pgid}`))];
+  return `Still running: ${names.join(", ")} \u2014 now background shell \`${shell.id}\`. You will ${shell.left === "quiet" ? "not " : ""}be notified when it ends. Stop it${on}: \`kill -- ${groups.join(" ")}\`. Log: ${logRef({ ...shell, remote: shell.environment !== undefined })}`;
 }
 
 /** Where a remote shell's log is read from: the server's own machine. */

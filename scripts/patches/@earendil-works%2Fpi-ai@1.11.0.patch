@@ -1,0 +1,165 @@
+diff --git a/dist/api/openai-codex-responses.js b/dist/api/openai-codex-responses.js
+index 0f4e1a0..2cdba19 100644
+--- a/dist/api/openai-codex-responses.js
++++ b/dist/api/openai-codex-responses.js
+@@ -26,6 +26,7 @@ const DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS = 15_000;
+ // The Codex backend accepts zstd-compressed request bodies on the SSE responses
+ // endpoint (the same endpoint the official Codex client compresses against).
+ const REQUEST_COMPRESSION_ZSTD_LEVEL = 3;
++const LARGE_REQUEST_BYTES = 2 * 1024 * 1024;
+ const CODEX_TOOL_CALL_PROVIDERS = new Set(["openai", "openai-codex", "opencode"]);
+ const WEBSOCKET_MESSAGE_TOO_BIG_CLOSE_CODE = 1009;
+ const WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE = "websocket_connection_limit_reached";
+@@ -128,15 +129,16 @@ function loadNodeZlib() {
+ // Returns the zstd-compressed body bytes, or null when compression is
+ // unavailable (browser/Vite builds). Callers fall back to sending the
+ // uncompressed JSON when this returns null.
+-function compressRequestBodyZstd(bodyJson) {
++async function compressRequestBodyZstd(bodyJson) {
+     const zlib = loadNodeZlib();
+     if (!zlib || typeof zlib.zstdCompressSync !== "function") {
+         return null;
+     }
+     try {
+-        const compressed = zlib.zstdCompressSync(bodyJson, {
+-            params: { [zlib.constants.ZSTD_c_compressionLevel]: REQUEST_COMPRESSION_ZSTD_LEVEL },
+-        });
++        const options = { params: { [zlib.constants.ZSTD_c_compressionLevel]: REQUEST_COMPRESSION_ZSTD_LEVEL } };
++        const compressed = bodyJson.length > LARGE_REQUEST_BYTES
++            ? await new Promise((resolve, reject) => zlib.zstdCompress(bodyJson, options, (error, data) => error ? reject(error) : resolve(data)))
++            : zlib.zstdCompressSync(bodyJson, options);
+         // A copy owns a plain ArrayBuffer, which fetch accepts as a body under every lib.
+         return new Uint8Array(compressed);
+     }
+@@ -189,7 +191,7 @@ export const stream = (model, context, options) => {
+             const identityHeaders = { originator: "pi", ...getIdentityHeaders(model, options?.identity) };
+             const sseHeaders = buildSSEHeaders(identityHeaders, model.headers, options?.headers, accountId, apiKey, codexSessionId);
+             const websocketHeaders = buildWebSocketHeaders(identityHeaders, model.headers, options?.headers, accountId, apiKey, websocketRequestId);
+-            const bodyJson = JSON.stringify(body);
++            let bodyJson;
+             const httpTimeoutMs = normalizeTimeoutMs(options?.timeoutMs);
+             const websocketConnectTimeoutMs = normalizeTimeoutMs(options?.websocketConnectTimeoutMs);
+             const transport = options?.transport || "auto";
+@@ -239,6 +241,7 @@ export const stream = (model, context, options) => {
+                         if (aborted || (isCodexNonTransportError(error) && !connectionLimitBeforeStart)) {
+                             throw error;
+                         }
++                        bodyJson = JSON.stringify(body);
+                         appendAssistantMessageDiagnostic(output, createAssistantMessageDiagnostic("provider_transport_failure", error, {
+                             configuredTransport: transport,
+                             ...(websocketStarted ? {} : { fallbackTransport: "sse" }),
+@@ -258,7 +261,8 @@ export const stream = (model, context, options) => {
+             // Compress the request body once for the SSE path. The Codex backend
+             // decodes Content-Encoding: zstd; the WebSocket transport above sends the
+             // uncompressed JSON frame, matching the official Codex client.
+-            const compressedBody = compressRequestBodyZstd(bodyJson);
++            bodyJson ??= JSON.stringify(body);
++            const compressedBody = await compressRequestBodyZstd(bodyJson);
+             if (compressedBody) {
+                 sseHeaders.set("content-encoding", "zstd");
+             }
+@@ -799,7 +803,7 @@ function scheduleSessionWebSocketExpiry(sessionId, accountId, entry) {
+             websocketSessionCache.delete(sessionId);
+     }, SESSION_WEBSOCKET_CACHE_TTL_MS);
+ }
+-async function connectWebSocket(url, headers, signal, connectTimeoutMs = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS, env) {
++async function connectWebSocket(url, headers, signal, connectTimeoutMs = DEFAULT_WEBSOCKET_CONNECT_TIMEOUT_MS, env, compress) {
+     const WebSocketCtor = await getWebSocketConstructor(env);
+     if (!WebSocketCtor) {
+         throw new Error("WebSocket transport is not available in this runtime");
+@@ -811,7 +815,7 @@ async function connectWebSocket(url, headers, signal, connectTimeoutMs = DEFAULT
+         let timeout;
+         let socket;
+         try {
+-            socket = new WebSocketCtor(url, { headers: wsHeaders });
++            socket = new WebSocketCtor(url, { headers: wsHeaders, perMessageDeflate: compress });
+         }
+         catch (error) {
+             reject(error instanceof Error ? error : new Error(String(error)));
+@@ -867,15 +871,15 @@ async function connectWebSocket(url, headers, signal, connectTimeoutMs = DEFAULT
+         }
+     });
+ }
+-async function acquireWebSocket(url, headers, sessionId, accountId, signal, connectTimeoutMs, env) {
+-    if (!sessionId) {
+-        const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+-        return {
+-            socket,
+-            reused: false,
+-            release: () => closeWebSocketSilently(socket),
+-        };
+-    }
++async function acquireWebSocket(url, headers, sessionId, accountId, signal, connectTimeoutMs, env, compress) {
++    const connect = () => connectWebSocket(url, headers, signal, connectTimeoutMs, env, compress);
++    const uncached = (socket) => ({
++        socket,
++        reused: false,
++        release: () => closeWebSocketSilently(socket),
++    });
++    if (!sessionId)
++        return uncached(await connect());
+     let accountEntries = websocketSessionCache.get(sessionId);
+     const cached = accountEntries?.get(accountId);
+     if (cached) {
+@@ -883,8 +887,8 @@ async function acquireWebSocket(url, headers, sessionId, accountId, signal, conn
+             clearTimeout(cached.idleTimer);
+             cached.idleTimer = undefined;
+         }
+-        if (!cached.busy && isWebSocketSessionExpired(cached)) {
+-            closeWebSocketSilently(cached.socket, 1000, "connection_age_limit");
++        if (!cached.busy && (cached.compress !== compress || isWebSocketSessionExpired(cached))) {
++            closeWebSocketSilently(cached.socket, 1000, cached.compress !== compress ? "compression_change" : "connection_age_limit");
+             accountEntries?.delete(accountId);
+             if (accountEntries?.size === 0)
+                 websocketSessionCache.delete(sessionId);
+@@ -910,16 +914,8 @@ async function acquireWebSocket(url, headers, sessionId, accountId, signal, conn
+                 },
+             };
+         }
+-        if (cached.busy) {
+-            const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+-            return {
+-                socket,
+-                reused: false,
+-                release: () => {
+-                    closeWebSocketSilently(socket);
+-                },
+-            };
+-        }
++        if (cached.busy)
++            return uncached(await connect());
+         if (!isWebSocketReusable(cached.socket)) {
+             closeWebSocketSilently(cached.socket);
+             accountEntries?.delete(accountId);
+@@ -927,9 +923,11 @@ async function acquireWebSocket(url, headers, sessionId, accountId, signal, conn
+                 websocketSessionCache.delete(sessionId);
+         }
+     }
+-    const socket = await connectWebSocket(url, headers, signal, connectTimeoutMs, env);
+-    const entry = { socket, busy: true, createdAt: Date.now() };
++    const socket = await connect();
+     accountEntries = websocketSessionCache.get(sessionId);
++    if (accountEntries?.has(accountId))
++        return uncached(socket);
++    const entry = { socket, compress, busy: true, createdAt: Date.now() };
+     if (!accountEntries) {
+         accountEntries = new Map();
+         websocketSessionCache.set(sessionId, accountEntries);
+@@ -1175,7 +1173,16 @@ async function* startWebSocketOutputOnFirstEvent(events, onStart) {
+     }
+ }
+ async function processWebSocketStream(url, body, headers, output, stream, model, onStart, idleTimeoutMs, websocketConnectTimeoutMs, cacheSessionId, accountId, grammarToolInputProperties, options) {
+-    const { socket, entry, reused, release } = await acquireWebSocket(url, headers, cacheSessionId, accountId, options?.signal, websocketConnectTimeoutMs, options?.env);
++    // Bun compresses synchronously inside send. Count image lengths without flattening data URLs.
++    let imageBytes = 0;
++    for (const item of body.input ?? []) {
++        const parts = item.output ?? item.content;
++        if (Array.isArray(parts))
++            for (const part of parts)
++                if (part.type === "input_image")
++                    imageBytes += part.image_url?.length ?? 0;
++    }
++    const { socket, entry, reused, release } = await acquireWebSocket(url, headers, cacheSessionId, accountId, options?.signal, websocketConnectTimeoutMs, options?.env, imageBytes <= LARGE_REQUEST_BYTES);
+     let keepConnection = true;
+     const useCachedContext = options?.transport === "websocket-cached" || options?.transport === "auto";
+     // ChatGPT Codex Responses rejects `store: true` ("Store must be set to false").

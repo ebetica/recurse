@@ -17,26 +17,19 @@ import { DurableHost } from "../../../../src/agents/durable/host";
 import { EnvironmentDoc } from "../../../../src/extensions/core/environment/managed_tools";
 import { testDeps } from "../../../backend/fixtures/durable_host/host";
 const safety = await import(
-  new URL("../../../../src/extensions/core/safety/durable.ts", import.meta.url)
-    .href
+  new URL("../../../../src/safety/durable.ts", import.meta.url).href
 );
 const { loadTrustedPathScope, allowedByPathScope } = await import(
-  new URL(
-    "../../../../src/extensions/core/safety/path-scope.ts",
-    import.meta.url,
-  ).href
+  new URL("../../../../src/safety/path-scope.ts", import.meta.url).href
 );
 const { loadTrustedModelPolicy } = await import(
   new URL(
-    "../../../../src/extensions/core/safety/model-policy.ts",
+    "../../../../src/extensions/plugins/safety-review/model-policy.ts",
     import.meta.url,
   ).href
 );
 const { effectiveEnv } = await import(
-  new URL(
-    "../../../../src/extensions/core/safety/path-expansion.ts",
-    import.meta.url,
-  ).href
+  new URL("../../../../src/permissions/path-expansion.ts", import.meta.url).href
 );
 
 const poison = {
@@ -256,6 +249,16 @@ test("real host tools and safety retain trusted scope even with a poisoned store
     let themesView: any;
     for (const [index, call] of nativeCalls.entries()) {
       faux.setResponses([
+        ...(index
+          ? []
+          : [
+              fauxAssistantMessage(
+                fauxToolCall("tool_search", {
+                  query: "artifact recurse_settings",
+                }),
+                { stopReason: "toolUse" },
+              ),
+            ]),
         fauxAssistantMessage(
           fauxToolCall(call.name, call.args as never, {
             id: `native-${index}`,

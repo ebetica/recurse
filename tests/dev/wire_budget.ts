@@ -55,7 +55,7 @@ import { parseArgs } from "node:util";
 import zlib from "node:zlib";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { toolHelp } from "../../tools/_help.ts";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import { retire } from "../../src/utils/trash";
 import {
   killDataDirGroups,

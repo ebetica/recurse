@@ -32,10 +32,7 @@ import {
   createRegistry,
 } from "@earendil-works/pi-durable";
 import { EnvironmentDoc } from "../../src/extensions/core/environment/managed_tools";
-import {
-  safetyReviewOff,
-  setSafetyReviewOff,
-} from "../../src/extensions/core/safety/durable";
+import { safetyReviewOff, setSafetyReviewOff } from "../../src/safety/durable";
 import {
   SqliteWorker,
   openWorkerSqliteStorage,
@@ -56,8 +53,7 @@ mkdirSync(join(data, "config"), { recursive: true });
 
 const asked: string[] = [];
 const bodies: string[] = [];
-let release!: () => void;
-const held = new Promise<void>((resolve) => (release = resolve));
+const held = Promise.withResolvers<void>();
 const server = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
@@ -74,7 +70,7 @@ const server = Bun.serve({
     }
     if (text.includes("HOLD"))
       await Promise.race([
-        held,
+        held.promise,
         new Promise((r) => request.signal.addEventListener("abort", r)),
       ]);
     const chunk = (delta: object, finish: string | null = null) =>
@@ -166,12 +162,14 @@ Object.assign(env, {
   PI_BG_SHELL: "0",
   RECURSE_TEST_KEY: "test-key",
 });
-const instance = await buildInstance({
-  config: new Config({ env }),
-  sink: { write: () => undefined },
-});
+const createInstance = () =>
+  buildInstance({
+    config: new Config({ env }),
+    sink: { write: () => undefined },
+  });
+let instance = await createInstance();
 afterAll(async () => {
-  release();
+  held.resolve();
   await instance.shutdown();
   server.stop(true);
   rmSync(root, { recursive: true, force: true });
@@ -522,11 +520,22 @@ test("a reaped agent loses its files and revives passive with history and takes 
   expect(await transcript(cid)).toContain(`ANSWER-${turn() + 1}`);
   expect(asked.filter((t) => t.includes("turn ended: aborted"))).toEqual([]);
 
+  await send(cid, "HOLD before clear");
+  await until(() => asked.some((t) => t.includes("HOLD before clear")));
   await instance.durable.clear(cid);
-  await until(
-    async () =>
-      (await instance.durable.archive.search("rvvmplease", 0, 5)).length === 1,
-  );
+  await send(cid, "waiting for clear");
+  held.resolve();
+  const waiting = () => asked.filter((t) => t.includes("waiting for clear"));
+  await until(() => waiting().length > 0 && idle());
+  expect(waiting()).toHaveLength(1);
+  await instance.shutdown();
+  instance = await createInstance();
+  await instance.start();
+  await until(() => instance.lifecycle.readinessSnapshot().ready);
+  await send(cid, "after restart");
+  await until(() => asked.some((t) => t.includes("after restart")) && idle());
+  expect(waiting()).toHaveLength(1);
+  expect(await transcript(cid)).toContain("waiting for clear");
   const [cleared] = await instance.durable.archive.search("rvvmplease", 0, 5);
   expect(cleared).toMatchObject({ cid, reason: "clear" });
   expect(await transcript(cid)).not.toContain("first question");

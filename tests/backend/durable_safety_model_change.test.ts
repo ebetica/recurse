@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { link, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createModels,
@@ -300,7 +300,9 @@ test("model changes rebuild trusted safety policy and apply reviewer verdicts", 
     );
     await writeFile(choicePath, JSON.stringify({ model: classifierId }));
     await config.refreshSettings();
-    for (const label of ["allow", "credential_exposure", "error", "missing"]) {
+    const denials = ["credential_exposure", "plugin_switch"];
+    const labels = ["allow", ...denials, "error", "missing"];
+    for (const label of labels) {
       choice = label;
       const file = join(root, `decision-${label}`);
       const main = [
@@ -319,10 +321,9 @@ test("model changes rebuild trusted safety policy and apply reviewer verdicts", 
         ).status,
       ).toBe(200);
       await until(settled);
-      expect(existsSync(file)).toBe(label !== "credential_exposure");
+      expect(existsSync(file)).toBe(!denials.includes(label));
       const view = JSON.stringify((await host.view(cid)).blocks);
-      if (label === "credential_exposure")
-        expect(view).toContain("credential_exposure");
+      if (denials.includes(label)) expect(view).toContain(label);
       if (label === "error" || label === "missing")
         expect(view).toContain("allowed without review");
       const captured = (await host.prompt(cid, true)).safety_review as {
@@ -338,7 +339,7 @@ test("model changes rebuild trusted safety policy and apply reviewer verdicts", 
         "Typed-output adaptation",
       );
     }
-    expect(decisions).toHaveLength(4);
+    expect(decisions).toHaveLength(labels.length);
     for (const request of decisions) {
       const serialized = JSON.stringify(request);
       expect(serialized).toContain("Typed-output adaptation");
@@ -377,7 +378,7 @@ test("model changes rebuild trusted safety policy and apply reviewer verdicts", 
     });
     await until(settled);
     expect(existsSync(absent)).toBe(true);
-    expect(decisions).toHaveLength(4);
+    expect(decisions).toHaveLength(labels.length);
     expect(
       logs.some(
         (line) =>
@@ -425,7 +426,7 @@ test("model changes rebuild trusted safety policy and apply reviewer verdicts", 
       await until(settled);
       expect(existsSync(file)).toBe(true);
       expect(chatReviews).toBe(saved.invalid ? 0 : 1);
-      expect(decisions).toHaveLength(4);
+      expect(decisions).toHaveLength(labels.length);
       const warnings = logs
         .slice(logStart)
         .filter((line) => line.includes("event=safety_review_failed"));
@@ -501,7 +502,11 @@ test("model changes rebuild trusted safety policy and apply reviewer verdicts", 
     const platformKey = "test-openai-key";
     const saveKey = () =>
       api("/api/pi/codex-auth/api-key", { key: platformKey });
+    const previous = join(authDir, "previous.json");
+    await link(join(authDir, "auth.json"), previous);
+    const original = await readFile(previous, "utf8");
     expect((await saveKey()).status).toBe(200);
+    expect((await readFile(previous, "utf8")) === original).toBe(true);
     await expectRouteAuth(platformKey, undefined);
     expect((await api("/api/pi/codex-auth/api-key/remove", {})).status).toBe(
       200,

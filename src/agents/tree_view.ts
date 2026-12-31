@@ -4,7 +4,7 @@
 // inputs at request time.
 import type { Tags } from "../shared/agent_metadata/tags";
 import type { TreeRow as StoredTreeRow } from "../shared/tree_protocol";
-import { storedPermissions } from "../permissions";
+import { rowPermissions } from "../permissions";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -39,6 +39,7 @@ interface LiveInputs {
   queued: number;
   activeRunId: string | null;
   hasLiveShells: boolean;
+  question: boolean;
 }
 
 const IDLE_LIVE: LiveInputs = Object.freeze({
@@ -50,6 +51,7 @@ const IDLE_LIVE: LiveInputs = Object.freeze({
   queued: 0,
   activeRunId: null,
   hasLiveShells: false,
+  question: false,
 });
 
 function isDict(value: unknown): value is Record<string, unknown> {
@@ -106,7 +108,7 @@ function projectBase(conv: Conv, live: LiveInputs): string {
     if (active !== undefined && active !== null && !isDict(active))
       return "unknown";
   }
-  if (raw === "idle" && live.hasLiveShells) return "waiting";
+  if (raw === "idle" && (live.hasLiveShells || live.question)) return "waiting";
   return raw;
 }
 
@@ -215,6 +217,7 @@ function buildRow(
     muted: boolean;
     safetyOff: boolean;
     safetyOffActive: boolean;
+    question: boolean;
   },
 ): TreeRow {
   const outcome = isDict(conv.reply_outcome) ? conv.reply_outcome : null;
@@ -273,6 +276,7 @@ function buildRow(
         : null,
     children: o.children,
     queued: o.queued,
+    ...(o.question && { question: true as const }),
     preview,
     muted: o.muted,
     taken_over: pyTruthy(conv.taken_over),
@@ -329,7 +333,9 @@ interface TreeViewDeps {
   } | null;
   liveStatus(cid: string): [unknown, unknown];
   durableSafetyOff(cid: string): boolean;
+  reviewDisabled?(): boolean;
   hasLiveShell(cid: string): boolean;
+  hasQuestion(cid: string): boolean;
   logCaptureFailure?(event: string, fields: Record<string, unknown>): void;
   skills: SkillContextSource;
   logger: RuntimeLogger;
@@ -424,6 +430,7 @@ export class TreeView {
       queued: node?.pendingIntents().length ?? 0,
       activeRunId: activeRunId(record),
       hasLiveShells: this.deps.hasLiveShell(cid),
+      question: this.deps.hasQuestion(cid),
     };
   }
 
@@ -499,6 +506,7 @@ export class TreeView {
         muted: entry.live.muted,
         safetyOff: entry.live.safetyOff,
         safetyOffActive: entry.live.safetyOffActive,
+        question: entry.live.question,
       });
       this.rows.set(cid, row);
       this.recomputeDerived();
@@ -580,6 +588,7 @@ export class TreeView {
             muted: e.live.muted,
             safetyOff: e.live.safetyOff,
             safetyOffActive: e.live.safetyOffActive,
+            question: e.live.question,
           }),
         );
       }
@@ -615,8 +624,12 @@ export class TreeView {
    * seconds). Callers must not mutate.
    */
   serve(now = Date.now() / 1000): TreeRow[] {
+    const disabled = this.deps.reviewDisabled?.();
     const rows: TreeRow[] = [...this.rows.values()].map((row) => ({
       ...row,
+      ...(disabled
+        ? { safety_off: true, safety_off_active: true, safety_plugin_off: true }
+        : {}),
       tags: liveTags(row.tags, now),
     }));
     for (const row of rows)
@@ -654,10 +667,4 @@ export class TreeView {
     this.parent.clear();
     this.takenOver.clear();
   }
-}
-
-/** The set's name and narrowing lines, for the header chip. */
-function rowPermissions(value: unknown): { name: string; narrowed: string[] } {
-  const stored = storedPermissions(value);
-  return { name: stored.name, narrowed: stored.narrowed ?? [] };
 }

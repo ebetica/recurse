@@ -4,6 +4,7 @@
 // Home sync uses only settings_sync's route inventory.
 
 import type { Config } from "../config";
+import { pluginOn, sources } from "../extensions/plugins";
 import type {
   ApiReply,
   OpenAIStatus,
@@ -13,9 +14,9 @@ import {
   PI_MODEL_ROUTES,
   THINKING_LEVELS,
   type PiModelUpdater,
+  type StoredModelSignIns,
 } from "../models";
 import { hasAnthropicFederation } from "../auth";
-import type { StoredModelSignIns } from "../safety_review";
 import {
   brandingFile,
   brandResponse,
@@ -23,26 +24,6 @@ import {
   readIcon,
   writeBrand,
 } from "../branding";
-import { join } from "node:path";
-import {
-  mcpConfig,
-  mcpStatuses,
-  mcpStatusVersion,
-  recordMcpStatus,
-} from "../extensions/extra/mcp/status.ts";
-import { signsIn } from "../extensions/extra/mcp/mcp.ts";
-import {
-  callbackUrl,
-  finishMcpSignIn,
-  MCP_CALLBACK_PATH,
-  mcpSignedIn,
-  McpSignInError,
-  pastedAnswer,
-  signInEntry,
-  signOutMcp,
-  startMcpSignIn,
-} from "../mcp_sign_in";
-import { htmlResponse } from "./request_auth";
 import { readTheme, writeTheme, themeResponse } from "../themes";
 import { AuthInputError, HttpStatusError } from "../auth/oauth";
 import type { AnthropicAuth } from "../auth/anthropic";
@@ -50,27 +31,24 @@ import type { CodexAuth } from "../auth/codex";
 import type { MuseAuth } from "../auth/muse";
 import type { OpenRouterAuth } from "../auth/openrouter";
 import type { ProviderSnapshot } from "../auth/provider_snapshot";
-import type {
-  UsageLimits,
-  UsageProvider,
-} from "../extensions/extra/usage-limits/usage-limits.ts";
+import type { Points } from "../shared/extension_points";
 import {
   GEMINI_CREDENTIAL,
   GEMINI_MIN_KEY_LENGTH,
   pyStrip,
 } from "../auth/provider_store";
-import {
-  McpConfigError,
-  MCP_FILE_NAME,
-  readMaskedMcpConfig,
-  saveMcpConfig,
-} from "../mcp_config";
-import { conditionalJson } from "./caching";
+import { conditionalJson } from "../http_caching";
+import { isV1Command } from "./route_audience";
 import { apiBody, jsonDictBody } from "./request";
-import { HttpError, jsonResponse, sendReply, type Router } from "./router";
+import {
+  HttpError,
+  jsonResponse,
+  sendReply,
+  type Exchange,
+  type Router,
+} from "./router";
 import type { RecurseUpdates } from "../recurse_update";
 import { requireOwner } from "./backend_keys";
-import { McpCheckBusy, type McpChecks } from "../mcp_checks";
 
 type Rec = Record<string, unknown>;
 
@@ -142,10 +120,10 @@ function logicalProviderAuthed(
 
 interface SettingsRoutesDeps {
   readonly config: Config;
-  promptCacheWarmingChanged?(): void;
+  idleCompactionChanged?(): void;
+  turnPlugin?(name: string, on: boolean): Promise<void>;
   readonly modelUpdates: Pick<PiModelUpdater, "start" | "status">;
   readonly recurseUpdates: Pick<RecurseUpdates, "apply" | "status">;
-  readonly mcpChecks?: Pick<McpChecks, "start" | "statuses" | "resolve">;
   readonly anthropic: AnthropicAuth;
   readonly codex: CodexAuth;
   readonly muse: MuseAuth;
@@ -157,205 +135,11 @@ interface SettingsRoutesDeps {
     storedModelProviders(): Promise<StoredModelSignIns>;
   };
   readonly providers: Pick<ProviderSnapshot, "refresh" | "refreshOpenAI">;
-  /** The subscription usage limits model responses last reported. */
-  readonly usageLimits: Pick<UsageLimits, "read" | "changeLogin">;
-  /** The prepared Pi agent dir that holds mcp.json. */
-  piAgentDir(): Promise<string>;
+  refreshPluginSignIns?(): Promise<void>;
+  providerStatus?: Points["provider.status"];
+  providerChanged?(provider: string, when: "before" | "after"): void;
   /** mutation_guard.mutate_external_storage: run under the lifecycle lease. */
   mutateExternalStorage<T>(work: () => Promise<T>): Promise<T>;
-}
-
-/**
- * The MCP servers file as masked JSON text, `{text}` both ways. A refused
- * save or an unreadable file is a 400 with a message safe to show.
- */
-export function registerMcpServerRoutes(
-  router: Router,
-  deps: Pick<
-    SettingsRoutesDeps,
-    "piAgentDir" | "mutateExternalStorage" | "mcpChecks"
-  >,
-): void {
-  const plain = async (work: () => Promise<string>) => {
-    try {
-      return { text: await work() };
-    } catch (error) {
-      if (error instanceof McpConfigError)
-        throw new HttpError(400, error.message);
-      throw error;
-    }
-  };
-  const PRIVATE = {
-    "cache-control": "no-store",
-    "referrer-policy": "no-referrer",
-  };
-  const configPath = async () => join(await deps.piAgentDir(), MCP_FILE_NAME);
-  const resolve = async (value: string) => {
-    if (!deps.mcpChecks) throw new Error("MCP checks unavailable");
-    return deps.mcpChecks.resolve(value);
-  };
-  router.api("GET /api/settings/mcp-servers/status", async () => {
-    try {
-      const path = await configPath();
-      const servers = deps.mcpChecks
-        ? await deps.mcpChecks.statuses()
-        : await mcpStatuses(path);
-      const signedIn = mcpSignedIn(path, await mcpConfig(path));
-      return {
-        servers: servers.map((server) =>
-          signedIn.has(server.name)
-            ? { ...server, signedIn: signedIn.get(server.name) }
-            : server,
-        ),
-      };
-    } catch {
-      throw new HttpError(400, "MCP configuration unavailable");
-    }
-  });
-  const signIn = async <T>(work: (path: string) => Promise<T>) => {
-    try {
-      const path = await configPath();
-      return await deps.mutateExternalStorage(() => work(path));
-    } catch (error) {
-      if (error instanceof McpSignInError)
-        throw new HttpError(400, error.message);
-      throw new HttpError(400, "MCP configuration unavailable");
-    }
-  };
-  router.api(
-    "POST /api/settings/mcp-servers/sign-in",
-    async (ex) => {
-      const name = field(await apiBody(ex), "name");
-      if (typeof name !== "string") throw new HttpError(400, "name required");
-      const started = await signIn(async (path) =>
-        startMcpSignIn(
-          path,
-          signInEntry(await mcpConfig(path), name),
-          callbackUrl(ex.request.headers),
-          resolve,
-        ),
-      );
-      return started ?? { signedIn: true };
-    },
-    { longRunning: true },
-  );
-  router.api("POST /api/settings/mcp-servers/sign-out", async (ex) => {
-    const name = field(await apiBody(ex), "name");
-    if (typeof name !== "string") throw new HttpError(400, "name required");
-    await signIn(async (path) => {
-      const entry = (await mcpConfig(path)).find((each) => each.name === name);
-      if (!entry || !signsIn(entry.config))
-        throw new McpSignInError("Unknown MCP server");
-      await signOutMcp(path, name, entry.config.url);
-      await recordMcpStatus(
-        path,
-        name,
-        { needsSignIn: true },
-        () => {},
-        mcpStatusVersion(path),
-      );
-    });
-    return { signedIn: false };
-  });
-  router.get(
-    MCP_CALLBACK_PATH,
-    async (ex) => {
-      let name: string;
-      try {
-        name = await signIn(async (path) =>
-          finishMcpSignIn(
-            path,
-            await mcpConfig(path),
-            ex.url.searchParams,
-            (redirect) =>
-              new URL(redirect).pathname === MCP_CALLBACK_PATH &&
-              new URL(redirect).host === ex.request.headers.get("host"),
-            resolve,
-          ),
-        );
-      } catch (error) {
-        const detail =
-          error instanceof HttpError ? String(error.detail) : "Sign-in failed";
-        return htmlResponse(
-          `<!doctype html><meta name="viewport" content="width=device-width"><title>MCP sign-in failed</title><p>MCP sign-in failed: ${Bun.escapeHTML(detail)}.</p><p><a href="/">Back to Recurse</a></p>`,
-          400,
-          PRIVATE,
-        );
-      }
-      await deps.mcpChecks?.start(name).catch(() => {});
-      return new Response(null, {
-        status: 303,
-        headers: { ...PRIVATE, location: "/" },
-      });
-    },
-    { longRunning: true },
-  );
-  router.api(
-    "POST /api/settings/mcp-servers/finish-sign-in",
-    async (ex) => {
-      const url = field(await apiBody(ex), "url");
-      if (typeof url !== "string") throw new HttpError(400, "url required");
-      const name = await signIn(async (path) => {
-        const { query, accepts } = pastedAnswer(url);
-        return finishMcpSignIn(
-          path,
-          await mcpConfig(path),
-          query,
-          accepts,
-          resolve,
-        );
-      });
-      await deps.mcpChecks?.start(name).catch(() => {});
-      return { signedIn: true };
-    },
-    { longRunning: true },
-  );
-  router.api("POST /api/settings/mcp-servers/check", async (ex) => {
-    const name = field(await apiBody(ex), "name");
-    if (typeof name !== "string") throw new HttpError(400, "name required");
-    if (!deps.mcpChecks) throw new HttpError(503, "MCP checks unavailable");
-    try {
-      await deps.piAgentDir();
-      await deps.mcpChecks.start(name);
-    } catch (error) {
-      if (error instanceof McpCheckBusy)
-        throw new HttpError(409, "An MCP check is already running");
-      if (error instanceof McpConfigError)
-        throw new HttpError(400, error.message);
-      throw new HttpError(400, "MCP configuration unavailable");
-    }
-    return sendReply(ex, { checking: true }, (data) => jsonResponse(data, 202));
-  });
-  router.api("GET /api/settings/mcp-servers", async () =>
-    plain(async () => readMaskedMcpConfig(await deps.piAgentDir())),
-  );
-  router.api("PUT /api/settings/mcp-servers", async (ex) => {
-    const text = field(await apiBody(ex), "text");
-    if (typeof text !== "string") throw new HttpError(400, "text required");
-    return plain(() =>
-      deps.mutateExternalStorage(async () => {
-        const path = await configPath();
-        const before = await mcpConfig(path).catch(() => []);
-        const saved = await saveMcpConfig(await deps.piAgentDir(), text);
-        const after = await mcpConfig(path).catch(() => []);
-        // Invariant: Remove sign-in when a server, URL or OAuth app changes.
-        for (const { name, config } of before)
-          if (
-            signsIn(config) &&
-            !after.some(
-              (next) =>
-                next.name === name &&
-                signsIn(next.config) &&
-                next.config.url === config.url &&
-                JSON.stringify(next.config.oauth) ===
-                  JSON.stringify(config.oauth),
-            )
-          )
-            await signOutMcp(path, name, config.url);
-        return saved;
-      }),
-    );
-  });
 }
 
 const isValueError = (error: unknown) =>
@@ -385,6 +169,39 @@ const field = <B extends object>(
   name: keyof B & string,
   fallback: unknown = null,
 ) => (Object.hasOwn(body, name) ? (body as Rec)[name] : fallback);
+
+export function registerEffortLevelsRead(
+  router: Router,
+  config: Config,
+  refresh?: () => Promise<unknown>,
+) {
+  router.api("GET /api/settings/effort-levels", async (ex) => {
+    // Invariant: Content-derived validator: reachability flips on login without
+    // touching the ladder file, so an unchanged ladder is a cheap 304 only
+    // while the payload is identical.
+    await refresh?.();
+    const levels = config.levels.effortLevels();
+    const reachability = config.levels.effortLevelReachability();
+    const byLevel = <T>(record: Record<number, T>) =>
+      Object.fromEntries(
+        Object.keys(record)
+          .map(Number)
+          .sort((a, b) => a - b)
+          .map((level) => [String(level), record[level]]),
+      );
+    return sendReply(
+      ex,
+      {
+        default_level: config.levels.defaultEffortLevel(),
+        levels: byLevel(levels),
+        reachability: byLevel(reachability),
+        models: ladderModels(config, levels),
+        reasoning: [...THINKING_LEVELS],
+      },
+      (data) => conditionalJson(ex.request, data),
+    );
+  });
+}
 
 export function registerSettingsRoutes(
   router: Router,
@@ -452,6 +269,14 @@ export function registerSettingsRoutes(
     }
   });
 
+  async function refreshSignIns() {
+    if (
+      Object.values(config.models.customModelProviders()).some(
+        (spec) => spec.plugin,
+      )
+    )
+      await deps.refreshPluginSignIns?.();
+  }
   async function providerAuthUpdated<T>(value: T): Promise<T> {
     await deps.providers.refresh();
     return value;
@@ -470,7 +295,7 @@ export function registerSettingsRoutes(
   router.api("GET /api/models", async (ex) => {
     // Invariant: Only models whose provider is logged in are offered;
     // `providers` reports each login state so the UI can prompt a first login.
-    await deps.providers.refreshOpenAI();
+    await Promise.all([deps.providers.refreshOpenAI(), refreshSignIns()]);
     const authed = config.models.authedModelProviders();
     const custom = config.models.customModelProviders();
     const providers: ApiReply<"GET /api/models">["providers"] =
@@ -511,8 +336,7 @@ export function registerSettingsRoutes(
   router.api("GET /api/settings/update", async () =>
     deps.recurseUpdates.status(),
   );
-  // Invariant: Only an owner session checks on demand or updates Recurse;
-  // agents, service principals, backend keys and loopback tokens never do.
+  // The page checks and applies updates only for an owner session.
   router.api("POST /api/settings/update/check", async (ex) => {
     requireOwner(ex);
     const status = await deps.recurseUpdates.status({ checkNow: true });
@@ -520,7 +344,7 @@ export function registerSettingsRoutes(
     return sendReply(ex, status, (data) => jsonResponse(data, 202));
   });
   router.api("POST /api/settings/update", async (ex) => {
-    requireOwner(ex);
+    if (!isV1Command(ex)) requireOwner(ex);
     const refused = deps.recurseUpdates.apply();
     if (refused) throw new HttpError(409, refused);
     return sendReply(ex, await deps.recurseUpdates.status(), (data) =>
@@ -571,15 +395,19 @@ export function registerSettingsRoutes(
     };
   });
 
+  const previous = [...sources.values()].find(
+    (p) => p.legacySwitch === "prompt-cache-warming",
+  );
   router.api("GET /api/settings/prompt-cache-warming", async () => ({
-    enabled: config.keepPromptCacheWarm(),
+    enabled: !!previous && pluginOn(previous.name, config.pluginSwitches()),
   }));
   router.api("POST /api/settings/prompt-cache-warming", async (ex) => {
-    const body = await apiBody(ex);
-    const enabled = await mutate(() =>
-      config.setKeepPromptCacheWarm(field(body, "enabled")),
-    );
-    deps.promptCacheWarmingChanged?.();
+    const { enabled } = await apiBody(ex);
+    if (typeof enabled !== "boolean")
+      throw new HttpError(400, "Keep prompt cache warm must be a boolean");
+    if (!previous || !deps.turnPlugin)
+      throw new HttpError(503, "Plugin unavailable");
+    await deps.turnPlugin(previous.name, enabled);
     return { enabled };
   });
 
@@ -595,7 +423,7 @@ export function registerSettingsRoutes(
         field(body, "minimum_tokens", config.idleCompactionMinimumTokens()),
       ),
     );
-    deps.promptCacheWarmingChanged?.();
+    deps.idleCompactionChanged?.();
     return {
       enabled,
       minimum_tokens: config.idleCompactionMinimumTokens(),
@@ -623,7 +451,7 @@ export function registerSettingsRoutes(
   });
 
   router.api("GET /api/settings/model-list", async (ex) => {
-    await deps.providers.refreshOpenAI();
+    await Promise.all([deps.providers.refreshOpenAI(), refreshSignIns()]);
     return sendReply(
       ex,
       { models: settingsModelList(config), reasoning: [...THINKING_LEVELS] },
@@ -631,32 +459,9 @@ export function registerSettingsRoutes(
     );
   });
 
-  router.api("GET /api/settings/effort-levels", async (ex) => {
-    // Invariant: Content-derived validator: reachability flips on login without
-    // touching the ladder file, so an unchanged ladder is a cheap 304 only
-    // while the payload is identical.
-    await deps.providers.refreshOpenAI();
-    const levels = config.levels.effortLevels();
-    const reachability = config.levels.effortLevelReachability();
-    const byLevel = <T>(record: Record<number, T>) =>
-      Object.fromEntries(
-        Object.keys(record)
-          .map(Number)
-          .sort((a, b) => a - b)
-          .map((level) => [String(level), record[level]]),
-      );
-    return sendReply(
-      ex,
-      {
-        default_level: config.levels.defaultEffortLevel(),
-        levels: byLevel(levels),
-        reachability: byLevel(reachability),
-        models: ladderModels(config, levels),
-        reasoning: [...THINKING_LEVELS],
-      },
-      (data) => conditionalJson(ex.request, data),
-    );
-  });
+  registerEffortLevelsRead(router, config, () =>
+    Promise.all([deps.providers.refreshOpenAI(), refreshSignIns()]),
+  );
 
   router.api("POST /api/settings/effort-levels", async (ex) => {
     const body = await apiBody(ex);
@@ -683,16 +488,25 @@ export function registerSettingsRoutes(
     };
   });
 
-  registerMcpServerRoutes(router, deps);
-
-  async function withUsage<T extends object>(
-    subscription: UsageProvider,
+  async function providerStatus<T extends ProviderStatus | OpenAIStatus>(
+    provider: string,
     status: T,
-  ) {
-    if ("subscription" in status && status.subscription !== "signed_in")
-      return status;
-    const usage = await deps.usageLimits.read(subscription);
-    return { ...status, ...(usage && { usage_limits: usage }) };
+  ): Promise<T> {
+    return {
+      ...(await deps.providerStatus?.(provider, { ...status })),
+      ...status,
+    };
+  }
+  async function changeProvider<T>(
+    provider: string,
+    change: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      deps.providerChanged?.(provider, "before");
+      return await change();
+    } finally {
+      deps.providerChanged?.(provider, "after");
+    }
   }
 
   /** The code-exchange routes of Claude and Codex share one error mapping. */
@@ -701,14 +515,16 @@ export function registerSettingsRoutes(
     title: string,
     auth: AnthropicAuth | CodexAuth,
     importAmbient: (() => Promise<boolean>) | null,
-    subscription: UsageProvider,
+    subscription: string,
   ) {
-    // Invariant: Usage limits belong to one login.
     const changeLogin = <T>(change: () => Promise<T>): Promise<T> =>
-      deps.usageLimits.changeLogin(subscription, change);
-    router.api(`GET ${prefix}`, async () => {
-      if (await importAmbient?.()) await deps.providers.refresh();
-      return await withUsage(subscription, await auth.authStatus());
+      changeProvider(subscription, change);
+    router.api(`GET ${prefix}`, async (ex) => {
+      if (!isV1Command(ex) && (await importAmbient?.())) {
+        deps.providerChanged?.(subscription, "after");
+        await deps.providers.refresh();
+      }
+      return await providerStatus(subscription, await auth.authStatus());
     });
 
     router.api(`POST ${prefix}/login-url`, async () => await auth.startLogin());
@@ -814,21 +630,19 @@ export function registerSettingsRoutes(
   );
   oauthRoutes(openai, "ChatGPT", deps.codex, null, "openai-codex");
   apiKeyRoute(claude, async (key) => {
-    await deps.usageLimits.changeLogin("anthropic", () =>
-      deps.anthropic.setApiKey(key),
-    );
+    await changeProvider("anthropic", () => deps.anthropic.setApiKey(key));
     return deps.anthropic.authStatus();
   });
   apiKeyRoute(openai, async (key) => {
     await deps.codex.setApiKey(key);
-    return withUsage("openai-codex", await deps.codex.authStatus());
+    return providerStatus("openai-codex", await deps.codex.authStatus());
   });
   router.api(
     "POST /api/pi/codex-auth/api-key/remove",
     async () => {
       await deps.codex.removeApiKey();
       return await providerAuthUpdated(
-        await withUsage("openai-codex", await deps.codex.authStatus()),
+        await providerStatus("openai-codex", await deps.codex.authStatus()),
       );
     },
     long,
@@ -946,13 +760,36 @@ export function registerSettingsRoutes(
     long,
   );
 
+  function customProvider(name: string, url: Exchange["url"]) {
+    const providers = config.models.customModelProviders();
+    if (!Object.hasOwn(providers, name))
+      throw new HttpError(404, "no such custom provider");
+    const plugin = providers[name]?.plugin;
+    const owner = url.searchParams.get("plugin");
+    if (owner !== null && owner !== (plugin?.owner ?? ""))
+      throw new HttpError(409, "Provider changed. Reopen Settings.");
+    return plugin;
+  }
+
   router.api("GET /api/pi/custom-provider-auth", async () => {
+    await refreshSignIns();
     const configured = config.models.configuredCustomProviders();
     return Object.fromEntries(
-      Object.keys(config.models.customModelProviders()).map((name) => [
-        name,
-        { configured: configured.has(name) },
-      ]),
+      Object.entries(config.models.customModelProviders()).map(
+        ([name, spec]) => [
+          name,
+          {
+            configured: configured.has(name),
+            ...(spec.plugin && {
+              plugin: spec.plugin.owner,
+              ...(spec.plugin.link && {
+                link: true,
+                signed_in: spec.plugin.configured(),
+              }),
+            }),
+          },
+        ],
+      ),
     );
   });
 
@@ -961,18 +798,24 @@ export function registerSettingsRoutes(
     async (ex) => {
       const name = ex.params.name!;
       const body = await apiBody(ex);
-      if (!Object.hasOwn(config.models.customModelProviders(), name))
-        throw new HttpError(404, "no such custom provider");
+      const plugin = customProvider(name, ex.url);
       const raw = field(body, "key");
       const key = truthy(raw) ? raw : "";
       if (typeof key !== "string")
         throw new TypeError("'strip' is not a method of a non-str value");
       const trimmed = pyStrip(key);
       if (!trimmed) throw new HttpError(422, "empty API key");
-      await deps.credentials.replaceCredentials(name, {
-        type: "api_key",
-        key: trimmed,
-      });
+      if (plugin?.link)
+        throw new HttpError(422, "Use the sign-in link for this provider.");
+      if (plugin)
+        await plugin.change("key", trimmed, ex.request.signal).catch(() => {
+          throw new HttpError(502, "Could not save this key.");
+        });
+      else
+        await deps.credentials.replaceCredentials(name, {
+          type: "api_key",
+          key: trimmed,
+        });
       return await providerAuthUpdated({ [name]: { configured: true } });
     },
     long,
@@ -982,15 +825,21 @@ export function registerSettingsRoutes(
     "POST /api/pi/custom-provider-auth/{name}/logout",
     async (ex) => {
       const name = ex.params.name!;
-      if (!Object.hasOwn(config.models.customModelProviders(), name))
-        throw new HttpError(404, "no such custom provider");
-      await deps.credentials.removeCredentials([name]);
+      const plugin = customProvider(name, ex.url);
+      if (plugin)
+        await plugin
+          .change("logout", undefined, ex.request.signal)
+          .catch(() => {
+            throw new HttpError(502, "Could not sign out.");
+          });
+      else await deps.credentials.removeCredentials([name]);
       // Invariant: An ambient env key survives the removal and still
       // authenticates: recompute after the snapshot refresh.
       await providerAuthUpdated(null);
       return {
         [name]: {
           configured: config.models.configuredCustomProviders().has(name),
+          ...(plugin?.link && { link: true }),
         },
       };
     },

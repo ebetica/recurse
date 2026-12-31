@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { ArtifactContext } from "../../../../src/artifacts";
+import type { ArtifactContext } from "../../../../src/extensions/plugins/artifacts";
 
 const FIXED_NOW = new Date("2001-01-01T00:00:00.000Z");
 

@@ -18,10 +18,6 @@ import { DurableHost } from "../../src/agents/durable/host";
 import { loadPromptResources } from "../../src/agents/durable/prompt_resources";
 import { snapshotRecursePrompt } from "../../src/agents/durable/prompt_sections";
 import { Prompts } from "../../src/agents/runtime/prompts";
-import {
-  captureMemorySnapshot,
-  renderMemoryPrompt,
-} from "../../src/agents/runtime/memory_snapshot";
 import { makeSkillRegistry, SkillContext } from "../../src/skill_context";
 import { retire, sweep } from "../../src/utils/trash";
 import { testDeps, until } from "../backend/fixtures/durable_host/host";
@@ -64,8 +60,6 @@ export async function renderPromptBudget(
     const tools = await AgentTools.create({
       config,
       skills: new SkillContext(() => makeSkillRegistry(config)),
-      gitReady: () => true,
-      targetIsGitRepo: () => true,
       loadConversation: async () => null,
       effectiveWorkdir: () => repo,
       agentTempPath: async () => root,
@@ -81,8 +75,6 @@ export async function renderPromptBudget(
       projectStatuses: () => ({}),
       effectiveWorkdir: () => repo,
       chatSettings: () => ["faux/faux-1", "off"],
-      memoryPrompt: async (cid) =>
-        renderMemoryPrompt(await captureMemorySnapshot(cid, data), data),
       boundSessionFile: async () => null,
       now: () => 0,
     });
@@ -105,6 +97,10 @@ export async function renderPromptBudget(
         () => [row.id],
       ),
       config,
+      workdirGit: {
+        ready: async () => true,
+        targetIsGitRepo: async () => true,
+      },
       models,
       promptSnapshot: async (_conv, cwd) =>
         snapshotRecursePrompt(
@@ -112,7 +108,6 @@ export async function renderPromptBudget(
           row,
           { convs: [], live: {} },
           cwd,
-          await prompts.captureMemoryPrompt(row),
           await loadPromptResources(repo, join(root, "pi-agent"), []),
         ),
     });

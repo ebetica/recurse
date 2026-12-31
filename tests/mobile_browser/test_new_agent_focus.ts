@@ -3,7 +3,7 @@ import { expect as browserExpect } from "playwright/test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Response } from "playwright";
-import { runBrowserTests, type BrowserTest } from "./harness";
+import { openPage, runBrowserTests, type BrowserTest } from "./harness";
 import { gotoRoot, openSettingsPanel, startNewAgent } from "./app_page";
 import { closeDetails, openDetail } from "./settings_support";
 import { checkedHitPoint, checkedTap, expectHitCorners } from "./page_checks";
@@ -722,9 +722,7 @@ export const tests: BrowserTest[] = [
         [thirdChild],
       );
       await openSettingsPanel(page);
-      await page
-        .getByRole("button", { name: "Appearance", exact: true })
-        .click();
+      await page.locator('#settings-nav button[data-cat="appearance"]').click();
       await openDetail(page, /^Sidebar/);
       const levels = page.getByRole("combobox", {
         name: "Subagent levels shown automatically",
@@ -775,9 +773,7 @@ export const tests: BrowserTest[] = [
       await tap(sibling);
       await shown([child, sibling], [grandchild]);
       await openSettingsPanel(page);
-      await page
-        .getByRole("button", { name: "Appearance", exact: true })
-        .click();
+      await page.locator('#settings-nav button[data-cat="appearance"]').click();
       await openDetail(page, /^Sidebar/);
       await levels.selectOption("1");
       await closeDetails(page);
@@ -789,6 +785,143 @@ export const tests: BrowserTest[] = [
       await shown([grandchild, thirdChild], []);
       await tap(third);
       await shown([child, thirdChild], [grandchild]);
+      await context.close();
+    }
+  },
+  // Regression: #4483 a first message whose create got no answer waited until a reload.
+  async function test_unanswered_create_makes_one_agent(browser, base) {
+    const { context, page } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
+    try {
+      const agents = async () => {
+        const tree = await page.request.get(`${base}api/tree`);
+        return ((await tree.json()) as unknown[]).length;
+      };
+      const creates: { id?: string }[] = [];
+      const deliveries: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().endsWith("/deliver"))
+          deliveries.push(request.postDataJSON().content);
+      });
+      const unanswered = Promise.withResolvers<void>();
+      const reset = Promise.withResolvers<void>();
+      await page.route(`${base}api/conversations`, async (route) => {
+        creates.push(route.request().postDataJSON());
+        if (creates.length === 1) {
+          await route.fetch();
+          unanswered.resolve();
+        } else if (creates.length === 2) {
+          await route.fetch();
+          await route.abort("connectionreset");
+          reset.resolve();
+        } else await route.continue();
+      });
+      await page.clock.install();
+      await gotoRoot(page, base);
+      await page.locator(".agent.selected").waitFor();
+      const before = await agents();
+      await startNewAgent(page);
+      const input = page.locator("#input");
+      await input.fill("Reply only Made once");
+      await input.press("Enter");
+      await unanswered.promise;
+      await input.fill("Reply only Second message");
+      await input.press("Enter");
+      while (creates.length < 2) await page.clock.runFor(5_000);
+      await reset.promise;
+      while (creates.length < 3) await page.clock.runFor(5_000);
+      await page.waitForURL(`${base}#agent=${creates[0]!.id}`);
+      for (const reply of ["Made once", "Second message"])
+        await page.getByText(reply, { exact: true }).waitFor();
+      await browserExpect(page.locator("#messages .msg.user")).toHaveText([
+        /Reply only Made once/,
+        /Reply only Second message/,
+      ]);
+      expect(deliveries).toEqual([
+        "Reply only Made once",
+        "Reply only Second message",
+      ]);
+      expect(await agents()).toBe(before + 1);
+    } finally {
+      await context.close();
+    }
+  },
+  async function test_first_message_survives_a_reload(browser, base) {
+    const { context, page } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
+    try {
+      const agents = async () => {
+        const tree = await page.request.get(`${base}api/tree`);
+        return ((await tree.json()) as unknown[]).length;
+      };
+      const creates: { id?: string; level?: number }[] = [];
+      const deliveries: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().endsWith("/deliver"))
+          deliveries.push(request.postDataJSON().content);
+      });
+      const madeAgain = Promise.withResolvers<void>();
+      const made = Promise.withResolvers<void>();
+      await page.route(`${base}api/conversations`, async (route) => {
+        creates.push(route.request().postDataJSON());
+        const held = { 1: made, 3: madeAgain }[creates.length];
+        if (!held) return route.continue();
+        await route.fetch();
+        held.resolve();
+      });
+      await gotoRoot(page, base);
+      await page.locator(".agent.selected").waitFor();
+      const before = await agents();
+      await startNewAgent(page);
+      const input = page.locator("#input");
+      await input.fill("Typed first");
+      await input.press("Enter");
+      await made.promise;
+      await input.fill("Reply only Kept text");
+      await input.press("Enter");
+      await browserExpect(input).toHaveValue("");
+      await page.reload();
+      await browserExpect(input).toHaveValue(
+        "Typed first\n\nReply only Kept text",
+      );
+      expect(deliveries).toEqual([]);
+      await input.press("Enter");
+      await page.waitForURL(`${base}#agent=${creates[0]!.id}`);
+      await page.getByText("Kept text", { exact: true }).waitFor();
+      await page.reload();
+      await page.getByText("Kept text", { exact: true }).waitFor();
+      await browserExpect(input).toHaveValue("");
+      await browserExpect(page.locator("#messages .msg.user")).toHaveCount(1);
+      expect(creates.map(({ id }) => id)).toEqual([
+        creates[0]!.id,
+        creates[0]!.id,
+      ]);
+      expect(deliveries).toEqual(["Typed first\n\nReply only Kept text"]);
+      expect(await agents()).toBe(before + 1);
+      await startNewAgent(page);
+      await input.fill("Reply only Other level");
+      await input.press("Enter");
+      await madeAgain.promise;
+      await page.reload();
+      await browserExpect(input).toHaveValue("Reply only Other level");
+      const level = page.locator("#composer #model-trigger");
+      await browserExpect(level).toHaveText("Opus 5.6 Medium");
+      await level.click();
+      await page
+        .getByRole("slider", { name: "Effort level" })
+        .press("ArrowRight");
+      await browserExpect(level).toHaveText("Opus 5.6 High");
+      await page.keyboard.press("Escape");
+      await input.press("Enter");
+      await page.getByText("Other level", { exact: true }).waitFor();
+      expect(creates).toHaveLength(4);
+      expect(creates[3]!.id).not.toBe(creates[2]!.id);
+      expect(page.url()).toBe(`${base}#agent=${creates[3]!.id}`);
+      await browserExpect(level).toHaveText("Opus 5.6 High");
+      expect(deliveries).toHaveLength(2);
+    } finally {
       await context.close();
     }
   },

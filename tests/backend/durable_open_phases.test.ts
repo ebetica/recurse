@@ -88,9 +88,10 @@ test("stall logs identify overlapping open phases and forget successful and fail
           "first phase reply",
         ),
     );
-    await expect(host.open("c2")).rejects.toThrow(
-      "failed open for phase cleanup",
-    );
+    const failed = host.open("c2");
+    const stopped = host.stop("c2").catch(String);
+    await expect(failed).rejects.toThrow("failed open for phase cleanup");
+    expect(await stopped).toContain("failed open for phase cleanup");
     const samples = loopLag as unknown as { samples: number[] };
     const previous = samples.samples.length;
     await until(() => samples.samples.length > previous);

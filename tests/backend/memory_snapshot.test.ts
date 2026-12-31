@@ -17,15 +17,15 @@ import cases from "./fixtures/memory_snapshot/cases.json";
 import {
   captureMemorySnapshot,
   ensureMemoryDirs,
-  renderMemoryPrompt,
   scanMemoryDir,
   DEFAULT_LIMITS,
-} from "../../src/agents/runtime/memory_snapshot";
+} from "../../src/extensions/plugins/memory/snapshot";
+import { renderMemoryPrompt } from "../../src/extensions/plugins/memory/server";
 import type {
   ScanLimits,
   MemoryEntry,
   MemoryIndex,
-} from "../../src/agents/runtime/memory_snapshot";
+} from "../../src/extensions/plugins/memory/snapshot";
 
 const tempRoot = process.env.RECURSE_AGENT_TMPDIR ?? tmpdir();
 async function privateRoot(
@@ -203,6 +203,14 @@ test("TS reads a written Markdown memory", async () =>
     expect((await scanMemoryDir(local)).entries).toEqual([
       { path: "reverse.md", title: "TS wrote this", date: "2026-09-25" },
     ]);
+    const note = (await readFile(join(local, "reverse.md"), "utf8")).padEnd(
+      8192,
+    );
+    for (let i = 0; i < 33; i++)
+      await writeFile(join(local, i === 0 ? "reverse.md" : `${i}.md`), note);
+    const limited = await scanMemoryDir(local);
+    expect(limited.entries).toHaveLength(32);
+    expect(limited.truncated).toBe(true);
     expect(await readFile(join(local, "reverse.md"), "utf8")).toContain(
       "private body",
     );

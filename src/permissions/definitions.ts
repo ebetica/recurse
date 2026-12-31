@@ -8,6 +8,7 @@ import { loggedSet, PERMISSIONS_TRACE } from "./trace";
 import {
   isBuiltIn,
   PERMISSIVE,
+  realFolders,
   sameSet,
   CUSTOM,
   DEPLOYMENT,
@@ -105,7 +106,9 @@ export class PermissionSets {
   private traced: Definitions = { default: PERMISSIVE, sets: {} };
   private traceEdits(definitions: Definitions): void {
     for (const [name, set] of Object.entries(definitions.sets)) {
-      const before = this.traced.sets[name] ?? MODEL_READ_ONLY;
+      const before = Object.hasOwn(this.traced.sets, name)
+        ? this.traced.sets[name]!
+        : MODEL_READ_ONLY;
       if (name === PERMISSIVE || sameSet(before, set)) continue;
       modelStep("Permissions", "EditDefinition", PERMISSIONS_TRACE, {
         params: [null, name, loggedSet(set)],
@@ -150,31 +153,45 @@ export class PermissionSets {
     };
   }
 
-  /** Add or replace a custom set; built-ins can't be edited. */
   save(name: string, set: unknown): Promise<void> {
     if (this.builtIn(name)) throw invalidRequest(`${name} is built in`);
-    const valid = validSet(set, `set ${name}`);
-    return this.change((file) => ({
-      ...file,
-      sets: { ...file.sets, [name]: valid },
-    }));
+    return this.patch({ sets: { [name]: validSet(set, `set ${name}`) } });
   }
 
-  /** Remove a custom set that isn't the default. */
   remove(name: string): Promise<void> {
-    if (this.builtIn(name)) throw invalidRequest(`${name} is built in`);
-    return this.change((file) => {
-      if (!file.sets?.[name]) throw invalidRequest(`no permission set ${name}`);
-      if (file.default === name)
-        throw invalidRequest(`${name} is the default; choose another first`);
-      const sets = Object.entries(file.sets).filter(([key]) => key !== name);
-      return { ...file, sets: Object.fromEntries(sets) };
-    });
+    return this.patch({ sets: { [name]: null } });
   }
 
-  /** Choose the set new agents get when none is named. */
   setDefault(name: string): Promise<void> {
-    return this.change((file) => ({ ...file, default: name }));
+    return this.patch({ default: name });
+  }
+
+  /** Validate the default and all edits together before replacing the file. */
+  patch(fields: {
+    default?: string;
+    sets?: Record<string, PermissionSet | null>;
+  }): Promise<void> {
+    return this.change((file) => {
+      const next = { ...file };
+      if (fields.default !== undefined) next.default = fields.default;
+      if (fields.sets) {
+        const sets = new Map(Object.entries(file.sets ?? {}));
+        for (const [name, set] of Object.entries(fields.sets)) {
+          if (this.builtIn(name)) throw invalidRequest(`${name} is built in`);
+          if (set !== null) sets.set(name, set);
+          else {
+            if (!sets.delete(name))
+              throw invalidRequest(`no permission set ${name}`);
+            if (next.default === name)
+              throw invalidRequest(
+                `${name} is the default; choose another first`,
+              );
+          }
+        }
+        next.sets = Object.fromEntries(sets);
+      }
+      return next;
+    });
   }
 
   private async change(edit: (file: StoredFile) => StoredFile): Promise<void> {
@@ -190,22 +207,23 @@ export class PermissionSets {
   }
 
   /** Resolve a request to its name and set; throws a ValueError when unknown. */
-  resolve(request: PermissionRequest): { name: string; set: PermissionSet } {
+  async resolve(
+    request: PermissionRequest,
+  ): Promise<{ name: string; set: PermissionSet }> {
     if ("json" in request)
       return {
         name: CUSTOM,
-        set: validSet(request.json, "--permissions-json"),
+        set: await realFolders(validSet(request.json, "--permissions-json")),
       };
     const definitions = this.definitions();
     const name = "name" in request ? request.name : definitions.default;
-    const set = definitions.sets[name];
-    if (set === undefined) {
+    if (!Object.hasOwn(definitions.sets, name)) {
       const error = new Error(
         `unknown permission set ${name}; choose from ${Object.keys(definitions.sets).join(", ")}`,
       );
       error.name = "ValueError";
       throw error;
     }
-    return { name, set };
+    return { name, set: await realFolders(definitions.sets[name]!) };
   }
 }

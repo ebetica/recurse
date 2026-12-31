@@ -1,7 +1,11 @@
 import { expect } from "playwright/test";
 import { join } from "node:path";
-import { create } from "../../src/artifacts";
-import { commit, context, publishRef } from "../../src/artifacts/store";
+import { create } from "../../src/extensions/plugins/artifacts";
+import {
+  commit,
+  context,
+  publishRef,
+} from "../../src/extensions/plugins/artifacts/artifacts/store";
 import {
   openPage,
   postFixture,
@@ -36,7 +40,11 @@ export const tests: BrowserTest[] = [
           await bundle.outputs[0]!.text(),
         );
       expect(plain).toEqual(editor);
-      expect(chat).toEqual([shared, editor[2]]);
+      expect(chat).toEqual([shared, shared, editor[2]]);
+      await page.setContent(plain[3]!);
+      expect(await page.locator("blockquote").innerText()).toBe(
+        "Coast marsh & mud",
+      );
       expect(shared).toContain(
         'title="A &amp; B" href="/files/report?a=1&amp;b=2"',
       );

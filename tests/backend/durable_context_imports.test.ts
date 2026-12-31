@@ -94,7 +94,7 @@ test("Durable inspector captures imported instructions in the actual provider re
     models,
     promptSnapshot: async () => ({
       ...(await base.promptSnapshot()),
-      ...(await host.promptResources(repo, agent, [])),
+      ...(await host.promptResources(repo, agent)),
     }),
   });
   try {

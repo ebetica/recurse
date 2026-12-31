@@ -154,7 +154,7 @@ export function foldedReports(
 }
 
 function groupSummary(items: readonly TurnGroupItem[]): string {
-  const counts = { agents: 0, platform: 0, replies: 0 };
+  const counts = { agents: 0, apps: 0, plugins: 0, platform: 0, replies: 0 };
   let words = 0;
   let shells = 0;
   const tools: ToolEntry[] = [];
@@ -173,6 +173,8 @@ function groupSummary(items: readonly TurnGroupItem[]): string {
       case "users":
         for (const entry of item.entries) {
           if (isPlatformInterruption(entry)) counts.platform += 1;
+          else if (entry.origin === "app") counts.apps += 1;
+          else if (entry.origin === "plugin") counts.plugins += 1;
           else counts.agents += 1;
         }
         break;
@@ -203,6 +205,8 @@ function groupSummary(items: readonly TurnGroupItem[]): string {
     .join(", ");
   const messageSummary = [
     [counts.agents, "agent message"],
+    [counts.apps, "App message"],
+    [counts.plugins, "plugin message"],
     [counts.platform, "platform note"],
   ]
     .filter(([count]) => count)

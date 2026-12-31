@@ -243,7 +243,7 @@ export const tests: BrowserTest[] = [
     });
     await page.evaluate((agentId) => {
       dispatchEvent(
-        new CustomEvent("recurse:artifacts-refresh", { detail: { agentId } }),
+        new CustomEvent("recurse:revision:artifacts", { detail: { agentId } }),
       );
     }, rootAgentId());
     await browserExpect(
@@ -325,6 +325,220 @@ export const tests: BrowserTest[] = [
     ).toHaveCount(0);
     expect(await otherState.exists()).toBe(false);
     await page.close();
+  },
+  // Feature: #4362 an App's errors reach its agent once each, three per user message.
+  async function test_app_errors_reach_its_agent(browser, base) {
+    const { agent, id, version } = await postFixture(base, "seed-broken-app");
+    const received = async () =>
+      (await postFixture(base, "app-prompts", { agent })).prompts as string[];
+    const tabs = await Promise.all(
+      [1280, 412].map((width) =>
+        openPage(browser, {
+          viewport: { width, height: 844 },
+          touch: width === 412,
+        }),
+      ),
+    );
+    const url = `${base}#agent=${agent}&artifact=${id}`;
+    const everyTab = async (error: string, notice: string) => {
+      for (const { page } of tabs) {
+        const strip = page.locator(".artifact-errors");
+        await strip.locator("li", { hasText: error }).waitFor();
+        await strip.locator(".artifact-notice").waitFor();
+        await browserExpect(strip.locator("li")).toHaveText([error]);
+        await browserExpect(strip.locator(".artifact-notice")).toHaveText(
+          notice,
+        );
+        await expectHitCorners(
+          strip.getByRole("button", { name: "Send to agent" }),
+        );
+      }
+    };
+    const lastError = "chart 4 is empty";
+    const stopped =
+      "Not sent: Chart maker already got 3 error reports since your last message";
+    try {
+      await Promise.all(tabs.map(({ page }) => page.goto(url)));
+      await everyTab(lastError, stopped);
+      await Promise.all(tabs.map(({ page }) => page.reload()));
+      await everyTab(lastError, stopped);
+      for (const [index, { page }] of tabs.entries())
+        await screenshot(page, `app-errors/stopped-${index}`);
+      const prompts = await received();
+      expect(prompts).toHaveLength(3);
+      for (const [index, prompt] of prompts.entries()) {
+        expect(prompt).toContain(
+          `[recurse-origin: app]\\n[recurse-from: app.${id}]`,
+        );
+        expect(prompt).toContain(
+          `- TypeError: chart ${index + 1} is empty (app.ts:3:31)\\n`,
+        );
+      }
+      const old = await tabs[0]!.context.request.post(
+        `${base}api/artifacts/${id}/errors?agent=${agent}`,
+        {
+          data: {
+            version,
+            errors: [{ text: "Error: an old version", at: [] }],
+          },
+        },
+      );
+      expect(old.status()).toBe(409);
+
+      const { page } = tabs[0]!;
+      await page.locator("#input").fill("How is the chart?");
+      await page.locator("#input").press("Enter");
+      await browserExpect(
+        page.locator("#messages .msg.user", { hasText: "How is the chart?" }),
+      ).toBeVisible();
+      for (let visit = 0; visit < 2; visit++) {
+        await Promise.all(tabs.map((tab) => tab.page.reload()));
+        await everyTab(lastError, "Error sent to Chart maker");
+      }
+      for (const [index, tab] of tabs.entries())
+        await screenshot(tab.page, `app-errors/sent-${index}`);
+      const all = await received();
+      expect(all).toHaveLength(4);
+      expect(all[3]).toMatch(/- chart 4 is empty \(app\.ts:3:\d+\)/);
+      await browserExpect(page.locator("#messages .msg.user")).toHaveCount(2);
+      const read = await tabs[0]!.context.request.get(
+        `${base}api/conversations/${agent}`,
+      );
+      expect(await read.json()).toMatchObject({ title: "Chart maker" });
+      expect(await read.json()).not.toHaveProperty("app_error_reports");
+      const strip = page.locator(".artifact-errors");
+      await strip.getByRole("button", { name: "Send to agent" }).click();
+      await strip.getByRole("button", { name: "Sent" }).waitFor();
+      await browserExpect(strip.locator(".artifact-notice")).toHaveCount(0);
+      for (const { errors } of tabs)
+        expect(
+          errors.filter((error) => !/chart \d is empty/.test(error)),
+        ).toEqual([]);
+    } finally {
+      for (const { context } of tabs) await context.close();
+    }
+  },
+  // Feature: #4346 a click in an App messages the agent that owns it.
+  async function test_app_messages_its_agent(browser, base) {
+    for (const width of [1280, 412]) {
+      const { agent, id, old } = await postFixture(base, "seed-lunch-picker");
+      const { context, page, errors } = await openPage(browser, {
+        viewport: { width, height: 844 },
+        touch: width === 412,
+      });
+      try {
+        const url = `${base}#agent=${agent}&artifact=${id}`;
+        const app = page.locator("iframe.artifact-embed-page").contentFrame();
+        const choose = app.getByRole("button", { name: "Send choice" });
+        const status = app.locator("#status");
+        const press = async () => {
+          await expectHitCorners(choose);
+          await (width === 412 ? choose.tap() : choose.click());
+        };
+        const received = async () =>
+          (await postFixture(base, "app-prompts", { agent })).prompts;
+        await page.clock.install();
+        await page.goto(url);
+        await browserExpect(app.locator("#unattended")).toHaveText(
+          "Click or type in the App to send a message",
+        );
+        await page.route(
+          "**/api/artifacts/*/message?*",
+          (route) =>
+            route.fulfill({ contentType: "text/html", body: "Sign in" }),
+          { times: 1 },
+        );
+        await press();
+        await browserExpect(status).toHaveText("Sent");
+        await browserExpect(page.locator(".artifact-notice.on")).toHaveText(
+          "Lunch picker sent a message to Lunch orders",
+        );
+        await screenshot(page, `app-message/pane-${width}`);
+        if (width === 1280) {
+          await page.locator("#input").click();
+          await page.keyboard.type("draft");
+          await status.evaluate(async (element) => {
+            const { recurse } = window as unknown as {
+              recurse: { send(value: unknown): Promise<void> };
+            };
+            element.textContent = await recurse.send("While typing").then(
+              () => "Sent",
+              (error: Error) => error.message,
+            );
+          });
+          await browserExpect(status).toHaveText(
+            "Click or type in the App to send a message",
+          );
+        }
+        const answer = Promise.withResolvers<void>();
+        const messages = "**/api/artifacts/*/message?*";
+        await page.route(messages, async (route) => {
+          await answer.promise;
+          await route.fulfill({ status: 409, json: { detail: "Too late" } });
+        });
+        try {
+          const asked = page.waitForRequest(messages);
+          await press();
+          await asked;
+          await page.clock.fastForward(120_000);
+          const unanswered =
+            "Recurse didn't confirm that the message was sent. Check the chat, then refresh the page before you send it again.";
+          await browserExpect(status).toHaveText(unanswered);
+          await status.evaluate((element) => (element.textContent = ""));
+          await press();
+          await browserExpect(status).toHaveText(unanswered);
+        } finally {
+          answer.resolve();
+        }
+        await page.goto("about:blank");
+        await page.unroute(messages);
+        for (const [suffix, reason] of [
+          [
+            `&version=${old}`,
+            "This is an old version of the App. Open the current version to send messages.",
+          ],
+          [
+            "&view=artifact",
+            "Open this App in the Artifacts pane beside its agent to send messages",
+          ],
+        ]) {
+          await page.goto("about:blank");
+          await page.goto(url + suffix);
+          await press();
+          await browserExpect(status).toHaveText(reason!);
+        }
+        await page.goto("about:blank");
+        await page.goto(`${base}#agent=${agent}`);
+        if (width === 412)
+          await page
+            .getByRole("button", { name: "Close Artifacts", exact: true })
+            .tap();
+        const message = page.locator("#messages .agent-message");
+        await browserExpect(message.locator(".report-sender")).toHaveText(
+          /Lunch picker\s+\(App\)/,
+        );
+        for (const text of ["1 App message", "Ordered."])
+          await browserExpect(page.locator("#messages")).toContainText(text);
+        await message
+          .getByRole("button", { name: /^Show message from Lunch picker/ })
+          .click();
+        await browserExpect(
+          message.locator(".agent-message-content"),
+        ).toHaveText('{"lunch":"pizza"}');
+        await browserExpect(page.locator("#messages .msg.user")).toHaveCount(0);
+        await screenshot(page, `app-message/chat-${width}`);
+        const prompts = await received();
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]).toContain(
+          JSON.stringify(
+            `[recurse-origin: app]\n[recurse-from: app.${id}]\n[recurse-from-name: Lunch picker]\n{"lunch":"pizza"}`,
+          ).slice(1, -1),
+        );
+        expect(errors).toEqual([]);
+      } finally {
+        await context.close();
+      }
+    }
   },
   // Regression: #3839 App Artifacts were refused fullscreen, modals and the network.
   async function test_app_capabilities(browser, base) {

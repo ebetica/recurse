@@ -28,6 +28,7 @@ import {
 import { resumeClear, submitHeld, type ClearState } from "./clear.ts";
 import { syncAgent } from "./send.ts";
 import { draft } from "./submission.ts";
+import { questionTasks } from "./plugin_tasks";
 import {
   CONTEXT_RETENTION_MS,
   failureLog,
@@ -37,7 +38,9 @@ import {
 } from "./registry.ts";
 import { runtime, type Runtime } from "./load.ts";
 import { DurableActivity } from "../activity";
-import { modelTracing } from "../../../utils";
+import { abortable, modelStep, modelTracing } from "../../../utils";
+import type { AgentOwner, Resources } from "./owner";
+import { closeHarness, closePi } from "./close";
 
 type Rec = Record<string, unknown>;
 type Inspection = Awaited<ReturnType<Harness["inspect"]>>;
@@ -53,13 +56,15 @@ export interface Opened {
   compact(target?: Conversation): Promise<string>;
   close(options?: { shellStop?: Promise<void> }): Promise<void>;
   shells: ReturnType<Runtime["createShells"]>;
+  files: Tools["files"];
+  permissionAnswer: Tools["permissionAnswer"];
   captures: RequestCaptures;
   reviewCaptures: RequestCaptures;
-  transforms: ReturnType<Runtime["createModelClock"]>;
   storage: SqliteStorage;
   reporter: Reporter | null;
   /** Set once resume() ran: queued input may be promoted. */
   ready: boolean;
+  end?: Awaited<Harness["closed"]>;
   /** A side conversation's parent; its Harness belongs to that parent. */
   parent?: string;
   /** The extension a side fork adds to its parent's selection. */
@@ -199,25 +204,31 @@ class OpenTiming {
   }
 }
 
-/**
- * Open `cid`'s own Harness and resume its work. A failure closes everything
- * the open allocated before it rethrows.
- */
+/** Failed cleanup leaves the allocation with the owner. */
 export async function openHarness(
-  host: DurableHost,
-  cid: string,
-  background = false,
+  owner: AgentOwner,
+  background: boolean,
+  allocated: Resources,
 ): Promise<Opened> {
-  const allocated: { close?: () => Promise<void> } = {};
+  const { host, cid } = owner;
   const timing = new OpenTiming(
     host.deps.openClock ?? (() => performance.now()),
     cid,
   );
   try {
-    return await openSteps(host, cid, background, allocated, timing);
+    return await openSteps(owner, background, allocated, timing);
   } catch (error) {
     timing.begin("cleanup");
-    await allocated.close?.();
+    try {
+      if (allocated.handle) await closeHarness(host, cid, allocated);
+      else await allocated.partial?.();
+      delete allocated.partial;
+      delete allocated.handle;
+    } catch (cause) {
+      host.deps.log("durable_close_failed", { cid, error: String(cause) });
+      if (error instanceof Error && error.cause === undefined)
+        error.cause = cause;
+    }
     throw error;
   } finally {
     timing.close();
@@ -225,16 +236,17 @@ export async function openHarness(
 }
 
 async function openSteps(
-  host: DurableHost,
-  cid: string,
+  owner: AgentOwner,
   background: boolean,
-  allocated: { close?: () => Promise<void> },
+  allocated: Resources,
   timing: OpenTiming,
 ): Promise<Opened> {
+  const { host, cid, ended } = owner;
   const wait = focusYield(host, cid, background);
-  const yieldToFocus = () => timing.focusWait(wait);
+  const yieldToFocus = () => abortable(timing.focusWait(wait), ended);
   await yieldToFocus();
-  const { rt, ...setup } = await prepare(host, cid, timing, yieldToFocus);
+  const { rt, ...setup } = await prepare(owner, timing, yieldToFocus);
+  ended.throwIfAborted();
   timing.begin("tools");
   const target: Opening = {
     ...setup,
@@ -250,15 +262,24 @@ async function openSteps(
     installTools(host, rt, target, yieldToFocus, timing.phase),
   );
   const close = closer(host, target, tools);
-  allocated.close = close;
+  allocated.partial = close;
   timing.begin("safety");
   const hooks = slowSpan("durable_install_hooks", cid, () =>
     installHooks(host, rt, target, tools),
   );
   timing.phase("safety");
   await yieldToFocus();
+  modelStep("AgentOwner", "OpenPrepare", owner.trace);
   const harness = await openStorage(host, rt, target, tools, hooks, timing);
-  const conversation = await openRoot(host, rt, target, hooks.readyMcp, timing);
+  ended.throwIfAborted();
+  const conversation = await openRoot(
+    host,
+    rt,
+    target,
+    tools.scripts.prepare.bind(tools.scripts),
+    timing,
+  );
+  ended.throwIfAborted();
   timing.phase("root");
   timing.begin("track");
   const opened = slowSpan("durable_handle", cid, () =>
@@ -266,7 +287,7 @@ async function openSteps(
   );
   await attachForks(host, rt, cid, opened);
   const tracking = await follow(host, cid, rt, opened, target.conv, () => {
-    void tools.mcp.close();
+    if (!tools.shells.hasActiveScripts()) void tools.scripts.idle();
   });
   await awaitedSpan("pi_track_projection", cid, () => tracking.track());
   timing.phase("track");
@@ -283,10 +304,15 @@ async function openSteps(
     throw new Error(
       `processes of an interrupted command survived: ${pending.join(", ")}`,
     );
+  ended.throwIfAborted();
   timing.phase("recover");
   timing.begin("resume");
   await restoreRecordedOn(host, rt, cid, harness, conversation);
-  if (target.clear?.rotated) await submitHeld(host, cid, target.clear, opened);
+  if (target.clear?.rotated) {
+    await submitHeld(host, cid, target.clear, opened);
+    // Invariant: /view waits for this open, then serves these as queued.
+    await tracking.track();
+  }
   const inspection = await awaitedSpan("pi_inspect", cid, () =>
     harness.inspect(context),
   );
@@ -310,6 +336,16 @@ async function openSteps(
       target.cwd,
     );
   }
+  await tools.refreshOnce();
+  ended.throwIfAborted();
+  delete allocated.partial;
+  allocated.handle = opened;
+  void harness.closed.then((end) => {
+    opened.end = end;
+  });
+  for (const note of owner.stops)
+    note.stopped = await host.abortRun(cid, opened, note.run);
+  ended.throwIfAborted();
   slowSpan("durable_resume", cid, () => harness.resume());
   timing.phase("resume");
   timing.log(host, cid);
@@ -336,11 +372,11 @@ function focusYield(
 /** Settings, a clear stopped while archiving, the storage directory, the
  * agent environment and the publish collection. */
 async function prepare(
-  host: DurableHost,
-  cid: string,
+  owner: AgentOwner,
   timing: OpenTiming,
   yieldToFocus: () => Promise<void>,
 ) {
+  const { host, cid } = owner;
   timing.begin("runtime");
   const conv = slowSpan("durable_load_record", cid, () => host.deps.load(cid));
   if (conv === null || !host.owns(conv))
@@ -365,7 +401,7 @@ async function prepare(
   timing.envStep("dir");
   await yieldToFocus();
   timing.begin("env_build");
-  refuseDeleting(host, cid);
+  owner.beforeGuard();
   const env = await slowSpan("durable_agent_env_call", cid, () =>
     host.deps.agentEnv(conv, timing.env),
   );
@@ -373,19 +409,11 @@ async function prepare(
   timing.begin("env_files");
   // Invariant: Every run, resumed or new, runs on an open Harness: publishing
   // works from its first tool call, as TurnPrep's admission gives a Pi turn.
-  refuseDeleting(host, cid);
+  owner.beforeGuard();
   await host.deps.admitFiles?.(conv);
   timing.envStep("files");
   timing.phase("env");
   return { rt, conv, models, model, effort, cwd, path, env, clear };
-}
-
-// Invariant: An open fails before it waits for a conversation guard once a
-// reap recorded its deletion: the reap holds those guards while it waits for
-// this open to settle.
-function refuseDeleting(host: DurableHost, cid: string): void {
-  if (host.deleting(cid))
-    throw new Error(`conversation is being deleted: ${cid}`);
 }
 
 /** The open's close: sides, captures, the Harness (or its unopened storage),
@@ -396,34 +424,43 @@ function closer(
   tools: Tools,
 ): Opened["close"] {
   const { cid, row, attached } = target;
+  let released = false;
   return async (options = {}) => {
     // Invariant: The reporter stops before the Harness closes; a pass it
     // overtakes ends quietly and resumes on the next open (report.ts).
     target.reporter?.close();
-    host.idle.forget(cid);
-    await target.activity?.close();
+    // Invariant: Read before the live rows go: this decides whether a stopped
+    // server is woken to resume this conversation.
+    await target.activity?.close(
+      host.deleting(cid) || host.owners.get(cid)?.phase.is === "clearing",
+    );
     tools.warmer.close();
     host.cacheWarmers.delete(tools.warmer);
-    for (const [side, handle] of attached) {
-      if (host.opened.get(side) !== undefined) host.opened.delete(side);
-      await (await handle.catch(() => null))?.close();
-    }
+    for (const [side, handle] of attached)
+      await host.owner(side).detachSide(handle);
     attached.clear();
     await tools.captures.close();
     await tools.reviewCaptures.close();
     try {
-      if (target.harness) await target.harness.close(context);
-      else await target.storage?.close(context);
+      const pi = target.harness ?? target.storage;
+      if (pi) await closePi(pi, cid);
     } finally {
       if (host.liveRows.get(cid) === row) {
         host.liveRows.delete(cid);
         host.reconcileCacheWarmers();
         host.views?.drop(cid);
         host.reportHolds.closed(cid, host.closing);
-        if (row.runId !== undefined || row.shells.size)
+        if (
+          row.runId !== undefined ||
+          row.shells.size ||
+          row.questions?.listed.size
+        )
           host.deps.rowChanged?.(cid);
       }
-      await tools.release(options.shellStop);
+      if (!released) {
+        await tools.release(options.shellStop);
+        released = true;
+      }
     }
   };
 }
@@ -457,6 +494,7 @@ async function openStorage(
     ),
   );
   target.storage = storage;
+  modelStep("AgentOwner", "OpenAttach", host.owner(cid).trace);
   timing.phase("storage");
   timing.begin("harness");
   const { registry, context: contextExtension } = tools;
@@ -472,7 +510,9 @@ async function openStorage(
       models: rt.withRequestedEffort(
         rt.withCurrentToolNamesReplayed(
           rt.captureRequests(target.requestModels, tools.captures),
+          tools.fallbackSummary,
         ),
+        tools.turn,
       ),
       registry,
       settings: {
@@ -481,7 +521,7 @@ async function openStorage(
           return registry
             .snapshot()
             .installed()
-            .filter((extension) => extension !== side);
+            .filter((extension) => extension.name !== side.name);
         },
         get steeringMode() {
           return row.runId !== undefined ? "all" : "one-at-a-time";
@@ -509,13 +549,13 @@ async function openStorage(
   return target.harness;
 }
 
-/** The root conversation, with MCP ready if it offered codemode, imported
+/** The root conversation, with script tools ready if it offered codemode, imported
  * settings sanitized and the report generation recorded. */
 async function openRoot(
   host: DurableHost,
   rt: Runtime,
   target: Opening,
-  readyMcp: () => Promise<void>,
+  prepareScripts: () => Promise<void>,
   timing: OpenTiming,
 ): Promise<Conversation> {
   const { conv, model, effort } = target;
@@ -524,7 +564,12 @@ async function openRoot(
   timing.begin("root_conversation");
   const conversation = await awaitedSpan("pi_root", target.cid, () =>
     harness.root(context, {
-      agent: { model, thinkingLevel: effort as never, cwd: target.cwd },
+      agent: {
+        model,
+        thinkingLevel: effort as never,
+        cwd: target.cwd,
+        modelTools: { add: [] },
+      },
       init: async (tx, id) => {
         if (typeof worktreeEnvironment === "string")
           (await tx.doc(rt.EnvironmentsDoc, id)).cwds[worktreeEnvironment] =
@@ -533,6 +578,31 @@ async function openRoot(
     }),
   );
   target.conversation = conversation;
+  // A crash may have left the replacement root without its settlement mark.
+  const archive = conv.revived_from;
+  if (target.clear?.rotated && typeof archive === "string") {
+    const revive = await harness.snapshot(
+      rt.ReviveDoc,
+      conversation.id,
+      context,
+    );
+    if (revive?.archive !== archive || !revive.settled)
+      await conversation.commit(async (tx) => {
+        Object.assign(await tx.doc(rt.ReviveDoc, conversation.id), {
+          archive,
+          settled: true,
+        });
+      }, context);
+  }
+  // Compatibility: a conversation without modelTools was started when every
+  // request had these tools. It keeps them: OpenAI models are told never to
+  // call a tool that goes away.
+  const agent = await harness.snapshot(rt.AgentDoc, conversation.id, context);
+  if (agent?.modelTools === undefined)
+    await conversation.commit(async (tx) => {
+      const stored = await tx.doc(rt.AgentDoc, conversation.id);
+      stored.modelTools = { add: ["artifact", "recurse_settings"] };
+    }, context);
   timing.rootStep("conversation");
   timing.begin("root_snapshot");
   const live = await awaitedSpan("pi_live_snapshot", target.cid, () =>
@@ -541,8 +611,8 @@ async function openRoot(
   timing.rootStep("snapshot");
   timing.begin("root_mcp");
   if (live?.tools?.some((slot) => slot.name === "codemode"))
-    await readyMcp().catch(
-      failureLog(host, target.cid)("durable_mcp_recovery_failed"),
+    await prepareScripts().catch(
+      failureLog(host, target.cid)("durable_script_recovery_failed"),
     );
   timing.rootStep("mcp");
   timing.begin("root_import");
@@ -552,7 +622,7 @@ async function openRoot(
     typeof conv.revived_from === "string" &&
     (await host.archive.get(conv.revived_from))?.origin_path
   ) {
-    const { sanitizeImported } = await import("../revive_doc");
+    const { sanitizeImported } = await import("../index");
     if (
       await sanitizeImported(
         harness,
@@ -598,7 +668,7 @@ function handle(
           log: (event, fields) => host.deps.log(event, fields),
           onCaughtUp: () => {
             target.activity?.refresh();
-            void host.maybeRotate(cid, true);
+            void host.owners.get(cid)?.tryClear(true);
           },
           holds: host.reportHolds,
         }));
@@ -606,11 +676,20 @@ function handle(
   target.owners.set(String(conversation.id), cid);
   const activity = (target.activity = new DurableActivity(
     join(target.path, "..", "activity"),
+    (kind) => tools.registry.snapshot().task(kind),
     () =>
-      (reporter !== null && !reporter.caughtUp) ||
+      // Input no model can run and reports no parent accepts must not keep an
+      // instance awake.
+      (reporter !== null && !reporter.caughtUp && !reporter.failing) ||
       [...target.owners.values()].some((id) => {
         const row = host.liveRows.get(id);
-        return Boolean(row?.runId || row?.queued || row?.shells.size);
+        return Boolean(
+          row?.runId ||
+          (row?.queued && row.modelError === undefined) ||
+          [...(row?.shells.values() ?? [])].some(
+            (shell) => shell.left !== "quiet",
+          ),
+        );
       }),
     (error) =>
       host.deps.log(
@@ -629,9 +708,10 @@ function handle(
       tools.context.compact(harness, compacted, context),
     close,
     shells: tools.shells,
+    files: tools.files,
+    permissionAnswer: tools.permissionAnswer,
     captures: tools.captures,
     reviewCaptures: tools.reviewCaptures,
-    transforms: hooks.transforms,
     storage,
     reporter,
     ready: false,
@@ -695,7 +775,7 @@ async function attachForks(
   await Promise.all(attached.values());
 }
 
-/** Show the root's shell tasks in its live row. */
+/** Show the root's shell tasks and open questions in its live row. */
 async function showShells(
   host: DurableHost,
   rt: Runtime,
@@ -710,8 +790,11 @@ async function showShells(
     const shell = rt.listedShell(record.kind, record.input, record.state);
     if (shell && record.conversationId === conversation.id)
       row.shells.set(record.id, shell);
+    if (record.conversationId === conversation.id)
+      row.questions?.update(record);
   }
-  if (row.runId !== undefined || row.shells.size) host.deps.rowChanged?.(cid);
+  if (row.runId !== undefined || row.shells.size || row.questions?.listed.size)
+    host.deps.rowChanged?.(cid);
 }
 
 /** Keep `opened`'s live row and queue current from its commits. */
@@ -724,8 +807,10 @@ async function follow(
   onIdle?: () => void,
 ) {
   const { row } = opened;
+  row.questions = questionTasks(host, opened);
   host.liveRows.set(cid, row);
   return rt.followConversation({
+    events: host.deps.events,
     cid,
     harness: opened.harness,
     conversation: opened.conversation,
@@ -735,7 +820,7 @@ async function follow(
     ready: () => opened.ready,
     state: () => ({
       closing: host.closing,
-      rotating: host.rotating.has(cid),
+      rotating: host.owners.get(cid)?.phase.is === "clearing",
       deleting: host.deleting(cid),
     }),
     current: () => host.liveRows.get(cid) === row,
@@ -753,11 +838,11 @@ async function follow(
     contextChanged: () => host.invalidatePromptCache(cid),
     syncAgent: () => syncAgent(host, cid, opened.harness, opened.conversation),
     clearPending: () => {
-      if (host.clears.has(cid)) void host.maybeRotate(cid);
+      void host.owners.get(cid)?.tryClear();
     },
     onIdle: () => {
       onIdle?.();
-      host.idle.retain(cid);
+      host.owners.get(cid)?.used();
     },
     model: () => {
       const ref = modelRef(host.deps.settings(host.deps.load(cid) ?? conv)[0]);
@@ -767,15 +852,20 @@ async function follow(
     rowChanged: () => host.deps.rowChanged?.(cid),
     viewChanged: () => host.viewChanged(cid),
     safetyChanged: () => host.deps.safetyChanged?.(cid),
+    questionAsked: (question) => host.deps.questionAsked?.(cid, question),
     runEnded: (end) => opened.runHooks.settled(end),
     ...(modelTracing && {
       traceInstance: `${cid}-${Bun.hash(host.storagePath(cid)).toString(36)}`,
     }),
     prsCreated: (urls, since) => host.deps.prsCreated?.(cid, urls, since),
+    sideReply:
+      opened.parent && host.deps.sideReply
+        ? (key) => host.deps.sideReply!(cid, key)
+        : undefined,
     replyFinished:
       host.deps.replyFinished &&
       ((reply, text, current, requests) => {
-        const allowed = () => current() && !host.clears.has(cid);
+        const allowed = () => current() && !host.owners.get(cid)?.clear;
         host.deps.replyFinished!(cid, text, allowed, (missing) =>
           reportMissingImages(host, cid, rt, opened, {
             reply,
@@ -790,16 +880,22 @@ async function follow(
 
 /** A side conversation: its fork, followed in the parent's open Harness. */
 export async function openSide(
-  host: DurableHost,
-  cid: string,
+  owner: AgentOwner,
   parent: string,
 ): Promise<Opened> {
+  const { host, cid, ended } = owner;
   const main = await host.open(parent);
+  ended.throwIfAborted();
   const known = main.attached.get(cid);
   if (known !== undefined) return known;
   const { conversation, sessionId } = await (
     await runtime()
   ).forkSide(main.harness, main.conversation, cid, main.side);
+  ended.throwIfAborted();
+  if (host.owners.get(parent)?.handle !== main)
+    throw new Error(
+      "The main conversation closed while creating the side conversation. Try again.",
+    );
   const side = attachSide(host, cid, parent, main, conversation, sessionId);
   main.attached.set(cid, side);
   return side;
@@ -867,7 +963,7 @@ async function reportMissingImages(
   host: DurableHost,
   cid: string,
   rt: Runtime,
-  { conversation }: Opened,
+  { conversation, registry, parent }: Opened,
   report: {
     reply: string;
     missing: string[];
@@ -889,16 +985,22 @@ async function reportMissingImages(
       requestId,
       note,
     });
+  const publish =
+    !parent &&
+    registry
+      .snapshot()
+      .tools()
+      .some(({ tool }) => tool.name === "publish");
   if (!report.repaired) {
     const requestId = `${REPAIR_REQUEST}${reply}`;
     const submitted = await rt.submitReviewed(
       conversation,
       held(
         requestId,
-        `Images in your last reply could not be opened: ${listed}. Fix each path or publish the file, or remove the reference, then reply with the corrected message.`,
+        `Images in your last reply could not be opened: ${listed}. Fix each path${publish ? " or publish the file" : ""}, or remove the reference, then reply with the corrected message.`,
         false,
       ),
-      () => host.safetyRequestedOff(cid),
+      () => host.reviewDisabled || host.safetyRequestedOff(cid),
       context,
       idle,
     );
@@ -916,7 +1018,7 @@ async function reportMissingImages(
       tx,
       held(
         `reply-image-notice:${reply}`,
-        `Images in your last reply could not be opened: ${listed}. Check the path, publish the file, or remove the reference.`,
+        `Images in your last reply could not be opened: ${listed}. Check the path${publish ? ", publish the file," : ""} or remove the reference.`,
         true,
       ),
     );

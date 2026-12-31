@@ -8,7 +8,9 @@ export function installImageCommentLayout(body: HTMLElement): () => void {
     const sidebar = body.querySelector(".image-comment-sidebar");
     if (
       sidebar?.classList.contains("comments-open") ||
-      sidebar?.querySelector(".report-comment-popover:not([hidden])")
+      sidebar?.querySelector(
+        ".report-comment-popover:not([hidden]), .comment-bar-thread",
+      )
     )
       return;
     const bar = sidebar?.querySelector<HTMLElement>(".report-sendbar");
@@ -39,6 +41,15 @@ export function installImageCommentLayout(body: HTMLElement): () => void {
       measureCompactBar();
     }
     const viewport = visualViewport;
+    const zoomed = viewport && viewport.scale > 1;
+    body.style.setProperty(
+      "--image-overlay-left",
+      zoomed ? `${viewport.offsetLeft}px` : "0px",
+    );
+    body.style.setProperty(
+      "--image-overlay-right",
+      zoomed ? `${innerWidth - viewport.offsetLeft - viewport.width}px` : "0px",
+    );
     const bottom = viewport
       ? viewport.offsetTop + viewport.height
       : innerHeight;

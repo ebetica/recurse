@@ -9,7 +9,7 @@ import {
 } from "./backends/conversation-id/index.js";
 import { embeddedFrameHidden, state } from "./state.js";
 import { $, el, phoneComposerFocused } from "./dom.js";
-import { call } from "./api.js";
+import { call, PAGE_READ } from "./api.js";
 import {
   conversationContextLabel,
   conversationContextSelector,
@@ -200,7 +200,7 @@ function knownModel(id: string): LadderModel | null {
   const model = ladder?.models.find((m) => m.id === id) ?? listed?.get(id);
   if (!model && id && ladder && !listRequested) {
     listRequested = true;
-    void call("GET /api/settings/model-list")
+    void call("GET /api/settings/model-list", {}, PAGE_READ)
       .then((r) => (r.ok ? r.json() : null))
       .then((body) => body?.models ?? [])
       .catch(() => [])
@@ -492,6 +492,8 @@ async function fetchLadder(): Promise<void> {
   try {
     const response = await backendFor(conversationId(label, "ladder")).call(
       "GET /api/settings/effort-levels",
+      {},
+      PAGE_READ,
     );
     if (!response.ok) throw new Error("ladder unavailable");
     const loaded: Ladder = await response.json();
@@ -719,6 +721,7 @@ range.addEventListener("change", async () => {
     const r = await backendFor(target.id).call(
       "POST /api/conversations/{cid}/model",
       { params: { cid: parseConversationId(target.id).cid }, body: { level } },
+      { timeoutMs: 30_000 },
     );
     if (!r.ok) throw new Error(await r.text().catch(() => "switch failed"));
     const data = (await r.json()) as {
@@ -747,7 +750,8 @@ range.addEventListener("change", async () => {
 });
 
 window.addEventListener("online", () => fetchLadder());
-window.addEventListener("recurse-auth-changed", () => {
+window.addEventListener("recurse-auth-changed", (event) => {
+  if ((event as CustomEvent<string>).detail !== ladderLabel) return;
   ladder = null;
   loadFailed = false;
   render();

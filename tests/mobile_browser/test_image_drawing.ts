@@ -129,13 +129,15 @@ const drawing: BrowserTest = async (browser, base) => {
     ).toBe("Submit");
     expect(await loaded()).toEqual([]);
     await detail.locator("img").dblclick();
-    expect(
-      await detail.locator(".files-image-frame").evaluate((node) => {
-        const browser = globalThis as any;
-        return new browser.DOMMatrix(browser.getComputedStyle(node).transform)
-          .a as number;
-      }),
-    ).toBe(2);
+    await browserExpect
+      .poll(() =>
+        detail.locator(".files-image-frame").evaluate((node) => {
+          const browser = globalThis as any;
+          return new browser.DOMMatrix(browser.getComputedStyle(node).transform)
+            .a as number;
+        }),
+      )
+      .toBe(2);
     const stylesheetPath = "/static/excalidraw/index.css";
     const stylesheetRequest = `**${stylesheetPath}`;
     const loading = page.getByRole("dialog", { name: "Draw on image" });
@@ -356,6 +358,12 @@ const attachmentStartup: BrowserTest = async (browser, base) => {
       await route.continue();
     });
     const page = await context.newPage();
+    const picker = Promise.withResolvers<void>();
+    if (mode !== "file")
+      await page.route("**/plugins/files/*/web.js", async (route) => {
+        await picker.promise;
+        await route.continue();
+      });
     const uploads: string[] = [];
     page.on("request", (request) => {
       if (
@@ -367,6 +375,7 @@ const attachmentStartup: BrowserTest = async (browser, base) => {
     });
     try {
       await gotoRoot(page, base);
+      if (mode === "file") await page.locator("#attach").waitFor();
       const attach = async () => {
         const name = `${mode}.png`;
         if (mode === "file") {
@@ -414,12 +423,13 @@ const attachmentStartup: BrowserTest = async (browser, base) => {
       await browserExpect(
         page.locator("#attachments [role=alert]"),
       ).toBeVisible();
-      expect(await page.locator("#attach").isDisabled()).toBeTrue();
-      expect(await page.locator("#file-input").isDisabled()).toBeTrue();
+      if (mode === "file") {
+        expect(await page.locator("#attach").isDisabled()).toBeTrue();
+        expect(await page.locator("#file-input").isDisabled()).toBeTrue();
+      }
       expect(uploads).toEqual([]);
       releaseTree();
-      await page.locator("#attach:enabled").waitFor();
-      expect(await page.locator("#file-input").isEnabled()).toBeTrue();
+      await page.locator(".agent.selected").waitFor();
       expect(await page.locator("#attachments").textContent()).toBe(
         "File not attached: the conversation was not ready. Please attach it again.",
       );
@@ -430,7 +440,32 @@ const attachmentStartup: BrowserTest = async (browser, base) => {
       expect(await page.locator("#attachments [role=alert]").count()).toBe(0);
       expect(await page.locator("#attachments .attach-chip").count()).toBe(1);
       expect(uploads).toHaveLength(1);
+      if (mode === "drop") {
+        const toggle = (on: boolean) =>
+          page.request.post(`${base}api/settings/plugins`, {
+            data: { name: "files", on },
+          });
+        await toggle(false);
+        await page.locator("#composer-preview").waitFor({ state: "detached" });
+        await attach();
+        expect(await page.locator("#attachments .attach-chip").count()).toBe(1);
+        const response = page.waitForResponse("**/plugins/files/*/web.js");
+        picker.resolve();
+        expect((await response).ok()).toBeFalse();
+        await toggle(true);
+      } else picker.resolve();
+      await page.locator("#attach:enabled").waitFor();
+      expect(await page.locator("#file-input").isEnabled()).toBeTrue();
+      expect(await page.locator("#attachments .attach-chip").count()).toBe(1);
+      if (mode !== "file") {
+        await attach();
+        await browserExpect(
+          page.locator("#attachments .attach-chip:not(.uploading) img"),
+        ).toHaveCount(2);
+        expect(uploads).toHaveLength(2);
+      }
     } finally {
+      picker.resolve();
       releaseTree();
       await context.close();
     }

@@ -4,7 +4,7 @@
 // agent's change shows a notice until it is acted on.
 import { html, nothing, render } from "lit";
 import { can } from "../access.js";
-import { call } from "../api.js";
+import { call, PAGE_READ } from "../api.js";
 import type { SidebarScriptState } from "../../src/shared/api/index.js";
 import { embedded, state as app } from "../state.js";
 import { SIDEBAR_CHANGE } from "./events.js";
@@ -43,7 +43,7 @@ let latestRows: SidebarRow[] = [];
 /** Read creation settings after the active script has been checked. */
 export async function newAgentSettings(): Promise<NewAgent | undefined> {
   if (!current) {
-    const response = await call("GET /api/sidebar/script");
+    const response = await call("GET /api/sidebar/script", {}, PAGE_READ);
     if (!response.ok)
       throw new Error("Couldn't load New agent settings. Try again.");
     setScriptState(await response.json());
@@ -118,7 +118,7 @@ function refreshScript(): void {
   refreshTimer = setTimeout(
     async () => {
       try {
-        const response = await call("GET /api/sidebar/script");
+        const response = await call("GET /api/sidebar/script", {}, PAGE_READ);
         if (response.ok) setScriptState(await response.json());
       } catch {}
       refreshTimer = undefined;
@@ -279,9 +279,9 @@ function renderNotice(): void {
   host.hidden = !failure && !fresh && !problem;
   render(
     problem
-      ? html`<div class="sidebar-script-error" role="alert">${problem}</div>`
+      ? html`<div class="sidebar-notice-error" role="alert">${problem}</div>`
       : failure
-        ? html`<div class="sidebar-script-error" role="alert">
+        ? html`<div class="sidebar-notice-error" role="alert">
             <span
               >Sidebar script failed:
               ${failure.error}${failure.line

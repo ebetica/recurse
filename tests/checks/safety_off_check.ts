@@ -3,7 +3,7 @@
  * is skipped only while record and document agree at one revision. */
 import ts from "typescript";
 
-const OWNER = "src/extensions/core/safety/durable.ts";
+const OWNER = "src/safety/durable.ts";
 
 /** Owner functions: the writer, admission and display readers. */
 const OWNER_FUNCTIONS = new Set([
@@ -140,7 +140,8 @@ export function checkFiles(
         if (
           ts.isIdentifier(node) &&
           DISPLAY_READERS.has(node.text) &&
-          !DISPLAY_CALLERS.has(file)
+          !DISPLAY_CALLERS.has(file) &&
+          !(file === "src/safety/index.ts" && ts.isExportSpecifier(node.parent))
         )
           error(
             node,

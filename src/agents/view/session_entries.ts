@@ -8,6 +8,7 @@ import { constants } from "node:fs";
 import { lstat, open as openAsync, type FileHandle } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { splitSkillInvocation } from "../../skill_context";
+import { ORIGIN_STAMP, SENDER_STAMP } from "../../shared/message_origins";
 
 export type JsonObject = Record<string, unknown>;
 type JsonlRange = [start: number, end: number, entry: JsonObject];
@@ -940,18 +941,34 @@ async function linesBackwardDetailAsync(
 /** Stamped on each message to an unpromoted side conversation; hidden in the thread. */
 export const SIDE_QUESTION_LINE =
   "[recurse-side-question: set aside the main conversation's current task and do not continue it; answer only this question]";
+/** Stamped on a user's Artifact comments; hidden in the thread. */
+export const COMMENT_REPLY_LINE =
+  "[recurse-comments: reply in each thread with the artifact tool]";
+
+function withoutNotes(lines: string[]): string[] {
+  const first = lines.findIndex(
+    (line) =>
+      line !== SIDE_QUESTION_LINE &&
+      line !== COMMENT_REPLY_LINE &&
+      !/^\[recurse-note: .+\]$/.test(line),
+  );
+  return first < 0 ? [] : lines.slice(first);
+}
 
 function storedOrigin(stamp: string): string {
   return stamp === "user" ? "operator" : stamp;
 }
 
-const ORIGIN_LINE_RE =
-  /^\[recurse-origin: (user|operator|agent|scheduled|platform|service)\]$/;
-const SENDER_LINE_RE =
-  /^\[recurse-from: ([A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:@[A-Za-z0-9._-]{1,32})?|key\.[A-Za-z0-9._-]{1,32}|guest\.[a-f0-9]{16})\]$/;
+const ORIGIN_LINE_RE = new RegExp(
+  String.raw`^\[recurse-origin: (${ORIGIN_STAMP})\]$`,
+);
+const SENDER_LINE_RE = new RegExp(
+  String.raw`^\[recurse-from: (${SENDER_STAMP})\]$`,
+);
 const SENDER_NAME_LINE_RE = /^\[recurse-from-name: ([^\n]+)\](?![\s\S])/;
-const ORIGIN_TAG_RE =
-  /^\[recurse-origin: (user|operator|agent|scheduled|platform|service)\][ \t]*\r?\n/;
+const ORIGIN_TAG_RE = new RegExp(
+  String.raw`^\[recurse-origin: (${ORIGIN_STAMP})\][ \t]*\r?\n`,
+);
 const PYTHON_SPACE =
   "\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const DELIVERY_TRAILER_RE = new RegExp(
@@ -968,21 +985,23 @@ function pyStrip(value: string): string {
 
 function consumeSenderLines(
   stamped: string[],
+  origin: string,
 ): [string | null, string | null, string[]] {
-  const lines = stamped[0] === SIDE_QUESTION_LINE ? stamped.slice(1) : stamped;
+  const lines = withoutNotes(stamped);
   if (lines.length === 0) return [null, null, lines];
   const sender = SENDER_LINE_RE.exec(pyStrip(lines[0]!))?.[1];
-  if (sender === undefined) return [null, null, lines];
-  const rest = lines.slice(1);
+  // Invariant: rows stamped `operator` predate names and may hold the line as text.
+  if (sender === undefined && origin !== "user") return [null, null, lines];
+  const rest = sender === undefined ? lines : lines.slice(1);
   const candidate =
     rest.length > 0
       ? SENDER_NAME_LINE_RE.exec(pyStrip(rest[0]!))?.[1]
       : undefined;
   const after = candidate === undefined ? rest : rest.slice(1);
-  const body = after[0] === SIDE_QUESTION_LINE ? after.slice(1) : after;
-  if (candidate === undefined) return [sender, null, body];
+  const body = withoutNotes(after);
+  if (candidate === undefined) return [sender ?? null, null, body];
   const name = Array.from(pyStrip(candidate)).slice(0, 256).join("");
-  return [sender, name || null, body];
+  return [sender ?? null, name || null, body];
 }
 
 type PiUserText = [
@@ -1004,12 +1023,19 @@ interface StampedSkillText {
   text_is_authored?: true;
 }
 
-/** Undo only the skill stamp used by Recurse, for display. */
+/** A stamped `/skill:` message for display, also with the command stored first. */
 export function splitStampedSkillText(
   original: string,
 ): StampedSkillText | null {
   const skill = splitSkillInvocation(original);
-  if (skill === null) return null;
+  if (skill === null) {
+    // An expanded skill file may quote a header of its own.
+    if (original.startsWith("<skill ")) return null;
+    const parts = splitPiUserText(original);
+    return parts[0] !== null && parts[3].startsWith("/skill:")
+      ? stampedSkill(parts)
+      : null;
+  }
   const [command, rest] = skill;
   let stamped = rest;
   const frame = "## Message\n";
@@ -1026,14 +1052,21 @@ export function splitStampedSkillText(
   if (origin === undefined) return null;
   const [sender, senderName, lines] = consumeSenderLines(
     stripDeliveryTrailer(stamped.slice(newline + 1)).split("\n"),
+    origin,
   );
   const args = lines.join("\n");
-  const text = args ? `${command} ${args}` : command;
-  return {
-    parts: [storedOrigin(origin), sender, senderName, text],
-    ...(splitPiUserText(text)[0] === null ? { text_is_authored: true } : {}),
-  };
+  return stampedSkill([
+    storedOrigin(origin),
+    sender,
+    senderName,
+    args ? `${command} ${args}` : command,
+  ]);
 }
+
+const stampedSkill = (parts: PiUserText): StampedSkillText => ({
+  parts,
+  ...(splitPiUserText(parts[3])[0] === null ? { text_is_authored: true } : {}),
+});
 
 /** Display fields for a queued user row, independent of admission. */
 export function pendingUserFields(original: string): JsonObject {
@@ -1057,6 +1090,7 @@ export function splitPiUserText(original: string): PiUserText {
   if (tag) {
     const [sender, senderName, split] = consumeSenderLines(
       text.slice(tag[0].length).split("\n"),
+      tag[1]!,
     );
     return [storedOrigin(tag[1]!), sender, senderName, split.join("\n")];
   }
@@ -1066,6 +1100,7 @@ export function splitPiUserText(original: string): PiUserText {
     if (origin === undefined) continue;
     const [sender, senderName, consumed] = consumeSenderLines(
       lines.slice(index + 1),
+      origin,
     );
     return [storedOrigin(origin), sender, senderName, consumed.join("\n")];
   }

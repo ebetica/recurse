@@ -1,11 +1,11 @@
 {
   "cold-load": {
-    "bytes": 639828,
-    "requests": 44
+    "bytes": 662000,
+    "requests": 50
   },
   "warm-reload": {
     "bytes": 22071,
-    "requests": 42
+    "requests": 46
   },
   "long-conversation": {
     "bytes": 53426,

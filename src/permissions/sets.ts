@@ -1,7 +1,8 @@
-// A permission set is a short list of limits; a missing field means no limit.
-// Children get the field-wise stricter of their creator's set and the one they
-// ask for (the meet), and the result is copied into the agent's record.
+// Permission sets: a missing field means no limit; for folders, none beyond its
+// own. Children get a copy of the field-wise stricter of their creator's set
+// and the one they ask for (the meet). What the user always allows changes it.
 import { isEffortLevel } from "../shared/effort_levels";
+import { realTarget, within } from "./folders";
 import { RENAMED_TOOLS } from "./renamed_tools";
 
 const MESSAGE_LEVELS = ["family", "tree", "all"] as const;
@@ -15,6 +16,14 @@ export interface PermissionSet {
   subagents?: SubagentLimit;
   /** recurse_settings actions or groups (SETTINGS_GROUPS). */
   settings?: string[];
+  /** Folders it may write to beyond its own; missing means none. */
+  folders?: string[];
+  /** Host names its commands may open, or *.name for every host below one. */
+  websites?: string[];
+  /** What each command may use at most, like 512M or 4G. */
+  memory?: string;
+  processes?: number;
+  cores?: number;
 }
 
 export interface PermissionRecord {
@@ -35,40 +44,8 @@ const TOOL_GROUPS: Readonly<Record<string, readonly string[]>> = {
     Object.entries(RENAMED_TOOLS).map(([old, name]) => [old, [name]]),
   ),
 };
-/** recurse_settings actions by group; narrowed sets must list those after share. */
-export const SETTINGS_GROUPS = {
-  read: [
-    "list_remotes",
-    "list_environments",
-    "levels",
-    "themes",
-    "sidebar_script",
-    "list_permissions",
-  ],
-  appearance: [
-    "set_name",
-    "reset_name",
-    "set_icon",
-    "reset_icon",
-    "select_theme",
-    "add_theme",
-    "remove_theme",
-  ],
-  share: ["share_link"],
-  sidebar: [
-    "set_sidebar_script",
-    "undo_sidebar_script",
-    "reset_sidebar_script",
-  ],
-  remotes: ["add_remote"],
-  levels: ["set_level"],
-  permissions: [
-    "set_permissions",
-    "remove_permissions",
-    "set_default_permissions",
-  ],
-  environments: ["add_environment", "remove_environment"],
-} as const satisfies Record<string, readonly string[]>;
+import { SETTINGS_GROUPS } from "./settings_actions";
+export { SETTINGS_GROUPS };
 type SettingsGroup = keyof typeof SETTINGS_GROUPS;
 const SETTINGS_ACTIONS: ReadonlySet<string> = new Set(
   Object.values(SETTINGS_GROUPS).flat(),
@@ -87,10 +64,13 @@ const BUILT_IN_SETS: Readonly<Record<string, PermissionSet>> = {
 };
 
 /** Whether `name` is a built-in set, which Settings can't edit or remove. */
-export const isBuiltIn = (name: string): boolean => name in BUILT_IN_SETS;
+export const isBuiltIn = (name: string): boolean =>
+  Object.hasOwn(BUILT_IN_SETS, name);
 
 const SET_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const TOOL_RE = /^(?:mcp:[A-Za-z0-9_.-]{1,64}|[a-z][a-z0-9_]{0,63})$/;
+const TOOL_RE =
+  /^(?:mcp:[A-Za-z0-9_.-]{1,64}|plugin:[a-z][a-z0-9-]{0,39}|[a-z][a-z0-9_]{0,63})$/;
+const WEBSITE_RE = /^(?:\*|[a-z0-9_-]+)(?:\.[a-z0-9_-]+)+$/;
 const ENVIRONMENT_RE = /^(?:new:[a-z0-9][a-z0-9-]{0,29}|[A-Za-z0-9_.-]{1,64})$/;
 
 function invalid(message: string): Error {
@@ -99,28 +79,57 @@ function invalid(message: string): Error {
   return error;
 }
 
+const FIELDS = [
+  "tools",
+  "environments",
+  "machines",
+  "messages",
+  "subagents",
+  "settings",
+  "folders",
+  "websites",
+  "memory",
+  "processes",
+  "cores",
+];
+
 const isDict = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Validate one set; throws a ValueError naming the first problem. */
-export function validSet(
+/** Validate a set someone wrote; a ValueError names the first problem, also an unknown field. */
+export const validSet = (value: unknown, label = "permission set") =>
+  parseSet(value, label, true);
+
+/** A saved set: what a newer version may have added to it is ignored. */
+const savedSet = (value: unknown, label = "permission set") =>
+  parseSet(value, label, false);
+
+function parseSet(
   value: unknown,
-  label = "permission set",
+  label: string,
+  strict: boolean,
 ): PermissionSet {
   if (!isDict(value)) throw invalid(`${label} must be a JSON object`);
+  const onlyFields = (dict: object, fields: string[]) => {
+    const unknown = Object.keys(dict).find((key) => !fields.includes(key));
+    if (strict && unknown !== undefined)
+      throw invalid(`${label}: unknown field ${unknown}`);
+  };
+  const list = (
+    entries: unknown,
+    known: (entry: string) => boolean,
+    problem: string,
+  ) => {
+    const strings =
+      Array.isArray(entries) &&
+      entries.length <= 200 &&
+      entries.every((entry) => typeof entry === "string");
+    if (!strings || (strict && !entries.every(known)))
+      throw invalid(`${label}: ${problem}`);
+    return [...new Set(entries.filter(known))];
+  };
   const set: PermissionSet = {};
-  for (const key of Object.keys(value))
-    if (
-      ![
-        "tools",
-        "environments",
-        "machines",
-        "messages",
-        "subagents",
-        "settings",
-      ].includes(key)
-    )
-      throw invalid(`${label}: unknown field ${key}`);
+  onlyFields(value, FIELDS);
   // Compatibility: sets written before the rename (permissions.json, agent
   // records, revision-12 peers' grants) name environments `machines`. Both
   // names at once is refused, so neither can be dropped as "no limit".
@@ -128,32 +137,18 @@ export function validSet(
     throw invalid(`${label}: use environments, not also machines`);
   const environments =
     "machines" in value ? value.machines : value.environments;
-  if (value.tools !== undefined) {
-    const tools = value.tools;
-    if (
-      !Array.isArray(tools) ||
-      tools.length > 200 ||
-      tools.some((tool) => typeof tool !== "string" || !TOOL_RE.test(tool))
-    )
-      throw invalid(
-        `${label}: tools must be a list of tool names, groups or mcp:<server>`,
-      );
-    set.tools = [...new Set(tools as string[])];
-  }
-  if (environments !== undefined) {
-    if (
-      !Array.isArray(environments) ||
-      environments.length > 200 ||
-      environments.some(
-        (environment) =>
-          typeof environment !== "string" || !ENVIRONMENT_RE.test(environment),
-      )
-    )
-      throw invalid(
-        `${label}: environments must be a list of environment labels or new:<launcher>`,
-      );
-    set.environments = [...new Set(environments as string[])];
-  }
+  if (value.tools !== undefined)
+    set.tools = list(
+      value.tools,
+      (tool) => TOOL_RE.test(tool),
+      "tools must be a list of tool names, groups, mcp:<server> or plugin:<name>",
+    );
+  if (environments !== undefined)
+    set.environments = list(
+      environments,
+      (environment) => ENVIRONMENT_RE.test(environment),
+      "environments must be a list of environment labels or new:<launcher>",
+    );
   if (value.messages !== undefined) {
     if (!MESSAGE_LEVELS.includes(value.messages as MessageLevel))
       throw invalid(`${label}: messages must be family, tree or all`);
@@ -164,9 +159,6 @@ export function validSet(
   else if (subagents !== undefined) {
     if (
       !isDict(subagents) ||
-      Object.keys(subagents).some(
-        (key) => !["maxEffort", "remote"].includes(key),
-      ) ||
       (subagents.maxEffort !== undefined &&
         !isEffortLevel(subagents.maxEffort)) ||
       (subagents.remote !== undefined && typeof subagents.remote !== "boolean")
@@ -174,6 +166,7 @@ export function validSet(
       throw invalid(
         `${label}: subagents must be "none" or { "maxEffort": 1-6, "remote": true|false }`,
       );
+    onlyFields(subagents, ["maxEffort", "remote"]);
     set.subagents = {
       ...(subagents.maxEffort !== undefined && {
         maxEffort: subagents.maxEffort as number,
@@ -183,20 +176,39 @@ export function validSet(
       }),
     };
   }
-  if (value.settings !== undefined) {
-    const settings = value.settings;
+  if (value.settings !== undefined)
+    set.settings = list(
+      value.settings,
+      (entry) =>
+        Object.hasOwn(SETTINGS_GROUPS, entry) || SETTINGS_ACTIONS.has(entry),
+      `settings must be a list of recurse_settings actions or groups (${Object.keys(SETTINGS_GROUPS).join(", ")})`,
+    );
+  if (value.folders !== undefined)
+    set.folders = list(
+      value.folders,
+      (folder) => /^\/\P{Cc}*$/u.test(folder),
+      "folders must be a list of absolute paths",
+    );
+  if (value.websites !== undefined)
+    set.websites = list(
+      value.websites,
+      (site) => WEBSITE_RE.test(site),
+      "websites must be a list of names like github.com or *.github.com, in lowercase and without https://",
+    );
+  if (value.memory !== undefined) {
     if (
-      !Array.isArray(settings) ||
-      settings.some(
-        (entry) =>
-          typeof entry !== "string" ||
-          !(entry in SETTINGS_GROUPS || SETTINGS_ACTIONS.has(entry)),
-      )
+      typeof value.memory !== "string" ||
+      !/^[1-9]\d{0,6}[MG]$/.test(value.memory)
     )
-      throw invalid(
-        `${label}: settings must be a list of recurse_settings actions or groups (${Object.keys(SETTINGS_GROUPS).join(", ")})`,
-      );
-    set.settings = [...new Set(settings as string[])];
+      throw invalid(`${label}: memory must be like 512M or 4G`);
+    set.memory = value.memory;
+  }
+  for (const field of ["processes", "cores"] as const) {
+    const most = value[field];
+    if (most === undefined) continue;
+    if (!Number.isSafeInteger(most) || (most as number) < 1)
+      throw invalid(`${label}: ${field} must be a whole number above 0`);
+    set[field] = most as number;
   }
   return set;
 }
@@ -222,9 +234,6 @@ export function validDefinitions(
   const initial = deployment === undefined ? PERMISSIVE : DEPLOYMENT;
   if (value === undefined) return { default: initial, sets };
   if (!isDict(value)) throw invalid("permissions.json must be a JSON object");
-  for (const key of Object.keys(value))
-    if (!["default", "sets"].includes(key))
-      throw invalid(`permissions.json: unknown field ${key}`);
   if (value.sets !== undefined) {
     if (!isDict(value.sets))
       throw invalid("permissions.json: sets must be an object");
@@ -236,36 +245,46 @@ export function validDefinitions(
         (deployment !== undefined && name === DEPLOYMENT)
       )
         throw invalid(`permissions.json: ${name} can't be redefined`);
-      sets[name] = validSet(set, `set ${name}`);
+      sets[name] = savedSet(set, `set ${name}`);
     }
   }
   const fallback = value.default ?? initial;
-  if (typeof fallback !== "string" || !(fallback in sets))
+  if (typeof fallback !== "string" || !Object.hasOwn(sets, fallback))
     throw invalid("permissions.json: default must name a set");
   return { default: fallback, sets };
 }
 
-/** Group names expanded to tool names; mcp:<server> entries stay as they are. */
+/** Group names expanded to tool names; mcp: and plugin: entries stay as they are. */
 export function expandTools(tools: readonly string[]): Set<string> {
   return new Set(tools.flatMap((tool) => TOOL_GROUPS[tool] ?? [tool]));
 }
 
-/** Whether `set` allows the tool `name`, or the MCP server `server`'s tools. */
-export function allowsTool(
-  set: PermissionSet,
-  name: string,
-  server?: string,
-): boolean {
+/** What tool_search loads (extensions/plugins); each needs allowing too. */
+const ON_DEMAND_TOOLS = [
+  "artifact",
+  "extend_permissions",
+  "recurse_settings",
+] as const;
+
+export const listsPlugin = ({ tools }: PermissionSet): boolean =>
+  !!tools?.some((tool) => tool.startsWith("plugin:"));
+
+/** Whether `set` allows a tool, or the tools of `mcp:<server>` or `plugin:<name>`. */
+export function allowsTool(set: PermissionSet, name: string): boolean {
   if (set.tools === undefined) return true;
   const allowed = expandTools(set.tools);
-  return server !== undefined
-    ? allowed.has(`mcp:${server}`)
-    : allowed.has(name);
+  if (name === "tool_search")
+    return (
+      ON_DEMAND_TOOLS.some((tool) => allowed.has(tool)) || listsPlugin(set)
+    );
+  return allowed.has(name);
 }
 
-/** Whether `set` limits anything. */
+/** Whether `set` limits more than what commands may write, open and use. */
 export const isNarrowed = (set: PermissionSet): boolean =>
-  Object.values(set).some((field) => field !== undefined);
+  [set.tools, set.environments, set.messages, set.subagents, set.settings].some(
+    (field) => field !== undefined,
+  );
 
 /**
  * The recurse_settings actions `set` allows. Without a settings field an
@@ -276,8 +295,10 @@ export function settingsActions(set: PermissionSet): Set<string> {
     set.settings ??
     (isNarrowed(set) ? IMPLIED_SETTINGS : Object.keys(SETTINGS_GROUPS));
   return new Set(
-    entries.flatMap(
-      (entry) => SETTINGS_GROUPS[entry as SettingsGroup] ?? [entry],
+    entries.flatMap((entry) =>
+      Object.hasOwn(SETTINGS_GROUPS, entry)
+        ? SETTINGS_GROUPS[entry as SettingsGroup]
+        : [entry],
     ),
   );
 }
@@ -301,7 +322,97 @@ export const placementRefusal = (record: PermissionRecord, label: string) =>
 const levelRank = (level: MessageLevel | undefined) =>
   level === undefined ? MESSAGE_LEVELS.length : MESSAGE_LEVELS.indexOf(level);
 
-/** The field-wise stricter of two sets. */
+/** Whether the list `websites` opens `site`, which may itself be a *.name. */
+export const opens = (websites: readonly string[] | undefined, site: string) =>
+  !websites ||
+  websites.some(
+    (known) =>
+      known === site ||
+      (known.startsWith("*.") && site.endsWith(known.slice(1))),
+  );
+
+const megabytes = (memory = "Infinity") =>
+  parseFloat(memory) * (memory.endsWith("G") ? 1024 : 1);
+
+const inside = (folders: readonly string[] | undefined, path: string) =>
+  !!folders?.some((folder) => within(folder, path));
+
+/** `set` with its folders where they really are, as every record stores them:
+ * a link in a creator's folder can't lead a child out of it. */
+export async function realFolders(set: PermissionSet): Promise<PermissionSet> {
+  return set.folders
+    ? { ...set, folders: await Promise.all(set.folders.map(realTarget)) }
+    : set;
+}
+
+/** `set` with everything `added` lists allowed too. */
+export function allowAlso(
+  set: PermissionSet,
+  added: PermissionSet,
+): PermissionSet {
+  const both = (a: string[] = [], b: string[] = []) => [
+    ...new Set([...a, ...b]),
+  ];
+  const folders = both(set.folders, added.folders);
+  return {
+    ...set,
+    ...(set.tools && { tools: both(set.tools, added.tools) }),
+    ...(set.environments && {
+      environments: both(set.environments, added.environments),
+    }),
+    ...(added.messages &&
+      levelRank(added.messages) > levelRank(set.messages) && {
+        messages: added.messages,
+      }),
+    ...(folders.length && { folders }),
+    ...(set.websites && { websites: both(set.websites, added.websites) }),
+  };
+}
+
+/** What `asked` lists and `set` doesn't allow, folders left out. */
+export function notAllowed(
+  set: PermissionSet,
+  asked: PermissionSet,
+): PermissionSet {
+  const held = set.tools && expandTools(set.tools);
+  const tools = asked.tools?.filter(
+    (tool) => held && [...expandTools([tool])].some((name) => !held.has(name)),
+  );
+  const environments = asked.environments?.filter(
+    (label) => !allowsEnvironment(set, label),
+  );
+  const websites = asked.websites?.filter((site) => !opens(set.websites, site));
+  return {
+    ...(tools?.length && { tools }),
+    ...(environments?.length && { environments }),
+    ...(websites?.length && { websites }),
+    ...(asked.messages &&
+      levelRank(asked.messages) > levelRank(set.messages) && {
+        messages: asked.messages,
+      }),
+  };
+}
+
+/** `set` without one entry of a list, or with messages one level lower. */
+export function takeBack(
+  set: PermissionSet,
+  field: "tools" | "environments" | "folders" | "messages" | "websites",
+  entry?: string,
+): PermissionSet {
+  if (field === "messages")
+    return {
+      ...set,
+      messages: (set.messages ?? "all") === "all" ? "tree" : "family",
+    };
+  const { [field]: held, ...rest } = set;
+  const left = held?.filter((value) => value !== entry);
+  return left && (left.length || field !== "folders")
+    ? { ...rest, [field]: left }
+    : rest;
+}
+
+/** The field-wise stricter of two sets; the folders are `a`'s, the creator's,
+ * unless `b` lists some. */
 export function meet(a: PermissionSet, b: PermissionSet): PermissionSet {
   const set: PermissionSet = {};
   if (a.tools !== undefined || b.tools !== undefined) {
@@ -336,6 +447,27 @@ export function meet(a: PermissionSet, b: PermissionSet): PermissionSet {
       ...(efforts.length && { maxEffort: Math.min(...efforts) }),
       ...(remotes.length && { remote: remotes.every(Boolean) }),
     };
+  }
+  const folders = b.folders
+    ? [
+        ...(a.folders ?? []).filter((folder) => inside(b.folders, folder)),
+        ...b.folders.filter((folder) => inside(a.folders, folder)),
+      ]
+    : (a.folders ?? []);
+  if (folders.length) set.folders = [...new Set(folders)];
+  if (a.websites || b.websites)
+    set.websites = [
+      ...new Set([
+        ...(a.websites ?? []).filter((site) => opens(b.websites, site)),
+        ...(b.websites ?? []).filter((site) => opens(a.websites, site)),
+      ]),
+    ];
+  const memory =
+    megabytes(a.memory) <= megabytes(b.memory) ? a.memory : b.memory;
+  if (memory) set.memory = memory;
+  for (const field of ["processes", "cores"] as const) {
+    const most = Math.min(a[field] ?? Infinity, b[field] ?? Infinity);
+    if (most !== Infinity) set[field] = most;
   }
   return set;
 }
@@ -403,6 +535,25 @@ export function droppedParts(
     if (mine.remote === false && asked?.remote !== false)
       lines.push("subagents: remote true (yours: false)");
   }
+  const folders = requested.folders?.filter(
+    (folder) => !inside(yours.folders, folder),
+  );
+  if (folders?.length)
+    lines.push(`folders: ${folders.join(", ")} (not in yours)`);
+  const websites = requested.websites?.filter(
+    (site) => !opens(yours.websites, site),
+  );
+  if (yours.websites && !websites)
+    lines.push(`websites: all (yours: ${yours.websites.join(", ") || "none"})`);
+  else if (websites?.length)
+    lines.push(`websites: ${websites.join(", ")} (not in yours)`);
+  if (megabytes(requested.memory) > megabytes(yours.memory))
+    lines.push(`memory: ${requested.memory ?? "any"} (yours: ${yours.memory})`);
+  for (const field of ["processes", "cores"] as const)
+    if ((requested[field] ?? Infinity) > (yours[field] ?? Infinity))
+      lines.push(
+        `${field}: ${requested[field] ?? "any"} (yours: ${yours[field]})`,
+      );
   return lines;
 }
 
@@ -430,7 +581,7 @@ export function storedPermissions(value: unknown): PermissionRecord {
   try {
     return {
       name: value.name,
-      set: validSet(value.set),
+      set: savedSet(value.set),
       ...(Array.isArray(value.narrowed) && {
         narrowed: value.narrowed.filter((line) => typeof line === "string"),
       }),
@@ -442,6 +593,43 @@ export function storedPermissions(value: unknown): PermissionRecord {
       set: { tools: [], messages: "family", subagents: "none" },
     };
   }
+}
+
+/** What the badge shows of a stored record. */
+export function rowPermissions(value: unknown): Required<PermissionRecord> {
+  const { name, narrowed = [], set } = storedPermissions(value);
+  return { name, narrowed, set };
+}
+
+/** What the agent recorded as `conv` may do now, also what is allowed once. */
+export function currentPermissions(
+  conv: Record<string, unknown>,
+): PermissionRecord {
+  const record = storedPermissions(conv.permissions);
+  return isDict(conv.allowed_once)
+    ? { ...record, set: allowAlso(record.set, savedSet(conv.allowed_once)) }
+    : record;
+}
+
+/** The stored record with its set changed, except for `subagents` and
+ * `settings`. Everything this version doesn't know stays as it was. */
+export function changedRecord(
+  stored: unknown,
+  change: (set: PermissionSet) => PermissionSet,
+): Record<string, unknown> {
+  const { narrowed: _, ...record } = isDict(stored) ? stored : {};
+  const saved = { ...(isDict(record.set) && record.set) };
+  for (const key of [
+    "tools",
+    "environments",
+    "machines",
+    "messages",
+    "folders",
+    "websites",
+  ])
+    delete saved[key];
+  const next = change(storedPermissions(stored).set);
+  return { ...record, name: CUSTOM, set: { ...next, ...saved } };
 }
 
 /** One-line reason a refused call returns. */

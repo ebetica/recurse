@@ -1,7 +1,7 @@
 // Draw selection-comment boxes on Files and Artifact images/PDFs. Image mouse comments
 // require a modifier; touch and pen hold before dragging. PDF mouse drag is
-// unchanged. Touch taps explain the gesture; native cancel abandons it.
-import type { CommentBox } from "../../artifacts/artifact-state.js";
+// unchanged. A touch tap on a PDF page explains the gesture; native cancel abandons it.
+import type { CommentBox } from "../comment-state.js";
 import { imageCommentHint } from "../../image-preview/index.js";
 import { HOLD_MS, SLOP_PX } from "../../touch-hold.js";
 
@@ -32,6 +32,33 @@ export function inlineBoxSource(
   frame: Element,
 ): Promise<string | null> | undefined {
   return inlineSources.get(frame);
+}
+
+// Values longer than the server's box src/alt caps are stored as a digest.
+function fitted(value: string, limit: number): string {
+  if (value.length <= limit) return value;
+  const hashes = [0x811c9dc5, 0x2f8a1c3b, 0x6b43a9b5, 0x9e3779b9];
+  for (let index = 0; index < value.length; index++)
+    for (let lane = 0; lane < hashes.length; lane++)
+      hashes[lane] = Math.imul(
+        hashes[lane]! ^ value.charCodeAt(index),
+        16777619 + 2 * lane,
+      );
+  const hex = hashes.map((hash) => (hash >>> 0).toString(16).padStart(8, "0"));
+  return `digest:${value.length}:${hex.join("")}`;
+}
+
+/** An inline image's authored source and alt text, which stay the same when images are added around it. */
+export function boxImageIdentity(
+  frame: Element,
+): { src: string; alt: string } | null {
+  const src = (frame as HTMLElement).dataset.imageSource;
+  return src === undefined
+    ? null
+    : {
+        src: fitted(src, 2048),
+        alt: fitted(frame.querySelector("img")?.alt ?? "", 1000),
+      };
 }
 
 /** Find the exact source of a box, even when the document was remounted. */
@@ -117,7 +144,10 @@ function boxOf(frame: HTMLElement, a: Point, b: Point): CommentBox {
 }
 
 /** Let boxes be drawn on every `.report-box-frame` inside `pane`. */
-export function installBoxComments(pane: HTMLElement): void {
+export function installBoxComments(
+  pane: HTMLElement,
+  signal?: AbortSignal,
+): void {
   let press: Press | null = null;
   let drawnFrame: HTMLElement | null = null;
   let hint: HTMLElement | null = null;
@@ -133,10 +163,14 @@ export function installBoxComments(pane: HTMLElement): void {
     hint.className = "files-box-hint";
     hint.setAttribute("role", "status");
     hint.textContent = "Hold, then drag to comment on an area";
-    const { width, height } = frame.getBoundingClientRect();
-    hint.style.left = `${Math.max(8, Math.min(point.x * width - 140, width - 288))}px`;
-    hint.style.top = `${Math.max(40, point.y * height - 12)}px`;
-    frame.append(hint);
+    const host = frame.closest('[data-zoomed="true"]') ?? frame;
+    const area = host.getBoundingClientRect();
+    const image = frame.getBoundingClientRect();
+    const x = image.x - area.x + point.x * image.width;
+    const y = image.y - area.y + point.y * image.height;
+    hint.style.left = `${Math.max(8, Math.min(x - 140, area.width - 288))}px`;
+    hint.style.top = `${Math.max(40, y - 12)}px`;
+    host.append(hint);
     hintTimer = window.setTimeout(clearHint, 2000);
   };
   const cancel = () => {
@@ -147,54 +181,67 @@ export function installBoxComments(pane: HTMLElement): void {
     press.mark?.remove();
     press = null;
   };
+  signal?.addEventListener(
+    "abort",
+    () => {
+      cancel();
+      clearHint();
+    },
+    { once: true },
+  );
   const begin = (current: Press) => {
     current.mark = placeBox(
       current.frame,
       boxOf(current.frame, current.from, current.from),
     );
   };
-  pane.addEventListener("pointerdown", (event) => {
-    clearHint();
-    touchDrew = false;
-    drawnFrame = null;
-    cancel();
-    const frame = (event.target as Element).closest<HTMLElement>(
-      ".report-box-frame",
-    );
-    if (!event.isPrimary || event.button !== 0 || !frame?.offsetHeight) return;
-    const inline = !!frame.dataset.boxImage;
-    if (inline && frame.hasAttribute("aria-busy")) return;
-    const image = inline || !!frame.closest(".image-zoom-viewport");
-    if (image && event.pointerType === "mouse") {
-      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-      if (!(mac ? event.metaKey : event.ctrlKey)) return;
-    }
-    const current: Press = {
-      id: event.pointerId,
-      frame,
-      from: pointIn(frame.getBoundingClientRect(), event),
-      client: { x: event.clientX, y: event.clientY },
-      time: event.timeStamp,
-    };
-    press = current;
-    if (
-      event.pointerType === "mouse" ||
-      (!image && event.pointerType !== "touch")
-    ) {
-      event.preventDefault();
-      frame.setPointerCapture(event.pointerId);
-      begin(current);
-      return;
-    }
-    current.timer = window.setTimeout(() => {
-      if (press !== current || !current.frame.isConnected) return;
-      touchDrew = true;
-      current.frame.setPointerCapture(current.id);
-      begin(current);
-      current.mark!.classList.add("files-box-start");
-      navigator.vibrate?.(10);
-    }, HOLD_MS);
-  });
+  pane.addEventListener(
+    "pointerdown",
+    (event) => {
+      clearHint();
+      touchDrew = false;
+      drawnFrame = null;
+      cancel();
+      const frame = (event.target as Element).closest<HTMLElement>(
+        ".report-box-frame",
+      );
+      if (!event.isPrimary || event.button !== 0 || !frame?.offsetHeight)
+        return;
+      const inline = !!frame.dataset.boxImage;
+      if (inline && frame.hasAttribute("aria-busy")) return;
+      const image = inline || !!frame.closest(".image-zoom-viewport");
+      if (image && event.pointerType === "mouse") {
+        const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+        if (!(mac ? event.metaKey : event.ctrlKey)) return;
+      }
+      const current: Press = {
+        id: event.pointerId,
+        frame,
+        from: pointIn(frame.getBoundingClientRect(), event),
+        client: { x: event.clientX, y: event.clientY },
+        time: event.timeStamp,
+      };
+      press = current;
+      if (
+        event.pointerType === "mouse" ||
+        (!image && event.pointerType !== "touch")
+      ) {
+        event.preventDefault();
+        frame.setPointerCapture(event.pointerId);
+        begin(current);
+        return;
+      }
+      current.timer = window.setTimeout(() => {
+        if (press !== current || !current.frame.isConnected) return;
+        touchDrew = true;
+        current.frame.setPointerCapture(current.id);
+        begin(current);
+        current.mark!.classList.add("files-box-start");
+        navigator.vibrate?.(10);
+      }, HOLD_MS);
+    },
+    { signal },
+  );
   // Invariant: Capture phase runs before the image viewer's own handler, so
   // a drag that cancels the hold here pans with this same move.
   pane.addEventListener(
@@ -222,7 +269,7 @@ export function installBoxComments(pane: HTMLElement): void {
       const to = pointIn(frame.getBoundingClientRect(), event);
       placeBox(frame, boxOf(frame, press.from, to), mark);
     },
-    { capture: true },
+    { capture: true, signal },
   );
   // Invariant: Capture phase releases a quick tap's hold before the image
   // viewer's handler, so a busy page that ran the hold timer first still taps.
@@ -241,35 +288,55 @@ export function installBoxComments(pane: HTMLElement): void {
       mark.remove();
       press.mark = undefined;
     },
-    { capture: true },
+    { capture: true, signal },
   );
-  pane.addEventListener("pointerup", (event) => {
-    if (event.pointerId !== press?.id) return;
-    const { frame, from, mark, timer } = press;
-    clearTimeout(timer);
-    press = null;
-    if (!mark) {
-      if (event.pointerType !== "mouse") showHint(frame, from);
-      return;
-    }
-    const rect = frame.getBoundingClientRect();
-    const box = boxOf(frame, from, pointIn(rect, event));
-    const tooSmall = box.page
-      ? box.w < MIN_PDF_BOX_FRACTION || box.h < MIN_PDF_BOX_FRACTION
-      : mark.classList.contains("files-box-start") ||
-        box.w * rect.width < MIN_IMAGE_BOX_PX ||
-        box.h * rect.height < MIN_IMAGE_BOX_PX;
-    if (tooSmall) {
-      mark.remove();
-      if (box.image && event.pointerType !== "mouse") {
-        drawnFrame = frame;
-        showHint(frame, from);
+  pane.addEventListener(
+    "pointerup",
+    (event) => {
+      if (event.pointerId !== press?.id) return;
+      const { frame, from, mark, timer } = press;
+      clearTimeout(timer);
+      press = null;
+      if (!mark) {
+        const button = (event.target as Element).closest<HTMLElement>(
+          'mark.report-cbox[role="button"]',
+        );
+        // Chromium can omit click just after a pan. Replace it only when we can
+        // cancel the native click, which could hit Delete on the newly opened card.
+        if (event.pointerType === "touch" && button?.dataset.thread)
+          button.addEventListener(
+            "touchend",
+            (end) => {
+              if (!end.cancelable) return;
+              end.preventDefault();
+              button.click();
+            },
+            { once: true, passive: false, signal },
+          );
+        if (event.pointerType !== "mouse" && frame.dataset.page && !button)
+          showHint(frame, from);
+        return;
       }
-    } else {
-      drawnFrame = frame;
-      offerBoxComment(frame, placeBox(frame, box, mark), box);
-    }
-  });
+      const rect = frame.getBoundingClientRect();
+      const box = boxOf(frame, from, pointIn(rect, event));
+      const tooSmall = box.page
+        ? box.w < MIN_PDF_BOX_FRACTION || box.h < MIN_PDF_BOX_FRACTION
+        : mark.classList.contains("files-box-start") ||
+          box.w * rect.width < MIN_IMAGE_BOX_PX ||
+          box.h * rect.height < MIN_IMAGE_BOX_PX;
+      if (tooSmall) {
+        mark.remove();
+        if (box.image && event.pointerType !== "mouse") {
+          drawnFrame = frame;
+          showHint(frame, from);
+        }
+      } else {
+        drawnFrame = frame;
+        offerBoxComment(frame, placeBox(frame, box, mark), box);
+      }
+    },
+    { signal },
+  );
   // The drag's click must not follow a link or refocus the dock behind the editor.
   pane.addEventListener(
     "click",
@@ -278,9 +345,9 @@ export function installBoxComments(pane: HTMLElement): void {
       event.preventDefault();
       event.stopPropagation();
     },
-    { capture: true },
+    { capture: true, signal },
   );
-  pane.addEventListener("pointercancel", cancel);
+  pane.addEventListener("pointercancel", cancel, { signal });
   // Invariant: Once a held finger draws, its moves must not scroll the pane.
   pane.addEventListener(
     "touchmove",
@@ -288,18 +355,22 @@ export function installBoxComments(pane: HTMLElement): void {
       if (event.touches.length !== 1) cancel();
       else if (press?.mark && event.cancelable) event.preventDefault();
     },
-    { passive: false },
+    { passive: false, signal },
   );
   // Invariant: Chrome's long-press menu must not take over an armed touch;
   // native scroll/pinch pointercancel still cancels, even after capture.
   for (const type of ["contextmenu", "dragstart", "selectstart"])
-    pane.addEventListener(type, (event) => {
-      if (
-        press ||
-        (type === "contextmenu" &&
-          (event as PointerEvent).pointerType === "touch" &&
-          (event.target as Element).closest(".report-box-frame"))
-      )
-        event.preventDefault();
-    });
+    pane.addEventListener(
+      type,
+      (event) => {
+        if (
+          press ||
+          (type === "contextmenu" &&
+            (event as PointerEvent).pointerType === "touch" &&
+            (event.target as Element).closest(".report-box-frame"))
+        )
+          event.preventDefault();
+      },
+      { signal },
+    );
 }

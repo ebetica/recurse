@@ -154,7 +154,8 @@ test("connected backend proxy streams and enforces the operator boundary", async
     expect(connected.status).toBe(200);
     const version = await proxy("version", {
       headers: {
-        cookie: "home=private",
+        cookie: "home=private; recurse_name=Ada%20L",
+        "x-recurse-person-name": "drop",
         "x-unlisted": "drop",
         "x-recurse-agent": "drop",
         "x-recurse-trace": "proxy-test",
@@ -165,6 +166,7 @@ test("connected backend proxy streams and enforces the operator boundary", async
       display_name: expect.any(String),
     });
     expect(forwarded.get("cookie")).toBeNull();
+    expect(forwarded.get("x-recurse-person-name")).toBe("Ada%20L");
     expect(forwarded.get("x-unlisted")).toBeNull();
     expect(forwarded.get("x-recurse-agent")).toBeNull();
     expect(forwarded.get("x-recurse-trace")).toBe("proxy-test");

@@ -21,7 +21,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { CommitPublication } from "@earendil-works/pi-durable";
-import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
+import { setSafetyReviewOff } from "../../src/safety/durable";
 import { BackendKeys } from "../../src/auth/backend_keys";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import { backfillMessageSearch } from "../../src/search/backfill";

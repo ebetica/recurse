@@ -170,6 +170,11 @@ export class Reporter {
     this.deps.holds?.unwatch(this.deps.child, this);
   }
 
+  /** Whether delivery kept failing until its retries reached their longest wait. */
+  get failing(): boolean {
+    return this.delay === RETRY_MAX_MS;
+  }
+
   /** After the conversation's state changed: it may no longer hold reports. */
   recheck(): void {
     this.deps.holds?.release(this.deps.child);

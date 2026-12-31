@@ -13,7 +13,12 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import { admitCopiedStore, SqliteWorker } from "../agents/durable";
 import { AgentStore } from "../agents/storage";
-import { agentTempLeaf, AGENT_TEMP_KEY_RE, statePaths } from "../state_paths";
+import {
+  agentTempLeaf,
+  AGENT_TEMP_KEY_RE,
+  deletionReceiptName,
+  statePaths,
+} from "../state_paths";
 import { retirePath } from "../utils/trash-sweep";
 import {
   assertPlainTree,
@@ -137,7 +142,7 @@ export async function importInstance(
       const parts = member.replace(/\/$/u, "").split("/");
       if (
         member.startsWith("/") ||
-        parts.some((part) => part === ".." || part === "") ||
+        parts.some((part) => part === ".." || part === "." || part === "") ||
         !TOP_LEVEL.has(parts[0]!)
       )
         throw new TransferError(`Unexpected archive member: ${member}`);
@@ -292,7 +297,6 @@ async function applyImport(
         join(dataDir, "hooks", "agents", cid),
         log,
       );
-      await importArtifacts(staged, cid, paths, log, step);
       for (const kind of ["agents", "trees"])
         await place(
           join(staged, "memories", kind, cid),
@@ -300,6 +304,12 @@ async function applyImport(
           log,
         );
     }
+    const owners = await readdir(join(staged, "artifacts")).catch(
+      () => [] as string[],
+    );
+    for (const owner of owners.sort())
+      if (CID_RE.test(owner))
+        await importArtifacts(staged, owner, paths, log, step);
     const renamed = new Map(plan.renamedMemories);
     for (const member of await walk(
       join(staged, "memories", "global"),
@@ -387,9 +397,17 @@ async function importArtifacts(
     if (!ARTIFACT_ID_RE.test(id)) continue;
     const target = join(paths.ARTIFACTS_DIR, owner, id);
     const bundle = join(dir, `${id}.bundle`);
+    if (
+      await exists(join(paths.ARTIFACTS_DIR, owner, deletionReceiptName(id)))
+    ) {
+      log(
+        `Skipped Artifact ${owner}/${id}: it was deleted here, so it stays deleted.`,
+      );
+      continue;
+    }
     if (await exists(target)) {
-      // A repository with no refs where the archive has commits is an
-      // earlier interrupted import: replace it.
+      // A repository with no refs and no files where the archive has commits
+      // is an earlier interrupted import: replace it.
       const refs = await run([
         "git",
         "-C",
@@ -397,7 +415,8 @@ async function importArtifacts(
         "for-each-ref",
         "--format=%(refname)",
       ]).catch(() => "");
-      if (refs.trim() || !(await exists(bundle))) {
+      const files = (await readdir(target)).some((file) => file !== ".git");
+      if (refs.trim() || files || !(await exists(bundle))) {
         log(`Skipped Artifact ${owner}/${id}: it already exists.`);
         continue;
       }

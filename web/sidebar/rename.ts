@@ -46,6 +46,7 @@ export async function renameConversation(
         params: { cid: parseConversationId(id).cid },
         body: { title: val, title_order: action.order },
       },
+      { timeoutMs: 30_000 },
     );
     if (!r.ok) throw new Error("rename failed");
     // Invariant: Reconcile normalized titles only for the latest ordered edit.

@@ -4,7 +4,8 @@
 // environments ignore stored protected values.
 import { Type } from "typebox";
 import { resolve } from "node:path";
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
+import { getOrThrow } from "@earendil-works/pi-durable/env";
 import { parse } from "dotenv";
 import {} from "@earendil-works/pi-ai";
 import {
@@ -18,7 +19,7 @@ import {
   validName,
   shellQuote,
   MAX_FILE,
-} from "../safety/environment-state.ts";
+} from "../../../permissions/overrides";
 
 export const EnvironmentDoc = defineDoc<{ overrides: Record<string, string> }>({
   kind: "recurse.environment",
@@ -74,7 +75,7 @@ export function changedOverrides(
       throw new Error(`Environment variable name ${name} is invalid.`);
     if (recurseOwnedName(name))
       throw new Error(`${name} is set by Recurse and cannot be overridden.`);
-    // Invariant: env -i arguments allow newlines but cannot contain NUL.
+    // Invariant: An environment variable cannot contain NUL.
     if (value.length > 16_384 || value.includes("\0"))
       throw new Error(`The value of ${name} is invalid or too large.`);
     Object.defineProperty(overrides, name, {
@@ -140,7 +141,7 @@ export function managedTools(
           ),
         }),
         executionMode: "sequential",
-        async execute(args, api) {
+        async execute(args, api, context) {
           if (!changeEnvironment)
             throw new Error("Environment overrides are unavailable");
           const change: EnvironmentChange = { set: {}, unset: [] };
@@ -154,8 +155,10 @@ export function managedTools(
           } else if (args.action === "load") {
             if (args.path === undefined || args.path === "-")
               throw new Error("load requires a file path, not stdin");
+            const env = api.env!;
+            const path = getOrThrow(await env.absolutePath(args.path, context));
             change.set = parse(
-              await readFile(resolve(api.env!.cwd, args.path), "utf8"),
+              getOrThrow(await env.readTextFile(path, context)),
             );
             if (!Object.keys(change.set).length)
               throw new Error("No variables found in file");

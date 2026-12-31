@@ -43,9 +43,7 @@ const expiryText = (link: ShareLinkRow): string => {
 };
 
 export function buildShareLinks(body: HTMLElement): void {
-  body.className = "api-keys share-links";
-  const heading = document.createElement("h4");
-  heading.textContent = "Share links";
+  body.className = "api-keys share-links settings-row-group";
   const list = document.createElement("div");
   list.className = "group";
   list.hidden = true;
@@ -53,12 +51,8 @@ export function buildShareLinks(body: HTMLElement): void {
   message.className = "msg err";
   message.setAttribute("role", "status");
   message.hidden = true;
-  const description = document.createElement("p");
-  description.className = "remotes-description";
-  description.textContent =
-    "Links created here share all messages from the selected agent and its subagents. Artifact links share only the version shown.";
   const add = document.createElement("div");
-  body.append(heading, list, message, add, description);
+  body.append(list, message, add);
 
   const refresh = async () => {
     const response = await call("GET /api/settings/share-links");
@@ -162,7 +156,7 @@ export function buildShareLinks(body: HTMLElement): void {
   actions.append(submit);
   fields.append(
     field("Label", label),
-    field("Agent", agent),
+    field("Agent to share, with its messages and subagents", agent),
     messageField,
     expiry,
     actions,
@@ -183,7 +177,7 @@ export function buildShareLinks(body: HTMLElement): void {
   const copied = document.createElement("p");
   copied.setAttribute("role", "status");
   const once = document.createElement("p");
-  once.className = "remotes-description";
+  once.className = "hint";
   once.textContent = "Copy this link now. It won't be shown again.";
   const copyRow = document.createElement("div");
   copyRow.className = "api-key-copy";

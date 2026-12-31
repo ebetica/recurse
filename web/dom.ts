@@ -41,6 +41,10 @@ export const scrollEl: Omit<HTMLElement, "scrollTop"> & {
   scrollIntoView: never;
 } = req("#scroll");
 export const statusBarEl = req("#status-bar");
+export const statusDetailsEl = req("#status-details");
+if (document.documentElement.hasAttribute("data-embed"))
+  statusDetailsEl.after(statusBarEl);
+export const questionDockEl = req("#question-dock");
 export const inputEl = req<HTMLTextAreaElement>("#input");
 export const sendEl = req<HTMLButtonElement>("#send");
 export const titleEl = req("#conv-title");

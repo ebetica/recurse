@@ -2,13 +2,13 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import {
   logger,
   type RuntimeLogRecord,
 } from "../../src/observability/runtime_logging";
-import { composeApp, startServer } from "../../src/server";
-import { artifactFailure } from "../../src/web/files";
+import { composeApp, startServer } from "../../src/http_server";
+import { artifactFailure } from "../../src/extensions/plugins/artifacts/requests";
 import { jsonResponse, Router } from "../../src/web/router";
 import { WorkdirGit } from "../../src/workdir_git";
 

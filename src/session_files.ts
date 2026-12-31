@@ -137,6 +137,8 @@ const PYTHON_WHITESPACE =
   /[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/u;
 const PI_THREAD_GENERATION_BASE = 2 ** 31;
 const PAGE_DEBRIS_SLACK = 64;
+/** Manifests or blobs one page opens at once. */
+const PAGE_READS = 16;
 const MAX_MANIFEST_BYTES = base.MAX_MANIFEST_BYTES;
 const CLOEXEC = (constants as { O_CLOEXEC?: number }).O_CLOEXEC ?? 0;
 const NOFOLLOW = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
@@ -727,18 +729,15 @@ async function openBlob(
   }
 }
 
-async function describe(
+/** Whether a listed file's bytes are present; a path's are checked on open. */
+async function hasBytes(
   opened: OpenCollection,
-  attachmentId: string,
-  maxBytes: number | null = null,
-): Promise<Manifest | null> {
-  const manifest = await readManifest(opened, attachmentId);
-  if (manifest === null || manifest.published !== true) return null;
-  if (typeof manifest.path === "string") return manifest;
-  const blob = await openBlob(opened, manifest, maxBytes);
-  if (blob === null) return null;
-  await blob.close().catch(() => undefined);
-  return manifest;
+  manifest: Manifest,
+): Promise<boolean> {
+  if (typeof manifest.path === "string") return true;
+  const blob = await openBlob(opened, manifest, null);
+  await blob?.close().catch(() => undefined);
+  return blob !== null;
 }
 
 async function acceptedPage(
@@ -749,27 +748,33 @@ async function acceptedPage(
   const rows: Manifest[] = [];
   try {
     if (!(await collectionIsCurrent(opened))) return { rows, truncated: false };
-    const names = (await readdirAt(opened.directory.fd)).sort();
+    const ids = (await readdirAt(opened.directory.fd))
+      .sort()
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => name.slice(0, -5))
+      .filter((id) => UPLOAD_ID_RE.test(id));
     let debris = 0;
     let truncated = false;
-    for (const name of names) {
-      if (debris >= limit + PAGE_DEBRIS_SLACK) {
+    while (ids.length) {
+      const budget = limit + PAGE_DEBRIS_SLACK - debris;
+      if (budget <= 0) {
         truncated = true;
         break;
       }
-      if (!name.endsWith(".json")) continue;
-      const id = name.slice(0, -5);
-      if (!UPLOAD_ID_RE.test(id)) continue;
-      const manifest = await readManifest(opened, id);
-      if (manifest !== null && manifest.published === true) {
-        if (
-          !before ||
-          Number(manifest.created_at) < before[0] ||
-          (Number(manifest.created_at) === before[0] &&
-            String(manifest.id) > before[1])
-        )
-          rows.push(manifest);
-      } else debris += 1;
+      for (const manifest of await Promise.all(
+        ids
+          .splice(0, Math.min(PAGE_READS, budget))
+          .map((id) => readManifest(opened, id)),
+      ))
+        if (manifest !== null && manifest.published === true) {
+          if (
+            !before ||
+            Number(manifest.created_at) < before[0] ||
+            (Number(manifest.created_at) === before[0] &&
+              String(manifest.id) > before[1])
+          )
+            rows.push(manifest);
+        } else debris += 1;
     }
     rows.sort(
       (a, b) =>
@@ -925,15 +930,23 @@ export async function listPage(
           nextCursor = Buffer.from(
             JSON.stringify([Number(last.created_at), last.id]),
           ).toString("base64url");
-        for (const item of page.rows.slice(0, boundedLimit)) {
-          const itemId = item.id;
+        const listed = page.rows.slice(0, boundedLimit);
+        const present: boolean[] = [];
+        for (let at = 0; at < listed.length; at += PAGE_READS)
+          present.push(
+            ...(await Promise.all(
+              listed
+                .slice(at, at + PAGE_READS)
+                .map((info) => hasBytes(opened, info)),
+            )),
+          );
+        for (const info of listed.filter((_, index) => present[index])) {
+          const itemId = info.id;
           if (typeof itemId !== "string") continue;
-          const info = await describe(opened, itemId);
-          if (info === null) continue;
           const storage =
             typeof info.path === "string"
               ? "path"
-              : item.source === base.SOURCE_UPLOAD
+              : info.source === base.SOURCE_UPLOAD
                 ? "upload"
                 : "published";
           const record =
@@ -954,7 +967,7 @@ export async function listPage(
                         ? { preview: "image" as const }
                         : {}),
                   }
-                : publishedRecord(itemId, item, info);
+                : publishedRecord(itemId, info, info);
           if (!("id" in record)) continue;
           files.push({
             key: `${storage}:${itemId}`,

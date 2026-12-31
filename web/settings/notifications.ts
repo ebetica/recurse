@@ -5,8 +5,6 @@
 import { call } from "../api.js";
 import { agentLinkUrl } from "../deep-link.js";
 
-const NOTIFY_LABEL = "Notify me when a top-level agent finishes";
-
 const supported = () =>
   window.isSecureContext &&
   "serviceWorker" in navigator &&
@@ -61,10 +59,8 @@ async function turnOff(): Promise<string> {
 
 export function buildNotificationsSection(body: HTMLElement): void {
   body.innerHTML = `
-    <div class="group"><label class="item check"><span>Agent finished</span>
-      <input type="checkbox" class="switch" role="switch" name="notify"
-        aria-label="${NOTIFY_LABEL}" aria-describedby="notify-hint"></label></div>
-    <p class="hint" id="notify-hint">Only this browser. Includes top-level agents and agents you have taken over.</p>
+    <div class="group"><label class="item check"><span>Notify this browser when a top-level agent finishes</span>
+      <input type="checkbox" class="switch" role="switch" name="notify"></label></div>
     <p class="msg"></p>`;
   const box = body.querySelector<HTMLInputElement>("input")!;
   const msg = body.querySelector<HTMLElement>(".msg")!;

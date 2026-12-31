@@ -34,6 +34,7 @@ export interface ShellRecord {
   pid: number | undefined;
   /** The remote environment it runs on; its pid and pgid are that environment's. */
   machine?: string;
+  pairing?: string;
   /** Process-group id (equals pid, since we spawn detached leaders). */
   pgid: number | undefined;
   /** The command string, verbatim. */

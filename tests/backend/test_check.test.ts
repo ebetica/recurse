@@ -174,6 +174,7 @@ test("deleting a tagged browser function needs a removal declaration", () => {
   ).toEqual([]);
 });
 
+// Regression: #4390 tags on test.skipIf tests were reported as removed when the file changed (also #4403).
 test("CLI warning/strict exits and real git diff regression deletion gate", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "test-check-"));
   const git = async (...args: string[]) => {
@@ -204,10 +205,41 @@ test("CLI warning/strict exits and real git diff regression deletion gate", asyn
       "tests/backend/case.ts",
       '// Regression: #123 survives restart\ntest.each([1, 2])("restart", () => {});\n',
     );
+    const conditional = "tests/backend/conditional.ts";
+    const calls = [
+      "test.skipIf(slow)",
+      "test.if(slow)",
+      "test.todoIf(slow)",
+      "test.skipIf(slow).each([1, 2])",
+      "test.concurrent.skipIf(slow)",
+    ];
+    const tagged = calls.map(
+      (call, i) =>
+        `  // Regression: #${i + 1} reason\n  ${call}("case ${i + 1}", () => {});\n`,
+    );
+    const putTagged = (tests: string[]) =>
+      put(
+        conditional,
+        `describe.skipIf(slow)("group", () => {\n${tests.join("")}  test("last", () => {});\n});\n`,
+      );
+    putTagged(tagged);
     await git("add", ".");
     await git("commit", "-qm", "baseline");
     const base = await git("rev-parse", "HEAD");
     expect((await run("--strict")).exitCode).toBe(0);
+    put("body.txt", "No removal declaration.\n");
+    putTagged([...tagged, "  const edited = true;\n"]);
+    const edited = await run("--diff", base, "--pr-body", "body.txt");
+    expect(edited.stdout.toString()).not.toContain("deleted regression");
+    expect(edited.exitCode).toBe(0);
+    putTagged([]);
+    const removed = await run("--diff", base, "--pr-body", "body.txt");
+    expect(removed.exitCode).toBe(1);
+    for (const i of calls.keys())
+      expect(removed.stdout.toString()).toContain(
+        `deleted regression #${i + 1} case ${i + 1} needs Removes-regression`,
+      );
+    putTagged(tagged);
     put("tests/backend/case.ts", 'spyOn(service, "call");\n');
     const warning = await run("--summary");
     expect(warning.exitCode).toBe(0);

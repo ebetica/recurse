@@ -5,13 +5,9 @@
 import { lstat, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { RECURSE_REPO_URL } from "../state_paths";
-import { gitEnv } from "../git";
+import { CREDENTIAL_HELPER, gitEnv } from "../git";
 import { findGit, GIT_TARGET, GitMissing, gitMissing } from "../git_available";
 import { logError, run, say, type RunResult } from "./system";
-
-/** Token for GitHub clone/push; never stored in Git config. */
-const CRED_HELPER =
-  '!f() { echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; }; f';
 
 /** The directory at the launcher's own checkout root. */
 export const HERE = join(import.meta.dir, "..", "..");
@@ -168,7 +164,7 @@ export async function prepareWorkingArea(repoDir: string): Promise<void> {
       [
         gitBin(),
         "-c",
-        `credential.helper=${CRED_HELPER}`,
+        `credential.helper=${CREDENTIAL_HELPER}`,
         "clone",
         "--",
         target,
@@ -177,7 +173,7 @@ export async function prepareWorkingArea(repoDir: string): Promise<void> {
       { env: gitEnv(process.env), timeoutSeconds: 24 * 3600 },
     );
     if (result.returncode === 0) {
-      await git(repoDir, "config", "credential.helper", CRED_HELPER);
+      await git(repoDir, "config", "credential.helper", CREDENTIAL_HELPER);
     } else {
       say(
         "[supervisor] clone failed " +

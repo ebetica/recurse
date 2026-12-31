@@ -23,7 +23,10 @@ export function refusedNoteT(
   full: string,
   resendText: (text: string) => void,
 ): TemplateResult {
-  const text = entry.refused_text?.replace(/^\[recurse-origin: [^\]]*\]\n/, "");
+  const text = entry.refused_text?.replace(
+    /^\[recurse-origin: (?:user\]\n\[recurse-from-name: [^\n]*|[^\]]*)\]\n/,
+    "",
+  );
   return html`<div
     class="error-note refused-note"
     data-theme-protected="reply-refusal"
@@ -43,8 +46,28 @@ export function refusedNoteT(
   </div>`;
 }
 
+/** When the reset is, from the failed request's time and the error's wait. */
+function usageLimitReset(entry: MessageEntry, full: string): string {
+  const wait = /ChatGPT usage limit.* Try again in ~(\d+) min\.$/.exec(full);
+  const failedAt = entry.model_responses?.at(-1)?.timestamp;
+  if (!wait || failedAt === undefined) return "";
+  const reset = failedAt + Number(wait[1]) * 60_000;
+  const time = new Date(reset).toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const minutes = Math.round((reset - Date.now()) / 60_000);
+  if (minutes <= 0) return ` It was due to reset around ${time}.`;
+  if (minutes >= 24 * 60) return ` It resets around ${time}.`;
+  const [count, unit] =
+    minutes <= 90 ? [minutes, "minute"] : [Math.round(minutes / 60), "hour"];
+  return ` It resets in about ${count} ${unit}${count === 1 ? "" : "s"} (${time}).`;
+}
+
 export function errorNoteT(entry: MessageEntry, full: string): TemplateResult {
-  const reason = `${entry.error}${
+  const reason = `${entry.error}${usageLimitReset(entry, full)}${
     (entry.error_attempts ?? 1) > 1 ? ` (${entry.error_attempts} attempts)` : ""
   }`;
   const remove = removable?.entry === entry ? removable.remove : null;

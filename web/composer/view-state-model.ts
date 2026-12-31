@@ -99,6 +99,12 @@ export class ComposerViewStateController {
     return this.restore(ownerId);
   }
 
+  text(ownerId: string): string {
+    return ownerId === this.ownerId
+      ? this.field.value
+      : (this.volatile.get(ownerId) ?? this.store.composer(ownerId)).text;
+  }
+
   clear(ownerId: string): boolean {
     if (ownerId !== this.ownerId) return false;
     this.field.value = "";

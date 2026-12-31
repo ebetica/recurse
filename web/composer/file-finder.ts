@@ -9,6 +9,7 @@ import { parseConversationId } from "../backends/conversation-id/index.js";
 import { LazyResults } from "../lazy-results.js";
 import {
   composerAutocompleteIs,
+  composerIsComposing,
   hideComposerAutocomplete,
   showComposerAutocomplete,
 } from "./autocomplete.js";
@@ -24,7 +25,6 @@ inputEl.parentElement!.append(menu);
 let paths: string[] = [],
   active = 0,
   queryKey = "",
-  composing = false,
   pointer = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let pending: AbortController | undefined;
@@ -34,7 +34,8 @@ const insertable = (path: string) =>
   path.length <= 4096 && !/[\u0000-\u001f\u007f]/u.test(path);
 
 function token() {
-  if (composing || inputEl.selectionStart !== inputEl.selectionEnd) return null;
+  if (composerIsComposing() || inputEl.selectionStart !== inputEl.selectionEnd)
+    return null;
   const caret = inputEl.selectionStart;
   const match = inputEl.value.slice(0, caret).match(/(^|\s)#([^\s#`]*)$/u);
   if (!match) return null;
@@ -57,7 +58,7 @@ function close() {
 }
 function owns(key: string, shift: boolean) {
   return (
-    !composing &&
+    !composerIsComposing() &&
     (key === "Escape" ||
       (paths.some(insertable) &&
         (["ArrowDown", "ArrowUp", "Tab"].includes(key) ||
@@ -210,14 +211,8 @@ inputEl.addEventListener("keyup", (event) => {
   )
     refresh();
 });
-inputEl.addEventListener("compositionstart", () => {
-  composing = true;
-  close();
-});
-inputEl.addEventListener("compositionend", () => {
-  composing = false;
-  refresh();
-});
+inputEl.addEventListener("compositionstart", close);
+inputEl.addEventListener("compositionend", refresh);
 inputEl.addEventListener("blur", () =>
   setTimeout(() => {
     if (!pointer && document.activeElement !== inputEl) close();

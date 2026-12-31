@@ -245,10 +245,10 @@ export async function readJson(
   }
 }
 
-/** Write and fsync one 0600 JSON leaf before publishing it by rename. */
+/** Publish an object or pre-serialized JSON text by rename after fsync. */
 export async function atomicJson(
   path: string,
-  value: Record<string, unknown>,
+  value: Record<string, unknown> | string,
   ids: () => string = () => randomUUID().replaceAll("-", ""),
 ): Promise<void> {
   const parent = dirname(path);
@@ -260,7 +260,9 @@ export async function atomicJson(
     0o600,
   );
   try {
-    const bytes = new TextEncoder().encode(pyCompactJson(value));
+    const bytes = new TextEncoder().encode(
+      typeof value === "string" ? value : pyCompactJson(value),
+    );
     for (let offset = 0; offset < bytes.length; ) {
       const { bytesWritten } = await handle.write(
         bytes,
@@ -278,6 +280,11 @@ export async function atomicJson(
     await unlink(temporary).catch(() => {});
     throw error;
   }
-  await handle.close();
-  await rename(temporary, path);
+  try {
+    await handle.close();
+    await rename(temporary, path);
+  } catch (error) {
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
 }

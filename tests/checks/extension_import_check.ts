@@ -6,11 +6,6 @@ const EXTENSIONS = "src/extensions";
 const EXTRA = `${EXTENSIONS}/extra`;
 const HOST_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   "codex/compaction.ts": ["../../../auth/codex.ts"],
-  "fff/fff_worker.ts": [
-    "../../../observability/slow-span",
-    "../../../utils/tasks.ts",
-  ],
-  "mcp/mcp.ts": ["../../../observability/slow-span"],
 };
 
 const files = new Bun.Glob("**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}");

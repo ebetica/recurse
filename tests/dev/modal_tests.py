@@ -32,9 +32,10 @@ UNIT is one of:
 The perf stage (tests/dev/hotpath_gates.ts) asserts timings, so it stays local.
 
 The code under test is the working tree (tracked files and untracked files git
-does not ignore, as they are when the run starts) on top of HEAD's history, or
-with --sha that commit. Modal reruns a unit whose container was preempted;
-test failures are reported, never retried. Each run uses its own ephemeral
+does not ignore, as they are when the run starts) on top of HEAD, or with --sha
+that commit. Containers get that commit and commits named by full ID in its
+tests/mobile_browser files, without their ancestors. Modal reruns a unit whose
+container was preempted; test failures are never retried. Each run uses its own ephemeral
 Modal app, stopped when the run ends or is interrupted.
 
 Environment:
@@ -65,7 +66,8 @@ SETUP = """set -e
 tar -xf /ship/code.tar
 git init -q
 git index-pack --stdin < /ship/objects.pack > /dev/null
-git update-ref HEAD "$(cat /ship/commit)"
+cp /ship/shallow .git/shallow
+git update-ref HEAD "$(head -n 1 .git/shallow)"
 git reset -q
 bun run build
 bun -e 'const { groups } = await import("./tests/mobile_browser/index.ts");
@@ -80,14 +82,33 @@ def git(repo, *args):
     return subprocess.run(command, check=True, capture_output=True, text=True).stdout
 
 
+def snapshot_commits(repo, commit):
+    try:
+        ids = git(repo, "grep", "-IhowE", "[0-9a-fA-F]{40}", commit, "--", "tests/mobile_browser")
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        return [commit]
+    commits = [commit]
+    for oid in sorted(set(ids.lower().split()) - {commit}):
+        try:
+            if git(repo, "cat-file", "-t", oid).strip() == "commit":
+                commits.append(oid)
+        except subprocess.CalledProcessError:
+            print(f"Warning: {oid} named in tests/mobile_browser is missing locally", file=sys.stderr)
+    return commits
+
+
 def snapshot(repo, sha, ship, code):
-    """Archive the code under test and its commit's objects into ship; unpack a copy into code."""
+    """Archive the code and shallow commits into ship; unpack a copy into code."""
     commit = git(repo, "rev-parse", "--verify", f"{sha or 'HEAD'}^{{commit}}").strip()
-    (ship / "commit").write_text(commit)
+    commits = snapshot_commits(repo, commit)
+    (ship / "shallow").write_text("\n".join(commits) + "\n")
+    objects = git(repo, "rev-list", "--no-walk", "--objects", "--no-object-names", *commits)
     with open(ship / "objects.pack", "wb") as pack:
         subprocess.run(
-            ["git", "-C", str(repo), "pack-objects", "--revs", "--stdout", "-q"],
-            input=f"{commit}\n".encode(),
+            ["git", "-C", str(repo), "pack-objects", "--window=0", "--stdout", "-q"],
+            input=objects.encode(),
             stdout=pack,
             check=True,
         )

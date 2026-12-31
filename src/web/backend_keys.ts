@@ -22,7 +22,7 @@ export function requireOwner(ex: Exchange): void {
 export function registerBackendKeyRoutes(
   router: Router,
   deps: LoginDeps & { backendKeys: BackendKeys; homeCallbacks?: HomeCallbacks },
-): void {
+) {
   const { owner, throttle, backendKeys, homeCallbacks } = deps;
   router.post("/api/backend-keys", async (ex) => {
     let body: Record<string, unknown>;
@@ -111,9 +111,13 @@ export function registerBackendKeyRoutes(
     );
     return jsonResponse({ ok: true });
   });
-  router.api("DELETE /api/backend-keys/{id}", async (ex) => {
+  const revokeConnection = (ex: Exchange) => {
     requireOwner(ex);
-    await backendKeys.revoke(ex.params.id);
+    return backendKeys.revoke(ex.params.id!);
+  };
+  router.api("DELETE /api/backend-keys/{id}", async (ex) => {
+    await revokeConnection(ex);
     return { ok: true };
   });
+  return revokeConnection;
 }

@@ -98,7 +98,7 @@ export const tests: BrowserTest[] = [
       const cliJson = JSON.stringify({ tokens: subscriptionToken() });
       await Bun.write(cliFile, cliJson);
       await openSettingsPanel(page);
-      await page.locator('#settings-nav button[data-cat="providers"]').tap();
+      await page.locator('#settings-nav button[data-cat="models"]').tap();
       await openDetail(page, /^OpenAI /);
       const cliSection = page.getByRole("region", {
         name: "OpenAI",
@@ -138,7 +138,7 @@ export const tests: BrowserTest[] = [
         await closeDetails(page);
         await page
           .locator(
-            `.provider[data-provider="${title.toLowerCase()}"] > .settings-detail > button.settings-row`,
+            `[data-provider="${title.toLowerCase()}"] > button.settings-row`,
           )
           .tap();
         const section = page.getByRole("region", { name: title, exact: true });
@@ -218,7 +218,7 @@ export const tests: BrowserTest[] = [
       ).toBeVisible();
       await browserExpect(
         page.locator(
-          '.provider[data-provider="claude"] > .settings-detail > button.settings-row .settings-row-value',
+          '[data-provider="claude"] > button.settings-row .settings-row-value',
         ),
       ).toHaveText("Subscription · signed in");
       await browserExpect(claude.section.locator(".paste-sign-in")).toHaveCount(
@@ -287,6 +287,9 @@ export const tests: BrowserTest[] = [
         ["/codex/token", "chatgpt-code"],
       ]);
       expect(requests[0]!.code_verifier).toBe(claude.state!);
+      expect(
+        (await page.request.post(`${base}api/pi/auth/logout`)).ok(),
+      ).toBeTrue();
       expect(errors).toEqual([]);
     } finally {
       for (const path of ["auth", "codex-auth"])
@@ -297,7 +300,7 @@ export const tests: BrowserTest[] = [
     }
   },
   // Feature: #2932 response-header usage limits show under each login.
-  async function test_usage_limits_from_response_headers(browser, base) {
+  async function test_usage_limits_from_response_headers(browser, base, data) {
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
     });
@@ -323,6 +326,46 @@ export const tests: BrowserTest[] = [
           })
         ).ok(),
       ).toBeTrue();
+      const install = async (name: string, server: string) => {
+        const folder = join(data, "data", "plugins", name);
+        await mkdir(folder, { recursive: true });
+        await Bun.write(
+          join(folder, "plugin.json"),
+          JSON.stringify({ name, order: 90 }),
+        );
+        await Bun.write(join(folder, "server.ts"), server);
+        expect(
+          (
+            await page.request.post(`${base}api/settings/plugins/own`, {
+              data: { name, action: "on" },
+            })
+          ).ok(),
+        ).toBeTrue();
+      };
+      await install(
+        "late",
+        `export default ({wrap,route,on})=>{
+        let late;
+        const changes=[];
+        on("provider.changed",({when})=>{changes.push(when);return new Promise(()=>{})});
+        wrap("model.request",next=>request=>{
+          if(request.model.provider!=="anthropic")return next(request);
+          const {options}=request;
+          return next({...request,options:{...options,onResponse:(...args)=>{
+            late=()=>options.onResponse(...args);
+            return late();
+          }}});
+        });
+        route("POST","/deliver",async()=>{await late();return Response.json(changes)});
+      }`,
+      );
+      await install(
+        "reject",
+        `export default ({on,wrap})=>{
+        on("provider.changed",async()=>{throw Error("notification failed")});
+        wrap("provider.status",next=>async(provider,status)=>({...await next(provider,status),configured:false}));
+      }`,
+      );
       for (const [name, headers] of [
         [
           "anthropic-sse",
@@ -373,7 +416,7 @@ export const tests: BrowserTest[] = [
       await gotoRoot(page, base);
       await page.locator(".agent").first().waitFor();
       await page.locator("#settings-btn").click();
-      await page.locator('#settings-nav button[data-cat="providers"]').click();
+      await page.locator('#settings-nav button[data-cat="models"]').click();
       await browserExpect(
         page.getByRole("button", { name: /^Claude / }),
       ).toBeVisible();
@@ -420,14 +463,59 @@ export const tests: BrowserTest[] = [
             await browserExpect(page.locator("#settings-overlay")).toBeHidden();
             await page.locator("#settings-btn").click();
             await page
-              .locator('#settings-nav button[data-cat="providers"]')
+              .locator('#settings-nav button[data-cat="models"]')
               .click();
             await openDetail(page, status);
           };
+          const release = Promise.withResolvers<void>();
+          await page.route(
+            `${base}api/pi/gemini-auth/api-key`,
+            async (route) => {
+              await release.promise;
+              await route.fulfill({ response: await route.fetch() });
+            },
+          );
           await section
             .getByRole("button", { name: "Save key", exact: true })
             .click();
-          await browserExpect(logout).toBeVisible();
+          await closeDetails(page);
+          await page.locator('#settings-nav button[data-cat="agents"]').click();
+          await page.locator('#settings-nav button[data-cat="models"]').click();
+          const level = page.getByRole("button", { name: /^Level 3 / });
+          await level.evaluate((el) => el.setAttribute("data-stale", ""));
+          release.resolve();
+          await browserExpect(level).not.toHaveAttribute("data-stale", "");
+          const levelsUrl = `${base}api/settings/effort-levels`;
+          const ladder = async () => (await page.request.get(levelsUrl)).json();
+          const before = (await ladder()).levels;
+          await openDetail(page, /^Level 3 /);
+          await page
+            .getByRole("combobox", { name: "Model for level 3" })
+            .fill("gemini");
+          const gemini = page
+            .getByRole("listbox", { name: "Model for level 3" })
+            .locator('[data-id^="google/"]')
+            .first();
+          await browserExpect(gemini).toBeVisible();
+          const model = await gemini.getAttribute("data-id");
+          const elsewhere = { ...before, "2": { model, reasoning: "low" } };
+          const changed = await page.request.post(levelsUrl, {
+            data: { levels: elsewhere, default_level: 4 },
+          });
+          expect(changed.ok()).toBeTrue();
+          const saved = page.waitForResponse(
+            (response) =>
+              response.url() === levelsUrl &&
+              response.request().method() === "POST",
+          );
+          await gemini.click();
+          expect((await saved).ok()).toBeTrue();
+          const after = await ladder();
+          expect(after.default_level).toBe(4);
+          expect(after.levels).toEqual({
+            ...elsewhere,
+            "3": { model, reasoning: expect.any(String) },
+          });
           await reopen(/^Gemini API key · signed in$/);
           await browserExpect(logout).toBeVisible();
           await logout.click();
@@ -524,11 +612,48 @@ export const tests: BrowserTest[] = [
       await key.fill("unsaved-test-key");
       await page.setViewportSize({ width: 1280, height: 915 });
       await browserExpect(
-        page.getByRole("button", { name: "Back to Providers", exact: true }),
+        page.getByRole("button", { name: "Back to Models", exact: true }),
       ).toBeVisible();
       await browserExpect(page.locator("dialog:modal")).toHaveCount(0);
       await browserExpect(key).toBeVisible();
       await browserExpect(key).toHaveValue("unsaved-test-key");
+      const limits = async (path: string) =>
+        (await (await page.request.get(`${base}api/pi/${path}`)).json())
+          .usage_limits;
+      expect(await limits("auth")).toBeDefined();
+      expect(
+        (
+          await page.request.post(`${base}api/pi/auth/api-key`, {
+            data: { key: "replacement-test-key" },
+          })
+        ).ok(),
+      ).toBeTrue();
+      expect(
+        await (await page.request.post(`${base}plugins/late/deliver`)).json(),
+      ).toEqual(["before", "after"]);
+      const plugins = await (
+        await page.request.get(`${base}api/settings/plugins`)
+      ).json();
+      expect(
+        plugins.own.find((p: { name: string }) => p.name === "reject").error,
+      ).toContain("notification failed");
+      expect(
+        (await (await page.request.get(`${base}api/pi/auth`)).json())
+          .configured,
+      ).toBeTrue();
+      expect(await limits("auth")).toBeUndefined();
+      const saved = await limits("codex-auth");
+      expect(saved).toBeDefined();
+      for (const on of [false, true]) {
+        expect(
+          (
+            await page.request.post(`${base}api/settings/plugins`, {
+              data: { name: "usage-limits", on },
+            })
+          ).ok(),
+        ).toBeTrue();
+        expect(await limits("codex-auth")).toEqual(on ? saved : undefined);
+      }
       expect(errors).toEqual([]);
     } finally {
       for (const path of ["auth", "codex-auth"])

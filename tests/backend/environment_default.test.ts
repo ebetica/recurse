@@ -4,99 +4,36 @@ import {
   mkdtemp,
   readdir,
   readFile,
-  stat,
-  symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import {
-  createModels,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-  type AssistantMessage,
-  type ToolCall,
-} from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
-import { publish } from "../../src/artifacts";
-import { captureHomeMemorySnapshot } from "../../src/agents/runtime/memory_snapshot";
-import { startEnvironment } from "../../src/environments/serve";
-import { buildApp, WebLogSink } from "../../src/web/app";
+import { setSafetyReviewOff } from "../../src/safety/durable";
+import { captureHomeMemorySnapshot } from "../../src/extensions/plugins/memory/snapshot";
+import {
+  startEnvironment,
+  serverIdentity,
+  machineClient,
+} from "./fixtures/environment";
+import {
+  TOKEN,
+  cleanup,
+  runCleanup,
+  step,
+  exists,
+  serve,
+  serveWithDefault,
+  filesUnder,
+  spawnEnvironment,
+} from "./fixtures/default_environment";
 import { until } from "./fixtures/durable_host/host";
 import { seedPiModelList } from "./pi_model_list_fixture";
 import { appWorld } from "./web_app_support";
 
-const TOKEN = "rmt_test-token-0123456789abcdef";
-const cleanup: (() => unknown)[] = [];
-
-afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
-});
-
-const step = (name: string, args: ToolCall["arguments"]): AssistantMessage =>
-  fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
-
-const textOf = (content: unknown) =>
-  typeof content === "string"
-    ? content
-    : (content as { text?: string }[]).map((part) => part.text ?? "").join("");
-
-const exists = (path: string) =>
-  stat(path).then(
-    () => true,
-    () => false,
-  );
-
-async function serve(env: Record<string, string | undefined>) {
-  const app = await buildApp({ env, sink: new WebLogSink(() => {}) });
-  const faux = fauxProvider({ tokensPerSecond: 1_000_000 });
-  const models = createModels();
-  models.setProvider(faux.provider);
-  app.instance.durable.deps.models = models;
-  app.instance.durable.deps.settings = () => ["faux/faux-1", "off"];
-  const running = await app.serve({ port: 0 });
-  const stop = async () => {
-    await running.close();
-    await app.instance.shutdown();
-  };
-  cleanup.push(stop);
-  await until(() => app.instance.lifecycle.readinessSnapshot().ready, 30_000);
-  const turn = async (
-    cid: string,
-    answers: AssistantMessage[],
-    text = "work",
-  ) => {
-    const results: string[] = [];
-    faux.setResponses([
-      ...answers.map((answer) => (context: { messages: unknown[] }) => {
-        const last = context.messages.at(-1) as {
-          role: string;
-          content: unknown;
-        };
-        if (last.role === "toolResult") results.push(textOf(last.content));
-        return answer;
-      }),
-      (context: { messages: unknown[] }) => {
-        results.push(
-          textOf((context.messages.at(-1) as { content: unknown }).content),
-        );
-        return fauxAssistantMessage("done");
-      },
-    ]);
-    await app.instance.durable.send(cid, text, `r${Date.now()}`);
-    await until(
-      () =>
-        app.instance.durable.metadata(cid).status === "idle" &&
-        results.length === answers.length,
-      30_000,
-    );
-    return results;
-  };
-  return { app, running, stop, turn };
-}
+afterEach(runCleanup);
 
 test("with --default-environment, a top-level agent starts on that environment, keeps its cwd, scratch and worktrees there, and stays after a restart", async () => {
   const environmentDir = await mkdtemp(join(tmpdir(), "default-environment-"));
@@ -124,7 +61,7 @@ test("with --default-environment, a top-level agent starts on that environment, 
     }),
   });
   expect(added.status).toBe(200);
-  const serverId = setup.app.instance.durable.environments!.serverId;
+  const serverId = await serverIdentity(setup.app.instance.durable);
   await setup.stop();
 
   const homeEnv = { ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" };
@@ -182,29 +119,10 @@ test("on a remote default environment, memories written there are listed, hooks 
     env: { ...process.env, RECURSE_ENVIRONMENT_TOKEN: TOKEN },
   });
   cleanup.push(() => environment.stop());
-  const { root, env } = appWorld();
-  seedPiModelList(join(root, "data", "config"));
-  const data = env.CHAT_DATA_DIR!;
-  const setup = await serve(env);
-  await fetch(`${setup.running.url}/api/v1/environments`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      label: "m1",
-      address: environment.address("127.0.0.1"),
-      token: TOKEN,
-    }),
-  });
-  const serverId = setup.app.instance.durable.environments!.serverId;
-  await setup.stop();
-
-  const app = await serve({ ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" });
-  await until(
-    () =>
-      app.app.instance.durable.environments!.client("m1").state.state ===
-      "connected",
-    30_000,
+  const { app, env, serverId } = await serveWithDefault(
+    environment.address("127.0.0.1"),
   );
+  const data = env.CHAT_DATA_DIR!;
   const cid = String(
     (await app.app.instance.create.create({ title: "Home", muted: true })).id,
   );
@@ -250,6 +168,7 @@ export default function (pi) {
   await app.turn(cid, [step("bash", { command: "echo hi" })]);
   const prompt = JSON.stringify(await app.app.instance.durable.prompt(cid));
   expect(prompt).toContain("note.md: Kept on home, 2026-12-04");
+  expect(prompt).toContain("Memories and Artifacts are on m1");
   const transcript = join(
     home,
     "conversations",
@@ -306,22 +225,7 @@ test("a default environment reporting a data folder with a line separator is tre
     env: { ...process.env, RECURSE_ENVIRONMENT_TOKEN: TOKEN },
   });
   cleanup.push(() => environment.stop());
-  const { root, env } = appWorld();
-  seedPiModelList(join(root, "data", "config"));
-  const setup = await serve(env);
-  await fetch(`${setup.running.url}/api/v1/environments`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      label: "m1",
-      address: environment.address("127.0.0.1"),
-      token: TOKEN,
-    }),
-  });
-  await setup.stop();
-  const app = await serve({ ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" });
-  const client = app.app.instance.durable.environments!.client("m1");
-  await until(() => client.state.state === "connected", 30_000);
+  const { app } = await serveWithDefault(environment.address("127.0.0.1"));
   const cid = String(
     (
       await app.app.instance.create.create({
@@ -355,25 +259,10 @@ test("while a remote default environment is not connected, prompts say so, its h
     env: { ...process.env, RECURSE_ENVIRONMENT_TOKEN: TOKEN },
   });
   cleanup.push(() => environment.stop());
-  const { root, env } = appWorld();
-  seedPiModelList(join(root, "data", "config"));
+  const { app, client, env, serverId } = await serveWithDefault(
+    environment.address("127.0.0.1"),
+  );
   const data = env.CHAT_DATA_DIR!;
-  const setup = await serve(env);
-  await fetch(`${setup.running.url}/api/v1/environments`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      label: "m1",
-      address: environment.address("127.0.0.1"),
-      token: TOKEN,
-    }),
-  });
-  const serverId = setup.app.instance.durable.environments!.serverId;
-  await setup.stop();
-
-  const app = await serve({ ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" });
-  const client = app.app.instance.durable.environments!.client("m1");
-  await until(() => client.state.state === "connected", 30_000);
   const cid = String(
     (
       await app.app.instance.create.create({
@@ -482,9 +371,46 @@ test("on a remote default environment, the Explorer lists, previews, serves, sav
   expect(preview).toMatchObject({ kind: "text", text: "made on m1" });
   expect((await fetch(`${base}/file?path=~/remote-file.txt`)).status).toBe(422);
   expect((await fetch(`${base}/file?path=remote%00file.txt`)).status).toBe(422);
+  const agent = `${app.running.url}/api/v1/agents/${cid}`;
+  const apiFile = `${agent}/files/many/probe.txt`;
+  expect((await fetch(apiFile, { method: "PUT", body: "remote" })).status).toBe(
+    200,
+  );
+  expect(await (await fetch(apiFile)).text()).toBe("remote");
+  const command = await fetch(`${agent}/shells`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ command: "cat many/probe.txt" }),
+  });
+  expect(await command.json()).toMatchObject({
+    output: "remote",
+    exit_code: 0,
+  });
+  expect((await fetch(apiFile, { method: "DELETE" })).status).toBe(200);
   const raw = await fetch(`${base}/raw?path=remote-file.txt`);
   expect(raw.status).toBe(200);
   expect(await raw.text()).toBe("made on m1");
+  const local = (await app.app.instance.imageCwd(cid))!;
+  const remote = (await app.app.instance.durable.environmentCwd(cid))!;
+  await writeFile(join(local, "picture.svg"), "<svg>here</svg>");
+  await writeFile(join(remote, "picture.svg"), "<svg>m1</svg>");
+  const image = (query: string, id = cid) =>
+    fetch(`${app.running.url}/api/conversations/${id}/path-image?${query}`);
+  const pictures = await Promise.all(
+    [
+      "path=picture.svg&v=1",
+      "path=picture.svg&thumbnail=1",
+      "path=picture.svg",
+      "path=picture.svg&v=open-2",
+      "path=../picture.svg&document=many/note.md&thumbnail=1",
+    ].map(async (query) => (await image(query)).text()),
+  );
+  expect(pictures).toEqual(Array(5).fill("<svg>m1</svg>"));
+  await writeFile(join(remote, "large.svg"), "<svg/>");
+  await truncate(join(remote, "large.svg"), 25 * 1024 * 1024 + 1);
+  expect((await image("path=large.svg")).status).toBe(413);
+  expect((await image("path=picture.svg&machine=local")).status).toBe(422);
+  expect((await image("path=picture.svg&machine=../m1")).status).toBe(422);
   for (const environment of ["local", "../m1"])
     expect(
       (await fetch(`${base}/raw?path=remote-file.txt&machine=${environment}`))
@@ -494,10 +420,7 @@ test("on a remote default environment, the Explorer lists, previews, serves, sav
   for (let i = 0; i < 5; i++)
     statuses.push((await fetch(`${base}?path=many`)).status);
   expect(statuses).toEqual([200, 200, 200, 200, 429]);
-  const many = join(
-    (await app.app.instance.durable.environmentCwd(cid))!,
-    "many",
-  );
+  const many = join(remote, "many");
   const others: number[] = [];
   for (let i = 0; i < 4; i++) {
     if (i === 3) await Bun.sleep(5_100);
@@ -521,18 +444,23 @@ test("on a remote default environment, the Explorer lists, previews, serves, sav
   const shown = (await (
     await fetch(`${base}/file?path=remote-file.txt`)
   ).json()) as { version: string; canonicalPath: string };
-  const save = (version: string, path = "remote-file.txt") =>
+  const save = (
+    version: string,
+    path = "remote-file.txt",
+    body = `saved ${path}`,
+  ) =>
     fetch(
       `${base}/file?${new URLSearchParams({ path, version, canonicalPath: path === "remote-file.txt" ? shown.canonicalPath : join(dirname(shown.canonicalPath), path) })}`,
-      { method: "PUT", body: `saved ${path}` },
+      { method: "PUT", body },
     );
   expect((await save(shown.version)).status).toBe(200);
   expect(await readFile(shown.canonicalPath, "utf8")).toBe(
     "saved remote-file.txt",
   );
-  expect((await save(shown.version)).status).toBe(409);
+  expect((await save(shown.version)).status).toBe(200);
+  expect((await save(shown.version, undefined, "other")).status).toBe(409);
   expect((await save("", "new-file.txt")).status).toBe(200);
-  expect((await save("", "new-file.txt")).status).toBe(409);
+  expect((await save("", "new-file.txt", "other")).status).toBe(409);
   const found = (await (await fetch(`${base}/search?q=newfile`)).json()) as {
     results: string[];
   };
@@ -541,11 +469,51 @@ test("on a remote default environment, the Explorer lists, previews, serves, sav
   expect(missing.status).toBe(422);
   expect(JSON.stringify(await missing.json()).length).toBeLessThan(700);
 
+  const publisher = String(
+    (await app.app.instance.create.create({ title: "Publisher", muted: true }))
+      .id,
+  );
+  await setSafetyReviewOff(
+    (await app.app.instance.durable.open(publisher)).conversation,
+    true,
+    BACKGROUND_CONTEXT,
+  );
+  await app.turn(publisher, [
+    step("publish", { paths: [join(remote, "picture.svg")] }),
+    step("chdir", { directory: local, environment: "local" }),
+  ]);
+  const { files } = (await (
+    await fetch(`${app.running.url}/api/conversations/${publisher}/files`)
+  ).json()) as { files: { path: string; machine: string }[] };
+  const published = files.find(
+    (item) => item.path === join(remote, "picture.svg"),
+  )!;
+  expect(published.machine).toBe("m1");
+  const pinned = new URLSearchParams({
+    path: published.path,
+    machine: published.machine,
+  }).toString();
+  expect(await (await image("path=picture.svg", publisher)).text()).toBe(
+    "<svg>here</svg>",
+  );
+  expect(await (await image(pinned, publisher)).text()).toBe("<svg>m1</svg>");
+  const picture = join(
+    app.app.instance.durable.home()!.dataDir!,
+    "picture.svg",
+  );
+  await writeFile(picture, "<svg>m1</svg>");
+  const dataImage = `path=${encodeURIComponent(picture)}`;
+  expect(await (await image(dataImage, publisher)).text()).toBe(
+    "<svg>m1</svg>",
+  );
   await environment.stop();
-  const client = app.app.instance.durable.environments!.client("m1");
+  const client = machineClient(app.app.instance.durable, "m1");
   await until(() => client.state.state !== "connected", 30_000);
   expect((await fetch(`${base}?path=`)).status).toBe(503);
   expect((await fetch(`${base}/raw?path=remote-file.txt`)).status).toBe(503);
+  expect((await image("path=picture.svg")).status).toBe(503);
+  expect((await image(dataImage, publisher)).status).toBe(503);
+  expect((await image(pinned, publisher)).status).toBe(503);
 });
 
 test("a file published on a remote default environment records that environment and opens there after the agent moves to the local environment", async () => {
@@ -597,26 +565,39 @@ test("a file published on a remote default environment records that environment 
           : { path: file!.path! },
       )}`,
     );
+  const files = `${app.running.url}/api/v1/agents/${cid}/files`;
+  const published = (await (
+    await fetch(`${files}?in=attachments&q=shown.txt`)
+  ).json()) as { files: { path: string }[] };
+  const readPublished = () =>
+    fetch(`${files}/${published.files[0]!.path}?in=attachments`);
+  expect(await (await readPublished()).text()).toBe("published on m1");
+  await app.turn(cid, [
+    step("bash", { command: 'printf "published here" > here.txt' }),
+    step("publish", { paths: ["here.txt"] }),
+    step("chdir", { directory: dirname(file!.path!), environment: "m1" }),
+  ]);
+  const here = (await (
+    await fetch(`${files}?in=attachments&q=here.txt`)
+  ).json()) as { files: { path: string }[] };
+  expect(
+    await (
+      await fetch(`${files}/${here.files[0]!.path}?in=attachments`)
+    ).text(),
+  ).toBe("published here");
+  await app.turn(cid, [
+    step("chdir", { directory: local, environment: "local" }),
+  ]);
   const there = await raw("m1");
   expect(await there.text()).toBe("published on m1");
 
   await environment.stop();
-  const client = app.app.instance.durable.environments!.client("m1");
+  const client = machineClient(app.app.instance.durable, "m1");
   await until(() => client.state.state !== "connected", 30_000);
   expect((await raw("m1")).status).toBe(503);
+  expect((await readPublished()).status).toBe(503);
   expect((await raw()).status).toBe(200);
 });
-
-async function filesUnder(dir: string, suffix: string): Promise<string[]> {
-  const found: string[] = [];
-  for (const entry of await readdir(dir, {
-    recursive: true,
-    withFileTypes: true,
-  }).catch(() => []))
-    if (entry.isFile() && entry.name.endsWith(suffix))
-      found.push(join(entry.parentPath, entry.name));
-  return found;
-}
 
 test("on a remote default environment, uploads stream to it, the agent reads them at the path it is given, a changed upload is refused, and none are written on the server", async () => {
   const environmentDir = await mkdtemp(join(tmpdir(), "default-environment-"));
@@ -629,25 +610,10 @@ test("on a remote default environment, uploads stream to it, the agent reads the
     env: { ...process.env, RECURSE_ENVIRONMENT_TOKEN: TOKEN },
   });
   cleanup.push(() => environment.stop());
-  const { root, env } = appWorld();
-  seedPiModelList(join(root, "data", "config"));
+  const { app, client, env, serverId } = await serveWithDefault(
+    environment.address("127.0.0.1"),
+  );
   const data = env.CHAT_DATA_DIR!;
-  const setup = await serve(env);
-  await fetch(`${setup.running.url}/api/v1/environments`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      label: "m1",
-      address: environment.address("127.0.0.1"),
-      token: TOKEN,
-    }),
-  });
-  const serverId = setup.app.instance.durable.environments!.serverId;
-  await setup.stop();
-
-  const app = await serve({ ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" });
-  const client = app.app.instance.durable.environments!.client("m1");
-  await until(() => client.state.state === "connected", 30_000);
   const cid = String(
     (await app.app.instance.create.create({ title: "Home", muted: true })).id,
   );
@@ -674,6 +640,30 @@ test("on a remote default environment, uploads stream to it, the agent reads the
   expect(blob).toBeDefined();
   expect(new Uint8Array(await readFile(blob!))).toEqual(bytes);
   expect(await filesUnder(join(data, "agent_files"), ".blob")).toEqual([]);
+
+  const { id: draft } = (await (
+    await fetch(`${app.running.url}/api/attachment-drafts`, { method: "POST" })
+  ).json()) as { id: string };
+  const part = await fetch(
+    `${app.running.url}/api/attachments/${"a1".repeat(16)}?draft=${draft}&filename=parts.bin&size=${bytes.length}`,
+    { method: "PUT" },
+  );
+  expect(part.status).toBe(405);
+  const drafted = (await (
+    await fetch(
+      `${app.running.url}/api/attachments?draft=${draft}&filename=whole`,
+      { method: "POST", body: bytes },
+    )
+  ).json()) as { id: string };
+  await app.app.instance.create.create({
+    title: "From a draft",
+    muted: true,
+    attachmentDraft: draft,
+  });
+  const adopted = await filesUnder(home, `${drafted.id}.blob`);
+  expect(adopted).toHaveLength(1);
+  expect(new Uint8Array(await readFile(adopted[0]!))).toEqual(bytes);
+  expect(await filesUnder(data, `${drafted.id}.blob`)).toEqual([]);
 
   const results = await app.turn(
     cid,
@@ -723,63 +713,9 @@ test("on a remote default environment, uploads stream to it, the agent reads the
   );
 });
 
-async function spawnEnvironment(extra: Record<string, string>) {
-  const environmentDir = await mkdtemp(join(tmpdir(), "default-environment-"));
-  const probe = Bun.listen({
-    hostname: "127.0.0.1",
-    port: 0,
-    socket: { data() {} },
-  });
-  const port = String(probe.port);
-  probe.stop(true);
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "src/environments/serve/cli.ts",
-      "--port",
-      port,
-      "--host",
-      "127.0.0.1",
-      "--data",
-      environmentDir,
-    ],
-    {
-      stdout: "pipe",
-      stderr: "inherit",
-      env: { ...process.env, ...extra, RECURSE_ENVIRONMENT_TOKEN: TOKEN },
-    },
-  );
-  cleanup.push(() => {
-    child.kill("SIGCONT");
-    child.kill("SIGKILL");
-  });
-  const reader = child.stdout.getReader();
-  let printed = "";
-  while (!/Address: \S+/u.test(printed)) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    printed += new TextDecoder().decode(value);
-  }
-  const address = printed
-    .match(/Address: (\S+)/u)![1]!
-    .replace(hostname(), "127.0.0.1");
-  return { child, address, environmentDir };
-}
-
-test("an upload to a default environment that stops answering fails as unavailable instead of hanging, and works once it answers again", async () => {
+test("an upload to a default environment that stops answering fails as unavailable instead of hanging, and works once it answers again, and a draft's file reaches its agent when it stops answering during the move", async () => {
   const { child, address } = await spawnEnvironment({});
-  const { root, env } = appWorld();
-  seedPiModelList(join(root, "data", "config"));
-  const setup = await serve(env);
-  await fetch(`${setup.running.url}/api/v1/environments`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ label: "m1", address, token: TOKEN }),
-  });
-  await setup.stop();
-  const app = await serve({ ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" });
-  const client = app.app.instance.durable.environments!.client("m1");
-  await until(() => client.state.state === "connected", 30_000);
+  const { app, env } = await serveWithDefault(address);
   const cid = String(
     (await app.app.instance.create.create({ title: "Home", muted: true })).id,
   );
@@ -794,22 +730,37 @@ test("an upload to a default environment that stops answering fails as unavailab
   expect((await upload()).status).toBe(503);
   child.kill("SIGCONT");
   await until(async () => (await upload()).status === 200, 30_000);
+
+  const { id: draft } = (await (
+    await fetch(`${app.running.url}/api/attachment-drafts`, { method: "POST" })
+  ).json()) as { id: string };
+  const drafted = (await (
+    await fetch(
+      `${app.running.url}/api/attachments?draft=${draft}&filename=moved`,
+      { method: "POST", body: "moved on m1" },
+    )
+  ).json()) as { id: string };
+  let moved = false;
+  const creating = app.app.instance.create
+    .create({ title: "Draft", muted: true, attachmentDraft: draft })
+    .finally(() => (moved = true));
+  const files = join(env.CHAT_DATA_DIR!, "agent_files");
+  while (!moved && (await filesUnder(files, `${drafted.id}.json`)).length < 2)
+    await Bun.sleep(0);
+  child.kill("SIGSTOP");
+  const { id } = await creating;
+  child.kill("SIGCONT");
+  await until(async () => {
+    const file = await fetch(
+      `${app.running.url}/api/conversations/${id}/attachments/${drafted.id}`,
+    );
+    return file.ok && (await file.text()) === "moved on m1";
+  }, 30_000);
 }, 60_000);
 
 test("while a default environment stops answering, the Explorer, a search naming it and the memory scan give up instead of hanging, and removing it does not wait for it", async () => {
   const { child, address } = await spawnEnvironment({});
-  const { root, env } = appWorld();
-  seedPiModelList(join(root, "data", "config"));
-  const setup = await serve(env);
-  await fetch(`${setup.running.url}/api/v1/environments`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ label: "m1", address, token: TOKEN }),
-  });
-  await setup.stop();
-  const app = await serve({ ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" });
-  const client = app.app.instance.durable.environments!.client("m1");
-  await until(() => client.state.state === "connected", 30_000);
+  const { app } = await serveWithDefault(address);
   const cid = String(
     (await app.app.instance.create.create({ title: "Home", muted: true })).id,
   );
@@ -863,18 +814,7 @@ test("on a remote default environment, Changes runs git there with no inherited 
   const { child, address } = await spawnEnvironment({
     GIT_DIR: "/nonexistent",
   });
-  const { root, env } = appWorld();
-  seedPiModelList(join(root, "data", "config"));
-  const setup = await serve(env);
-  await fetch(`${setup.running.url}/api/v1/environments`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ label: "m1", address, token: TOKEN }),
-  });
-  await setup.stop();
-  const app = await serve({ ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" });
-  const client = app.app.instance.durable.environments!.client("m1");
-  await until(() => client.state.state === "connected", 30_000);
+  const { app, client } = await serveWithDefault(address);
   const cid = String(
     (await app.app.instance.create.create({ title: "Home", muted: true })).id,
   );
@@ -941,23 +881,10 @@ test("on a remote default environment, a reap retires there the worktrees only t
     env: { ...process.env, RECURSE_ENVIRONMENT_TOKEN: TOKEN },
   });
   cleanup.push(() => environment.stop());
-  const { root, env } = appWorld();
-  seedPiModelList(join(root, "data", "config"));
-  const setup = await serve(env);
-  await fetch(`${setup.running.url}/api/v1/environments`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      label: "m1",
-      address: environment.address("127.0.0.1"),
-      token: TOKEN,
-    }),
-  });
-  await setup.stop();
-  const app = await serve({ ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" });
-  const environments = app.app.instance.durable.environments!;
-  const client = environments.client("m1");
-  await until(() => client.state.state === "connected", 30_000);
+  const { app, client, root } = await serveWithDefault(
+    environment.address("127.0.0.1"),
+  );
+
   const state = client.state;
   if (state.state !== "connected") throw new Error("m1 not connected");
   const homeData = state.welcome.data!;
@@ -1018,7 +945,7 @@ test("on a remote default environment, a reap retires there the worktrees only t
   await environment.stop();
   await until(() => client.state.state !== "connected", 30_000);
   expect((await remove(later)).ok).toBe(true);
-  environments.sweepWorktrees();
+
   expect(existsSync(join(worktrees, "later", "file.txt"))).toBe(true);
   expect(existsSync(join(worktrees, "kept", "file.txt"))).toBe(true);
   expect(existsSync(serverWorktrees)).toBe(before);
@@ -1034,305 +961,20 @@ test("on a remote default environment, a reap retires there the worktrees only t
   expect(placed.status).toBe(200);
 }, 60_000);
 
-test("--default-environment with an unknown label, also under its name before the rename, stops the server from starting", async () => {
-  const { root, env } = appWorld();
-  seedPiModelList(join(root, "data", "config"));
-  await expect(
-    buildApp({
-      env: { ...env, RECURSE_DEFAULT_ENVIRONMENT: "nope" },
-      sink: new WebLogSink(() => {}),
-    }),
-  ).rejects.toThrow("--default-environment nope");
-  await expect(
-    buildApp({
-      env: { ...env, RECURSE_DEFAULT_MACHINE: "old" },
-      sink: new WebLogSink(() => {}),
-    }),
-  ).rejects.toThrow("--default-environment old");
-});
-
-test("a delete on a default environment that stops answering fails as unavailable, and once it answers again a restore keeps the Artifact out of the trash, and a deletion receipt left on home is finished after a restart", async () => {
-  const { child, address, environmentDir } = await spawnEnvironment({});
-  const { root, env } = appWorld();
-  seedPiModelList(join(root, "data", "config"));
-  const setup = await serve(env);
-  await fetch(`${setup.running.url}/api/v1/environments`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ label: "m1", address, token: TOKEN }),
-  });
-  const serverId = setup.app.instance.durable.environments!.serverId;
-  await setup.stop();
-  const app = await serve({ ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" });
-  const client = app.app.instance.durable.environments!.client("m1");
-  await until(() => client.state.state === "connected", 30_000);
-  const cid = String(
-    (await app.app.instance.create.create({ title: "Home", muted: true })).id,
-  );
-  const opened = await app.app.instance.durable.open(cid);
-  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
-  const [created] = await app.turn(cid, [
-    step("artifact", { action: "create", title: "Stalled" }),
-  ]);
-  const { id } = JSON.parse(created!.split("<harness>")[0]!) as { id: string };
-  const home = join(environmentDir, "servers", serverId, "data");
-  const repo = join(home, "artifact_repos", cid, id);
-  await writeFile(join(repo, "index.md"), "# One\n");
-  const ctx = app.app.instance.artifacts;
-  const first = await publish(ctx, cid, id, {});
-  await writeFile(join(repo, "index.md"), "# Two\n");
-  const second = await publish(ctx, cid, id, {
-    expected: String(first.version),
-  });
-  const base = `${app.running.url}/api/artifacts`;
-
-  child.kill("SIGSTOP");
-  const removed = await fetch(`${base}/${id}`, {
-    method: "DELETE",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ agent: cid, expected_version: second.version }),
-  });
-  expect(removed.status).toBe(503);
-  child.kill("SIGCONT");
-  await until(() => client.state.state === "connected", 30_000);
-  const restored = await fetch(`${base}/${id}/restore`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      agent: cid,
-      version: first.version,
-      expected_version: second.version,
-    }),
-  });
-  expect(restored.status).toBe(200);
-  const latest = ((await restored.json()) as { version: string }).version;
-  expect(latest).not.toBe(first.version);
-  const file = `${base}/${id}/file?agent=${cid}&path=index.md`;
-  expect(await (await fetch(file)).text()).toBe("# One\n");
-  expect(await exists(join(repo, ".git"))).toBe(true);
-  const trash = join(environmentDir, "servers", serverId, ".trash");
-  expect((await exists(trash)) ? await readdir(trash) : []).toEqual([]);
-
-  const receipt = join(home, "artifact_repos", cid, `.deleted-${id}.json`);
-  await writeFile(
-    receipt,
-    JSON.stringify({
-      owner_agent_id: cid,
-      id,
-      title: "Stalled",
-      version: latest,
-      deletion_id: "pending-receipt",
-      notification_pending: true,
-    }),
-  );
-  await app.stop();
-  const again = await serve({ ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" });
-  await until(
-    async () =>
-      (JSON.parse(await readFile(receipt, "utf8")) as { finalized?: boolean })
-        .finalized === true,
-    30_000,
-  );
-  expect(await exists(join(repo, ".git"))).toBe(false);
-  expect(
-    await (
-      await fetch(file.replace(app.running.url, again.running.url))
-    ).status,
-  ).toBe(404);
-}, 90_000);
-
-// Feature: #3934 Artifacts live on a remote default environment and are served from it
-test("on a remote default environment, an agent's Artifact is created, published, restored, given saved app state and deleted there, an empty Artifact folder there is pruned on reap, nothing changes on the server, and every route answers 503 once it stops", async () => {
-  const environmentDir = await mkdtemp(join(tmpdir(), "default-environment-"));
-  const environment = await startEnvironment({
-    dataDir: environmentDir,
-    port: 0,
-    hostname: "127.0.0.1",
-    token: TOKEN,
-    release: "test",
-    env: {
-      ...process.env,
-      RECURSE_ENVIRONMENT_TOKEN: TOKEN,
-      GIT_DIR: "/nonexistent",
-    },
-  });
-  cleanup.push(() => environment.stop());
-  const { root, env } = appWorld();
-  seedPiModelList(join(root, "data", "config"));
-  const data = env.CHAT_DATA_DIR!;
-  const setup = await serve(env);
-  await fetch(`${setup.running.url}/api/v1/environments`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      label: "m1",
-      address: environment.address("127.0.0.1"),
-      token: TOKEN,
-    }),
-  });
-  const serverId = setup.app.instance.durable.environments!.serverId;
-  await setup.stop();
-
-  const app = await serve({ ...env, RECURSE_DEFAULT_ENVIRONMENT: "m1" });
-  const client = app.app.instance.durable.environments!.client("m1");
-  await until(() => client.state.state === "connected", 30_000);
-  const cid = String(
-    (await app.app.instance.create.create({ title: "Home", muted: true })).id,
-  );
-  const opened = await app.app.instance.durable.open(cid);
-  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
-  const home = join(environmentDir, "servers", serverId, "data");
-  const [created] = await app.turn(cid, [
-    step("artifact", { action: "create", title: "Notes on m1" }),
-  ]);
-  const { id, path } = JSON.parse(created!.split("<harness>")[0]!) as {
-    id: string;
-    path: string;
-  };
-  const repo = join(home, "artifact_repos", cid, id);
-  expect(await exists(join(repo, ".git"))).toBe(true);
-  expect(await exists(join(data, "artifact_repos", cid, id))).toBe(false);
-
-  const [committed] = await app.turn(cid, [
-    step("bash", {
-      command: `unset GIT_DIR && cd "${path}" && printf '# Kept on m1\\n' > index.md && git add index.md && git commit -q -m 'Add notes'`,
-    }),
-  ]);
-  expect(committed).toContain('"command": "publish"');
-  const base = `${app.running.url}/api/artifacts`;
-  const listed = (await (await fetch(`${base}?agent=${cid}`)).json()) as {
-    artifacts: { id: string; title: string; status: string }[];
-  };
-  expect(listed.artifacts).toMatchObject([
-    { id, title: "Notes on m1", status: "ready" },
-  ]);
-  const file = `${base}/${id}/file?agent=${cid}&path=index.md`;
-  const served = await fetch(file);
-  expect(served.status).toBe(200);
-  expect(await served.text()).toBe("# Kept on m1\n");
-  expect(await exists(join(data, "artifact_repos", cid))).toBe(false);
-
-  const serverFiles = () => filesUnder(data, "");
-  const before = await serverFiles();
-  const ctx = app.app.instance.artifacts;
-  const versions = async () =>
-    (
-      (await (await fetch(`${base}/${id}/versions?agent=${cid}`)).json()) as {
-        versions: { version: string }[];
-      }
-    ).versions.map((row) => row.version);
-  const [first] = await versions();
-  await writeFile(join(repo, "index.md"), "# Published by the server\n");
-  const second = await publish(ctx, cid, id, { expected: first });
-  expect(second.version).not.toBe(first);
-  expect(await (await fetch(file)).text()).toBe("# Published by the server\n");
-  const restore = (version: string, expected: string) =>
-    fetch(`${base}/${id}/restore`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        agent: cid,
-        version,
-        expected_version: expected,
-      }),
-    });
-  expect((await restore(first!, String(second.version))).status).toBe(200);
-  const [restored] = await versions();
-  expect(await versions()).toEqual([restored, second.version!, first]);
-  expect(await readFile(join(repo, "index.md"), "utf8")).toBe("# Kept on m1\n");
-  expect(await (await fetch(file)).text()).toBe("# Kept on m1\n");
-
-  const state = `${base}/${id}/app-state?agent=${cid}`;
-  expect(await (await fetch(state)).text()).toBe("null");
-  const saved = await fetch(state, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ count: 3 }),
-  });
-  expect(saved.status).toBe(204);
-  expect(await (await fetch(state)).json()).toEqual({ count: 3 });
-  expect(
-    JSON.parse(
-      await readFile(join(repo, ".git", "recurse-app-state.json"), "utf8"),
-    ),
-  ).toEqual({ count: 3 });
-  const source = join(environmentDir, "state.json");
-  await writeFile(source, JSON.stringify({ count: 4 }));
-  const [replaced] = await app.turn(cid, [
-    step("artifact", { action: "state", id, set_file: source }),
-  ]);
-  expect(replaced).toContain('{"count":4}');
-  expect(await (await fetch(state)).json()).toEqual({ count: 4 });
-
-  const alias = String(
-    (await app.app.instance.create.create({ title: "Alias", muted: true })).id,
-  );
-  await symlink(
-    join(home, "artifact_repos", cid),
-    join(home, "artifact_repos", alias),
-  );
-  const aliased = await fetch(`${base}/${id}`, {
-    method: "DELETE",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ agent: alias, expected_version: restored }),
-  });
-  expect(aliased.status).toBe(409);
-  expect(await exists(join(repo, ".git"))).toBe(true);
-  expect(
-    await exists(join(home, "artifact_repos", cid, `.deleted-${id}.json`)),
-  ).toBe(false);
-
-  const removed = await fetch(`${base}/${id}`, {
-    method: "DELETE",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ agent: cid, expected_version: restored }),
-  });
-  expect(removed.status).toBe(200);
-  expect(await exists(repo)).toBe(false);
-  expect(
-    await readdir(join(environmentDir, "servers", serverId, ".trash")),
-  ).toHaveLength(1);
-  expect((await fetch(file)).status).toBe(404);
-
-  const reaped = String(
-    (await app.app.instance.create.create({ title: "Gone", muted: true })).id,
-  );
-  const empty = join(home, "artifact_repos", reaped);
-  await mkdir(empty, { recursive: true });
-  await writeFile(join(empty, ".revision"), "stamp");
-  await app.app.instance.reap.reap(reaped);
-  expect(await exists(empty)).toBe(false);
-  expect(
-    await readdir(join(environmentDir, "servers", serverId, ".trash")),
-  ).toHaveLength(1);
-
-  const [kept] = await app.turn(cid, [
-    step("artifact", { action: "create", title: "Second on m1" }),
-  ]);
-  const other = (JSON.parse(kept!.split("<harness>")[0]!) as { id: string }).id;
-  await environment.stop();
-  await until(() => client.state.state !== "connected", 30_000);
-  expect((await fetch(file)).status).toBe(503);
-  expect((await fetch(`${base}?agent=${cid}`)).status).toBe(503);
-  expect((await fetch(`${base}/${other}/app-state?agent=${cid}`)).status).toBe(
-    503,
-  );
-  expect((await restore(first!, first!)).status).toBe(503);
-  const refused = await fetch(`${base}/${other}`, {
-    method: "DELETE",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ agent: cid, expected_version: first }),
-  });
-  expect(refused.status).toBe(503);
-  const artifactRoots = [
-    join(data, "artifact_repos") + "/",
-    join(data, "trash") + "/",
-  ];
-  expect(
-    (await serverFiles()).filter(
-      (path) =>
-        !before.includes(path) &&
-        artifactRoots.some((root) => path.startsWith(root)),
-    ),
-  ).toEqual([]);
+test("an unknown default environment stays unavailable without keeping Settings from starting", async () => {
+  for (const setting of [
+    "RECURSE_DEFAULT_ENVIRONMENT",
+    "RECURSE_DEFAULT_MACHINE",
+  ]) {
+    const { root, env } = appWorld();
+    seedPiModelList(join(root, "data", "config"));
+    const app = await serve({ ...env, [setting]: "nope" });
+    const home = app.app.instance.durable.home();
+    expect(home?.label).toBe("nope");
+    expect(home?.files()).toBeNull();
+    expect((await fetch(`${app.running.url}/api/v1/environments`)).ok).toBe(
+      true,
+    );
+    await app.stop();
+  }
 });

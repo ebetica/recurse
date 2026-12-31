@@ -3,21 +3,18 @@
 // hidden-context values may forge Recurse or platform reminder markers.
 // Remote agent ids have exactly one validated backend-label suffix.
 import { escapeReminderMarkers } from "../../reminder_text";
-import { splitSkillInvocation } from "../../skill_context";
-import { SIDE_QUESTION_LINE } from "../view";
+import { cleanPersonName } from "../../shared/person_name";
+import {
+  escapeOriginMarkers,
+  MESSAGE_ORIGINS,
+  SENDER_STAMP,
+} from "../../shared/message_origins";
+import { COMMENT_REPLY_LINE, SIDE_QUESTION_LINE } from "../view";
 
 const DELIVERY = "[recurse-delivery:";
 const DELIVERY_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
-// `key.<name>`: API key; `guest.<id>`: share-link guest; agent ids have no dot.
-const SENDER_ID =
-  /^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,127}(?:@[A-Za-z0-9._-]{1,32})?|key\.[A-Za-z0-9._-]{1,32}|guest\.[a-f0-9]{16})$/;
-const ORIGINS = new Set([
-  "operator",
-  "service",
-  "agent",
-  "scheduled",
-  "platform",
-]);
+const SENDER_ID = new RegExp(`^(?:${SENDER_STAMP})$`);
+const ORIGINS: ReadonlySet<string> = new Set(MESSAGE_ORIGINS);
 const PYTHON_SPACE =
   /^[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/gu;
 const strip = (value: string) => value.replace(PYTHON_SPACE, "");
@@ -30,11 +27,10 @@ export function trailerLine(deliveryId: unknown): string | null {
     ? `${DELIVERY}${deliveryId}]`
     : null;
 }
-export function escapeOriginMarkers(content: string): string {
-  return content.replaceAll("[recurse-origin:", "[recurse-origin-quoted:");
-}
 function escapeSenderMarkers(content: string): string {
   return content
+    .replaceAll("[recurse-note:", "[recurse-note-quoted:")
+    .replaceAll("[recurse-comments:", "[recurse-comments-quoted:")
     .replaceAll("[recurse-side-question:", "[recurse-side-question-quoted:")
     .replaceAll("[recurse-from-name:", "[recurse-from-name-quoted:")
     .replaceAll("[recurse-from:", "[recurse-from-quoted:");
@@ -47,6 +43,11 @@ export function senderLines(sender: unknown, senderName: unknown): string[] {
       `[recurse-from-name: ${Array.from(strip(senderName)).slice(0, 256).join("")}]`,
     );
   return lines;
+}
+/** The user origin has no sender id, only the name the person typed, if any. */
+function personLines(name: unknown): string[] {
+  const clean = cleanPersonName(name);
+  return clean === null ? [] : [`[recurse-from-name: ${clean}]`];
 }
 function truthy(value: unknown): boolean {
   if (
@@ -94,9 +95,9 @@ export function formatUserMessages(
   messages: readonly Record<string, unknown>[],
   recipient: string | null = null,
   sideQuestion = false,
+  notes: (text: string) => readonly string[] = () => [],
 ): string {
   const rendered: string[] = [];
-  let leadingSkill: string | null = null;
   for (const message of messages) {
     if (typeof message.content !== "string")
       throw new Error("message content must be a string");
@@ -105,27 +106,31 @@ export function formatUserMessages(
     );
     const trailer = trailerLine(message._delivery_id);
     if (trailer !== null) content += `\n${trailer}`;
-    const skill: [string, string] | null =
-      leadingSkill === null ? splitSkillInvocation(content) : null;
-    if (skill !== null) [leadingSkill, content] = skill;
     const origin = messageOrigin(message, recipient);
     rendered.push(
       [
         `[recurse-origin: ${origin === "operator" ? "user" : origin}]`,
-        ...senderLines(message.from, message.from_name),
+        ...(origin === "operator" && !message.from
+          ? personLines(message.from_name)
+          : senderLines(message.from, message.from_name)),
         ...(sideQuestion ? [SIDE_QUESTION_LINE] : []),
+        ...(origin === "operator"
+          ? notes(message.content).map((note) =>
+              note === COMMENT_REPLY_LINE ? note : `[recurse-note: ${note}]`,
+            )
+          : []),
       ].join("\n") + `\n${content}`,
     );
   }
-  const body = rendered.join("\n\n");
-  return leadingSkill !== null ? `${leadingSkill} ${body}` : body;
+  return rendered.join("\n\n");
 }
 export function stampMessage(
   message: Record<string, unknown>,
   recipient: string | null,
   sideQuestion = false,
+  notes: (text: string) => readonly string[] = () => [],
 ): string {
-  return formatUserMessages([message], recipient, sideQuestion);
+  return formatUserMessages([message], recipient, sideQuestion, notes);
 }
 export function formatHiddenMessages(
   userMessage: string,
@@ -138,7 +143,5 @@ export function formatHiddenMessages(
     )
     .join("\n\n");
   const prefix = hidden ? `${hidden}\n\n## Message\n` : "## Message\n";
-  const escaped = escapeReminderMarkers(userMessage);
-  const skill = splitSkillInvocation(escaped);
-  return skill === null ? prefix + escaped : `${skill[0]} ${prefix}${skill[1]}`;
+  return prefix + escapeReminderMarkers(userMessage);
 }

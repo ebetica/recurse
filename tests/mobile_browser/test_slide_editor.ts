@@ -1,5 +1,5 @@
 import { expect, type Locator } from "playwright/test";
-import { parseDeck, serializeDeck } from "../../src/shared/slides";
+import { parseDeck, serializeDeck } from "recurse/artifacts";
 import { openPage, postFixture, screenshot, type BrowserTest } from "./harness";
 import { checkedHitPoint, expectHitCorners, themeColors } from "./page_checks";
 import { generateTheme, themePalettes } from "../../src/themes";
@@ -55,9 +55,11 @@ export const tests: BrowserTest[] = [
             .locator(".slide-stage .slide-canvas")
             .evaluate((el) => el.getBoundingClientRect().width / 1280);
           const { x, y } = await checkedHitPoint(target);
+          const start = Date.now() / 1000;
           if (touch) {
             for (const fraction of [0, 0.5, 1])
               await session.send("Input.dispatchTouchEvent", {
+                timestamp: start + fraction * 0.04,
                 type: fraction ? "touchMove" : "touchStart",
                 touchPoints: [
                   {
@@ -83,9 +85,11 @@ export const tests: BrowserTest[] = [
           if (touch)
             await session.send("Input.dispatchTouchEvent", {
               type: "touchEnd",
+              timestamp: start + 0.045,
               touchPoints: [],
             });
           else await page.mouse.up();
+          return start;
         }
         if (touch) await title.tap();
         else await title.click();
@@ -138,11 +142,21 @@ export const tests: BrowserTest[] = [
         }
         await expect(title).toHaveCSS("left", "0px");
         await expect(title).toHaveCSS("top", "0px");
-        await drag(editor.locator('[data-edge="se"]'), -480, 74);
+        const resize = await drag(editor.locator('[data-edge="se"]'), -480, 74);
         await expect(title).toHaveCSS("width", "640px");
         await expect(title).toHaveCSS("height", "184px");
-        if (touch) await title.tap();
-        else await title.dblclick();
+        if (touch) {
+          await session.send("Input.dispatchTouchEvent", {
+            type: "touchStart",
+            timestamp: resize + 0.06,
+            touchPoints: [await checkedHitPoint(title)],
+          });
+          await session.send("Input.dispatchTouchEvent", {
+            type: "touchEnd",
+            timestamp: resize + 0.105,
+            touchPoints: [],
+          });
+        } else await title.dblclick();
         const field = editor.getByRole("textbox", { name: "Slide text" });
         await expect(field).toBeFocused();
         if (touch)

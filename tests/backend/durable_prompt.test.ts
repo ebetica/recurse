@@ -15,10 +15,6 @@ import {
 import { loadPromptResources } from "../../src/agents/durable/prompt_resources";
 import { RequestCaptures } from "../../src/agents/durable/request_capture";
 import { Prompts, type PromptsDeps } from "../../src/agents/runtime/prompts";
-import {
-  captureMemorySnapshot,
-  renderMemoryPrompt,
-} from "../../src/agents/runtime/memory_snapshot";
 import promptCapture from "./fixtures/durable_host/prompt-sections.json";
 import { DurableHost } from "../../src/agents/durable/host";
 import {
@@ -61,7 +57,6 @@ function snapshot() {
     conv,
     { convs: [conv], live: {} },
     cwd,
-    "memory snapshot",
     {
       contextFiles: [
         { path: "/fixture/AGENTS.md", content: "Project instructions" },
@@ -92,7 +87,7 @@ test("Durable sections are byte-identical to Pi's custom-prompt path", async () 
       state.contextFiles.some((file) => file.path === join(repo, "AGENTS.md")),
     ).toBe(true);
     expect(new Set(state.skills.map((skill) => skill.name))).toEqual(
-      new Set(["prompt-test", "recurse-settings", "slides"]),
+      new Set(["prompt-test"]),
     );
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -125,16 +120,39 @@ test("Durable sections are byte-identical to Pi's custom-prompt path", async () 
 
 test("owned instruction sections match a recorded fresh Durable request", async () => {
   const root = await mkdtemp(join(tmpdir(), "durable-prompt-capture-"));
-  try {
-    const state = await snapshot();
-    state.recurse_memory = renderMemoryPrompt(
-      await captureMemorySnapshot(String(conv.id), root),
+  const faux = fauxProvider({ tokensPerSecond: 20000 });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  faux.setResponses([fauxAssistantMessage("done")]);
+  const host = new DurableHost({
+    ...testDeps(
       root,
+      () => ({ ...conv, backend: "durable", workdir: root }),
+      () => [conv.id],
+    ),
+    models,
+    promptSnapshot: snapshot,
+  });
+  try {
+    await host.send(conv.id, "Check the prompt", "recorded");
+    await until(
+      () =>
+        host.runningCount() === 0 &&
+        host.metadata(conv.id).pending.length === 0,
     );
-    const rendered = renderPromptSections(state, cwd);
+    const request = (await host.prompt(conv.id)).request as {
+      context: { messages: { sections?: Record<string, string> }[] };
+    };
+    const sent: Record<string, string> = Object.assign(
+      {},
+      ...request.context.messages.map(({ sections }) => sections),
+    );
     for (const [key, text] of Object.entries(promptCapture.sections))
-      expect(rendered[key]).toBe(text);
+      expect(sent[key]).toBe(
+        key === "preamble" ? text : `<${key}>\n${text}\n</${key}>`,
+      );
   } finally {
+    await host.close();
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -149,13 +167,13 @@ test("tree memory is shared within the current tree only", async () => {
   const host = new DurableHost({
     ...testDeps(data, world.load, () => ["root", "child", "other"]),
     models,
+    treeRoot: world.instance.durable.deps.treeRoot,
     promptSnapshot: async (row, cwd) =>
       snapshotRecursePrompt(
         world.instance.prompts,
         row,
         world.instance.treeView.captureDigestInputs(),
         cwd,
-        await world.instance.prompts.captureMemoryPrompt(row),
         { contextFiles: [], skills: [] },
       ),
   });
@@ -173,7 +191,6 @@ test("tree memory is shared within the current tree only", async () => {
         workdir: world.root,
       });
     }
-    await world.instance.prompts.captureMemoryPrompt(world.load("root")!);
     await mkdir(join(data, "memories/trees/root"), {
       recursive: true,
       mode: 0o700,

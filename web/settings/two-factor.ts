@@ -1,4 +1,4 @@
-// Account-only two-factor setup; confirmation removes the setup secret.
+// Two-factor sign-in setup; confirmation removes the setup secret.
 import { call } from "../api.js";
 import { settingsDetail } from "./layout.js";
 

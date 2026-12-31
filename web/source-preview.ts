@@ -1,7 +1,9 @@
 // Read-only source viewers paint text first, then share bounded, worker-only
 // syntax tokens with Changes' highlighter. DOM construction never parses HTML;
 // Existing marks, selections and pending comment drafts remain unchanged.
+import "./preview-styles.js";
 import { selectionCommentOwner } from "./comments/selection-draft/index.js";
+import { patch } from "./patch-children.js";
 
 export interface SourceToken {
   text: string;
@@ -122,10 +124,16 @@ export function highlightSource(
     return;
   }
   pending.delete(element);
+  const live = element.matches(".reveal-chunk pre code");
   if (preview?.text === text && preview.name === name) {
     if (preview.applied || !preview.tokens) return;
     if (editor) editor.apply(preview.tokens);
-    else decorate(element, preview.tokens);
+    else if (live) {
+      const next = document.createElement("code");
+      next.textContent = text;
+      decorate(next, preview.tokens);
+      patch(element, next);
+    } else decorate(element, preview.tokens);
     element.setAttribute(
       "data-source-syntax",
       preview.tokens.some((token) => token.scopes.length)
@@ -136,7 +144,7 @@ export function highlightSource(
     return;
   }
   cancel(preview?.request);
-  if (!editor)
+  if (!editor && !live)
     for (const span of element.querySelectorAll(".source-token"))
       span.replaceWith(...span.childNodes);
   preview = { text, name };
@@ -149,13 +157,6 @@ export function highlightSource(
   )
     return;
   element.classList.add("source-syntax");
-  if (!document.getElementById("source-preview-css")) {
-    const stylesheet = document.createElement("link");
-    stylesheet.id = "source-preview-css";
-    stylesheet.rel = "stylesheet";
-    stylesheet.href = "/static/source-preview.css";
-    document.head.append(stylesheet);
-  }
   element.setAttribute("data-source-syntax", "loading");
   const current = preview;
   const finish = (tokens: SourceToken[] | undefined) => {

@@ -3,6 +3,23 @@
 # recorded traces), or the invariant a control must violate (exit 12).
 # Overrides replace a constant of the spec's .cfg (Name=value), its invariant
 # list (INVARIANTS=A,B) or drop its liveness property (PROPERTY=).
+owner-two            AgentOwner exhaust PROPERTY=
+owner-crashes        AgentOwner exhaust             Msgs={1} Crashes=2 CanIdle=FALSE PROPERTY=
+owner-ends           AgentOwner exhaust             Msgs={1} Fails=0 PROPERTY=AllEnd
+owner-ends-failures  AgentOwner exhaust             Msgs={1} Crashes=0 PROPERTY=AllEnd
+owner-ends-two       AgentOwner exhaust             Fails=0 Crashes=0 CanIdle=FALSE PROPERTY=AllEnd
+owner-hang           AgentOwner exhaust             Msgs={1} Hangs=TRUE Fails=0 PROPERTY=PastTheLine
+owner-forget         AgentOwner OneOpenStore        Msgs={1} Crashes=0 Bug="forget-unclosed" INVARIANTS=TypeOK,OneOpenStore PROPERTY=
+owner-forget-lost    AgentOwner NoMessageLost       Msgs={1} Crashes=0 Bug="forget-unclosed" INVARIANTS=TypeOK,NoMessageLost PROPERTY=
+owner-stale-check    AgentOwner NoMessageLost       Msgs={1} Crashes=0 Fails=0 Bug="stale-check" INVARIANTS=TypeOK,NoMessageLost PROPERTY=
+owner-held-twice     AgentOwner NoMessageTwice      Msgs={1} Bug="held-twice" INVARIANTS=TypeOK,NoMessageTwice PROPERTY=
+owner-early-retire   AgentOwner NothingAfterDelete  Msgs={1} Bug="early-retire" INVARIANTS=TypeOK,NothingAfterDelete PROPERTY=
+owner-stop-late      AgentOwner StopHolds           Msgs={1} Bug="stop-late" INVARIANTS=TypeOK,StopHolds PROPERTY=
+owner-skip-cleanup   AgentOwner NothingAfterDelete  Msgs={1} Crashes=0 Bug="skip-cleanup" INVARIANTS=TypeOK,NothingAfterDelete PROPERTY=
+owner-trace          AgentOwner trace
+owner-forget-partial AgentOwner OneOpenStore Msgs={1} Crashes=0 Bug="forget-partial" INVARIANTS=TypeOK,OneOpenStore PROPERTY=
+owner-detach         AgentOwner OneOpenStore Msgs={1} Crashes=0 Fails=2 Bug="detach" INVARIANTS=TypeOK,OneOpenStore PROPERTY=
+owner-broken         AgentOwner exhaust Msgs={1} Crashes=0 CanBreak=TRUE PROPERTY=PastTheLine
 artifact-trace         ArtifactEdit trace
 artifact-save          ArtifactEdit exhaust
 artifact-tabs          ArtifactEdit exhaust Tabs=2 Edits=2 AgentEdits=0 CanRestore=FALSE
@@ -59,6 +76,7 @@ shell                        ShellHandoff    exhaust
 shell-pins                   ShellHandoff    OutputRetained           ReadPinBug=TRUE
 shell-flush                  ShellHandoff    HandoffSettled           FlushBug=TRUE
 shell-completion             ShellHandoff    CompletionResponsibility CompletionHandoffBug=TRUE
+shell-untracked              ShellHandoff    TaskOwnsGroup            UntrackedBug=TRUE
 tree                         AgentTree       exhaust
 tree-admission               AgentTree       exhaust                  Agents={} Reapers={} Quota=0 Contention=TRUE
 tree-reservation             AgentTree       BusyOnlyIfHeld           Bug="reservation" Agents={} Reapers={} Quota=0 Contention=TRUE INVARIANTS=TypeOK,BusyOnlyIfHeld

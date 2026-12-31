@@ -9,6 +9,7 @@ import {
   runBrowserTests,
   type BrowserTest,
   openPage,
+  waitForJson,
   screenshot,
 } from "./harness";
 import { gotoRoot, showAgentList, waitForLayout } from "./app_page";
@@ -644,21 +645,20 @@ export const tests: BrowserTest[] = [
     const beforeUpdate = beforeTree.find(
       (row) => row.id === fixture.demo,
     )!.updated;
-    const changedTree = page.waitForResponse(async (response) => {
-      if (!response.ok() || new URL(response.url()).pathname !== "/api/tree")
-        return false;
-      const tree = (await response.json()) as
-        | TreeStamp[]
-        | TreeUpdate<TreeStamp>;
-      const rows = Array.isArray(tree)
-        ? tree
-        : "changed" in tree
-          ? tree.changed
-          : [];
-      return rows.some(
-        (row) => row.id === fixture.demo && row.updated !== beforeUpdate,
-      );
-    });
+    const changedTree = waitForJson(
+      page,
+      (response) => new URL(response.url()).pathname === "/api/tree",
+      (tree: TreeStamp[] | TreeUpdate<TreeStamp>) => {
+        const rows = Array.isArray(tree)
+          ? tree
+          : "changed" in tree
+            ? tree.changed
+            : [];
+        return rows.some(
+          (row) => row.id === fixture.demo && row.updated !== beforeUpdate,
+        );
+      },
+    );
     let refreshed = false;
     const previewRefresh = nextListRequest(page, fixture.demo).then(
       (request) => {
@@ -671,7 +671,7 @@ export const tests: BrowserTest[] = [
       await page
         .getByText("Files recorded.", { exact: true })
         .waitFor({ state: "attached" });
-      await (await changedTree).finished();
+      await changedTree;
       await page.waitForRequest(
         (request) =>
           request
@@ -858,6 +858,7 @@ export const tests: BrowserTest[] = [
     await page.unrouteAll({ behavior: "wait" });
     await context.close();
   },
+  // Regression: #2135 a background refresh hid Retry for a file opened from a reply.
   async function test_a_newer_reply_file_opens_from_an_open_pane(
     browser,
     base,
@@ -919,6 +920,14 @@ export const tests: BrowserTest[] = [
       await pane.getByRole("button", { name: "All files" }).waitFor();
       const retry = pane.getByRole("button", { name: "Retry" });
       await retry.waitFor();
+      await using background = heldRoutes();
+      await page.route(listing, (route) => background.hold(route), {
+        times: 1,
+      });
+      await page.request.post(`${base}api/conversations/${demo}/deliver`, {
+        data: { content: "Reply only Updated files" },
+      });
+      await background.next();
       expect(await pane.locator(".files-error").count()).toBe(1);
       await retry.click();
       await page

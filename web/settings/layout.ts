@@ -2,11 +2,30 @@
 // category list that opens one category's page with a back link. Sections
 // are a small label above rounded rows. A row opens its controls in a
 // sub-page over the category on desktop and in a sheet on phones.
+import type { Points } from "../../src/shared/extension_points/index.js";
 import {
   CHEVRON_RIGHT_ICON,
   SETTINGS_CATEGORY_ICONS,
   UP_ICON,
 } from "../icons.js";
+
+export type SettingsSection = ReturnType<Points["settings.sections"]>[number];
+
+export function buildSection(
+  body: HTMLElement,
+  section: SettingsSection,
+  standalone = false,
+) {
+  section.build(body, (label, value, row = body) =>
+    settingsDetail(row, standalone ? section.title : label, value),
+  );
+  if (
+    standalone &&
+    body.hasChildNodes() &&
+    !body.classList.contains("settings-detail")
+  )
+    settingsDetail(body, section.title);
+}
 
 /** A full-width setting or action with its current value and a chevron. */
 export function settingsRow(
@@ -57,9 +76,7 @@ export function holdsFocus(entry: HTMLElement): boolean {
 /** Order rows without moving the one holding focus or an open detail. */
 export function arrangeRows(list: HTMLElement, rows: HTMLElement[]): void {
   const held = rows.findIndex(
-    (row) =>
-      row.contains(document.activeElement) ||
-      row.querySelector(":scope > dialog[open]"),
+    (row) => row.parentElement === list && holdsFocus(row),
   );
   if (held < 0) return list.append(...rows);
   rows[held]!.before(...rows.slice(0, held));
@@ -94,7 +111,11 @@ window.addEventListener(
       event.target instanceof Element
         ? event.target.closest<HTMLDialogElement>("dialog:modal")
         : null;
-    (modal && sheet.contains(modal) ? modal : sheet).close();
+    (modal &&
+    (sheet.contains(modal) || modal.classList.contains("confirm-dialog"))
+      ? modal
+      : sheet
+    ).close();
   },
   true,
 );
@@ -108,7 +129,7 @@ export function settingsDetail(
   label: string,
   value: () => string = () => "",
   { alwaysSheet = false } = {},
-): { refresh(): void; open(): void; close(): void } {
+): { refresh(): void; open(): void; close(focus?: HTMLElement | null): void } {
   const sheet = document.createElement("dialog");
   sheet.className = "settings-sheet";
   sheet.dataset.theme = "dialog";
@@ -161,6 +182,7 @@ export function settingsDetail(
   };
   const row = settingsRow(label, value(), open);
   row.setAttribute("aria-haspopup", "dialog");
+  let returnFocus: HTMLElement | null = null;
   let lastFocused: Element | null = null;
   sheet.addEventListener("focusin", (event) => {
     lastFocused = event.target as Element;
@@ -184,7 +206,8 @@ export function settingsDetail(
     const index = openSheets.indexOf(sheet);
     if (index >= 0) openSheets.splice(index, 1);
     refresh();
-    if (row.isConnected) row.focus();
+    if (row.isConnected) (returnFocus?.isConnected ? returnFocus : row).focus();
+    returnFocus = null;
   });
   sheet.addEventListener("click", (event) => {
     if (event.target !== sheet || !sheet.matches(":modal")) return;
@@ -199,19 +222,26 @@ export function settingsDetail(
   });
   body.classList.add("settings-detail");
   body.append(row, sheet);
-  return { refresh, open, close: () => sheet.close() };
+  return {
+    refresh,
+    open,
+    close(focus = null) {
+      returnFocus = focus;
+      sheet.close();
+    },
+  };
 }
 
 export type Category = keyof typeof SETTINGS_CATEGORY_ICONS;
+export const isSettingsPage = (cat: string) =>
+  Object.hasOwn(CATEGORY_LABELS, cat);
 /** Category names in navigation order. */
 export const CATEGORY_LABELS: Record<Category, string> = {
-  providers: "Providers",
   models: "Models",
   agents: "Agents",
+  plugins: "Plugins",
   appearance: "Appearance",
-  remotes: "Remotes",
-  environments: "Environments",
-  account: "Account",
+  access: "Access",
 };
 
 const span = (className: string, html = "", text = "") => {
@@ -240,6 +270,7 @@ export function categoryPage(cat: Category, back: () => void): HTMLElement {
   const page = document.createElement("div");
   page.className = "settings-cat";
   page.dataset.cat = cat;
+  if (cat === "access") page.dataset.themeProtected = "access";
   page.hidden = true;
   const head = document.createElement("header");
   head.className = "settings-page-head";
@@ -257,14 +288,10 @@ export function categoryPage(cat: Category, back: () => void): HTMLElement {
   return page;
 }
 
-/**
- * A section: its label, then the body its builder fills. A login section
- * shows the provider's initial tile and a login state chip in its head.
- */
-export function settingsSectionShell(
-  title: string,
-  provider: boolean,
-): { section: HTMLElement; body: HTMLElement } {
+export function settingsSectionShell(title: string): {
+  section: HTMLElement;
+  body: HTMLElement;
+} {
   const section = document.createElement("section");
   section.className = "settings-section";
   const head = document.createElement("div");
@@ -272,14 +299,6 @@ export function settingsSectionShell(
   const heading = document.createElement("h3");
   heading.textContent = title;
   head.append(heading);
-  if (provider) {
-    section.classList.add("provider");
-    section.dataset.provider = title.toLowerCase();
-    const name = document.createElement("div");
-    name.className = "provider-name";
-    name.append(heading, span("state off", "", "…"));
-    head.append(span("provider-tile", "", title[0]), name);
-  }
   const body = document.createElement("div");
   section.append(head, body);
   return { section, body };

@@ -70,14 +70,12 @@ const test_last_thinking_survives_wait_and_reload: BrowserTest = async (
           await page.goto(`${base}#agent=${agent}`);
           await send("Check the background work.");
           const bar = page.locator("#status-bar");
-          const summary = bar.locator(".status-bar-thinking-summary");
+          const summary = page.locator(".status-bar-thinking-summary");
           const titleLine = bar.locator(".status-bar-thinking-title");
           const disclosure = bar.locator(".status-bar-thinking-copy");
           const expectTitle = async (title: string) => {
-            await browserExpect(titleLine).toHaveText(title);
-            await browserExpect(
-              bar.locator(".status-bar-thinking-head"),
-            ).toHaveText(/^Waiting/);
+            await browserExpect(disclosure).toHaveAttribute("title", title);
+            await browserExpect(titleLine).toHaveText("Waiting");
           };
           const expectDisclosure = (expanded: boolean) =>
             browserExpect(disclosure).toHaveAttribute(
@@ -161,6 +159,7 @@ const test_last_thinking_survives_wait_and_reload: BrowserTest = async (
           );
           await browserExpect(thoughtBody).toHaveCount(0);
           await thought.click();
+          await disclosure.click();
           await expectSameThought();
           await release("first-tool");
           await page
@@ -190,6 +189,7 @@ const test_last_thinking_survives_wait_and_reload: BrowserTest = async (
           await browserExpect(stdout).not.toContainText(
             "Second command finished",
           );
+          await disclosure.click();
           await expectSameThought();
           await release("second-tool");
           await browserExpect(stdout).toContainText("Second command finished");
@@ -214,6 +214,7 @@ const test_last_thinking_survives_wait_and_reload: BrowserTest = async (
             await browserExpect(
               nextNote.getByText("Thinking unavailable.", { exact: true }),
             ).toBeVisible();
+            await disclosure.click();
             await release("after-unreadable");
           } else {
             await browserExpect(nextNote).toBeVisible();
@@ -221,7 +222,9 @@ const test_last_thinking_survives_wait_and_reload: BrowserTest = async (
             await page.reload();
             await expectTitle(title);
             await disclosure.click();
+            await browserExpect(summary).toHaveText(prose);
             await openThread();
+            await disclosure.click();
             await expectSameThought();
           }
           if (width === 390) {
@@ -259,7 +262,11 @@ const test_last_thinking_survives_wait_and_reload: BrowserTest = async (
           await browserExpect(
             page.locator(".status-bar-box.is-waiting"),
           ).toBeVisible();
-          await browserExpect(titleLine).toHaveCount(0);
+          await browserExpect(titleLine).toHaveText("Waiting…");
+          await browserExpect(disclosure).toHaveAttribute(
+            "aria-expanded",
+            "false",
+          );
           await browserExpect(summary).toHaveCount(0);
           await release("background");
           await expectIdle(agent);
@@ -462,6 +469,7 @@ export const tests: BrowserTest[] = [
           .getAttribute("data-message-offset"),
       ).toBe("-1");
       await page.locator(".activity-group-hide").first().click();
+      await page.locator(".status-bar-thinking-copy").click();
       await page.waitForFunction(
         (text) =>
           document
@@ -472,6 +480,7 @@ export const tests: BrowserTest[] = [
       );
       await sample("collapsed-live");
       await openGroup();
+      await page.locator(".status-bar-thinking-copy").click();
       await sample("expanded-live");
       await page.locator(".activity-group-hide").first().click();
       const readsBeforeCommit = offsets.length;
@@ -548,7 +557,7 @@ export const tests: BrowserTest[] = [
       ]);
       expect(await thought.getAttribute("aria-expanded")).toBe("true");
       expect((await body.innerText()).trim()).toBe(
-        recordedThinking.thinking.replace(/\s+/g, " "),
+        recordedThinking.thinking.trim(),
       );
       expect((await summary.innerText()).trim()).toBe(
         recordedThinking.thinking.trim(),

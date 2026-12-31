@@ -1,4 +1,5 @@
 import type { BrowserTest } from "./harness";
+import { heavySlot } from "../dev/heavy_slot";
 import { browserArguments, runBrowserGroups } from "./parallel";
 import { tests as remoteSidebar } from "./test_remote_sidebar";
 import { tests as sidebar } from "./test_sidebar";
@@ -13,8 +14,7 @@ import { tests as paneChrome } from "./test_pane_chrome";
 import { tests as dockLayout } from "./test_dock_layout";
 import { tests as paneHotkeys } from "./test_pane_hotkeys";
 import { tests as panePowerbar } from "./test_pane_powerbar";
-import { tests as commentRefresh } from "./test_comment_refresh";
-import { tests as changesCommentBar } from "./test_changes_comment_bar";
+import { tests as changesComments } from "./test_changes_comments";
 import { tests as prDiff } from "./test_pr_diff";
 import { tests as prReferences } from "./test_pr_references";
 import { tests as compact } from "./test_compact_rows";
@@ -31,6 +31,7 @@ import { tests as notifications } from "./test_notification_clicks";
 import { tests as remotes } from "./test_remotes";
 import { tests as settingsSync } from "./test_settings_sync";
 import { tests as settingsUpdates } from "./test_settings_updates";
+import { tests as pagePlugins } from "./test_page_plugins";
 import { tests as settingsSubpages } from "./test_settings_subpages";
 import { tests as mcpSettings } from "./test_mcp_settings";
 import { tests as composer } from "./test_composer";
@@ -49,21 +50,26 @@ import { tests as docsEditor } from "./test_docs_editor";
 import { tests as artifactUpdates } from "./test_artifact_updates";
 import { tests as artifactVisit } from "./test_artifact_visit";
 import { tests as artifactAppState } from "./test_artifact_app_state";
-import { tests as artifactComments } from "./test_artifact_comments";
+import { tests as artifactThreads } from "./test_artifact_threads";
+import { tests as commentSync } from "./test_artifact_comment_sync";
+import { tests as commentBar } from "./test_artifact_comment_bar";
+import { tests as commentRecovery } from "./test_artifact_comment_recovery";
 import { tests as artifactImageComments } from "./test_artifact_image_comments";
 import { tests as files } from "./test_files";
 import { tests as filesNavigation } from "./test_files_navigation";
 import { tests as filesViewers } from "./test_files_viewers";
 import { tests as filesDocuments } from "./test_files_documents";
 import { tests as filesComments } from "./test_files_comments";
+import { tests as docReview } from "./test_doc_review";
+import { tests as windowSelection } from "./test_window_selection";
 import { tests as explorer } from "./test_explorer";
 import { tests as explorerSearch } from "./test_explorer_search";
 import { tests as markdownEditor } from "./test_markdown_editor";
 import { tests as fileEdit } from "./test_file_edit";
 import { tests as remoteExplorer } from "./test_remote_explorer";
 import { tests as visibleAttachments } from "./test_visible_attachments";
-import { tests as lineComments } from "./test_line_comments";
-import { tests as selectionComments } from "./test_selection_comments";
+import { tests as chatSelection } from "./test_chat_selection";
+import { tests as artifactSelection } from "./test_artifact_selection";
 import { tests as longSelection } from "./test_long_selection";
 import { tests as platformCommands } from "./test_platform_commands";
 import { tests as sideHistory } from "./test_side_history";
@@ -76,6 +82,7 @@ import { tests as thread } from "./test_thread";
 import { tests as threadFocus } from "./test_thread_focus";
 import { tests as messageMarkdown } from "./test_message_markdown";
 import { tests as imageDrawing } from "./test_image_drawing";
+import { tests as imageSend } from "./test_image_send";
 import { tests as imageBoxCrops } from "./test_image_box_crops";
 import { tests as http } from "./test_http";
 import { tests as modelResponse } from "./test_model_response";
@@ -84,11 +91,13 @@ import { tests as imageSwipe } from "./test_image_swipe";
 import { tests as threadEdges } from "./test_thread_edges";
 import { tests as durable } from "./test_durable";
 import { tests as blockedPrompt } from "./test_blocked_prompt";
+import { tests as questions } from "./test_questions";
 import { tests as thinking } from "./test_thinking";
 import { tests as liveTools } from "./test_live_tools";
 import { tests as artifactCheck } from "./test_artifact_check";
 import { tests as permissionSets } from "./test_permission_sets";
 import { tests as environments } from "./test_environments";
+import { tests as personNames } from "./test_person_names";
 import { tests as shareLinks } from "./test_share_links";
 
 export const groups: Array<[string, BrowserTest[]]> = [
@@ -103,8 +112,7 @@ export const groups: Array<[string, BrowserTest[]]> = [
   ["pane-hotkeys", [...dockLayout, ...paneHotkeys]],
   ["pane-powerbar", panePowerbar],
   ["changes-expand", changes],
-  ["comment-refresh", commentRefresh],
-  ["changes-comment-bar", changesCommentBar],
+  ["changes-comments", changesComments],
   ["pr-diff", prDiff],
   ["pr-references", prReferences],
   ["compact-rows", compact],
@@ -121,10 +129,12 @@ export const groups: Array<[string, BrowserTest[]]> = [
   ["settings-sync", settingsSync],
   ["settings-updates", settingsUpdates],
   ["settings-subpages", settingsSubpages],
+  ["page-plugins", pagePlugins],
   ["mcp-settings", mcpSettings],
   ["permission-sets", permissionSets],
   ["environments", environments],
   ["share-links", shareLinks],
+  ["person-names", personNames],
   ["composer", [...composer, ...composerEffort]],
   ["safety", safety],
   ["new-agent-focus", [...newAgentFocus, ...agentNavigation]],
@@ -143,18 +153,20 @@ export const groups: Array<[string, BrowserTest[]]> = [
   ["docs-editor", docsEditor],
   ["slides", slides],
   ["slide-editor", slideEditor],
-  ["artifact-comments", [...artifactImageComments, ...artifactComments]],
+  ["artifact-comment-recovery", [...commentSync, ...commentRecovery]],
+  ["artifact-image-comments", artifactImageComments],
+  ["artifact-comments", [...artifactThreads, ...commentBar]],
   ["files", [...files, ...filesNavigation]],
   ["files-viewers", [...filesViewers, ...filesDocuments]],
-  ["files-comments", filesComments],
+  ["files-comments", [...filesComments, ...docReview]],
   ["explorer", explorer],
   ["explorer-search", explorerSearch],
   ["markdown-editor", markdownEditor],
   ["file-edit", fileEdit],
   ["remote-explorer", remoteExplorer],
   ["visible-attachments", visibleAttachments],
-  ["line-comments", lineComments],
-  ["selection-comments", [...selectionComments, ...longSelection]],
+  ["selection-comments", [...chatSelection, ...artifactSelection]],
+  ["window-selection", [...windowSelection, ...longSelection]],
   ["platform-commands", [...platformCommands, ...sideHistory, ...sideCard]],
   ["waiting-takeover", waitingTakeover],
   ["steers", steers],
@@ -164,11 +176,13 @@ export const groups: Array<[string, BrowserTest[]]> = [
   ["thread-focus", threadFocus],
   ["message-markdown", messageMarkdown],
   ["image-drawing", imageDrawing],
+  ["image-send", imageSend],
   ["image-box-crops", imageBoxCrops],
   ["http", http],
   ["image-swipe", imageSwipe],
   ["thread-edges", threadEdges],
   ["durable", [...durable, ...blockedPrompt]],
+  ["questions", questions],
   ["thinking", thinking],
   ["model-response", modelResponse],
   ["provider-replay", providerReplay],
@@ -188,6 +202,7 @@ if (import.meta.main) {
   );
   if (unknown.length)
     throw Error(`unknown browser groups: ${unknown.join(", ")}`);
+  await heavySlot(`browser tests ${names.join(" ")}`);
   await runBrowserGroups(
     names.length ? groups.filter(([label]) => names.includes(label)) : groups,
     workers,

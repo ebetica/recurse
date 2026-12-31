@@ -1003,6 +1003,8 @@ export function startSweep(root: Root): number | null {
     {
       detached: true,
       stdio: "ignore",
+      // Not a program the calling agent's command left running.
+      env: { ...process.env, RECURSE_SHELL_LAUNCH: undefined },
     },
   );
   child.on("error", (error) =>

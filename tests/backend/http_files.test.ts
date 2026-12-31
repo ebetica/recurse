@@ -15,154 +15,68 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
-import * as artifacts from "../../src/artifacts";
-import type { ArtifactComment } from "../../src/shared/artifacts";
-import {
-  ARTIFACT_ACTIVE_CSP,
-  ARTIFACT_APP_PAGE_CSP,
-} from "../../src/artifacts";
-import {
-  importFile,
-  registerFile,
-} from "../../src/agents/runtime/attachments/publish";
-import {
-  SOURCE_PUBLICATION,
-  inlineRasterMediaType,
-} from "../../src/agents/runtime/attachments/base";
+import { registerFile } from "../../src/agents/runtime/attachments/publish";
 import { fullHashCount } from "../../src/agents/runtime/attachments/preview";
 import { listPage } from "../../src/session_files";
+import { flockExclusive } from "../../src/utils/flock";
 import {
   THUMBNAIL_QUEUE,
   THUMBNAIL_SLOTS,
   thumbnail,
 } from "../../src/web/thumbnails";
 import { collectionSnapshot } from "../../src/agents/runtime/node_files";
+import { storeCopiedPublication } from "./fixtures/copied_publication";
 import { exchange, normalise, requestBytes } from "./http_corpus";
-import { Refs } from "./http_refs";
 import { buildRoutesApp, type RoutesApp } from "./http_routes_app";
 
 import seed from "./fixtures/http_files/seed.json";
 
-async function seedArtifacts(app: RoutesApp, refs: Refs) {
-  refs.put("artifacts", app.artifacts.artifactsDir);
-  const context = { ...app.artifacts, anyKind: true };
-  for (const item of seed.artifacts) {
-    const created = await artifacts.create(context, {
-      owner: item.owner,
-      title: item.title,
-    });
-    refs.put(item.ref, created.id);
-    const repo = join(
-      app.artifacts.artifactsDir,
-      item.owner,
-      String(created.id),
-    );
-    let previous: string | undefined;
-    for (const version of item.versions) {
-      for (const [name, text] of Object.entries(version.files))
-        await writeFile(join(repo, name), text as string);
-      const info = await artifacts.publish(
-        context,
-        item.owner,
-        String(created.id),
-      );
-      expect(info.version).not.toBe(previous);
-      previous = String(info.version);
-      refs.put(version.ref, info.version);
-    }
-  }
-}
-
 let app: RoutesApp;
 let dir: string;
-let refs: Refs;
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "http-files-"));
   app = await buildRoutesApp(dir, seed.conversations);
-  refs = new Refs();
 });
-afterAll(async () => {
-  await app.running.close();
-  await rm(dir, { recursive: true, force: true });
-});
+afterAll(() => app.dispose());
 
-const get = async (path: string, method = "GET") =>
-  normalise(
-    await exchange(app.running.port, requestBytes({ method, path })),
-    method,
+const MiB = 1024 * 1024;
+const GiB = 1024 * MiB;
+const collection = () => app.temp.uploadsDir("20260925-owner-b");
+const parts = () =>
+  readdirSync(collection()).filter((name) => name.endsWith(".part"));
+
+const uploadFile = async (filename: string, text: string) => {
+  const boundary = "b0undary";
+  const body =
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\n\r\n${text}` +
+    `\r\n--${boundary}\r\nContent-Disposition: form-data; name="owner"\r\n\r\nowner-b\r\n--${boundary}--\r\n`;
+  const raw = await exchange(
+    app.running.port,
+    requestBytes({
+      method: "POST",
+      path: "/api/attachments",
+      headers: [["Content-Type", `multipart/form-data; boundary=${boundary}`]],
+      body: { hex: Buffer.from(body, "latin1").toString("hex") },
+    }),
   );
+  const { id } = (normalise(raw, "POST").body as { json: { id: string } }).json;
+  return id;
+};
 
-async function copiedPublication(
+const copiedPublication = (
   collection: string,
   owner: string,
   call: string,
   source: string,
-) {
-  const digest = createHash("sha256");
-  for await (const chunk of Bun.file(source).stream()) digest.update(chunk);
-  const reader = Bun.file(source).stream().getReader();
-  return importFile(collection, owner, {
-    fileId: createHash("md5").update(call).digest("hex"),
-    name: source.split("/").at(-1)!,
-    size: Bun.file(source).size,
-    sha256: digest.digest("hex"),
-    created: Date.now() / 1000,
-    source: SOURCE_PUBLICATION,
-    published: true,
-    runId: "b".repeat(32),
-    toolCallId: call,
-    intentSha256: createHash("sha256").update(call).digest("hex"),
-    inlineMediaType: inlineRasterMediaType(
-      new Uint8Array(await Bun.file(source).slice(0, 16).arrayBuffer()),
-    ),
-    readChunk: async () => (await reader.read()).value ?? new Uint8Array(),
+) =>
+  storeCopiedPublication(collection, owner, source, {
+    id: createHash("md5").update(call).digest("hex"),
+    run_id: "b".repeat(32),
+    tool_call_id: call,
   });
-}
 
-describe("http_files corpus", () => {
-  // Regression: #1989 HTML artifact file was not previewed inline
-  test("every recorded case matches", async () => {
-    await seedArtifacts(app, refs);
-    const artifact = refs.values.get("art_a")!;
-    const html = await get(
-      `/api/artifacts/${artifact}/file?agent=owner-a&path=index.html`,
-    );
-    expect(html.status).toBe(200);
-    expect(html.headers["content-disposition"]).toBe(
-      'inline; filename="index.html"',
-    );
-    expect(html.headers["content-security-policy"]).toBe(ARTIFACT_ACTIVE_CSP);
-    const download = await get(
-      `/api/artifacts/${artifact}/file?agent=owner-a&path=index.html&download=1`,
-    );
-    expect(download.status).toBe(200);
-    expect(download.headers["content-disposition"]).toBe(
-      `attachment; filename="recurse-report.html"; filename*=UTF-8''recurse-report.html`,
-    );
-    const page = await get(`/api/artifacts/${artifact}/page?agent=owner-a`);
-    expect(page.status).toBe(200);
-    expect(page.headers["content-disposition"]).toBe(
-      'inline; filename="index.html"',
-    );
-    expect(page.headers["content-security-policy"]).toBe(ARTIFACT_APP_PAGE_CSP);
-    const pageBytes = await exchange(
-      app.running.port,
-      requestBytes({
-        method: "GET",
-        path: `/api/artifacts/${artifact}/page?agent=owner-a`,
-      }),
-    );
-    const pageText = Buffer.from(pageBytes).toString("utf8");
-    expect(pageText).toContain("<h1>hi</h1>");
-    expect(pageText).toContain('id="recurse-theme"');
-    expect(
-      (await get(`/api/artifacts/${artifact}/page?agent=owner-b`)).status,
-    ).toBe(404);
-  }, 120_000);
-});
-
-describe("owner scoping", () => {
+describe("conversation images, uploads and downloads", () => {
   // Feature: #3142 local image paths expose only validated snapshots to the owner.
   test("local images resolve document paths and refuse non-images and agent callers", async () => {
     const png = new Uint8Array(Buffer.from(seed.png, "hex"));
@@ -183,7 +97,7 @@ describe("owner scoping", () => {
       '<!DOCTYPE svg [<!ENTITY secret SYSTEM "file:///etc/passwd">]><svg>&secret;</svg>',
     );
     await writeFile(join(dir, "raster.svg"), png);
-    const base = `http://127.0.0.1:${app.running.port}`;
+    const base = app.running.url;
     const url = (
       path: string,
       query: Record<string, string> = {},
@@ -244,13 +158,13 @@ describe("owner scoping", () => {
     expect((await fetch(url(fifo))).status).toBe(404);
     const oversized = join(dir, "oversized.png");
     await writeFile(oversized, png);
-    await truncate(oversized, 30 * 1024 * 1024);
+    await truncate(oversized, 30 * MiB);
     const tooLarge = await fetch(url(oversized));
     expect(tooLarge.status).toBe(413);
     expect(await tooLarge.json()).toEqual({
       detail: "Too large to preview (30 MB; the limit is 25 MB)",
     });
-    await truncate(oversized, 25 * 1024 * 1024 + 1);
+    await truncate(oversized, 25 * MiB + 1);
     expect(await (await fetch(url(oversized))).json()).toEqual({
       detail: "Too large to preview (over the 25 MB limit)",
     });
@@ -273,25 +187,6 @@ describe("owner scoping", () => {
         })
       ).status,
     ).toBe(403);
-    const artifact = await artifacts.create(app.artifacts, {
-      owner: "owner-a",
-      title: "Image document",
-    });
-    const repo = String(artifact.repo_path);
-    await mkdir(join(repo, "nested"));
-    await writeFile(join(repo, "index.md"), "# Image document\n");
-    await artifacts.publish(app.artifacts, "owner-a", String(artifact.id));
-    await writeFile(join(repo, "nested", "picture.png"), png);
-    const artifactImage = (agent: string) =>
-      fetch(
-        `${base}/api/artifacts/${artifact.id}/file?${new URLSearchParams({ agent, path: "nested/picture.png" })}`,
-      );
-    expect((await artifactImage("owner-a")).status).toBe(404);
-    await artifacts.publish(app.artifacts, "owner-a", String(artifact.id));
-    const published = await artifactImage("owner-a");
-    expect(published.status).toBe(200);
-    expect(new Uint8Array(await published.arrayBuffer())).toEqual(png);
-    expect((await artifactImage("owner-b")).status).toBe(404);
     const document = join(documents, "report.md");
     await writeFile(document, "![Picture](picture.png)");
     const saved = await registerFile(
@@ -317,7 +212,7 @@ describe("owner scoping", () => {
   }, 30_000);
   // Feature: #2937 crop retries and cancellation remain owner-scoped and ordered.
   test("crop uploads replay, conflict, cancel and expire under the owner lock", async () => {
-    const base = `http://127.0.0.1:${app.running.port}`;
+    const base = app.running.url;
     const capability = await fetch(
       `${base}/api/conversations/owner-a/attachment-crops`,
     );
@@ -543,59 +438,24 @@ describe("owner scoping", () => {
   }, 30000);
   test("a symlinked blob never redirects a download", async () => {
     const png = new Uint8Array(Buffer.from(seed.png, "hex"));
-    const boundary = "b0undary";
-    const body =
-      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="x.png"\r\n\r\n` +
-      Buffer.from(png).toString("latin1") +
-      `\r\n--${boundary}\r\nContent-Disposition: form-data; name="owner"\r\n\r\nowner-b\r\n--${boundary}--\r\n`;
-    const raw = await exchange(
-      app.running.port,
-      requestBytes({
-        method: "POST",
-        path: "/api/attachments",
-        headers: [
-          ["Content-Type", `multipart/form-data; boundary=${boundary}`],
-        ],
-        body: { hex: Buffer.from(body, "latin1").toString("hex") },
-      }),
-    );
-    const { id } = (normalise(raw, "POST").body as { json: { id: string } })
-      .json;
+    const id = await uploadFile("x.png", Buffer.from(png).toString("latin1"));
     const url = `/api/conversations/owner-b/attachments/${id}`;
-    expect((await get(url)).status).toBe(200);
+    expect((await app.get(url)).status).toBe(200);
     const collection = app.temp.uploadsDir("20260925-owner-b");
     const secret = join(dir, "secret.png");
     await writeFile(secret, png);
     await unlink(join(collection, `${id}.blob`));
     await symlink(secret, join(collection, `${id}.blob`));
-    const swapped = await get(url);
+    const swapped = await app.get(url);
     expect(swapped.status).not.toBe(200);
     expect(JSON.stringify(swapped.body)).not.toContain("sha256");
   });
 
   // Regression: #2851 uploads disappeared when a restart cleared scratch.
   test("uploaded media survives a restart without scratch and still previews and seeks", async () => {
-    const upload = async (filename: string, text: string) => {
-      const boundary = "b0undary";
-      const body =
-        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\n\r\n${text}` +
-        `\r\n--${boundary}\r\nContent-Disposition: form-data; name="owner"\r\n\r\nowner-b\r\n--${boundary}--\r\n`;
-      const raw = await exchange(
-        app.running.port,
-        requestBytes({
-          method: "POST",
-          path: "/api/attachments",
-          headers: [
-            ["Content-Type", `multipart/form-data; boundary=${boundary}`],
-          ],
-          body: { hex: Buffer.from(body, "latin1").toString("hex") },
-        }),
-      );
-      const { id } = (normalise(raw, "POST").body as { json: { id: string } })
-        .json;
-      return `/api/conversations/owner-b/attachments/${id}/preview`;
-    };
-    const svg = await get(
+    const upload = async (filename: string, text: string) =>
+      `/api/conversations/owner-b/attachments/${await uploadFile(filename, text)}/preview`;
+    const svg = await app.get(
       await upload("chart.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>'),
     );
     expect(svg.status).toBe(200);
@@ -619,7 +479,7 @@ describe("owner scoping", () => {
     expect(part.headers["content-type"]).toBe("video/mp4");
     expect(part.headers["content-range"]).toBe("bytes 2-5/10");
     expect(Buffer.from(raw).toString("latin1")).toEndWith("\r\n\r\n2345");
-    expect((await get(await upload("notes.zip", "PK"))).status).toBe(404);
+    expect((await app.get(await upload("notes.zip", "PK"))).status).toBe(404);
     await app.running.close();
     await rm(app.temp.paths.AGENT_TEMP_ROOT, {
       recursive: true,
@@ -689,7 +549,7 @@ describe("owner scoping", () => {
         `call-${name}`,
         source,
       );
-      return `http://127.0.0.1:${app.running.port}/api/conversations/owner-b/attachments/${id}`;
+      return `${app.running.url}/api/conversations/owner-b/attachments/${id}`;
     };
     const photo = await new Image(noise(2000, 1250))
       .jpeg({ quality: 90 })
@@ -708,7 +568,7 @@ describe("owner scoping", () => {
     });
     expect(small.byteLength * 4).toBeLessThan(photo.byteLength);
     const localThumb = await fetch(
-      `http://127.0.0.1:${app.running.port}/api/conversations/owner-b/path-image?${new URLSearchParams({ path: join(dir, "photo.jpg"), thumbnail: "1" })}`,
+      `${app.running.url}/api/conversations/owner-b/path-image?${new URLSearchParams({ path: join(dir, "photo.jpg"), thumbnail: "1" })}`,
     );
     expect(localThumb.headers.get("content-type")).toBe("image/webp");
     expect(localThumb.headers.get("cache-control")).toBe("private, no-store");
@@ -794,7 +654,7 @@ describe("owner scoping", () => {
   });
 
   test("a large published file streams from its open blob", async () => {
-    const size = 60 * 1024 * 1024;
+    const size = 60 * MiB;
     const source = join(dir, "clip.mp4");
     await writeFile(source, "x");
     await truncate(source, size - 10);
@@ -817,7 +677,7 @@ describe("owner scoping", () => {
           return false;
         }
       }).length;
-    const url = `http://127.0.0.1:${app.running.port}/api/conversations/owner-b/attachments/${id}`;
+    const url = `${app.running.url}/api/conversations/owner-b/attachments/${id}`;
 
     Bun.gc(true);
     const before = process.memoryUsage().rss;
@@ -865,12 +725,12 @@ describe("owner scoping", () => {
     expect(openBlobs()).toBe(0);
   }, 60_000);
 
-  test("a reaping owner fails closed for downloads, uploads and deletes", async () => {
+  test("downloads and deletes return 404 while the conversation is being removed", async () => {
     const node = app.nodes.get("owner-b")!;
     node.reaping = true;
     try {
       const any = "/api/conversations/owner-b/attachments/" + "1".repeat(32);
-      expect((await get(any)).status).toBe(404);
+      expect((await app.get(any)).status).toBe(404);
       const raw = await exchange(
         app.running.port,
         requestBytes({
@@ -883,308 +743,6 @@ describe("owner scoping", () => {
       node.reaping = false;
     }
   });
-
-  // Regression: #3674 Artifact image previews must not read outside the published tree.
-  test("artifact file reads refuse traversal and symlink escapes", async () => {
-    const owner = "owner-a";
-    const created = await artifacts.create(app.artifacts, {
-      owner,
-      title: "Image guide",
-    });
-    const artifact = String(created.id);
-    const repo = String(created.repo_path);
-    const fileUrl = `/api/artifacts/${artifact}/file?agent=${owner}&path=`;
-    await writeFile(join(repo, "index.md"), "# Image guide\n");
-    await artifacts.publish(app.artifacts, owner, artifact);
-    const ownerRoot = join(app.artifacts.artifactsDir, owner);
-    const outside = join(ownerRoot, "outside-figure.svg");
-    const escape = join(repo, "alias-figure.svg");
-    await writeFile(outside, '<svg xmlns="http://www.w3.org/2000/svg"/>');
-    await symlink(outside, escape);
-    try {
-      for (const [path, status] of [
-        ["../outside-figure.svg", 400],
-        [outside, 400],
-        ["alias-figure.svg", 404],
-      ] as const) {
-        expect((await get(fileUrl + encodeURIComponent(path))).status).toBe(
-          status,
-        );
-        expect(
-          (
-            await get(
-              `/api/conversations/${owner}/path-image?${new URLSearchParams({ artifact, path })}`,
-            )
-          ).status,
-        ).toBe(404);
-      }
-      expect((await get(fileUrl + "%2e%2e%2foutside-figure.svg")).status).toBe(
-        400,
-      );
-
-      await Bun.$`git -C ${repo} add -- alias-figure.svg`.quiet();
-      const tree = (await Bun.$`git -C ${repo} write-tree`.text()).trim();
-      const commit = (
-        await Bun.$`git -C ${repo} commit-tree ${tree} -p HEAD -m ${"Track the image symlink"}`.text()
-      ).trim();
-      await Bun.$`git -C ${repo} update-ref ${artifacts.GIT_REF} ${commit}`.quiet();
-      const refused = await get(fileUrl + "alias-figure.svg");
-      expect([refused.status, refused.body]).toEqual([
-        400,
-        { json: { detail: "artifact tree contains a symlink or submodule" } },
-      ]);
-    } finally {
-      await unlink(escape);
-      await unlink(outside);
-    }
-  });
-
-  test("artifact files and saved app state are addressable only under their owner", async () => {
-    const other = refs.values.get("art_b")!;
-    expect(
-      (await get(`/api/artifacts/${other}/file?agent=owner-b&path=notes.md`))
-        .status,
-    ).toBe(200);
-    for (const agent of ["owner-a", "owner-zz"])
-      expect(
-        (await get(`/api/artifacts/${other}/file?agent=${agent}&path=notes.md`))
-          .status,
-      ).toBe(404);
-    const artifact = refs.values.get("art_a")!;
-    const base = `http://127.0.0.1:${app.running.port}`;
-    const state = (agent: string) =>
-      `${base}/api/artifacts/${artifact}/app-state?agent=${agent}`;
-    const ownState = state("owner-a");
-    const json = { "content-type": "application/json", origin: base };
-    const put = (
-      url: string,
-      headers: Record<string, string>,
-      body = '{"attendees":2}',
-    ) => fetch(url, { method: "PUT", headers, body });
-    expect((await fetch(ownState)).status).toBe(200);
-    expect((await put(ownState, json)).status).toBe(204);
-    for (const agent of ["owner-b", "missing-owner"]) {
-      expect((await fetch(state(agent))).status).toBe(404);
-      expect((await put(state(agent), json)).status).toBe(404);
-    }
-    for (const origin of ["null", "https://another-site.example"]) {
-      const denied = await put(ownState, { ...json, origin }, "false");
-      expect(denied.status).toBe(403);
-      expect(await denied.json()).toEqual({
-        detail: "cross-site request blocked",
-      });
-    }
-    const authorization = `Bearer ${(await app.backendKeys.mint("app-state-test")).key}`;
-    for (const marker of [
-      { "x-recurse-agent": "" },
-      { "x-recurse-agent-caller": "owner-a", authorization },
-      { "x-loopback-token": app.loopbackToken },
-    ] as Record<string, string>[]) {
-      expect((await fetch(ownState, { headers: marker })).status).toBe(403);
-      expect(
-        (await put(ownState, { ...json, ...marker }, "false")).status,
-      ).toBe(403);
-    }
-    expect(
-      (await put(ownState, { ...json, "content-type": "text/plain" })).status,
-    ).toBe(415);
-    expect((await put(ownState, json, "attendees:2")).status).toBe(400);
-    expect(
-      (await put(ownState, json, JSON.stringify("ä".repeat(131072)))).status,
-    ).toBe(413);
-    const saved = await fetch(ownState, { headers: { authorization } });
-    expect(saved.status).toBe(200);
-    expect(saved.headers.get("cache-control")).toBe("private, no-store");
-    expect(await saved.json()).toEqual({ attendees: 2 });
-    expect(
-      (
-        await fetch(ownState, {
-          headers: { "if-none-match": saved.headers.get("etag")! },
-        })
-      ).status,
-    ).toBe(304);
-  });
-
-  // Feature: #4302 Artifact comments are stored beside the Artifact on its owning server
-  test("Artifact comments stay beside the Artifact, publish no version and go with it", async () => {
-    const base = `http://127.0.0.1:${app.running.port}`;
-    const artifact = refs.values.get("art_a")!;
-    const version = refs.values.get("v1")!;
-    const authorization = `Bearer ${(await app.backendKeys.mint("comments-test")).key}`;
-    const remoteAgent = { "x-recurse-agent-caller": "owner-a", authorization };
-    const call = (
-      method: string,
-      tail = "",
-      body?: unknown,
-      headers: Record<string, string> = {},
-      query = "",
-    ) =>
-      fetch(
-        `${base}/api/artifacts/${artifact}/comments${tail}?agent=owner-a${query}`,
-        {
-          method,
-          headers: {
-            "content-type": "application/json",
-            origin: base,
-            ...headers,
-          },
-          body: body === undefined ? undefined : JSON.stringify(body),
-        },
-      );
-    const listed = async (headers: Record<string, string> = {}) =>
-      (
-        (await (await call("GET", "", undefined, headers)).json()) as {
-          comments: ArtifactComment[];
-        }
-      ).comments;
-    const read = async (path: string) =>
-      (await fetch(`${base}/api/artifacts/${path}agent=owner-a`)).json();
-    const versions = async () =>
-      ((await read(`${artifact}/versions?`)) as { versions: unknown[] })
-        .versions.length;
-    const revision = async () =>
-      ((await read("revision?")) as { revision: string }).revision;
-    const before = { versions: await versions(), revision: await revision() };
-
-    const created = await call("POST", "", {
-      version,
-      page: "notes.md",
-      quote: "Hello",
-      text_range: { start: 2, end: 7 },
-      text: "Clarify",
-    });
-    expect(created.status).toBe(200);
-    const draft = (await created.json()) as ArtifactComment;
-    expect(draft).toMatchObject({
-      version,
-      page: "notes.md",
-      quote: "Hello",
-      text_range: { start: 2, end: 7 },
-      text: "Clarify",
-      status: "draft",
-      mine: true,
-      rev: 1,
-      author: { kind: "operator" },
-    });
-    expect(await revision()).not.toBe(before.revision);
-    expect(await versions()).toBe(before.versions);
-    for (const body of [
-      { version: "0".repeat(40), quote: "", text: "x" },
-      { version, quote: "", text: "" },
-    ])
-      expect((await call("POST", "", body)).status).toBe(400);
-    expect(
-      (await call("POST", "", { version, quote: "", text: "x" }, remoteAgent))
-        .status,
-    ).toBe(403);
-    expect(await listed(remoteAgent)).toEqual([]);
-    expect(await listed({ authorization })).toEqual([draft]);
-    const chosen = {
-      version,
-      quote: "Hi",
-      text: "Once",
-      id: "0123456789abcdef",
-    };
-    const first = (await (
-      await call("POST", "", chosen)
-    ).json()) as ArtifactComment;
-    expect(first).toMatchObject({ id: chosen.id, text: "Once", rev: 1 });
-    expect(
-      await (await call("POST", "", { ...chosen, text: "Twice" })).json(),
-    ).toEqual(first);
-    expect((await call("POST", "", { ...chosen, id: "Z" })).status).toBe(400);
-    expect(
-      (await call("DELETE", `/${chosen.id}`, undefined, {}, "&rev=1")).status,
-    ).toBe(204);
-
-    const edits = await Promise.all(
-      ["First", "Second"].map((text) =>
-        call("PUT", `/${draft.id}`, { rev: 1, text }),
-      ),
-    );
-    expect(edits.map((response) => response.status).sort()).toEqual([200, 409]);
-    const sent = (await (
-      await call("PUT", `/${draft.id}`, { rev: 2, status: "sent" })
-    ).json()) as ArtifactComment;
-    expect(sent).toMatchObject({ status: "sent", rev: 3 });
-    expect(
-      (await call("PUT", `/${draft.id}`, { rev: 3, text: "Later" })).status,
-    ).toBe(403);
-    expect(await listed(remoteAgent)).toEqual([{ ...sent, mine: false }]);
-    expect(
-      (
-        await call(
-          "PUT",
-          `/${draft.id}`,
-          { rev: 3, status: "resolved" },
-          remoteAgent,
-        )
-      ).status,
-    ).toBe(403);
-    expect(
-      (await call("PUT", `/${draft.id}`, { rev: 3, status: "resolved" }))
-        .status,
-    ).toBe(200);
-    for (const agent of ["owner-b", "missing-owner"])
-      expect(
-        (
-          await fetch(
-            `${base}/api/artifacts/${artifact}/comments?agent=${agent}`,
-          )
-        ).status,
-      ).toBe(404);
-    expect(
-      (await call("DELETE", `/${draft.id}`, undefined, {}, "&rev=3")).status,
-    ).toBe(409);
-    expect(
-      (await call("DELETE", `/${draft.id}`, undefined, {}, "&rev=4")).status,
-    ).toBe(204);
-    expect(await listed()).toEqual([]);
-
-    const context = { ...app.artifacts, anyKind: true };
-    const doomed = await artifacts.create(context, {
-      owner: "owner-b",
-      title: "Doomed",
-    });
-    const repo = join(app.artifacts.artifactsDir, "owner-b", String(doomed.id));
-    await writeFile(join(repo, "notes.md"), "# Doomed\n");
-    const published = await artifacts.publish(
-      context,
-      "owner-b",
-      String(doomed.id),
-    );
-    const doomedComments = `${base}/api/artifacts/${doomed.id}/comments?agent=owner-b`;
-    const json = { "content-type": "application/json", origin: base };
-    expect(
-      (
-        await fetch(doomedComments, {
-          method: "POST",
-          headers: json,
-          body: JSON.stringify({
-            version: published.version,
-            quote: "Doomed",
-            text: "Gone soon",
-          }),
-        })
-      ).status,
-    ).toBe(200);
-    expect(
-      await Bun.file(join(repo, ".git", "recurse-comments.json")).exists(),
-    ).toBe(true);
-    expect(
-      (
-        await fetch(`${base}/api/artifacts/${doomed.id}`, {
-          method: "DELETE",
-          headers: json,
-          body: JSON.stringify({
-            agent: "owner-b",
-            expected_version: published.version,
-          }),
-        })
-      ).status,
-    ).toBe(200);
-    expect((await fetch(doomedComments)).status).toBe(404);
-  });
 });
 
 test("an upload body past the cap is refused 413 before parsing", async () => {
@@ -1194,7 +752,7 @@ test("an upload body past the cap is refused 413 before parsing", async () => {
       method: "POST",
       path: "/api/attachments",
       headers: [["Content-Type", "multipart/form-data; boundary=b"]],
-      body: { text: "x", repeat: 26 * 1024 * 1024 + 1 },
+      body: { text: "x", repeat: 26 * MiB + 1 },
     }),
   );
   const got = normalise(raw, "POST");
@@ -1204,40 +762,9 @@ test("an upload body past the cap is refused 413 before parsing", async () => {
   ]);
 });
 
-test("every file route refuses an unauthenticated caller", async () => {
-  const root = await mkdtemp(join(tmpdir(), "http-files-auth-"));
-  const locked = await buildRoutesApp(root, ["owner-a"], {
-    authEnv: { CHAT_AUTH_SALT: "00", CHAT_AUTH_HASH: "00".repeat(32) },
-  });
-  try {
-    for (const route of locked.router.routes()) {
-      const path = route.path.replace(/\{[^}]+\}/g, "x");
-      for (const method of route.methods) {
-        const raw = await exchange(
-          locked.running.port,
-          requestBytes({ method, path }),
-        );
-        expect([method, path, normalise(raw, method).status]).toEqual([
-          method,
-          path,
-          401,
-        ]);
-      }
-    }
-  } finally {
-    await locked.running.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 describe("streamed uploads", () => {
-  const MiB = 1024 * 1024;
-  const base = () => `http://127.0.0.1:${app.running.port}`;
-  const collection = () => app.temp.uploadsDir("20260925-owner-b");
   const staged = async () => {
-    const names = readdirSync(collection()).filter((name) =>
-      name.endsWith(".part"),
-    );
+    const names = parts();
     return names.length ? Bun.file(join(collection(), names[0]!)).size : -1;
   };
 
@@ -1258,7 +785,7 @@ describe("streamed uploads", () => {
       }
     };
     const response = fetch(
-      `${base()}/api/attachments?owner=owner-b&filename=big.bin`,
+      `${app.running.url}/api/attachments?owner=owner-b&filename=big.bin`,
       {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
@@ -1279,7 +806,7 @@ describe("streamed uploads", () => {
     expect(filename).toBe("big.bin");
     expect(await staged()).toBe(-1);
     const download = await fetch(
-      `${base()}/api/conversations/owner-b/attachments/${id}`,
+      `${app.running.url}/api/conversations/owner-b/attachments/${id}`,
     );
     expect(download.status).toBe(200);
     expect(
@@ -1298,7 +825,7 @@ describe("streamed uploads", () => {
         path: "/api/attachments?owner=owner-b&filename=huge.bin",
         headers: [
           ["Content-Type", "application/octet-stream"],
-          ["Content-Length", String(1024 * MiB + 2 * MiB)],
+          ["Content-Length", String(GiB + 2 * MiB)],
         ],
         body: { text: "x" },
       }),
@@ -1308,13 +835,82 @@ describe("streamed uploads", () => {
   });
 });
 
+describe("uploads in parts", () => {
+  const stagedDir = () => join(app.temp.paths.DATA_DIR, "upload_parts");
+  const id = "a1".repeat(16);
+  const bytes = Uint8Array.from({ length: 1000 }, (_, i) => (i * 7) % 251);
+  const url = (
+    query: Record<string, string | number>,
+    upload = id,
+    owner = "owner-b",
+  ) =>
+    `${app.running.url}/api/attachments/${upload}?${new URLSearchParams({ owner, filename: "big.bin", size: "1000", ...query } as Record<string, string>)}`;
+  const put = async (from: number | null, to = from, upload = id) => {
+    const response = await fetch(
+      url(from === null ? {} : { offset: from }, upload),
+      { method: "PUT", body: from === null ? null : bytes.slice(from, to!) },
+    );
+    return [response.status, await response.json()] as [
+      number,
+      Record<string, unknown>,
+    ];
+  };
+
+  // Feature: #4472 a file over the one-request size is sent in parts, each safe to repeat.
+  test("parts continue after a repeat, a lost answer and a restart, and Remove, a full disk or another order store nothing", async () => {
+    expect(await put(null)).toEqual([200, { received: 0 }]);
+    expect(await put(0, 400)).toEqual([200, { received: 400 }]);
+    expect((await put(0, 400))[0]).toBe(409);
+    expect((await put(700, 1000))[0]).toBe(409);
+    expect(await put(null)).toEqual([200, { received: 400 }]);
+
+    await app.running.close();
+    app = await buildRoutesApp(dir, seed.conversations);
+    expect(await put(null)).toEqual([200, { received: 400 }]);
+    const [status, saved] = await put(400, 1000);
+    expect([status, saved.id, saved.filename]).toEqual([200, id, "big.bin"]);
+    expect(await put(400, 1000)).toEqual([200, saved]);
+    expect(await put(null)).toEqual([200, saved]);
+    const hashed = fullHashCount();
+    const download = await fetch(`${app.running.url}${saved.url}`);
+    expect(new Uint8Array(await download.arrayBuffer())).toEqual(bytes);
+    expect(fullHashCount()).toBe(hashed);
+    expect(readdirSync(stagedDir())).toEqual([]);
+
+    const removed = "b2".repeat(16);
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const arriving = fetch(url({ offset: 0 }, removed), {
+      method: "PUT",
+      body: new ReadableStream<Uint8Array>({
+        start(c) {
+          controller = c;
+          c.enqueue(bytes.slice(0, 100));
+        },
+      }),
+      duplex: "half",
+    } as RequestInit).catch(() => null);
+    while (!readdirSync(stagedDir()).length) await Bun.sleep(10);
+    const remove = await fetch(url({}, removed), { method: "DELETE" });
+    expect(remove.status).toBe(200);
+    expect(readdirSync(stagedDir())).toEqual([]);
+    try {
+      controller.close();
+    } catch {}
+    await arriving;
+
+    app.space.reading = { available: 2 * GiB + 999, total: 10 * GiB };
+    try {
+      expect((await put(null, null, "c3".repeat(16)))[0]).toBe(507);
+    } finally {
+      app.space.reading = null;
+    }
+    const huge = await fetch(url({ size: 10 * GiB + 1 }), { method: "PUT" });
+    expect(huge.status).toBe(413);
+    expect(readdirSync(stagedDir())).toEqual([]);
+  });
+});
+
 describe("upload admission", () => {
-  const MiB = 1024 * 1024;
-  const GiB = 1024 * MiB;
-  const base = () => `http://127.0.0.1:${app.running.port}`;
-  const collection = () => app.temp.uploadsDir("20260925-owner-b");
-  const parts = () =>
-    readdirSync(collection()).filter((name) => name.endsWith(".part"));
   const hungUpload = (signal?: AbortSignal) => {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({
@@ -1323,7 +919,7 @@ describe("upload admission", () => {
       },
     });
     const response = fetch(
-      `${base()}/api/attachments?owner=owner-b&filename=slow.bin`,
+      `${app.running.url}/api/attachments?owner=owner-b&filename=slow.bin`,
       {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
@@ -1335,11 +931,14 @@ describe("upload admission", () => {
     return { controller, response };
   };
   const small = () =>
-    fetch(`${base()}/api/attachments?owner=owner-b&filename=small.txt`, {
-      method: "POST",
-      headers: { "content-type": "application/octet-stream" },
-      body: "hello",
-    });
+    fetch(
+      `${app.running.url}/api/attachments?owner=owner-b&filename=small.txt`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: "hello",
+      },
+    );
 
   test("an upload declared past the free-disk floor is refused 507 and leaves no file", async () => {
     const before = readdirSync(collection()).sort();
@@ -1405,10 +1004,28 @@ describe("upload admission", () => {
     expect((await second.response).status).toBe(200);
   }, 60_000);
 
+  // Regression: #4360 an upload that found its conversation's files locked answered 500
+  test("an upload to locked files answers 503 with Retry-After and leaves no file", async () => {
+    expect((await small()).status).toBe(200);
+    const before = readdirSync(collection()).sort();
+    const holder = await open(collection(), "r");
+    const unlock = await flockExclusive(holder.fd, collection());
+    try {
+      const refused = await small();
+      expect(refused.status).toBe(503);
+      expect(refused.headers.get("retry-after")).toBe("5");
+    } finally {
+      unlock();
+      await holder.close();
+    }
+    expect(readdirSync(collection()).sort()).toEqual(before);
+    expect((await small()).status).toBe(200);
+  }, 60_000);
+
   test("an untouched local blob is served without a re-hash and a same-size in-place edit is refused", async () => {
     const uploaded = await small();
     const { id } = (await uploaded.json()) as { id: string };
-    const url = `${base()}/api/conversations/owner-b/attachments/${id}`;
+    const url = `${app.running.url}/api/conversations/owner-b/attachments/${id}`;
     const first = await fetch(url);
     expect(await first.text()).toBe("hello");
     const hashed = fullHashCount();

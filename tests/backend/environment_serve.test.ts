@@ -1,6 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -12,8 +21,9 @@ import {
   EnvironmentClient,
   environmentVersion,
   packJson,
-} from "../../src/environments";
-import { startEnvironment } from "../../src/environments/serve";
+} from "../../src/extensions/plugins/environments";
+import { startEnvironment } from "./fixtures/environment";
+import { ShellRegistry } from "../../src/extensions/core/shells/registry";
 
 const TOKEN = "rmt_test-token-0123456789abcdef";
 const SECRET_A = "a".repeat(64);
@@ -139,7 +149,7 @@ test("a loopback environment runs commands and file tools through the tunnel and
   const running = exec(
     server,
     "a1",
-    "echo before; while [ ! -f go ]; do sleep 0.02; done; echo after",
+    "echo before; while [ ! -f go ]; do sleep 0.02; done; seq 1 50000; echo after",
     agentDir,
   );
   await until(() => running.output().includes("before"));
@@ -159,8 +169,201 @@ test("a loopback environment runs commands and file tools through the tunnel and
   environment.unreachable = false;
   const result = await running.done;
   expect(result.json.exitCode).toBe(0);
-  expect(running.output()).toBe("before\nafter\n");
+  const numbers = Array.from({ length: 50_000 }, (_, i) => `${i + 1}\n`);
+  expect(running.output()).toBe(`before\n${numbers.join("")}after\n`);
   expect(states.filter((state) => state.state === "connected")).toHaveLength(2);
+});
+
+async function throttled() {
+  const { environment, client, ...rest } = await world();
+  const address = new URL(environment.address("127.0.0.1"));
+  const downstream: Socket[] = [];
+  const upstream: Socket[] = [];
+  const proxy = createServer((near) => {
+    const far = connect(environment.port, "127.0.0.1");
+    near.pipe(far);
+    far.pipe(near);
+    near.on("error", () => far.destroy());
+    far.on("error", () => near.destroy());
+    far.on("close", () => near.destroy());
+    downstream.push(far);
+    upstream.push(near);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  cleanup.push(() => {
+    proxy.close();
+    for (const far of downstream) far.destroy();
+  });
+  address.port = String((proxy.address() as AddressInfo).port);
+  const stall = () => {
+    downstream.at(-1)!.unpipe();
+    downstream.at(-1)!.pause();
+  };
+  const block = () => {
+    upstream.at(-1)!.unpipe();
+    upstream.at(-1)!.pause();
+  };
+  const cut = async (states: EnvironmentClient["state"][]) => {
+    environment.unreachable = true;
+    downstream.at(-1)!.destroy();
+    await until(() => states.at(-1)?.state === "disconnected");
+  };
+  const dir = await mkdtemp(join(tmpdir(), "environment-serve-logs-"));
+  const registry = new ShellRegistry(
+    { send: () => {}, error: () => {} },
+    { logDir: dir, killGraceMs: 200 },
+  );
+  const run = (server: EnvironmentClient, command: string, agent = "a1") =>
+    registry.run(command, "background", "/", undefined, undefined, {
+      label: "m1",
+      pairing: server.pairing,
+      connection: asConnection(server.connection(agent)),
+      env: {},
+    });
+  const flood = async (
+    server: EnvironmentClient,
+    name: string,
+    mib: string,
+  ) => {
+    const file = join(dir, name);
+    const shell = run(
+      server,
+      `echo $$ >${file}.pid; until [ -f ${file}.go ]; do sleep 0.02; done; for i in ${mib}; do head -c 1048576 /dev/zero; printf x >>${file}; done; echo LAST`,
+    );
+    const pid = Number(
+      await until(() => readFile(`${file}.pid`, "utf8").catch(() => "")),
+    );
+    await until(() => shell.process);
+    const printed = async (size: number) => {
+      await writeFile(`${file}.go`, "");
+      await until(
+        async () => existsSync(file) && (await stat(file)).size >= size,
+      );
+    };
+    return { shell, printed, ended: () => until(() => !alive(pid)) };
+  };
+  return {
+    ...rest,
+    environment,
+    client: () => client({ address: address.href }),
+    stall,
+    block,
+    cut,
+    registry,
+    run,
+    flood,
+  };
+}
+
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Regression: #4428 output faster than the tunnel was dropped, so the command never ended and could not be stopped
+test("a command on an environment that prints far more than the tunnel holds ends with all of it, and one whose output nobody reads holds up no other agent and can be stopped", async () => {
+  const { dataDir, client, stall, registry, run, flood } = await throttled();
+  const { client: server, states } = client();
+  await connected(states);
+  const long = run(server, "seq 1 12000000; echo LAST");
+  await until(() => long.completed);
+  expect(long.exitCode).toBe(0);
+  expect((await stat(long.logPath)).size).toBe(96_888_902);
+
+  await exec(server, "a2", "true", "/").done;
+  const { shell, printed, ended } = await flood(
+    server,
+    "endless",
+    "$(seq 100000)",
+  );
+  stall();
+  await printed(8);
+  run(server, "exec sleep 1000", "a2");
+  await until(async () => {
+    void exec(server, "a1", "true", "/").done.catch(() => {});
+    const records = JSON.parse(
+      await readFile(join(dataDir, "servers", "s1", "commands.json"), "utf8"),
+    ) as { agent: string; pid?: number }[];
+    return records.some((record) => record.agent === "a2" && record.pid);
+  });
+  await registry.stop(shell);
+  expect(shell.completed).toBe(true);
+  await ended();
+});
+
+// Regression: #4471 a command stopped before the environment's answer to its start arrived went on running
+test("stopping a command whose start the environment has not answered ends it, at once or when the environment can be reached again", async () => {
+  const { dataDir, environment, client, stall, block, cut, registry, run } =
+    await throttled();
+  const { client: server, states } = client();
+  await connected(states);
+  await exec(server, "a1", "true", "/").done;
+  stall();
+  const start = async (name: string) => {
+    const file = join(dataDir, `${name}.pid`);
+    const shell = run(server, `echo $$ >${file}; exec sleep 1000`);
+    const pid = await until(() => readFile(file, "utf8").catch(() => ""));
+    return { shell, pid: Number(pid) };
+  };
+  const turn = await start("turn");
+  const task = await start("task");
+  const unreached = await start("unreached");
+  const abort = new AbortController();
+  const waiting = registry.waitForLaunch(turn.shell, abort.signal);
+  abort.abort();
+  await waiting;
+  await registry.stop(task.shell);
+  await until(() => !alive(turn.pid) && !alive(task.pid));
+
+  block();
+  await registry.stop(unreached.shell);
+  expect(alive(unreached.pid)).toBe(true);
+  for (const { shell } of [turn, task, unreached]) {
+    expect(shell.process).toBeUndefined();
+    expect(shell.completed).toBe(true);
+    expect(shell.launchErrorMessage).toBe(
+      "Stopped before the environment confirmed the start; it may have run.",
+    );
+  }
+  await cut(states);
+  environment.unreachable = false;
+  await until(() => !alive(unreached.pid));
+}, 30_000);
+
+// Regression: #4428 a command that had printed more than the tunnel holds was lost when the connection dropped
+test("a command whose output is held back goes on after a dropped connection or a server restart, and ends after 24 h alone", async () => {
+  const { clock, environment, client, stall, cut, flood } = await throttled();
+  const first = client();
+  await connected(first.states);
+  const long = await flood(first.client, "long", "$(seq 24)");
+  stall();
+  await long.printed(8);
+  await cut(first.states);
+  environment.unreachable = false;
+  await until(() => long.shell.completed);
+  expect(long.shell.exitCode).toBe(0);
+  expect((await stat(long.shell.logPath)).size).toBe(24 * 1048576 + 5);
+
+  const orphan = await flood(first.client, "orphan", "$(seq 24)");
+  await cut(first.states);
+  await orphan.printed(8);
+  first.client.close();
+  environment.unreachable = false;
+  const second = client();
+  await connected(second.states);
+  await orphan.printed(24);
+
+  const alone = await flood(second.client, "alone", "$(seq 24)");
+  await cut(second.states);
+  await alone.printed(8);
+  clock.now += 24 * 60 * 60 * 1000;
+  environment.sweep();
+  await alone.ended();
 });
 
 test("a restarted server re-adopts its commands, and 24 h without it stops them", async () => {
@@ -397,7 +600,7 @@ async function cliWith(
   ...args: string[]
 ) {
   const child = Bun.spawn(
-    [process.execPath, "src/environments/serve/cli.ts", ...args],
+    [process.execPath, "src/plugin_command.ts", "serve", ...args],
     {
       stdout: "pipe",
       stderr: "pipe",
@@ -534,8 +737,9 @@ test("a welcome naming a relative, over-long or control-character folder is refu
 test("the server's tunnel client delivers a fragmented message but drops the connection once fragments pass the message limit", async () => {
   const { createHash } = await import("node:crypto");
   const { dialWebSocket, parseAddress } =
-    await import("../../src/environments/ws_client");
-  const { MAX_MESSAGE } = await import("../../src/environments");
+    await import("../../src/extensions/plugins/environments/ws_client");
+  const { MAX_MESSAGE } =
+    await import("../../src/extensions/plugins/environments");
   const fragment = (opcode: number, fin: boolean, size: number) => {
     const head = new Uint8Array(10);
     head[0] = (fin ? 0x80 : 0) | opcode;
@@ -756,7 +960,7 @@ test("malformed welcome, request and data frames from an environment drop the tu
 test("a dial or probe of an environment that accepts and never answers fails at its deadline and may be retried", async () => {
   const { createServer } = await import("node:net");
   const { DialError, dialWebSocket, parseAddress, probeEnvironment } =
-    await import("../../src/environments/ws_client");
+    await import("../../src/extensions/plugins/environments/ws_client");
   const silent = createServer(() => {});
   await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
   cleanup.push(() => silent.close());
@@ -855,7 +1059,7 @@ test("a control the environment never answers fails at its deadline and is forgo
 
 test("names from before the rename keep working: serve answers the old routes, the client falls back to them on 404, and serve keeps an old data folder", async () => {
   const { dialWebSocket, parseAddress, probeEnvironment } =
-    await import("../../src/environments/ws_client");
+    await import("../../src/extensions/plugins/environments/ws_client");
   const { environment } = await world();
   const address = parseAddress(environment.address("127.0.0.1"));
   const hello = await probeEnvironment(address, "/api/v1/machine/hello");

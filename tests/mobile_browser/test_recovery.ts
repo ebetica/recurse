@@ -5,6 +5,8 @@ import { EventEmitter, once } from "node:events";
 import {
   ROOT,
   captureErrors,
+  openPage,
+  postFixture,
   rootAgentId,
   runBrowserTests,
   screenshot,
@@ -376,7 +378,7 @@ async function test_connection_monitor_precedes_authoritative_read(
     viewport: { width: 1280, height: 800 },
   });
   await context.addInitScript(
-    `(()=>{if(localStorage.getItem("recurse.treeMode")===null)localStorage.setItem("recurse.treeMode","reject");if(localStorage.getItem("recurse.conversationMode")===null)localStorage.setItem("recurse.conversationMode","allow");window.__treeAttempts=0;window.__conversationAttempts=0;const unavailable=()=>Promise.resolve(new Response(JSON.stringify({detail:"unavailable"}),{status:503,headers:{"Content-Type":"application/json"}}));const nativeFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const p=new URL(typeof input==="string"?input:input.url,location.href).pathname;if(p==="/api/tree"){window.__treeAttempts++;const m=localStorage.getItem("recurse.treeMode");if(m==="reject")return Promise.reject(new TypeError("tree unavailable"));if(m==="503")return unavailable()}else if(/^\\/api\\/conversations\\/[^/]+$/.test(p)){window.__conversationAttempts++;const m=localStorage.getItem("recurse.conversationMode");if(m==="503")return unavailable();if(m==="delay-success"){window.__delayedConversationStarted=true;return new Promise((r,j)=>setTimeout(()=>nativeFetch(input,init).then(response=>{window.__delayedConversationComplete=true;r(response)},j),900))}}return nativeFetch(input,init)}})()`,
+    `(()=>{if(localStorage.getItem("recurse.treeMode")===null)localStorage.setItem("recurse.treeMode","reject");if(localStorage.getItem("recurse.conversationMode")===null)localStorage.setItem("recurse.conversationMode","allow");window.__treeAttempts=0;window.__conversationAttempts=0;const unavailable=()=>Promise.resolve(new Response(JSON.stringify({detail:"unavailable"}),{status:503,headers:{"Content-Type":"application/json"}}));const nativeFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const p=new URL(typeof input==="string"?input:input.url,location.href).pathname;if(p==="/api/tree"){window.__treeAttempts++;if(window.treeHeld)return window.treeHeld.promise.then(unavailable);const m=localStorage.getItem("recurse.treeMode");if(m==="reject")return Promise.reject(new TypeError("tree unavailable"));if(m==="503")return unavailable()}else if(/^\\/api\\/conversations\\/[^/]+$/.test(p)){window.__conversationAttempts++;const m=localStorage.getItem("recurse.conversationMode");if(m==="503")return unavailable();if(m==="delay-success"){window.__delayedConversationStarted=true;return new Promise((r,j)=>setTimeout(()=>nativeFetch(input,init).then(response=>{window.__delayedConversationComplete=true;r(response)},j),900))}}return nativeFetch(input,init)}})()`,
   );
   const page = await context.newPage();
   const errors = captureErrors(page);
@@ -404,10 +406,8 @@ async function test_connection_monitor_precedes_authoritative_read(
   let versionRequests = 0;
   await page.route(base + "api/version", async (route: any) => {
     const available = versionAvailable;
-    if (++versionRequests === 2) {
-      versionStarted();
-      await versionHeld;
-    }
+    if (++versionRequests === 2) versionStarted();
+    if (versionRequests === 2 || !available) await versionHeld;
     return available
       ? route.fulfill({
           json: { version: "browser-e2e-current" },
@@ -423,8 +423,27 @@ async function test_connection_monitor_precedes_authoritative_read(
     expect(await page.evaluate("window.__conversationAttempts")).toBe(0);
     await page.locator("#messages").waitFor();
     await versionRequested;
+    await page.evaluate("void (window.treeHeld = Promise.withResolvers())");
+    const backends = Promise.withResolvers<() => Promise<void>>();
+    await page.route(
+      base + "api/backends",
+      async (route: any) => {
+        const response = await route.fetch();
+        backends.resolve(() => route.fulfill({ response }));
+      },
+      { times: 1 },
+    );
+    await page.evaluate("dispatchEvent(new Event('recurse:refresh-remotes'))");
+    const releaseBackends = await backends.promise;
     versionAvailable = false;
-    await page.evaluate("dispatchEvent(new Event('offline'))");
+    await page.evaluate(`
+      window.backendsApplied = new Promise(resolve =>
+        addEventListener('recurse:backends-change', () => resolve(), { once: true }));
+      dispatchEvent(new Event('offline'))
+    `);
+    await releaseBackends();
+    await page.evaluate("window.backendsApplied");
+    await page.evaluate("window.treeHeld.resolve(); delete window.treeHeld");
     releaseVersion();
     await page
       .locator('#connection-status.on[data-state="offline"] button')
@@ -558,6 +577,130 @@ async function test_disconnect_notice_shows_over_the_agent_list(
     } finally {
       await context.close();
     }
+  }
+}
+
+// Regression: #4479 Retry now waited for a hung check, and unfinished replies hid the outage.
+async function test_retry_works_while_a_reply_never_finishes(
+  browser: any,
+  base: string,
+) {
+  let hangingChecks = 0;
+  const stall = Bun.serve({
+    port: 0,
+    idleTimeout: 0,
+    fetch(request) {
+      if (new URL(request.url).pathname === "/api/version") {
+        hangingChecks++;
+        request.signal.addEventListener("abort", () => hangingChecks--);
+      }
+      return new Response(
+        new ReadableStream({
+          start: (body) => body.enqueue(new TextEncoder().encode(" ")),
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+  const { context, page, errors } = await openPage(browser, {
+    viewport: { width: 390, height: 844 },
+    touch: true,
+  });
+  let stalled = false;
+  let checkAnswers = false;
+  await page.route(base + "api/**", (route: any) => {
+    const { pathname } = new URL(route.request().url());
+    if (!stalled || (checkAnswers && pathname === "/api/version"))
+      return route.continue();
+    return /^\/api\/(version|tree|conversations\/[^/]+)$/.test(pathname)
+      ? route.continue({ url: stall.url.origin + pathname })
+      : route.abort();
+  });
+  try {
+    await page.clock.install();
+    await gotoRoot(page, base);
+    await page.locator("#messages:not(.stale)").waitFor();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    stalled = true;
+    const bar = page.locator("#connection-status");
+    for (let elapsed = 0; elapsed < 90_000; elapsed += 5_000)
+      await page.clock.runFor(5_000);
+    await browserExpect(bar).toBeVisible();
+    await browserExpect(bar.locator("button")).toHaveText("Retry now");
+    await page.evaluate("dispatchEvent(new Event('focus'))");
+    await browserExpect.poll(() => hangingChecks).toBe(1);
+    checkAnswers = true;
+    const at = (await bar.locator("button").boundingBox())!;
+    await page.touchscreen.tap(at.x + at.width / 2, at.y + at.height / 2);
+    await browserExpect(bar).toBeHidden();
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+    await stall.stop(true);
+  }
+}
+
+// Regression: #4479 a history that kept arriving was cut off after 30 s and read again from the start.
+async function test_a_history_that_arrives_slowly_is_read_once(
+  browser: any,
+  base: string,
+) {
+  const { demo } = await postFixture(base, "seed-theme-surfaces");
+  const reads: ReadableStreamDefaultController<Uint8Array>[] = [];
+  let history = new Uint8Array();
+  const slow = Bun.serve({
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      const headers = new Headers(request.headers);
+      headers.delete("host");
+      headers.set("accept-encoding", "identity");
+      const answer = await fetch(new URL(pathname + search, base), { headers });
+      history = new Uint8Array(await answer.arrayBuffer());
+      return new Response(
+        new ReadableStream({ start: (body) => void reads.push(body) }),
+        { headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+  const { context, page, errors } = await openPage(browser);
+  let arrived = 0;
+  const network = await context.newCDPSession(page);
+  const slowReads = new Set<string>();
+  network.on("Network.responseReceived", ({ requestId, response }: any) => {
+    if (response.url.includes("/view?")) slowReads.add(requestId);
+  });
+  network.on("Network.dataReceived", ({ requestId, dataLength }: any) => {
+    if (slowReads.has(requestId)) arrived += dataLength;
+  });
+  await network.send("Network.enable");
+  await page.route("**/view?**", (route: any) => {
+    const { pathname, search } = new URL(route.request().url());
+    return route.continue({ url: slow.url.origin + pathname + search });
+  });
+  try {
+    await page.clock.install();
+    await page.goto(`${base}#agent=${demo}`);
+    await browserExpect.poll(() => reads.length).toBe(1);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    const pieces = 10;
+    for (let piece = 0; piece < pieces; piece++) {
+      const end = Math.ceil((history.length * (piece + 1)) / pieces);
+      reads[0]!.enqueue(
+        history.slice(Math.ceil((history.length * piece) / pieces), end),
+      );
+      await browserExpect.poll(() => arrived).toBe(end);
+      await page.clock.runFor(4_000);
+    }
+    expect(reads.length).toBe(1);
+    reads[0]!.close();
+    await page.clock.resume();
+    await page.locator("#messages:not(.stale) .msg").first().waitFor();
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+    await slow.stop(true);
   }
 }
 
@@ -1119,6 +1262,8 @@ export const tests: BrowserTest[] = [
   test_poll_omission_cannot_blank_a_delivered_message_or_reply,
   test_connection_monitor_precedes_authoritative_read,
   test_disconnect_notice_shows_over_the_agent_list,
+  test_retry_works_while_a_reply_never_finishes,
+  test_a_history_that_arrives_slowly_is_read_once,
   test_deferred_generation_recovery_keeps_chat_usable,
   test_updates_without_an_open_conversation,
 ];

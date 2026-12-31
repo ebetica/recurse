@@ -160,6 +160,15 @@ AgentCreate(c, a, p, n, x, e) ==
   /\ Attach(a, p)
   /\ UNCHANGED <<def, dflt>>
 
+\* The user answers a's request with "Always allow", or takes something back
+\* from the badge: only a's own copy changes. The answer for a whole tree is
+\* one step for each agent. What is allowed once is never stored; not modelled.
+UserChange(a, x) ==
+  /\ a \in Live /\ perm[a] # x
+  /\ perm' = [perm EXCEPT ![a] = x]
+  /\ name' = [name EXCEPT ![a] = Custom]
+  /\ UNCHANGED <<status, parent, def, dflt, auth>>
+
 \* set_permissions or Settings -> Permissions: redefine a name.
 EditDefinition(c, n, x) ==
   /\ Editor(c) /\ def[n] # x
@@ -209,26 +218,34 @@ Reap(a) ==
   /\ Attach(a, Top)
   /\ UNCHANGED <<perm, name, def, dflt>>
 
-Next ==
-  \/ \E a \in Agents, p \in Agents \cup {Top} :
-       \/ \E n \in Names \cup {Permissive} : UserCreate(a, p, n, Full)
-       \/ \E x \in Catalog : UserCreate(a, p, Custom, x)
-       \/ \E c \in Agents :
-            \/ \E n \in Requests \ {Custom}, e \in Efforts :
+\* Every step whose parameters are among the given numbers (agents, Top, User,
+\* efforts), strings (names, tools, environments) and sets. The model check
+\* gives all values; a trace gives those each logged step names
+\* (tests/dev/model_trace.ts).
+Steps(Numbers, Strings, Sets) ==
+  \/ \E a \in Agents \cap Numbers, p \in (Agents \cup {Top}) \cap Numbers :
+       \/ \E n \in (Names \cup {Permissive}) \cap Strings : UserCreate(a, p, n, Full)
+       \/ \E x \in Catalog \cap Sets : UserCreate(a, p, Custom, x)
+       \/ \E c \in Agents \cap Numbers :
+            \/ \E n \in (Requests \ {Custom}) \cap Strings, e \in Efforts \cap Numbers :
                  AgentCreate(c, a, p, n, Full, e)
-            \/ \E x \in Catalog, e \in Efforts : AgentCreate(c, a, p, Custom, x, e)
-  \/ \E c \in Actors :
-       \/ \E n \in Names, x \in Catalog : EditDefinition(c, n, x)
-       \/ \E n \in Names \cup {Permissive} : SetDefault(c, n)
-       \/ \E a \in Agents, p \in RevivePlaces(c) : Revive(c, a, p)
-       \/ \E a \in Agents, p \in Agents \cup {Top} : Move(c, a, p)
+            \/ \E x \in Catalog \cap Sets, e \in Efforts \cap Numbers :
+                 AgentCreate(c, a, p, Custom, x, e)
+  \/ \E c \in Actors \cap Numbers :
+       \/ \E n \in Names \cap Strings, x \in Catalog \cap Sets : EditDefinition(c, n, x)
+       \/ \E n \in (Names \cup {Permissive}) \cap Strings : SetDefault(c, n)
+       \/ \E a \in Agents \cap Numbers, p \in RevivePlaces(c) \cap Numbers : Revive(c, a, p)
+       \/ \E a \in Agents \cap Numbers, p \in (Agents \cup {Top}) \cap Numbers : Move(c, a, p)
   \* Admissions that change no state: the invariants already check every one
   \* enabled, so the bounded check leaves them out; traces (Bounded = FALSE)
   \* conform them.
-  \/ \E c, a \in Agents : Message(c, a)
-  \/ \E c \in Actors, a \in Agents : Delete(c, a)
-  \/ \E c \in Agents, t \in Tools, m \in Environments : ToolCall(c, t, m)
-  \/ \E a \in Agents : Reap(a)
+  \/ \E c, a \in Agents \cap Numbers : Message(c, a)
+  \/ \E c \in Actors \cap Numbers, a \in Agents \cap Numbers : Delete(c, a)
+  \/ \E c \in Agents \cap Numbers, t \in Tools \cap Strings, m \in Environments \cap Strings :
+       ToolCall(c, t, m)
+  \/ \E a \in Agents \cap Numbers :
+       Reap(a) \/ \E x \in Catalog \cap Sets : UserChange(a, x)
+Next == Steps(Actors \cup Efforts, Requests \cup Tools \cup Environments, Catalog)
 Spec == Init /\ [][Next]_vars
 
 \* ---- Invariants: each checks every admission enabled in the state ----

@@ -2,6 +2,13 @@
 import { backendFor } from "./backends/index.js";
 import { apiPath, type ApiArgs } from "../src/shared/api/index.js";
 
+import { state } from "./state.js";
+
+export function imageVersion(cid: string, version?: string) {
+  const label = state.nodes[cid]?.machine;
+  return label && label !== "local" ? `${label}:${version ?? ""}` : version;
+}
+
 type TreeKey =
   | "GET /api/conversations/{cid}/tree"
   | "GET /api/conversations/{cid}/tree/file"

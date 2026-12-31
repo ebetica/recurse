@@ -2,7 +2,10 @@ import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import { join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
+import { openExplorer } from "./explorer_support";
+import { openFiles, openListedFile } from "./files_support";
+import { selectAcross } from "./pointer_selection";
 import { navigationPng, rectanglePdf } from "./server/media";
 import {
   captureErrors,
@@ -12,7 +15,120 @@ import {
   type BrowserTest,
 } from "./harness";
 import { checkedTap, expectHitCorners } from "./page_checks";
-import { dispatchArtifactSelection } from "./artifact_support";
+import {
+  commentHighlights,
+  dispatchArtifactSelection,
+  submitArtifactComments,
+} from "./artifact_support";
+
+// Feature: #4610 One plugin shows Makefile targets in linked documents, Explorer and Files.
+export const pluginFileView: BrowserTest = async (browser, base, data) => {
+  const folder = join(data, "data", "plugins", "targets");
+  await mkdir(folder, { recursive: true });
+  await writeFile(
+    join(folder, "plugin.json"),
+    JSON.stringify({ name: "targets" }),
+  );
+  await writeFile(
+    join(folder, "web.ts"),
+    `import type { PluginWeb } from "recurse/plugin";
+    export default ({ wrap, view }: PluginWeb) => {
+      wrap("file.view", next => async (body, file, signal) => {
+        if (file.name !== "Makefile") {
+          await new Promise(requestAnimationFrame);
+          body.classList.add("targets-view");
+          if (file.name === "tasks.txt" && file.edit) {
+            file.edit.change(file.text + " work");
+            throw new Error("Cannot finish opening the editor");
+          }
+          return next(body,file,signal);
+        }
+        const text = file.text ?? await (await fetch(file.url,{signal})).text();
+        return view(body,{agent:file.agent,url:file.url,name:"targets.txt",text:"Target: "+text.split(":")[0]},signal);
+      });
+      wrap("file.view", next => (body, file, signal) => next(body, {...file}, signal));
+    };`,
+  );
+  const toggle = async (action: string) => {
+    const result = await fetch(base + "api/settings/plugins/own", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: new URL(base).origin,
+      },
+      body: JSON.stringify({ name: "targets", action }),
+    });
+    expect(result.ok).toBe(true);
+  };
+  const store = {
+    artifactsDir: join(data, "data", "artifact_repos"),
+    trashDir: join(data, "data", "trash"),
+  };
+  const owner = rootAgentId();
+  const artifact = await artifacts.create(store, { owner, title: "Build" });
+  const workdir = String(artifact.repo_path);
+  await writeFile(join(workdir, "index.md"), "[Targets](Makefile)");
+  await writeFile(join(workdir, "Makefile"), "build:\n");
+  await writeFile(join(workdir, "tasks.txt"), "Pending");
+  await artifacts.publish(store, owner, String(artifact.id));
+  const { agent } = await postFixture(base, "seed-file-edit", {
+    agent: "build-targets",
+    workdir,
+  });
+  const files = await postFixture(base, "seed-files-pane");
+  const { demo } = await postFixture(base, "seed-published-media");
+  await toggle("on");
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 844 },
+  });
+  try {
+    await openFiles(page, base, files.demo);
+    await openListedFile(page, "browser-notes.txt");
+    await selectAcross(page.locator(".files-detail:visible pre"), "bounded");
+    await browserExpect(page.locator(".report-comment-popover")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.goto(`${base}#agent=${owner}&artifact=${artifact.id}`);
+    await page.getByRole("link", { name: "Targets", exact: true }).click();
+    await browserExpect(page.locator(".artifact-doc pre")).toHaveText(
+      "Target: build",
+    );
+    await page.goto(`${base}#agent=${agent}`);
+    await openExplorer(page, 1280);
+    await page.locator('.explorer-row[data-path="Makefile"]').click();
+    await browserExpect(page.locator(".explorer-code pre")).toHaveText(
+      "Target: build",
+    );
+    await page.goto(`${base}#agent=${demo}`);
+    await page.getByRole("button", { name: "Open Makefile in Files" }).click();
+    await browserExpect(page.locator(".files-detail:visible pre")).toHaveText(
+      "Target: all",
+    );
+    const editor = await browser.newPage({
+      viewport: { width: 1280, height: 844 },
+    });
+    await editor.goto(`${base}#agent=${agent}`);
+    await openExplorer(editor, 1280);
+    await editor.locator('.explorer-row[data-path="tasks.txt"]').click();
+    const code = editor.locator(".explorer-code .cm-content");
+    await browserExpect(code).toHaveText("Pending work");
+    await code.click();
+    await editor.keyboard.press("Control+End");
+    await editor.keyboard.type(" draft");
+    await browserExpect(editor.locator(".targets-view .cm-content")).toHaveText(
+      "Pending work draft",
+    );
+    await toggle("off");
+    await browserExpect(editor.locator(".targets-view")).toHaveCount(0);
+    await browserExpect(code).toHaveText("Pending work draft");
+    await browserExpect(
+      page.locator(".files-detail:visible"),
+    ).not.toContainText("Target: all");
+    await editor.close();
+  } finally {
+    await page.close();
+    await toggle("off");
+  }
+};
 
 // Regression: #4099 Box drags lost editor focus. #3363 #3397 #3674 #4008 Sibling Markdown stays in the Artifact pane, supports browser history, and keeps focus while the list refreshes.
 export const artifactLinks: BrowserTest = async (browser, base, data) => {
@@ -115,7 +231,7 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
     await page.evaluate(
       ([event, agentId]) =>
         window.dispatchEvent(new CustomEvent(event, { detail: { agentId } })),
-      ["recurse:artifacts-refresh", owner],
+      ["recurse:revision:artifacts", owner],
     );
     await listWasHeld;
     await tap(architecture);
@@ -352,7 +468,18 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
     await popover
       .locator("textarea")
       .fill("Reply only Sibling feedback accepted");
+    const delivered = page.waitForRequest(
+      (request) =>
+        new URL(request.url()).pathname ===
+        `/api/conversations/${owner}/deliver`,
+    );
     await popover.locator(".report-comment-popover-submit").click();
+    await submitArtifactComments(page, phone ? "touch" : "mouse");
+    const comment = (await delivered).postDataJSON().content;
+    expect(comment).toContain(
+      `/artifact_repos/${owner}/${artifact.id}/sub/architecture.md`,
+    );
+    expect(comment).toContain(version);
     if (phone) {
       await pane.getByRole("link", { name: "Overview", exact: true }).click();
       await overview.waitFor();
@@ -362,18 +489,9 @@ export const artifactLinks: BrowserTest = async (browser, base, data) => {
         .getByRole("heading", { name: "System architecture", exact: true })
         .waitFor();
     }
-    const delivered = page.waitForRequest(
-      (request) =>
-        new URL(request.url()).pathname ===
-        `/api/conversations/${owner}/deliver`,
-    );
-    await pane.locator(".report-sendbar-send").click();
-    const comment = (await delivered).postDataJSON().content;
-    expect(comment).toContain(
-      `/artifact_repos/${owner}/${artifact.id}/sub/architecture.md`,
-    );
-    expect(comment).toContain(version);
-    await pane.locator(".report-comment-edit").waitFor({ state: "detached" });
+    await browserExpect
+      .poll(() => commentHighlights(page))
+      .toEqual(Array(phone ? 2 : 1).fill("Versioned details."));
     const end = pane.getByRole("link", {
       name: "Return to project overview",
       exact: true,

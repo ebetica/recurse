@@ -17,9 +17,9 @@ echo "bun: $BUN"
 
 # 2. Build the TypeScript + lit frontend. Without a built web/dist, local mode
 # 404s on /static/app.js.
-echo "Building the frontend with 'bun run build'..."
+echo "Building the frontend..."
 "$BUN" src/launcher/dependencies.ts
-"$BUN" run build
+"$BUN" src/launcher/frontend_assets.ts --bundle
 
 # ./recurse runs this setup step inline before launching, so it silences the
 # closing "start with…" note (it's already starting).

@@ -6,6 +6,6 @@ self.onmessage = async ({ data }: MessageEvent) => {
   gate.postMessage("held");
   await released;
   gate.close();
-  await import("../../../../src/artifacts/markdown_check.worker.ts");
+  await import("../../../../src/shared/markdown/markdown_check.worker.ts");
   self.onmessage!({ data } as MessageEvent);
 };

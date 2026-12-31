@@ -106,10 +106,10 @@ export const tests: BrowserTest[] = [
       );
       await page.goto(base);
       await page.locator("#settings-btn").click();
-      await page.locator('#settings-nav button[data-cat="remotes"]').click();
+      await page.locator('#settings-nav button[data-cat="access"]').click();
       const overview = page.locator(".settings-section").filter({
         has: page.getByRole("heading", {
-          name: "Connected remotes",
+          name: "Remotes",
           exact: true,
         }),
       });

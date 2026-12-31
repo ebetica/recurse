@@ -5,6 +5,7 @@ import {
   readdir,
   rm,
   truncate,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -130,4 +131,35 @@ test("a streamed upload stops at its cap and leaves no staged bytes", () =>
     ).rejects.toThrow("file is too large (max 0 MB)");
     expect(pulled).toBeLessThan(10);
     expect(await readdir(collection)).toEqual([]);
+  }));
+
+// Regression: #4360 one upload read every stored file's manifest and deleted the bytes of any it could not read
+test("an upload removes interrupted leftovers and keeps every stored file", () =>
+  withCollection(async (collection) => {
+    const add = (name: string) =>
+      addUpload(collection, "owner", new Uint8Array([1]), name);
+    const stored = String((await add("stored.bin")).id);
+    await writeFile(join(collection, `${stored}.json`), "unreadable");
+    const interrupted = "f".repeat(32);
+    const receiving = `.${interrupted}.blob.receiving.part`;
+    const abandoned = `.${interrupted}.blob.abandoned.part`;
+    for (const name of [
+      `${interrupted}.blob`,
+      `.${interrupted}.json.crashed.tmp`,
+      receiving,
+      abandoned,
+    ])
+      await writeFile(join(collection, name), "partial");
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    await utimes(join(collection, abandoned), old, old);
+    const added = String((await add("added.bin")).id);
+    expect((await readdir(collection)).sort()).toEqual(
+      [
+        `${stored}.blob`,
+        `${stored}.json`,
+        `${added}.blob`,
+        `${added}.json`,
+        receiving,
+      ].sort(),
+    );
   }));

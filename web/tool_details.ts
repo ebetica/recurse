@@ -3,6 +3,7 @@
 // Payloads render as escaped selectable text, never executable markup.
 // Focus may inline bounded full commands; cross-agent summaries cannot.
 
+import { PAGE_READ } from "./api.js";
 import { html, nothing, type TemplateResult } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor, resolveUrl } from "./backends/backend.js";
@@ -29,7 +30,7 @@ interface DetailEntry {
 }
 
 const defaultLoader: JsonLoader = async (url, cid) => {
-  const response = await backendFor(cid).api(url);
+  const response = await backendFor(cid).api(url, {}, PAGE_READ);
   if (!response.ok)
     throw new Error(
       response.status === 404 ? "Details unavailable" : "Couldn't load details",

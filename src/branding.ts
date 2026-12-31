@@ -60,7 +60,7 @@ export async function readBrand(path: string): Promise<Brand> {
 }
 
 /** Accept PNG signatures or an SVG root; serve scripts inertly. */
-function brandIcon(bytes: Uint8Array): Icon {
+export function brandIcon(bytes: Uint8Array): Icon {
   if (!bytes.length || bytes.length > MAX_ICON_BYTES)
     throw new Error("Choose a PNG or SVG icon up to 1 MiB.");
   const png = Buffer.from(bytes.subarray(0, 8)).equals(

@@ -100,7 +100,18 @@ function serve() {
       process.stderr.write("secret-looking-stderr-should-never-escape\n");
       process.exit(17);
     }
-    if (name === "echo") return text(`echo:${input.text}`);
+    if (name === "echo") {
+      const gate = argv
+        .find((arg) => arg.startsWith("--echo-gate="))
+        ?.slice(12);
+      const deadline = Date.now() + 30_000;
+      while (gate && !existsSync(gate)) {
+        if (Date.now() >= deadline)
+          throw new Error(`Echo gate did not open: ${gate}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      return text(`echo:${input.text}`);
+    }
     if (name === "env")
       return text(`env:${process.env[input.name] ?? "(unset)"}`);
     if (name === "env_names")

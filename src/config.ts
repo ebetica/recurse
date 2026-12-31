@@ -1,9 +1,8 @@
 // Instance paths and cached Settings files. Server snapshots refresh off-thread;
 // zero-window CLI reads stay synchronous.
 import { ConfigFiles, isObject, valueError } from "./config_files";
-import { EffortLadder, ModelCatalog } from "./models";
+import { EffortLadder, ModelCatalog, SafetyReviewRoutes } from "./models";
 import { recordMessage } from "./observability/runtime_logging";
-import { SafetyReviewRoutes } from "./safety_review";
 import { PermissionSets } from "./permissions";
 import { join, resolve } from "node:path";
 import {
@@ -12,6 +11,13 @@ import {
   type Environment,
   type StatePaths,
 } from "./state_paths";
+
+function validSwitches(data: unknown): data is Record<string, unknown> {
+  return (
+    isObject(data) &&
+    (!("sandbox" in data) || typeof data.sandbox === "boolean")
+  );
+}
 
 interface ConfigOptions {
   readonly env?: Environment;
@@ -26,10 +32,10 @@ interface ConfigOptions {
   readonly storedCustomProviders?: () => Iterable<string>;
   readonly warn?: (event: string, fields: Record<string, number>) => void;
 }
-const AGENT_HISTORY_RETENTION_DAYS = 90;
-const DEFAULT_MAXIMUM_CONTEXT_WINDOW = 400_000;
-const MINIMUM_CONTEXT_WINDOW = 64_000;
-const MAXIMUM_CONTEXT_WINDOW = 1_000_000;
+export const AGENT_HISTORY_RETENTION_DAYS = 90;
+export const DEFAULT_MAXIMUM_CONTEXT_WINDOW = 400_000;
+export const MINIMUM_CONTEXT_WINDOW = 64_000;
+export const MAXIMUM_CONTEXT_WINDOW = 1_000_000;
 
 // Server Settings file-read cache window.
 export const SETTINGS_RECHECK_MS = 1000;
@@ -98,6 +104,7 @@ export class Config {
         join(this.paths.CONFIG_DIR, "prompt-cache-warming.json"),
         join(this.paths.CONFIG_DIR, "idle-compaction.json"),
         join(this.paths.CONFIG_DIR, "run-hooks.json"),
+        join(this.paths.CONFIG_DIR, "plugins.json"),
         this.safetyReview.settingsPath,
         this.permissions.path,
       ].map((path) => this.settingsFiles.refresh(path)),
@@ -143,39 +150,76 @@ export class Config {
     return value;
   }
 
-  keepPromptCacheWarm(): boolean {
-    const data = this.settingsFiles.json(
-      join(this.paths.CONFIG_DIR, "prompt-cache-warming.json"),
-    );
-    return !isObject(data) || data.enabled !== false;
+  /** A repaired switches file alone doesn't account for choices in old builds. */
+  loadingPlugins?: boolean;
+  private readonly switchDefaults: Record<string, boolean> = {};
+  private pendingSwitches?: Record<string, boolean>;
+  migratePluginSwitches(choices: Record<string, boolean>) {
+    this.pendingSwitches = { ...this.pendingSwitches, ...choices };
+    return this.setPluginSwitches();
   }
 
-  async setKeepPromptCacheWarm(value: unknown): Promise<boolean> {
-    if (typeof value !== "boolean")
-      throw valueError("Keep prompt cache warm must be a boolean");
-    await this.settingsFiles.writeJson(
-      join(this.paths.CONFIG_DIR, "prompt-cache-warming.json"),
-      { enabled: value },
-    );
-    return value;
+  migrateHooksSwitch() {
+    return this.migrateSwitch("hooks", "run-hooks");
   }
 
-  /** The "Run hooks" switch; on unless turned off. */
+  async migrateSwitch(name: string, previous: string): Promise<void> {
+    if (typeof this.pluginSwitches()[name] === "boolean") return;
+    const { value: saved, text } = this.settingsFiles.versioned(
+      join(this.paths.CONFIG_DIR, `${previous}.json`),
+    );
+    if (text === undefined) return;
+    if (!isObject(saved) || typeof saved.enabled !== "boolean") {
+      if (name === "hooks") return;
+      this.switchDefaults[name] = false;
+      throw new Error(
+        `Cannot read ${previous}.json. Off until next start or an explicit choice.`,
+      );
+    }
+    await this.migratePluginSwitches({ [name]: saved.enabled });
+  }
+
   runHooks(): boolean {
-    const data = this.settingsFiles.json(
-      join(this.paths.CONFIG_DIR, "run-hooks.json"),
-    );
-    return !isObject(data) || data.enabled !== false;
+    return this.pluginSwitches().hooks !== false;
   }
 
-  async setRunHooks(value: unknown): Promise<boolean> {
-    if (typeof value !== "boolean")
-      throw valueError("Run hooks must be a boolean");
-    await this.settingsFiles.writeJson(
-      join(this.paths.CONFIG_DIR, "run-hooks.json"),
-      { enabled: value },
-    );
-    return value;
+  /** Plugins the user switched on or off, by name (extensions/plugins.ts). */
+  pluginSwitches(): Record<string, unknown> {
+    const path = join(this.paths.CONFIG_DIR, "plugins.json");
+    const { value: data, text } = this.settingsFiles.versioned(path);
+    if (text !== undefined && !validSwitches(data))
+      return { sandbox: null, settings: false, hooks: false };
+    const saved = isObject(data) ? data : {};
+    return { ...this.switchDefaults, ...saved, ...this.pendingSwitches };
+  }
+
+  setPluginSwitch(name: string, on: boolean) {
+    return this.setPluginSwitches((saved) => {
+      saved[name] = on;
+    });
+  }
+  async setPluginSwitches(
+    update?: (saved: Record<string, unknown>) => void,
+  ): Promise<void> {
+    const path = join(this.paths.CONFIG_DIR, "plugins.json");
+    const pending = this.pendingSwitches;
+    await this.settingsFiles.write(path, async () => {
+      const saved: unknown = await Bun.file(path)
+        .json()
+        .catch((error: NodeJS.ErrnoException) =>
+          error.code === "ENOENT" ? {} : null,
+        );
+      if (!validSwitches(saved))
+        throw valueError(
+          `${path} can't be read, so nothing was changed. Fix or delete the file, then try again.`,
+        );
+      for (const [name, on] of Object.entries(pending ?? {}))
+        if (!(name in saved) || typeof saved[name] === "boolean")
+          saved[name] = on;
+      update?.(saved);
+      return { text: JSON.stringify(saved), value: undefined };
+    });
+    if (pending === this.pendingSwitches) this.pendingSwitches = undefined;
   }
 
   compactIdleConversations(): boolean {

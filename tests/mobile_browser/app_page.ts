@@ -114,3 +114,20 @@ export async function focusComposer(page: Page): Promise<void> {
   await waitForLayout(page);
   await page.locator("#input:enabled").focus();
 }
+
+export async function askFor(page: Page, answer: string) {
+  await page.locator("#input").fill(`Reply only ${answer}`);
+  await page.locator("#input").press("Enter");
+  const reply = page.locator(".msg.assistant p", { hasText: answer });
+  await reply.waitFor();
+  return reply;
+}
+
+export async function copyAll(page: Page): Promise<string[]> {
+  await page.evaluate(() => navigator.clipboard.writeText("Before the copy"));
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Control+c");
+  return (await page.evaluate(() => navigator.clipboard.readText())).split(
+    "\n",
+  );
+}

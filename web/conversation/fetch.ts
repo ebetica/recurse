@@ -32,6 +32,7 @@ import {
 } from "../panes.js";
 import {
   configurePendingMessageRefresh,
+  acceptedOptimisticEntries,
   optPending,
 } from "../pending-queue/index.js";
 import {
@@ -425,13 +426,15 @@ function applyFrameRunState(id: string, page: ViewPage, at: number) {
     conv.status === page.turn_status &&
     (conv.active_run ?? null) === run &&
     (conv.active_run_start ?? null) === start &&
-    JSON.stringify(conv.running_hooks) === JSON.stringify(page.running_hooks)
+    JSON.stringify(conv.running_hooks) === JSON.stringify(page.running_hooks) &&
+    JSON.stringify(conv.questions) === JSON.stringify(page.questions)
   )
     return;
   conv.status = page.turn_status as Conversation["status"];
   conv.active_run = run;
   conv.active_run_start = start;
   conv.running_hooks = page.running_hooks;
+  conv.questions = page.questions;
   state.openConvHash = convHash(conv);
   renderConv(conv);
 }
@@ -543,6 +546,7 @@ export async function refreshConv(
     conv.active_run = current.active_run;
     conv.active_run_start = current.active_run_start;
     conv.running_hooks = current.running_hooks;
+    conv.questions = current.questions;
     conv.run_state_clock = current.run_state_clock;
   } else {
     latestRunRead = { id, started: requestedAt };
@@ -575,6 +579,8 @@ export async function refreshConv(
     notePaneConversationRendered(id);
     notePollActivity();
   }
+  // The rows read alongside this metadata may predate a send's placement.
+  if (acceptedOptimisticEntries(optPending(id)).length) catchUpRowThread(id);
   noteRefreshApplied(id);
   applyFreshness();
   syncPanes();

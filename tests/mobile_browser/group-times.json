@@ -3,6 +3,9 @@
   "codeHead": "c2b92dae4ef6d35b3b3b0c551654274dfa66761b",
   "workers": 8,
   "unmeasured": {
+    "changes-comments": "Uses the previous table's median weight until the next full eight-worker run records the merged group.",
+    "artifact-image-comments": "Uses the previous table's median weight until the next full eight-worker run records the split groups.",
+    "window-selection": "Uses the previous table's median weight until the next full eight-worker run records the split groups.",
     "files": "Uses the previous table's median weight until the next full eight-worker run records the split groups.",
     "files-comments": "Uses the previous table's median weight until the next full eight-worker run records the split groups.",
     "files-viewers": "Uses the previous table's median weight until the next full eight-worker run records the split groups.",
@@ -11,9 +14,7 @@
   "seconds": {
     "active-agents": 6.066906952999999,
     "artifact-check": 25.002983529999998,
-    "changes-comment-bar": 7.594026354,
     "changes-expand": 7.768664432999998,
-    "comment-refresh": 4.990502901,
     "compact-rows": 26.392830476999997,
     "composer": 34.586816125,
     "conversation-title": 7.406544375000005,
@@ -30,7 +31,6 @@
     "image-drawing": 16.80776958600001,
     "image-swipe": 23.438757240000005,
     "layout-wait": 3.950196114999999,
-    "line-comments": 10.660684836,
     "live-tools": 139.392300626,
     "mcp-settings": 17.499938399999984,
     "message-markdown": 9.148832156999998,

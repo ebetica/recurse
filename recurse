@@ -71,13 +71,9 @@ fi
 # src/local.ts may need to finish a mismatched generation's frontend build. This
 # flag records that ./scripts/ensure-rtk.sh completed successfully in this launcher.
 export RECURSE_MANAGED_BUILD_READY=1
-if [ "${1:-}" = serve ]; then
-  shift
-  exec "$BUN" src/environments/serve/cli.ts "$@"
-fi
-if [ "${1:-}" = environment ]; then
-  shift
-  exec "$BUN" src/environments/manage_cli.ts "$@"
+if [[ ${1:-} = serve || ${1:-} = environment ]] ||
+  { [[ ${1:-} =~ ^[a-z][a-z0-9-]*$ ]] && compgen -G "src/extensions/plugins/*/commands/$1.ts" >/dev/null; }; then
+  exec "$BUN" src/plugin_command.ts "$@"
 fi
 if [ "${1:-}" = api-key ]; then
   shift

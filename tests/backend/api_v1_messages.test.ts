@@ -11,7 +11,7 @@ import {
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Static } from "typebox";
 import { Value } from "typebox/value";
-import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
+import { setSafetyReviewOff } from "../../src/safety/durable";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import { apiSchema } from "../../src/shared/api_v1_schema";
 import { held, until } from "./fixtures/durable_host/host";
@@ -23,8 +23,11 @@ test("send v1 message through the fake provider", async () => {
   const { root, env } = appWorld({ password: true });
   seedPiModelList(join(root, "data", "config"));
   const app = await buildApp({ env, sink: new WebLogSink(() => {}) });
-  const faux = fauxProvider();
-  const reply = `v1 reply ${"x".repeat(1100)}`;
+  const faux = fauxProvider({
+    tokensPerSecond: 300,
+    tokenSize: { min: 12, max: 12 },
+  });
+  const reply = `v1 reply \u2028${"x".repeat(1100)}`;
   faux.setResponses([
     fauxAssistantMessage(
       [
@@ -93,7 +96,31 @@ test("send v1 message through the fake provider", async () => {
       });
     }
     expect(faux.state.callCount).toBe(0);
-    const sent = await post({ text: "hello v1", client_message_id: "v1-test" });
+    const base = `${running.url}/api/v1/agents/${target}`;
+    for (const body of [
+      { safety_review: false },
+      { permissions: "Full access" },
+    ]) {
+      const denied = await fetch(base, {
+        headers,
+        method: "PATCH",
+        body: JSON.stringify({ title: "not applied", ...body }),
+      });
+      expect(denied.status).toBe(403);
+    }
+    expect(await (await fetch(base, { headers })).json()).toMatchObject({
+      title: "Receiver",
+    });
+    const stream = await fetch(`${base}/events`, { headers });
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.getReader();
+    const decoder = new TextDecoder();
+    const notices: string[] = [];
+    const stop = app.instance.events.subscribe((event) => {
+      if ("agent" in event && event.agent === target) notices.push(event.type);
+    });
+    const text = `hello v1 ${"x".repeat(32768)}`;
+    const sent = await post({ text, client_message_id: "v1-test" });
     expect(sent.status).toBe(200);
     expect(sent.headers.get("cache-control")).toBe("no-store");
     const result = (await sent.json()) as { message_id: string };
@@ -110,6 +137,42 @@ test("send v1 message through the fake provider", async () => {
     expect(((await retry.json()) as { message_id: string }).message_id).toBe(
       result.message_id,
     );
+    let events = "";
+    let partial = false;
+    const eventSchema =
+      apiSchema.routes["GET /api/v1/agents/{id}/events"].response;
+    let last: Static<typeof eventSchema> | undefined;
+    while (
+      !last ||
+      last.running ||
+      !last.replies.some((r) => r.text === reply)
+    ) {
+      const chunk = await reader.read();
+      if (chunk.done) throw new Error("reply stream ended early");
+      events += decoder.decode(chunk.value, { stream: true });
+      const frames = events.split("\n\n");
+      events = frames.pop()!;
+      for (const frame of frames) {
+        const data = frame.match(/^data: ([^\r\n]+)$/m)?.[1];
+        if (!data) continue;
+        last = JSON.parse(data) as Static<typeof eventSchema>;
+        expect(Value.Check(eventSchema, last)).toBe(true);
+        if (
+          last.running &&
+          last.replies.some(
+            (r) =>
+              r.live &&
+              r.text.startsWith("v1 reply") &&
+              r.text !== reply &&
+              reply.startsWith(r.text),
+          )
+        )
+          partial = true;
+      }
+    }
+    await reader.cancel();
+    expect(partial).toBe(true);
+    expect(last.running).toBe(false);
     const get = (query = "") =>
       fetch(`${running.url}/api/v1/agents/${target}/messages${query}`, {
         headers,
@@ -150,7 +213,32 @@ test("send v1 message through the fake provider", async () => {
     expect(toolCall.args?.length).toBe(200);
     expect(toolResult.text).toContain("v1-tool");
     expect(toolResult.truncated).toBe(true);
+    const call = last.calls[0]!;
+    expect(call.tool).toBe("bash");
+    const detail = await fetch(`${base}/tool-calls/${call.id}`, { headers });
+    expect(await detail.json()).toMatchObject({
+      status: "finished",
+      input: { command: expect.stringContaining("x".repeat(250)) },
+    });
+    const prompt = await fetch(`${base}/prompt`, { headers });
+    expect(await prompt.json()).toMatchObject({ capture_status: "captured" });
+    expect((await fetch(`${base}/usage`, { headers })).status).toBe(200);
+    expect(
+      (await fetch(`${base}/prompt?offset=${assistant.cursor}`, { headers }))
+        .status,
+    ).toBe(200);
+    const found = await fetch(
+      `${running.url}/api/v1/search?q=hello&target=${target}`,
+      { headers },
+    );
+    expect(found.status).toBe(200);
+    expect(await found.json()).toMatchObject({
+      hits: [{ agent: target, snippet: expect.stringContaining("hello v1") }],
+    });
     const full = (await (await get("?full=true")).json()) as typeof page;
+    expect(
+      full.messages.find((message) => message.kind === "user")?.text,
+    ).toContain(text);
     expect(full.messages.find((message) => message.text === reply)?.text).toBe(
       reply,
     );
@@ -194,10 +282,40 @@ test("send v1 message through the fake provider", async () => {
       if (Date.now() > deadline) throw new Error("first turn did not finish");
       await Bun.sleep(20);
     }
+    await until(() => notices.includes("agent.finished"));
+    expect(notices).toEqual([
+      "message.arrived",
+      "agent.started",
+      "agent.finished",
+    ]);
+    const writing = held(fauxAssistantMessage("first answer"));
+    faux.setResponses([writing.step, fauxAssistantMessage("next answer")]);
+    notices.length = 0;
+    await post({ text: "start writing" });
+    await writing.started;
+    await post({ text: "queue behind" });
+    writing.release();
+    await until(
+      () => notices.filter((event) => event === "agent.finished").length === 2,
+    );
+    stop();
+    expect(notices.filter((event) => event === "message.arrived")).toHaveLength(
+      2,
+    );
     const active = held(fauxAssistantMessage("interrupted"));
     faux.setResponses([active.step, fauxAssistantMessage("replacement reply")]);
     await post({ text: "hold this turn" });
     await active.started;
+    const waiting = (await (await post({ text: "withdraw this" })).json()) as {
+      message_id: string;
+    };
+    const queued = `${base}/messages/${encodeURIComponent(waiting.message_id)}`;
+    expect((await fetch(queued, { headers, method: "DELETE" })).status).toBe(
+      200,
+    );
+    expect(
+      (await fetch(`${queued}/retry`, { headers, method: "POST" })).status,
+    ).toBe(404);
     const interrupted = await post({
       text: "replace this turn",
       interrupt: true,

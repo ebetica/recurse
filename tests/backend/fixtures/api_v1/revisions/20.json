@@ -1,0 +1,4656 @@
+{
+  "api": 1,
+  "revision": 20,
+  "routes": {
+    "PATCH /api/v1/agents/{id}": {
+      "request": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Model for the next message. Choose either model or effort."
+          },
+          "effort": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6
+          },
+          "permissions": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "description": "A named permission set."
+              },
+              {
+                "type": "object",
+                "required": ["remove"],
+                "properties": {
+                  "remove": {
+                    "type": "object",
+                    "required": ["field"],
+                    "properties": {
+                      "field": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "const": "tools"
+                          },
+                          {
+                            "type": "string",
+                            "const": "environments"
+                          },
+                          {
+                            "type": "string",
+                            "const": "folders"
+                          },
+                          {
+                            "type": "string",
+                            "const": "messages"
+                          },
+                          {
+                            "type": "string",
+                            "const": "websites"
+                          }
+                        ]
+                      },
+                      "entry": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          },
+          "safety_review": {
+            "type": "boolean"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "taken_over": {
+            "type": "boolean"
+          }
+        },
+        "minProperties": 1,
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "DELETE /api/v1/agents/{id}": {
+      "response": {
+        "type": "object",
+        "required": ["id", "deleting"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "deleting": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      }
+    },
+    "POST /api/v1/agents/{id}/stop": {
+      "request": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stop only this run. Omit for the current run or idle background processes."
+          }
+        },
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": ["id", "stopped"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "stopped": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "POST /api/v1/agents/{id}/clear": {
+      "response": {
+        "type": "object",
+        "required": ["id", "action", "queued"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "const": "clear"
+          },
+          "queued": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "POST /api/v1/agents/{id}/side-conversations": {
+      "request": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["id", "message_id"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "POST /api/v1/agents/{id}/promote": {
+      "response": {
+        "type": "object",
+        "required": ["id", "promoting"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "promoting": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      }
+    },
+    "GET /api/v1/agents/{id}/prompt": {
+      "query": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Message cursor. Omit for the latest model request."
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["system"],
+        "properties": {
+          "system": {
+            "type": "string"
+          },
+          "request": {},
+          "capture_status": {
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "driving": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "GET /api/v1/agents/{id}/usage": {
+      "response": {
+        "type": "object",
+        "required": ["context", "tokens"],
+        "properties": {
+          "context": {
+            "type": "object",
+            "required": [
+              "model",
+              "used_tokens",
+              "context_window",
+              "unused_tokens"
+            ],
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "used_tokens": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "context_window": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "unused_tokens": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "tokens": {
+            "type": "object",
+            "required": [
+              "own",
+              "live_subagents",
+              "deleted_subagents",
+              "total",
+              "since"
+            ],
+            "properties": {
+              "own": {
+                "type": "object",
+                "required": ["input", "output", "cache_read", "cache_write"],
+                "properties": {
+                  "input": {
+                    "type": "number"
+                  },
+                  "output": {
+                    "type": "number"
+                  },
+                  "cache_read": {
+                    "type": "number"
+                  },
+                  "cache_write": {
+                    "type": "number"
+                  }
+                }
+              },
+              "live_subagents": {
+                "type": "object",
+                "required": ["input", "output", "cache_read", "cache_write"],
+                "properties": {
+                  "input": {
+                    "type": "number"
+                  },
+                  "output": {
+                    "type": "number"
+                  },
+                  "cache_read": {
+                    "type": "number"
+                  },
+                  "cache_write": {
+                    "type": "number"
+                  }
+                }
+              },
+              "deleted_subagents": {
+                "type": "object",
+                "required": ["input", "output", "cache_read", "cache_write"],
+                "properties": {
+                  "input": {
+                    "type": "number"
+                  },
+                  "output": {
+                    "type": "number"
+                  },
+                  "cache_read": {
+                    "type": "number"
+                  },
+                  "cache_write": {
+                    "type": "number"
+                  }
+                }
+              },
+              "total": {
+                "type": "object",
+                "required": ["input", "output", "cache_read", "cache_write"],
+                "properties": {
+                  "input": {
+                    "type": "number"
+                  },
+                  "output": {
+                    "type": "number"
+                  },
+                  "cache_read": {
+                    "type": "number"
+                  },
+                  "cache_write": {
+                    "type": "number"
+                  }
+                }
+              },
+              "since": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /api/v1/search": {
+      "query": {
+        "type": "object",
+        "required": ["q"],
+        "properties": {
+          "q": {
+            "type": "string"
+          },
+          "or": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Repeat or for each alternative."
+          },
+          "target": {
+            "type": "string",
+            "description": "Agent to search. Set all=true instead for all agents."
+          },
+          "tree": {
+            "type": "boolean"
+          },
+          "all": {
+            "type": "boolean"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "conversation": {
+            "type": "boolean"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "user"
+              },
+              {
+                "type": "string",
+                "const": "assistant"
+              },
+              {
+                "type": "string",
+                "const": "agent"
+              },
+              {
+                "type": "string",
+                "const": "tool"
+              },
+              {
+                "type": "string",
+                "const": "tool-result"
+              }
+            ]
+          },
+          "since": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["hits", "truncated"],
+        "properties": {
+          "hits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "agent",
+                "cid",
+                "entry",
+                "time",
+                "role",
+                "snippet",
+                "path",
+                "line"
+              ],
+              "properties": {
+                "agent": {
+                  "type": "string"
+                },
+                "cid": {
+                  "type": "string"
+                },
+                "entry": {
+                  "type": "number"
+                },
+                "time": {
+                  "type": "number"
+                },
+                "role": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "user"
+                    },
+                    {
+                      "type": "string",
+                      "const": "assistant"
+                    },
+                    {
+                      "type": "string",
+                      "const": "agent"
+                    },
+                    {
+                      "type": "string",
+                      "const": "tool"
+                    },
+                    {
+                      "type": "string",
+                      "const": "tool-result"
+                    }
+                  ]
+                },
+                "snippet": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "GET /api/v1/agents/{id}/events": {
+      "raw": true,
+      "response": {
+        "type": "object",
+        "required": ["running", "replies", "calls"],
+        "properties": {
+          "running": {
+            "type": "boolean"
+          },
+          "replies": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "text", "live"],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "live": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "calls": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "tool"],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "tool": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "Server-sent events. Each reply event replaces the recent assistant texts and tool calls, including unfinished ones. Use call ids with /tool-calls/{call}. On reconnect the stream sends the latest state again and does not replay missed events."
+      }
+    },
+    "DELETE /api/v1/agents/{id}/messages/{message}": {
+      "response": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      }
+    },
+    "POST /api/v1/agents/{id}/messages/{message}/retry": {
+      "response": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      }
+    },
+    "GET /api/v1/agents/{id}/tool-calls/{call}": {
+      "response": {
+        "type": "object",
+        "required": ["id", "tool", "status", "input", "result", "update"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "input": {},
+          "result": {},
+          "update": {}
+        }
+      }
+    },
+    "GET /api/v1/events": {
+      "raw": true,
+      "query": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "refresh"
+              }
+            }
+          },
+          {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": ["type", "agent", "conversation"],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "agent.started"
+                  },
+                  "agent": {
+                    "type": "string"
+                  },
+                  "conversation": {
+                    "type": "string"
+                  },
+                  "run": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["type", "agent", "conversation", "aborted"],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "agent.finished"
+                  },
+                  "agent": {
+                    "type": "string"
+                  },
+                  "conversation": {
+                    "type": "string"
+                  },
+                  "run": {
+                    "type": "string"
+                  },
+                  "aborted": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["type", "agent"],
+                "properties": {
+                  "type": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "agent.created"
+                      },
+                      {
+                        "type": "string",
+                        "const": "agent.deleted"
+                      },
+                      {
+                        "type": "string",
+                        "const": "agent.restored"
+                      },
+                      {
+                        "type": "string",
+                        "const": "agent.renamed"
+                      },
+                      {
+                        "type": "string",
+                        "const": "agent.moved"
+                      },
+                      {
+                        "type": "string",
+                        "const": "message.arrived"
+                      }
+                    ]
+                  },
+                  "agent": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["type"],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "setting.changed"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "description": "Server-sent events. Each connection starts with refresh: read the current lists again, since missed events (including deletions) are not replayed. A slow reader can also receive refresh instead of pending events. The agent filter includes descendants and excludes settings. Read the affected agent or settings for current values."
+      }
+    },
+    "POST /api/v1/agents/{id}/restore": {
+      "request": {
+        "type": "object",
+        "properties": {
+          "parent": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": ["agent"],
+        "properties": {
+          "agent": {
+            "type": "object",
+            "required": [
+              "id",
+              "parent",
+              "title",
+              "status",
+              "status_reason",
+              "queued",
+              "background_shells",
+              "monitor_shells",
+              "taken_over",
+              "workdir",
+              "updated",
+              "context"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "parent": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "status": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "idle"
+                  },
+                  {
+                    "type": "string",
+                    "const": "running"
+                  },
+                  {
+                    "type": "string",
+                    "const": "stopping"
+                  },
+                  {
+                    "type": "string",
+                    "const": "interrupted"
+                  },
+                  {
+                    "type": "string",
+                    "const": "error"
+                  },
+                  {
+                    "type": "string",
+                    "const": "deleting"
+                  },
+                  {
+                    "type": "string",
+                    "const": "unknown"
+                  }
+                ]
+              },
+              "status_reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "queued": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "background_shells": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "monitor_shells": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "taken_over": {
+                "type": "boolean"
+              },
+              "side_of": {
+                "type": "string"
+              },
+              "workdir": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Configured initial work directory; not the current chdir directory."
+              },
+              "environment": {
+                "type": "string",
+                "description": "The agent's current environment (where its tools run); absent when local."
+              },
+              "updated": {
+                "type": "number"
+              },
+              "tags": {
+                "type": "object",
+                "patternProperties": {
+                  "^.*$": {
+                    "type": "object",
+                    "required": ["at", "by"],
+                    "properties": {
+                      "at": {
+                        "type": "number"
+                      },
+                      "by": {
+                        "type": "string"
+                      },
+                      "until": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                }
+              },
+              "operator_message_at": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "replied_at": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "permissions": {
+                "type": "object",
+                "required": ["name", "narrowed"],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "narrowed": {
+                    "type": "boolean"
+                  }
+                },
+                "description": "The permission set copied at creation; narrowed when the creator's set removed parts of the one asked for."
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": ["tokens", "window"],
+                    "properties": {
+                      "tokens": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "window": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "session": {
+                        "type": "string",
+                        "description": "History identity matching /view session."
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last measured prompt usage committed while live; null when cold or unknown. No store is opened by status reads."
+              },
+              "running_hooks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["label", "at"],
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "description": "File name and scope."
+                    },
+                    "at": {
+                      "type": "number",
+                      "description": "Start time, epoch milliseconds."
+                    }
+                  }
+                },
+                "description": "Hook files running now, oldest first; absent when none."
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /api/v1/plugins": {
+      "response": {
+        "type": "object",
+        "required": ["plugins"],
+        "properties": {
+          "plugins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "title", "description", "on"],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "on": {
+                  "type": "boolean"
+                },
+                "error": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stops": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "POST /api/v1/plugins": {
+      "request": {
+        "type": "object",
+        "required": ["from"],
+        "properties": {
+          "from": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": ["plugins"],
+        "properties": {
+          "plugins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "title", "description", "on"],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "on": {
+                  "type": "boolean"
+                },
+                "error": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stops": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "PATCH /api/v1/plugins/{name}": {
+      "request": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["on"],
+            "properties": {
+              "on": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": ["update"],
+            "properties": {
+              "update": {
+                "type": "boolean",
+                "const": true
+              },
+              "discard": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
+      "response": {
+        "type": "object",
+        "required": ["plugins"],
+        "properties": {
+          "plugins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "title", "description", "on"],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "on": {
+                  "type": "boolean"
+                },
+                "error": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stops": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "newer": {
+            "type": "boolean"
+          },
+          "changed": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "DELETE /api/v1/plugins/{name}": {
+      "request": {
+        "type": "object",
+        "properties": {
+          "discard": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": ["plugins"],
+        "properties": {
+          "plugins": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "title", "description", "on"],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "on": {
+                  "type": "boolean"
+                },
+                "error": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "stops": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /api/v1/access": {
+      "response": {
+        "type": "object",
+        "required": ["proxy_login", "two_factor"],
+        "properties": {
+          "proxy_login": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "two_factor": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "PUT /api/v1/access/password": {
+      "request": {
+        "type": "object",
+        "required": ["current", "new"],
+        "properties": {
+          "current": {
+            "type": "string"
+          },
+          "new": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "PUT /api/v1/access/two-factor": {
+      "request": {
+        "type": "object",
+        "required": ["action", "password"],
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "setup"
+              },
+              {
+                "type": "string",
+                "const": "enable"
+              },
+              {
+                "type": "string",
+                "const": "disable"
+              }
+            ]
+          },
+          "password": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["secret", "url"],
+            "properties": {
+              "secret": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["enabled"],
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "recovery_codes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "GET /api/v1/access/api-keys": {
+      "response": {
+        "type": "object",
+        "required": ["api_keys"],
+        "properties": {
+          "api_keys": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "agent",
+                "max_agents",
+                "created",
+                "last_used",
+                "last_client",
+                "inert"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "agent": {
+                  "type": "object",
+                  "required": ["id", "title", "exists"],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "exists": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "max_agents": {
+                  "type": "integer"
+                },
+                "created": {
+                  "type": "number"
+                },
+                "last_used": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "last_client": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "inert": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "POST /api/v1/access/api-keys": {
+      "request": {
+        "type": "object",
+        "required": ["name", "agent"],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "max_agents": {
+            "type": "integer"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["id", "name", "agent", "max_agents", "key"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "object",
+            "required": ["id", "title", "exists"],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "exists": {
+                "type": "boolean"
+              }
+            }
+          },
+          "max_agents": {
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "DELETE /api/v1/access/api-keys/{id}": {
+      "response": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "GET /api/v1/access/share-links": {
+      "response": {
+        "type": "object",
+        "required": ["share_links"],
+        "properties": {
+          "share_links": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "label",
+                "agent",
+                "kind",
+                "can_message",
+                "expires",
+                "live",
+                "created",
+                "last_used"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "agent": {
+                  "type": "object",
+                  "required": ["id", "title", "exists"],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "exists": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "tree"
+                },
+                "artifact": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "can_message": {
+                  "type": "boolean"
+                },
+                "expires": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "live": {
+                  "type": "boolean"
+                },
+                "created": {
+                  "type": "number"
+                },
+                "last_used": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "POST /api/v1/access/share-links": {
+      "request": {
+        "type": "object",
+        "required": ["label", "agent"],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "artifact": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "can_message": {
+            "type": "boolean"
+          },
+          "expires_days": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "agent",
+          "kind",
+          "can_message",
+          "expires",
+          "live",
+          "created",
+          "last_used",
+          "path"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "object",
+            "required": ["id", "title", "exists"],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "exists": {
+                "type": "boolean"
+              }
+            }
+          },
+          "kind": {
+            "type": "string",
+            "const": "tree"
+          },
+          "artifact": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "can_message": {
+            "type": "boolean"
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "created": {
+            "type": "number"
+          },
+          "last_used": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "DELETE /api/v1/access/share-links/{id}": {
+      "response": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "GET /api/v1/access/connections": {
+      "response": {
+        "type": "object",
+        "required": ["connections"],
+        "properties": {
+          "connections": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "created",
+                "last_used",
+                "id",
+                "name",
+                "last_client",
+                "url",
+                "label"
+              ],
+              "properties": {
+                "created": {
+                  "type": "number"
+                },
+                "last_used": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "last_client": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "url": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "DELETE /api/v1/access/connections/{id}": {
+      "response": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "GET /api/v1/models": {
+      "response": {
+        "type": "object",
+        "required": ["models", "reasoning", "default"],
+        "properties": {
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "label",
+                "route",
+                "context_window",
+                "reasoning_levels"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "route": {
+                  "type": "string"
+                },
+                "context_window": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "reasoning_levels": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "reasoning": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "GET /api/v1/update": {
+      "response": {
+        "type": "object",
+        "required": [
+          "release",
+          "skipped",
+          "checking",
+          "channel",
+          "installed",
+          "available",
+          "checked_at",
+          "error",
+          "update"
+        ],
+        "properties": {
+          "release": {
+            "type": "object",
+            "required": ["version", "commit"],
+            "properties": {
+              "version": {
+                "type": "string"
+              },
+              "commit": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checking": {
+            "type": "boolean"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "installed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "update": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": ["state", "detail"],
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "POST /api/v1/update": {
+      "response": {
+        "type": "object",
+        "required": [
+          "release",
+          "skipped",
+          "checking",
+          "channel",
+          "installed",
+          "available",
+          "checked_at",
+          "error",
+          "update"
+        ],
+        "properties": {
+          "release": {
+            "type": "object",
+            "required": ["version", "commit"],
+            "properties": {
+              "version": {
+                "type": "string"
+              },
+              "commit": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checking": {
+            "type": "boolean"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "installed": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "update": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": ["state", "detail"],
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "GET /api/v1/providers": {
+      "response": {
+        "type": "object",
+        "required": ["providers"],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "signed_in", "methods"],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "signed_in": {
+                  "type": "boolean"
+                },
+                "methods": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "plugin": {
+                  "type": "string"
+                },
+                "usage_limits": {
+                  "type": "object",
+                  "required": ["checked_at", "windows"],
+                  "properties": {
+                    "checked_at": {
+                      "type": "number"
+                    },
+                    "windows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["minutes", "used_percent", "resets_at"],
+                        "properties": {
+                          "minutes": {
+                            "type": "number"
+                          },
+                          "used_percent": {
+                            "type": "number"
+                          },
+                          "resets_at": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "POST /api/v1/providers/{name}/sign-in": {
+      "query": {
+        "type": "object",
+        "properties": {
+          "attempt": {
+            "type": "string"
+          },
+          "plugin": {
+            "type": "string"
+          }
+        }
+      },
+      "request": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "poll": {
+            "type": "boolean",
+            "const": true
+          },
+          "cancel": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "maxProperties": 1,
+        "description": "Send {} to start a link or device sign-in, then code, token or poll to continue. When given an attempt, include it in the query to continue or send {cancel: attempt} to stop. Send key alone for an API key."
+      },
+      "response": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["name", "signed_in", "methods"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "signed_in": {
+                "type": "boolean"
+              },
+              "methods": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "plugin": {
+                "type": "string"
+              },
+              "usage_limits": {
+                "type": "object",
+                "required": ["checked_at", "windows"],
+                "properties": {
+                  "checked_at": {
+                    "type": "number"
+                  },
+                  "windows": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["minutes", "used_percent", "resets_at"],
+                      "properties": {
+                        "minutes": {
+                          "type": "number"
+                        },
+                        "used_percent": {
+                          "type": "number"
+                        },
+                        "resets_at": {
+                          "anyOf": [
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["url"],
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "redirect_url": {
+                "type": "string"
+              },
+              "attempt": {
+                "type": "string"
+              },
+              "user_code": {
+                "type": "string"
+              },
+              "interval": {
+                "type": "number"
+              },
+              "expires_in": {
+                "type": "number"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["status", "interval", "expires_in"],
+            "properties": {
+              "status": {
+                "type": "string"
+              },
+              "interval": {
+                "type": "number"
+              },
+              "expires_in": {
+                "type": "number"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "DELETE /api/v1/providers/{name}/sign-in": {
+      "query": {
+        "type": "object",
+        "properties": {
+          "plugin": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["name", "signed_in", "methods"],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "signed_in": {
+            "type": "boolean"
+          },
+          "methods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "plugin": {
+            "type": "string"
+          },
+          "usage_limits": {
+            "type": "object",
+            "required": ["checked_at", "windows"],
+            "properties": {
+              "checked_at": {
+                "type": "number"
+              },
+              "windows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["minutes", "used_percent", "resets_at"],
+                  "properties": {
+                    "minutes": {
+                      "type": "number"
+                    },
+                    "used_percent": {
+                      "type": "number"
+                    },
+                    "resets_at": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /api/v1/remotes": {
+      "response": {
+        "type": "object",
+        "required": ["remotes"],
+        "properties": {
+          "remotes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "label",
+                "url",
+                "has_key",
+                "requested_by",
+                "requested_by_title",
+                "state",
+                "reason",
+                "last_contact",
+                "compatibility",
+                "remote_api",
+                "remote_revision",
+                "remote_release"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "has_key": {
+                  "type": "boolean"
+                },
+                "requested_by": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "requested_by_title": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "type": "string"
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "last_contact": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "compatibility": {
+                  "type": "string"
+                },
+                "remote_api": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "remote_revision": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "remote_release": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "POST /api/v1/remotes": {
+      "request": {
+        "type": "object",
+        "required": ["label", "url"],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "requested_by": {
+            "type": "string",
+            "description": "Agent requesting sign-in by the owner."
+          },
+          "password": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "POST /api/v1/remotes/{label}/sign-in": {
+      "request": {
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "DELETE /api/v1/remotes/{label}": {
+      "response": {
+        "type": "object",
+        "required": ["ok", "warning"],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "POST /api/v1/remotes/{label}/sync": {
+      "request": {
+        "type": "object",
+        "properties": {
+          "preview": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Send {} to preview, then preview and signature to apply."
+      },
+      "response": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["preview", "signature", "items"],
+            "properties": {
+              "preview": {
+                "type": "string"
+              },
+              "signature": {
+                "type": "string"
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["item", "before", "after", "status", "reason"],
+                  "properties": {
+                    "item": {
+                      "type": "string"
+                    },
+                    "before": {},
+                    "after": {},
+                    "status": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["results"],
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["item", "status"],
+                  "properties": {
+                    "item": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "POST /api/v1/plugins/{name}/{function}": {
+      "request": {
+        "type": "object",
+        "patternProperties": {
+          "^.*$": {}
+        }
+      },
+      "response": {}
+    },
+    "GET /api/v1/settings": {
+      "response": {
+        "type": "object",
+        "required": ["settings"],
+        "properties": {
+          "settings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "schema", "values"],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "schema": {
+                  "type": "object",
+                  "required": ["type", "default", "properties"],
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "const": "object"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "default": {
+                      "type": "object",
+                      "patternProperties": {
+                        "^.*$": {}
+                      }
+                    },
+                    "properties": {
+                      "type": "object",
+                      "patternProperties": {
+                        "^.*$": {
+                          "type": "object",
+                          "patternProperties": {
+                            "^.*$": {}
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "values": {
+                  "type": "object",
+                  "patternProperties": {
+                    "^.*$": {}
+                  },
+                  "description": "A saved secret is shown only as true. Unset secrets are absent."
+                },
+                "info": {
+                  "type": "object",
+                  "patternProperties": {
+                    "^.*$": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /api/v1/settings/{name}": {
+      "response": {
+        "type": "object",
+        "required": ["name", "schema", "values"],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "object",
+            "required": ["type", "default", "properties"],
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "object"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "default": {
+                "type": "object",
+                "patternProperties": {
+                  "^.*$": {}
+                }
+              },
+              "properties": {
+                "type": "object",
+                "patternProperties": {
+                  "^.*$": {
+                    "type": "object",
+                    "patternProperties": {
+                      "^.*$": {}
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "values": {
+            "type": "object",
+            "patternProperties": {
+              "^.*$": {}
+            },
+            "description": "A saved secret is shown only as true. Unset secrets are absent."
+          },
+          "info": {
+            "type": "object",
+            "patternProperties": {
+              "^.*$": {}
+            }
+          }
+        }
+      }
+    },
+    "PATCH /api/v1/settings/{name}": {
+      "request": {
+        "type": "object",
+        "required": ["values"],
+        "properties": {
+          "values": {
+            "type": "object",
+            "patternProperties": {
+              "^.*$": {}
+            }
+          },
+          "agent": {
+            "type": "string",
+            "description": "Agent responsible for this change."
+          }
+        },
+        "additionalProperties": false
+      },
+      "response": {
+        "type": "object",
+        "required": ["name", "schema", "values"],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "object",
+            "required": ["type", "default", "properties"],
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "object"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "default": {
+                "type": "object",
+                "patternProperties": {
+                  "^.*$": {}
+                }
+              },
+              "properties": {
+                "type": "object",
+                "patternProperties": {
+                  "^.*$": {
+                    "type": "object",
+                    "patternProperties": {
+                      "^.*$": {}
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "values": {
+            "type": "object",
+            "patternProperties": {
+              "^.*$": {}
+            },
+            "description": "A saved secret is shown only as true. Unset secrets are absent."
+          },
+          "info": {
+            "type": "object",
+            "patternProperties": {
+              "^.*$": {}
+            }
+          }
+        }
+      }
+    },
+    "GET /api/v1/version": {
+      "response": {
+        "type": "object",
+        "required": ["api", "revision", "release", "display_name"],
+        "properties": {
+          "api": {
+            "type": "number",
+            "const": 1
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "release": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "object",
+            "required": ["root"],
+            "properties": {
+              "root": {
+                "type": "string"
+              }
+            },
+            "description": "Present for an API key: the top-level agent whose subtree it may reach."
+          }
+        }
+      }
+    },
+    "GET /api/v1/schema": {
+      "response": {
+        "type": "object"
+      }
+    },
+    "GET /api/v1/environment/hello": {
+      "response": {
+        "type": "object",
+        "required": ["api", "piEnv"],
+        "properties": {
+          "api": {
+            "type": "object",
+            "required": ["major", "revision"],
+            "properties": {
+              "major": {
+                "type": "integer"
+              },
+              "revision": {
+                "type": "integer"
+              }
+            }
+          },
+          "piEnv": {
+            "type": "object",
+            "required": ["protocol"],
+            "properties": {
+              "protocol": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /api/v1/environment/tunnel": {
+      "response": {
+        "type": "object",
+        "required": ["websocket"],
+        "properties": {
+          "websocket": {
+            "type": "string",
+            "const": "binary tunnel frames"
+          }
+        }
+      }
+    },
+    "GET /api/v1/environments": {
+      "query": {
+        "type": "object",
+        "properties": {
+          "viewer": {
+            "type": "string",
+            "description": "Show only launchers’ machines visible from this environment."
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["environments", "launchers", "launched"],
+        "properties": {
+          "environments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["label", "address", "fingerprint", "status"],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "address": {
+                  "type": "string"
+                },
+                "fingerprint": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "connected"
+                    },
+                    {
+                      "type": "string",
+                      "const": "connecting"
+                    },
+                    {
+                      "type": "string",
+                      "const": "unreachable"
+                    },
+                    {
+                      "type": "string",
+                      "const": "incompatible"
+                    },
+                    {
+                      "type": "string",
+                      "const": "unknown"
+                    }
+                  ]
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "release": {
+                  "type": "string"
+                },
+                "launcher": {
+                  "type": "string",
+                  "description": "The launcher that started it, if any."
+                }
+              }
+            }
+          },
+          "launchers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Launcher names agents may be created on as new:<name>."
+          },
+          "launched": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["label", "launcher", "agent", "state"],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "launcher": {
+                  "type": "string"
+                },
+                "agent": {
+                  "type": "string",
+                  "description": "The agent it was started for."
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "placed"
+                    },
+                    {
+                      "type": "string",
+                      "const": "starting"
+                    },
+                    {
+                      "type": "string",
+                      "const": "running"
+                    },
+                    {
+                      "type": "string",
+                      "const": "suspended"
+                    },
+                    {
+                      "type": "string",
+                      "const": "stopping"
+                    }
+                  ]
+                },
+                "error": {
+                  "type": "string",
+                  "description": "The launcher's last failure."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "POST /api/v1/environments": {
+      "request": {
+        "type": "object",
+        "required": ["label", "address", "token"],
+        "properties": {
+          "label": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "address": {
+            "type": "string",
+            "description": "https://host:port#sha256=FINGERPRINT, as serve prints it."
+          },
+          "token": {
+            "type": "string",
+            "description": "Used once; never stored."
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["label", "address", "fingerprint", "status"],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "connected"
+              },
+              {
+                "type": "string",
+                "const": "connecting"
+              },
+              {
+                "type": "string",
+                "const": "unreachable"
+              },
+              {
+                "type": "string",
+                "const": "incompatible"
+              },
+              {
+                "type": "string",
+                "const": "unknown"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "release": {
+            "type": "string"
+          },
+          "launcher": {
+            "type": "string",
+            "description": "The launcher that started it, if any."
+          }
+        }
+      }
+    },
+    "DELETE /api/v1/environments/{label}": {
+      "response": {
+        "type": "object",
+        "required": ["label", "forgotten"],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "forgotten": {
+            "type": "boolean",
+            "description": "Whether the environment heard and forgot this server."
+          },
+          "stopping": {
+            "type": "boolean",
+            "description": "True for an environment a launcher started: it is forgotten and stopped in the background, so forgotten is false here; absent otherwise."
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Live agents still placed on the removed environment; absent from older servers."
+          }
+        }
+      }
+    },
+    "POST /api/v1/agents/tags": {
+      "request": {
+        "type": "object",
+        "required": ["ids", "set", "clear"],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 500
+          },
+          "set": {
+            "type": "object",
+            "patternProperties": {
+              "^.*$": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "clear": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["missing"],
+        "properties": {
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "POST /api/v1/agents": {
+      "request": {
+        "type": "object",
+        "required": ["title"],
+        "properties": {
+          "parent": {
+            "type": "string",
+            "description": "Required for API keys; in scope."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 6
+          },
+          "permissions": {
+            "type": "string",
+            "description": "A named permission set."
+          },
+          "permissions_json": {
+            "description": "An inline permission set."
+          },
+          "environment": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{12}$",
+            "description": "Makes retries idempotent."
+          }
+        }
+      },
+      "response": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["agent", "narrowed"],
+            "properties": {
+              "agent": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "parent",
+                  "title",
+                  "status",
+                  "status_reason",
+                  "queued",
+                  "background_shells",
+                  "monitor_shells",
+                  "taken_over",
+                  "workdir",
+                  "updated",
+                  "context"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "parent": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "const": "idle"
+                      },
+                      {
+                        "type": "string",
+                        "const": "running"
+                      },
+                      {
+                        "type": "string",
+                        "const": "stopping"
+                      },
+                      {
+                        "type": "string",
+                        "const": "interrupted"
+                      },
+                      {
+                        "type": "string",
+                        "const": "error"
+                      },
+                      {
+                        "type": "string",
+                        "const": "deleting"
+                      },
+                      {
+                        "type": "string",
+                        "const": "unknown"
+                      }
+                    ]
+                  },
+                  "status_reason": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "queued": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "background_shells": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "monitor_shells": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "taken_over": {
+                    "type": "boolean"
+                  },
+                  "side_of": {
+                    "type": "string"
+                  },
+                  "workdir": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Configured initial work directory; not the current chdir directory."
+                  },
+                  "environment": {
+                    "type": "string",
+                    "description": "The agent's current environment (where its tools run); absent when local."
+                  },
+                  "updated": {
+                    "type": "number"
+                  },
+                  "tags": {
+                    "type": "object",
+                    "patternProperties": {
+                      "^.*$": {
+                        "type": "object",
+                        "required": ["at", "by"],
+                        "properties": {
+                          "at": {
+                            "type": "number"
+                          },
+                          "by": {
+                            "type": "string"
+                          },
+                          "until": {
+                            "type": "number"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "operator_message_at": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "replied_at": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "permissions": {
+                    "type": "object",
+                    "required": ["name", "narrowed"],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "narrowed": {
+                        "type": "boolean"
+                      }
+                    },
+                    "description": "The permission set copied at creation; narrowed when the creator's set removed parts of the one asked for."
+                  },
+                  "context": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "required": ["tokens", "window"],
+                        "properties": {
+                          "tokens": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "window": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 1
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "session": {
+                            "type": "string",
+                            "description": "History identity matching /view session."
+                          }
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Last measured prompt usage committed while live; null when cold or unknown. No store is opened by status reads."
+                  },
+                  "running_hooks": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["label", "at"],
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "description": "File name and scope."
+                        },
+                        "at": {
+                          "type": "number",
+                          "description": "Start time, epoch milliseconds."
+                        }
+                      }
+                    },
+                    "description": "Hook files running now, oldest first; absent when none."
+                  }
+                }
+              },
+              "narrowed": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "description": "201: created."
+          },
+          {
+            "type": "object",
+            "required": ["id", "queued", "narrowed"],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "queued": {
+                "type": "boolean",
+                "const": true
+              },
+              "narrowed": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "description": "202: still queued after about 20 s; retry with id."
+          }
+        ]
+      }
+    },
+    "GET /api/v1/agents": {
+      "query": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["agents"],
+        "properties": {
+          "agents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "parent",
+                "title",
+                "status",
+                "status_reason",
+                "queued",
+                "background_shells",
+                "monitor_shells",
+                "taken_over",
+                "workdir",
+                "updated",
+                "context"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "parent": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "title": {
+                  "type": "string"
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "idle"
+                    },
+                    {
+                      "type": "string",
+                      "const": "running"
+                    },
+                    {
+                      "type": "string",
+                      "const": "stopping"
+                    },
+                    {
+                      "type": "string",
+                      "const": "interrupted"
+                    },
+                    {
+                      "type": "string",
+                      "const": "error"
+                    },
+                    {
+                      "type": "string",
+                      "const": "deleting"
+                    },
+                    {
+                      "type": "string",
+                      "const": "unknown"
+                    }
+                  ]
+                },
+                "status_reason": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "queued": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "background_shells": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "monitor_shells": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "taken_over": {
+                  "type": "boolean"
+                },
+                "side_of": {
+                  "type": "string"
+                },
+                "workdir": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Configured initial work directory; not the current chdir directory."
+                },
+                "environment": {
+                  "type": "string",
+                  "description": "The agent's current environment (where its tools run); absent when local."
+                },
+                "updated": {
+                  "type": "number"
+                },
+                "tags": {
+                  "type": "object",
+                  "patternProperties": {
+                    "^.*$": {
+                      "type": "object",
+                      "required": ["at", "by"],
+                      "properties": {
+                        "at": {
+                          "type": "number"
+                        },
+                        "by": {
+                          "type": "string"
+                        },
+                        "until": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  }
+                },
+                "operator_message_at": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "replied_at": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "permissions": {
+                  "type": "object",
+                  "required": ["name", "narrowed"],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "narrowed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "description": "The permission set copied at creation; narrowed when the creator's set removed parts of the one asked for."
+                },
+                "context": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": ["tokens", "window"],
+                      "properties": {
+                        "tokens": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "window": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "session": {
+                          "type": "string",
+                          "description": "History identity matching /view session."
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Last measured prompt usage committed while live; null when cold or unknown. No store is opened by status reads."
+                },
+                "running_hooks": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["label", "at"],
+                    "properties": {
+                      "label": {
+                        "type": "string",
+                        "description": "File name and scope."
+                      },
+                      "at": {
+                        "type": "number",
+                        "description": "Start time, epoch milliseconds."
+                      }
+                    }
+                  },
+                  "description": "Hook files running now, oldest first; absent when none."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /api/v1/agents/{id}": {
+      "response": {
+        "allOf": [
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "parent",
+              "title",
+              "status",
+              "status_reason",
+              "queued",
+              "background_shells",
+              "monitor_shells",
+              "taken_over",
+              "workdir",
+              "updated",
+              "context"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "parent": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": {
+                "type": "string"
+              },
+              "status": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "idle"
+                  },
+                  {
+                    "type": "string",
+                    "const": "running"
+                  },
+                  {
+                    "type": "string",
+                    "const": "stopping"
+                  },
+                  {
+                    "type": "string",
+                    "const": "interrupted"
+                  },
+                  {
+                    "type": "string",
+                    "const": "error"
+                  },
+                  {
+                    "type": "string",
+                    "const": "deleting"
+                  },
+                  {
+                    "type": "string",
+                    "const": "unknown"
+                  }
+                ]
+              },
+              "status_reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "queued": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "background_shells": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "monitor_shells": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "taken_over": {
+                "type": "boolean"
+              },
+              "side_of": {
+                "type": "string"
+              },
+              "workdir": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Configured initial work directory; not the current chdir directory."
+              },
+              "environment": {
+                "type": "string",
+                "description": "The agent's current environment (where its tools run); absent when local."
+              },
+              "updated": {
+                "type": "number"
+              },
+              "tags": {
+                "type": "object",
+                "patternProperties": {
+                  "^.*$": {
+                    "type": "object",
+                    "required": ["at", "by"],
+                    "properties": {
+                      "at": {
+                        "type": "number"
+                      },
+                      "by": {
+                        "type": "string"
+                      },
+                      "until": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                }
+              },
+              "operator_message_at": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "replied_at": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "permissions": {
+                "type": "object",
+                "required": ["name", "narrowed"],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "narrowed": {
+                    "type": "boolean"
+                  }
+                },
+                "description": "The permission set copied at creation; narrowed when the creator's set removed parts of the one asked for."
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "required": ["tokens", "window"],
+                    "properties": {
+                      "tokens": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "window": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "session": {
+                        "type": "string",
+                        "description": "History identity matching /view session."
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last measured prompt usage committed while live; null when cold or unknown. No store is opened by status reads."
+              },
+              "running_hooks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["label", "at"],
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "description": "File name and scope."
+                    },
+                    "at": {
+                      "type": "number",
+                      "description": "Start time, epoch milliseconds."
+                    }
+                  }
+                },
+                "description": "Hook files running now, oldest first; absent when none."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["shells"],
+            "properties": {
+              "shells": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "mode", "command", "elapsed_seconds"],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "mode": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "const": "background"
+                        },
+                        {
+                          "type": "string",
+                          "const": "monitor"
+                        }
+                      ]
+                    },
+                    "command": {
+                      "type": "string"
+                    },
+                    "elapsed_seconds": {
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "POST /api/v1/agents/{id}/compact": {
+      "response": {
+        "type": "object",
+        "required": ["id", "action", "queued"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "const": "compact"
+          },
+          "queued": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "GET /api/v1/agents/{id}/messages": {
+      "query": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "before": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "after": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "full": {
+            "type": "boolean"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["messages", "prev", "next"],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["cursor", "at", "kind"],
+              "properties": {
+                "cursor": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "at": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "user"
+                    },
+                    {
+                      "type": "string",
+                      "const": "assistant"
+                    },
+                    {
+                      "type": "string",
+                      "const": "tool_call"
+                    },
+                    {
+                      "type": "string",
+                      "const": "tool_result"
+                    }
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                },
+                "tool": {
+                  "type": "string"
+                },
+                "args": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "prev": {
+            "type": "integer"
+          },
+          "next": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "POST /api/v1/agents/{id}/messages": {
+      "request": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "interrupt": {
+            "type": "boolean"
+          },
+          "client_message_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["message_id", "status", "steer"],
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "idle"
+              },
+              {
+                "type": "string",
+                "const": "running"
+              },
+              {
+                "type": "string",
+                "const": "stopping"
+              },
+              {
+                "type": "string",
+                "const": "interrupted"
+              },
+              {
+                "type": "string",
+                "const": "error"
+              },
+              {
+                "type": "string",
+                "const": "deleting"
+              },
+              {
+                "type": "string",
+                "const": "unknown"
+              }
+            ]
+          },
+          "steer": {
+            "type": "boolean"
+          },
+          "interrupted": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "GET /api/v1/agents/{id}/files": {
+      "query": {
+        "type": "object",
+        "properties": {
+          "in": {
+            "type": "string",
+            "const": "attachments",
+            "description": "Use an attachment id to read or delete, a filename to upload. Omit for paths on the agent's environment."
+          },
+          "path": {
+            "type": "string"
+          },
+          "q": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "generation": {
+            "type": "integer"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["files", "cursor"],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "path"],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "number"
+                },
+                "ignored": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation": {
+            "type": "integer"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "root": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "GET /api/v1/agents/{id}/files/{path}": {
+      "query": {
+        "type": "object",
+        "properties": {
+          "in": {
+            "type": "string",
+            "const": "attachments",
+            "description": "Use an attachment id to read or delete, a filename to upload. Omit for paths on the agent's environment."
+          }
+        }
+      },
+      "raw": true,
+      "response": {
+        "type": "string",
+        "format": "binary"
+      }
+    },
+    "PUT /api/v1/agents/{id}/files/{path}": {
+      "query": {
+        "type": "object",
+        "properties": {
+          "in": {
+            "type": "string",
+            "const": "attachments",
+            "description": "Use an attachment id to read or delete, a filename to upload. Omit for paths on the agent's environment."
+          },
+          "upload": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "description": "Send parts with this random id and total size; omit offset to ask how many bytes arrived."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string"
+          },
+          "canonical_path": {
+            "type": "string"
+          },
+          "overwrite": {
+            "type": "boolean"
+          }
+        }
+      },
+      "bytes": true,
+      "request": {
+        "type": "string",
+        "format": "binary"
+      },
+      "response": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": ["id", "url", "filename", "is_image"],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "filename": {
+                "type": "string"
+              },
+              "is_image": {
+                "type": "boolean"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["received"],
+            "properties": {
+              "received": {
+                "type": "integer"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["ok"],
+            "properties": {
+              "ok": {
+                "type": "boolean",
+                "const": true
+              }
+            }
+          }
+        ]
+      }
+    },
+    "DELETE /api/v1/agents/{id}/files/{path}": {
+      "query": {
+        "type": "object",
+        "properties": {
+          "in": {
+            "type": "string",
+            "const": "attachments",
+            "description": "Use an attachment id to read or delete, a filename to upload. Omit for paths on the agent's environment."
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      }
+    },
+    "POST /api/v1/agents/{id}/files/show": {
+      "request": {
+        "type": "object",
+        "required": ["paths"],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "name": {
+            "type": "string"
+          },
+          "call": {
+            "type": "string"
+          },
+          "publication": {
+            "pattern": "^[0-9a-f]{32}$",
+            "type": "string"
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["files"],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["path", "name"],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "inline": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "error": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /api/v1/agents/{id}/shells": {
+      "response": {
+        "type": "object",
+        "required": ["shells"],
+        "properties": {
+          "shells": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "mode", "command", "elapsed_seconds"],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "mode": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "background"
+                    },
+                    {
+                      "type": "string",
+                      "const": "monitor"
+                    }
+                  ]
+                },
+                "command": {
+                  "type": "string"
+                },
+                "elapsed_seconds": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "POST /api/v1/agents/{id}/shells": {
+      "request": {
+        "type": "object",
+        "required": ["command"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "response": {
+        "type": "object",
+        "required": ["id", "running", "exit_code", "output"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string",
+            "description": "Output so far, trimmed like bash."
+          }
+        }
+      }
+    },
+    "GET /api/v1/agents/{id}/shells/{shell}": {
+      "response": {
+        "type": "object",
+        "required": ["id", "running", "exit_code", "output"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "output": {
+            "type": "string",
+            "description": "Output so far, trimmed like bash."
+          }
+        }
+      }
+    },
+    "DELETE /api/v1/agents/{id}/shells/{shell}": {
+      "response": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      }
+    },
+    "GET /api/v1/agents/{id}/idle": {
+      "response": {
+        "type": "object",
+        "required": ["idle", "busy"],
+        "properties": {
+          "idle": {
+            "type": "boolean"
+          },
+          "busy": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "reason"],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "reason": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "running"
+                    },
+                    {
+                      "type": "string",
+                      "const": "stopping"
+                    },
+                    {
+                      "type": "string",
+                      "const": "queued"
+                    },
+                    {
+                      "type": "string",
+                      "const": "shell"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "error": {
+    "type": "object",
+    "required": ["detail", "code"],
+    "properties": {
+      "detail": {
+        "type": "string"
+      },
+      "code": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "not_found"
+          },
+          {
+            "type": "string",
+            "const": "invalid_request"
+          },
+          {
+            "type": "string",
+            "const": "forbidden"
+          },
+          {
+            "type": "string",
+            "const": "unauthorized"
+          },
+          {
+            "type": "string",
+            "const": "not_ready"
+          },
+          {
+            "type": "string",
+            "const": "conflict"
+          },
+          {
+            "type": "string",
+            "const": "too_large"
+          },
+          {
+            "type": "string",
+            "const": "rate_limited"
+          },
+          {
+            "type": "string",
+            "const": "guest_link_invalid"
+          },
+          {
+            "type": "string",
+            "const": "guest_refused"
+          },
+          {
+            "type": "string",
+            "const": "refused"
+          },
+          {
+            "type": "string",
+            "const": "unreachable"
+          }
+        ]
+      }
+    }
+  }
+}

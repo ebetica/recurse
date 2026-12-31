@@ -156,7 +156,10 @@ export async function publishedCallFiles(
       for (const manifest of manifests) {
         const call = manifest.tool_call_id;
         if (manifest.published === true && typeof call === "string")
-          (index[call] ??= []).push(publicMetadata(manifest));
+          (index[call] ??= []).push({
+            ...publicMetadata(manifest),
+            created_at: manifest.created_at,
+          });
       }
       if (!(await collectionIdentityMatches(collection, fd)))
         return { files: {}, complete: false };

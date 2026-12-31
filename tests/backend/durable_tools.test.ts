@@ -36,14 +36,15 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { Worker } from "node:worker_threads";
 import { randomFillSync } from "node:crypto";
-import { createFffExtension as createWorkerExtension } from "../../src/extensions/extra/fff/fff.ts";
+import { searchTools } from "../../src/extensions/plugins/search/server";
+import { fauxHost, idle, until } from "./fixtures/durable_host/host";
 import {
   loadFffTools,
   type FffFlags,
-} from "../../src/extensions/extra/fff/fff_tools.ts";
-import { FffWorker } from "../../src/extensions/extra/fff/fff_worker.ts";
-import { adaptPiTool } from "../../src/extensions/extra/fff/pi_tool_adapter.ts";
-import { trimSearchResult } from "../../src/extensions/core/context/search-results.ts";
+} from "../../src/extensions/plugins/search/fff_tools.ts";
+import { FffWorker } from "../../src/extensions/plugins/search/fff_worker.ts";
+import { adaptPiTool } from "../../src/extensions/plugins/search/pi_tool_adapter.ts";
+import { trimSearchResult } from "../../src/extensions/plugins/search/search-results.ts";
 import {
   projectionEntries,
   rowState,
@@ -55,20 +56,29 @@ const imageTools = async () => createCodingTools({ images: await images });
 const searchWorker = new FffWorker();
 afterAll(() => searchWorker.close());
 
-async function createFffExtension(cwd: string, flags: FffFlags) {
+async function nativeFff(cwd: string, flags: FffFlags) {
   const previous = process.env.PI_FFF_MULTIGREP;
   process.env.PI_FFF_MULTIGREP = "0";
-  let native: Awaited<ReturnType<typeof loadFffTools>>;
   try {
-    native = await loadFffTools(cwd, flags);
+    return await loadFffTools(cwd, flags);
   } finally {
     if (previous === undefined) delete process.env.PI_FFF_MULTIGREP;
     else process.env.PI_FFF_MULTIGREP = previous;
   }
+}
+
+async function createFffExtension(cwd: string, flags: FffFlags) {
+  const native = await nativeFff(cwd, flags);
   try {
-    const durable = await createWorkerExtension(searchWorker, cwd, flags);
+    const durable = await searchWorker.open(cwd, flags);
+    const parts = {
+      tools: searchTools(durable, {
+        background: (job, _api, context) => job.run(context),
+      }),
+    };
     return {
       ...durable,
+      extension: { name: "recurse-search", ...parts },
       durableNames: durable.definitions.map((tool) => tool.name).sort(),
       definitions: native.definitions,
       async close() {
@@ -317,6 +327,27 @@ test("Durable display preserves harness text authored in a file", () =>
     );
   }));
 
+// Regression: #4342 Durable edit could change a different file after safety review.
+test("Durable edit only changes the spelling reviewed for the write", () =>
+  fixture(async (cwd) => {
+    const file = path.join(cwd, "@my file");
+    await writeFile(file, "old");
+    const edit = (path: string) => ({
+      name: "edit",
+      args: { path, edits: [{ oldText: "old", newText: "new" }] },
+    });
+    const [missing] = await callTools(
+      cwd,
+      [CodingTools],
+      [edit("@my\u3000file")],
+    );
+    expect(missing!.isError).toBe(true);
+    expect(await readFile(file, "utf8")).toBe("old");
+    const [exact] = await callTools(cwd, [CodingTools], [edit("@my file")]);
+    expect(exact!.isError).toBe(false);
+    expect(await readFile(file, "utf8")).toBe("new");
+  }));
+
 describe("Durable image read", () => {
   test("Photon prepares off-loop and its idle worker actually terminates", async () => {
     // test-check-allow: T3 Call-through observes the real worker termination and exit code.
@@ -448,9 +479,10 @@ describe("Durable image read", () => {
     () =>
       fixture(async (cwd) => {
         await writeFile(path.join(cwd, "small.png"), png(16, 8));
+        await writeFile(path.join(cwd, "@small.png"), png(8, 16));
         await writeFile(path.join(cwd, "phone.png"), png(1008, 2244));
         await writeFile(
-          path.join(cwd, "café.png".normalize("NFD")),
+          path.join(cwd, "@café.png".normalize("NFD")),
           png(16, 8),
         );
         await writeFile(
@@ -626,7 +658,8 @@ test(
 test(
   "search cap keeps metadata on a real oversized pi-fff result",
   () =>
-    fixture(async (cwd) => {
+    fixture(async (root) => {
+      const { host, work: cwd, faux } = fauxHost(root);
       await writeFile(
         path.join(cwd, "many.txt"),
         Array.from(
@@ -634,9 +667,9 @@ test(
           (_, index) => `needle ${index} ${"x".repeat(1500)}`,
         ).join("\n"),
       );
-      const fff = await createFffExtension(cwd, {
-        "fff-frecency-db": path.join(cwd, "f.sqlite"),
-        "fff-history-db": path.join(cwd, "h.sqlite"),
+      const fff = await nativeFff(cwd, {
+        "fff-frecency-db": path.join(root, "f.sqlite"),
+        "fff-history-db": path.join(root, "h.sqlite"),
       });
       try {
         const call = { name: "grep", args: { pattern: "needle", limit: 200 } };
@@ -654,10 +687,27 @@ test(
           ...original,
         });
         expect(patch).toBeDefined();
-        const [durable] = await callTools(cwd, [fff.extension], [call]);
+        let durable: ToolResultMessage | undefined;
+        faux.setResponses([
+          fauxAssistantMessage(fauxToolCall(call.name, call.args), {
+            stopReason: "toolUse",
+          }),
+          (request) => {
+            durable = request.messages
+              .filter((entry) => entry.role === "toolResult")
+              .at(-1);
+            return fauxAssistantMessage("done");
+          },
+        ]);
+        await host.send("c1", "search", "cap");
+        await until(idle(host));
         expect(durable!.content).toEqual(patch!.content!);
-        expect(durable!.details).toEqual(original.details);
+        expect(durable!.details).toEqual({
+          ...(original.details as object),
+          recurseToolTiming: { version: 1, totalMs: expect.any(Number) },
+        });
       } finally {
+        await host.close();
         await fff.close();
       }
     }),

@@ -28,7 +28,7 @@ import {
   type PromptInput,
 } from "@earendil-works/pi-durable";
 import { escapeReminderMarkers } from "../../reminder_text";
-import { escapeOriginMarkers } from "../runtime/prompt_stamp";
+import { escapeOriginMarkers } from "../../shared/message_origins";
 import { slowSpan } from "../../observability/slow-span";
 import {
   type Conv,
@@ -36,29 +36,22 @@ import {
   type EnvironmentContext,
   Prompts,
 } from "../runtime/prompts";
-import { systemBeforeUserHook } from "./system_order";
 import type { PromptResources } from "./prompt_resources";
 
 export interface PromptSnapshot extends PromptResources {
   foreword: string;
   recurse_agent: string;
-  recurse_memory: string;
   recurse_runtime: string;
   recurse_tree: string;
   recurse_tools: string;
-  /** The agent's hook files (hooks.ts section), when any run. */
-  recurse_hooks?: string;
-  /** Pi's MCP extension section (mcp.ts mcpServersSection), when set. */
-  mcp_servers?: string;
 }
 
-/** Reuse today's renderers; memory is the host's already captured snapshot. */
+/** Reuse today's renderers. */
 export async function snapshotRecursePrompt(
   prompts: Prompts,
   conv: Conv,
   digest: DigestInputs,
   cwd: string,
-  memory: string,
   resources: PromptResources,
   environment?: EnvironmentContext,
 ): Promise<PromptSnapshot> {
@@ -67,7 +60,6 @@ export async function snapshotRecursePrompt(
     ...resources,
     foreword: prompts.foreword(),
     recurse_agent: escapeReminderMarkers(prompts.buildContextBlock(conv)),
-    recurse_memory: escapeReminderMarkers(memory),
     recurse_runtime: escapeReminderMarkers(
       escapeOriginMarkers(prompts.runtimeContextBlock(conv, cwd, environment)),
     ),
@@ -101,14 +93,9 @@ export function renderPromptSections(
       : {}),
     cwd: cwd.replace(/\\/g, "/"),
     recurse_agent: state.recurse_agent,
-    recurse_memory: state.recurse_memory,
     recurse_runtime: state.recurse_runtime,
     recurse_tree: state.recurse_tree,
     recurse_tools: state.recurse_tools,
-    ...(state.recurse_hooks
-      ? { recurse_hooks: escapeReminderMarkers(state.recurse_hooks) }
-      : {}),
-    ...(state.mcp_servers ? { mcp_servers: state.mcp_servers } : {}),
   };
 }
 
@@ -127,12 +114,10 @@ export function createPromptExtension(
     "skills",
     "cwd",
     "recurse_agent",
-    "recurse_memory",
     "recurse_runtime",
     "recurse_tree",
     "recurse_tools",
     "recurse_hooks",
-    "mcp_servers",
   ];
   return defineExtension({
     name: "recurse.prompt",
@@ -157,6 +142,5 @@ export function createPromptExtension(
         { tag: key !== "preamble" },
       ),
     ),
-    hooks: [systemBeforeUserHook],
   });
 }

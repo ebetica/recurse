@@ -31,6 +31,7 @@ export function* toggleBlocks(tokens: Token[]): Generator<Token> {
 
 const details = /^ {0,3}<details(\s+open)?\s*>\s*/i;
 const summary = "<summary>";
+const nonBreakTag = /<(?!br(?: ?\/)?>)/i;
 
 export function startsToggle(raw: string) {
   const opening = details.exec(raw);
@@ -39,13 +40,18 @@ export function startsToggle(raw: string) {
   const after = opening[0].length;
   const heading = raw.slice(after, after + summary.length).toLowerCase();
   if (heading !== summary) return summary.startsWith(heading);
-  const tag = raw.indexOf("<", after + summary.length);
+  const label = raw.slice(after + summary.length);
+  const tag = label.search(nonBreakTag);
+  if (tag < 0) return true;
+  const tail = label.slice(tag, tag + 10).toLowerCase();
   return (
-    tag < 0 || "</summary>".startsWith(raw.slice(tag, tag + 10).toLowerCase())
+    "</summary>".startsWith(tail) ||
+    "<br/>".startsWith(tail) ||
+    "<br />".startsWith(tail)
   );
 }
 
-export function toggleParts(raw: string) {
+export function toggleParts(raw: string, reply = false) {
   const opening = details.exec(raw);
   if (!opening) return;
   const [tag, open] = opening;
@@ -58,7 +64,10 @@ export function toggleParts(raw: string) {
   const start = tag + heading;
   if (
     /<\/?details\b/i.test(text!) ||
-    /<(?!\/?(?:strong|em|b|i|code|u|br)>|a href="[^"<>]*">|\/a>)/i.test(label!)
+    (reply
+      ? nonBreakTag
+      : /<(?!\/?(?:strong|em|b|i|code|u|br)>|a href="[^"<>]*">|\/a>)/i
+    ).test(label!)
   )
     return;
   return { start, open: !!open, label: label!, middle, text: text!, end };

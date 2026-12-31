@@ -25,6 +25,7 @@ const SETTLED_TOOL_PHRASES: Record<string, string> = {
   wait: "waited",
   artifact: "used Artifacts",
   recurse_settings: "used Recurse settings",
+  tool_search: "loaded a tool",
 };
 
 /** Describe safe, named tools not represented by the aggregate stat fields. */

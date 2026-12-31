@@ -69,15 +69,16 @@ as memory. Then ask for it. Nothing in Recurse changes.
 
 Start with the least powerful mechanism that meets your need.
 
-| Need                                          | Start with                                                                                                                 |
-| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Instructions agents follow in a folder        | `AGENTS.md` in the folder. It can include other Markdown files with `@path.md`                                             |
-| Instructions loaded only for a task           | A skill: a `SKILL.md` in the folder's `.pi/skills/`. Agents see its name and read it when needed; `/skill:name` invokes it |
-| Facts an agent keeps between conversations    | [Memory](guide.md#memory)                                                                                                  |
-| Something that happens later or on a schedule | A monitor. See above                                                                                                       |
-| Parallel work, review or planning             | Subagents, as a script or a skill. See above                                                                               |
-| An external service                           | Its MCP server, added in Settings. Agents call it from code                                                                |
-| A new tool, or any change to Recurse          | A Pi extension, or ask an agent                                                                                            |
+| Need                                                                      | Start with                                                                                                                 |
+| ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Instructions agents follow in a folder                                    | `AGENTS.md` in the folder. It can include other Markdown files with `@path.md`                                             |
+| Instructions loaded only for a task                                       | A skill: a `SKILL.md` in the folder's `.pi/skills/`. Agents see its name and read it when needed; `/skill:name` invokes it |
+| Facts an agent keeps between conversations                                | [Memory](guide.md#memory)                                                                                                  |
+| Something that happens later or on a schedule                             | A monitor. See above                                                                                                       |
+| Parallel work, review or planning                                         | Subagents, as a script or a skill. See above                                                                               |
+| An external service                                                       | Its MCP server, added in Settings. Agents call it from code                                                                |
+| A rule for one agent, such as blocking a command                          | A hook. Ask the agent to write one                                                                                         |
+| Something for every agent, that lasts across restarts or changes the page | A plugin. Ask an agent to write one; you can turn it off in Settings → Plugins                                    |
 
 ### Theme CSS
 
@@ -95,13 +96,11 @@ If a theme hides the controls, add `?customCss=off` before the URL's `#` fragmen
 page, including previews. Select a built-in theme to undo it on every page.
 
 For an MCP server with many or rarely used tools, add `"loadToolsOnDemand": true`
-to that server's JSON entry in Settings > Agents > MCP servers. Its tool schemas then stay out of
+to that server's JSON entry in Settings → Plugins → MCP servers. Its tool schemas then stay out of
 the agent's inline tool list; the agent finds and inspects them from code when
 needed. Omitting it or setting it to `false` keeps the default inline tool list.
 
-Skills and extensions are Pi's; Pi's documentation on
-[skills](https://pi.dev/docs/latest/skills) and
-[extensions](https://pi.dev/docs/latest/extensions) applies.
+See Pi's documentation on [skills](https://pi.dev/docs/latest/skills).
 
 Recurse is open source. Run `recurse` with no argument to work on Recurse
 itself, and ask the agent for the change you want. The rules agents follow

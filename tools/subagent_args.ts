@@ -29,7 +29,7 @@ options:
                    are not reported to you. Cannot combine with --remote
   --environment LABEL
                    run the child's tools in this environment (default: your
-                   current one); see Settings → Environments. new:NAME starts
+                   current one); see Settings → Agents → Environments. new:NAME starts
                    a fresh one with the user's launcher NAME, stopped
                    once no live agent uses it. Cannot combine with --remote
   --worktree name  give the child a fresh managed worktree (held by the child)
@@ -47,7 +47,12 @@ options:
   --permissions-json SET
                    an unnamed set, narrowed the same way, as JSON with optional
                    fields: "tools": [names, groups files/shell/settings/artifact/
-                   publish, or "mcp:<server>"], "messages": "family"|"tree"|"all",
+                   publish, "mcp:<server>", "plugin:<name>"],
+                   "messages": "family"|"tree"|"all",
+                   "folders": [absolute paths to write in beyond its own],
+                   and, for each command while the Sandbox plugin is on,
+                   "websites": [names like github.com or *.github.com],
+                   "memory": "4G", "processes": number, "cores": number,
                    "subagents": "none" or {"maxEffort": 1-6, "remote": bool}
 `,
   send: `usage: subagent.ts send [-h] [--interrupt] cid message

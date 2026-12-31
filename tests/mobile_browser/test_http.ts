@@ -102,6 +102,13 @@ export const tests: BrowserTest[] = [
         ),
       ).toBeTrue();
       await page.locator(".agent").first().waitFor();
+      await page.goto(`${base}name`);
+      await page.getByLabel("Your name").fill("Tester");
+      await page.getByRole("button", { name: "Save" }).click();
+      await page.locator(".agent").first().waitFor();
+      expect(await context.cookies(base)).toContainEqual(
+        expect.objectContaining({ name: "recurse_name", value: "Tester" }),
+      );
 
       fileRoot = await mkdtemp(join(tmpdir(), "browser-http-file-"));
       const fileText = "File preview over HTTP\n";

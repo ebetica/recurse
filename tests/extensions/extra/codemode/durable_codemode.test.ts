@@ -14,9 +14,13 @@ import {
 } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import type { DurableHost } from "../../../../src/agents/durable/host";
-import { McpServers } from "../../../../src/extensions/extra/mcp/mcp.ts";
+import {
+  copyFork,
+  forkSide,
+} from "../../../../src/agents/durable/side_conversations";
+import { McpServers } from "../../../../src/extensions/plugins/mcp/mcp.ts";
 import { localEnvironment } from "../../../../src/agents/durable/host/local_environment.ts";
-import { mcpStatuses } from "../../../../src/extensions/extra/mcp/status.ts";
+import { mcpStatuses } from "../../../../src/extensions/plugins/mcp/status.ts";
 import piTools from "../../../backend/fixtures/durable_host/pi-tools.json";
 import {
   fauxHost,
@@ -178,7 +182,7 @@ describe("codemode on Durable", () => {
       );
       const agent = await (await host.open("c1")).conversation.agent(context);
       const deferred = agent.deferred.map((tool) => tool.name);
-      expect(deferred).toEqual([]);
+      expect(deferred).toEqual(["artifact", "recurse_settings"]);
       expect(sections).toEqual([]);
       expect(
         capture.context.messages
@@ -193,13 +197,11 @@ describe("codemode on Durable", () => {
       expect(JSON.stringify(capture)).not.toContain(
         "The `codemode` section of the system prompt lists",
       );
-      const offered = new Set(agent.tools.map((tool) => tool.name));
-      const native = agent.callable.filter((tool) => offered.has(tool.name));
       const block = ((await host.view("c1")).blocks as Rec[]).find(
         (block) => block.name === "codemode",
       )!;
       expect(new Set(block.calls.map((call: Rec) => call.name))).toEqual(
-        new Set(native.map((tool) => tool.name)),
+        new Set(agent.callable.map((tool) => tool.name)),
       );
       expect(block.calls.every((call: Rec) => call.status === "ok")).toBe(true);
       const next = JSON.parse(requests[1]!);
@@ -998,10 +1000,7 @@ describe("codemode on Durable", () => {
       expect(reviews).toHaveLength(3);
       const { harness, conversation } = await host.open("c1");
       const safety = await import(
-        new URL(
-          "../../../../src/extensions/core/safety/durable.ts",
-          import.meta.url,
-        ).href
+        new URL("../../../../src/safety/durable.ts", import.meta.url).href
       );
       const denied = (await harness.snapshot(
         safety.DeniedReviewDoc,
@@ -1015,6 +1014,92 @@ describe("codemode on Durable", () => {
       await host.close();
     }
   }, 60_000);
+
+  // Regression: #4333 background scripts lost MCP on idle and their completed tool counts on promotion.
+  test("a background script releases MCP and keeps its calls when promoted", async () => {
+    const { host, faux, root } = setup("cm-promote");
+    const promoted = setup("cm-promoted");
+    const gate = join(root, "echo");
+    const config = JSON.parse(await readFile(join(root, "mcp.json"), "utf8"));
+    const locked = Bun.serve({
+      port: 0,
+      fetch: () => new Response(null, { status: 401 }),
+    });
+    for (const server of ["solo", "a", "a__b"])
+      config.mcpServers[server] = { url: `http://127.0.0.1:${locked.port}/` };
+    config.mcpServers.probe.args.push(`--echo-gate=${gate}`);
+    writeFileSync(join(root, "mcp.json"), JSON.stringify(config));
+    host.deps.shellConfig = { foregroundWaitMs: 300 };
+    script(faux, [
+      codemode(
+        "await tools.mcp__probe__echo({text:'held'}); await tools.mcp__probe__echo({text:'after idle'}); await api('mcp__solo'); await tools.mcp__a__b.whoami({});",
+      ),
+      fauxAssistantMessage("script started"),
+      fauxAssistantMessage("script finished"),
+    ]);
+    const restarted = fauxHost(root, undefined, true);
+    script(restarted.faux, [
+      codemode("await tools.mcp__solo.whoami({});"),
+      codemode("return await api('mcp__a__b')"),
+      fauxAssistantMessage("looked up"),
+    ]);
+    try {
+      await host.send("c1", "echo twice", "echo");
+      await until(
+        async () => (await latest(host, "pi.assistant")) === "script started",
+      );
+      await until(idle(host));
+      await ownGroup("cm-promote");
+      expect(await latest(host, "pi.tool-result")).not.toContain(
+        "sign-in requested",
+      );
+      writeFileSync(gate, "go");
+      await until(
+        async () => (await latest(host, "pi.assistant")) === "script finished",
+      );
+      await until(idle(host));
+      await until(
+        async () => (await markerProcesses("cm-promote")).length === 0,
+      );
+      const completion = await latest(host, "pi.user");
+      await host.close();
+      await restarted.host.send("c1", "check both servers", "check-both");
+      await until(idle(restarted.host));
+      expect(
+        restarted.host.questions("c1").map(({ signInTo }) => signInTo),
+      ).toEqual(["a__b", "solo"]);
+      expect(completion).toContain(
+        "MCP sign-in requested for a__b, solo.\nThe user has the question.",
+      );
+      expect(await latest(restarted.host, "pi.tool-result")).toContain(
+        "MCP sign-in requested for a__b.",
+      );
+      const { harness, conversation, side } = await restarted.host.open("c1");
+      const fork = await forkSide(harness, conversation, "side", side);
+      const target = await promoted.host.open("c1");
+      await copyFork(
+        harness,
+        fork.conversation,
+        target.harness,
+        fork.sessionId,
+        context,
+      );
+      const block = ((await promoted.host.view("c1")).blocks as Rec[]).find(
+        (row) => row.name === "codemode",
+      );
+      expect(
+        block?.calls?.map((call: Rec) => [call.name, call.status]),
+      ).toEqual([
+        ["mcp__probe__echo", "ok"],
+        ["mcp__probe__echo", "ok"],
+      ]);
+    } finally {
+      await host.close();
+      await restarted.host.close();
+      await promoted.host.close();
+      await locked.stop(true);
+    }
+  });
 
   // Feature: #3886 long scripts continue in the background with reviewed calls, notices, wait, Stop and restart.
   test("a script past the foreground window backgrounds, stays reviewed, notifies once, and stops or resumes", async () => {
@@ -1055,7 +1140,10 @@ describe("codemode on Durable", () => {
         stopReason: "toolUse",
       }),
       fauxAssistantMessage("saw first"),
-      call("second", gated("never", "second.log")),
+      call(
+        "second",
+        `await tools.mcp__probe__echo({text:'stop'}); ${gated("never", "second.log")}`,
+      ),
       fauxAssistantMessage("second started"),
       call(
         "timed",
@@ -1117,7 +1205,11 @@ describe("codemode on Durable", () => {
       );
       await until(idle(host));
       await until(() => host.shells("c1").items.length === 1);
+      await ownGroup("cm-background");
       await host.stopProcesses("c1");
+      await until(
+        async () => (await markerProcesses("cm-background")).length === 0,
+      );
       await until(() => host.shells("c1").items.length === 0);
       await until(async () => (await live(host)).length === 0);
       expect(
@@ -1156,7 +1248,7 @@ describe("codemode on Durable", () => {
           fauxAssistantMessage("saw third"),
           call(
             "fourth",
-            `${gated("gate4", "fourth.log").replace(/return .*$/, "")}for (;;) await tools.bash({ command: "touch denied-4" }).catch(() => undefined);`,
+            `await tools.mcp__probe__echo({text:'blocked'}); ${gated("gate4", "fourth.log").replace(/return .*$/, "")}for (;;) await tools.bash({ command: "touch denied-4" }).catch(() => undefined);`,
           ),
           fauxAssistantMessage("fourth started"),
         ],
@@ -1183,8 +1275,12 @@ describe("codemode on Durable", () => {
             (await latest(restarted.host, "pi.assistant")) === "fourth started",
         );
         await until(idle(restarted.host));
+        await ownGroup("cm-background");
         writeFileSync(join(work, "gate4"), "go");
         await until(async () => (await live(restarted.host)).length === 0);
+        await until(
+          async () => (await markerProcesses("cm-background")).length === 0,
+        );
         expect(restarted.host.shells("c1").items).toEqual([]);
         expect(
           denied.reviews.filter((review) => review.includes("denied-4")),

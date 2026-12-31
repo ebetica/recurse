@@ -1,4 +1,5 @@
 // File viewers follow list order; desktop keys share list cursors and scrolling.
+import "./preview-styles.js";
 import { showChat } from "./navigation/index.js";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { isTextEditorTarget } from "../src/shared/keyboard_target.js";
@@ -30,7 +31,7 @@ import {
   pendingFor,
   reanchor,
   type CommentPane,
-} from "./artifacts/index.js";
+} from "./comments/index.js";
 import {
   openFileTab,
   openPane,
@@ -66,12 +67,12 @@ import {
   installSwipe,
   isImageViewer,
   loadPage,
-  mountViewers,
   observePreviews,
   openImage,
   PANE_ID,
   previewChangesStamp,
   previewTemplate,
+  previewPending,
   refreshCollection,
   releaseViewers,
   revalidate,
@@ -154,14 +155,6 @@ function autoOpenGeneration(ctx: PaneContext): string | null | undefined {
   revalidate(value, value.generation);
   scheduleFetch(ctx.agentId);
   return undefined;
-}
-
-if (!document.getElementById("files-pane-css")) {
-  const link = document.createElement("link");
-  link.id = "files-pane-css";
-  link.rel = "stylesheet";
-  link.href = "/static/files.css";
-  document.head.appendChild(link);
 }
 
 /** Open an attachment in a desktop file tab or the phone's Files pane. */
@@ -591,6 +584,7 @@ function detailTemplate(
 ): TemplateResult {
   const href = downloadHref(cid, file);
   const unavailable = unavailableLabel(file);
+  if (unavailable) releaseViewers(element);
   const jump =
     file.sources.some((source) => source.offset !== null) ||
     (!file.sources.length && file.id && !unavailable);
@@ -678,7 +672,12 @@ function detailTemplate(
         ? html`<div class="files-unavailable" role="status">
             ${unavailable}
           </div>`
-        : previewTemplate(cid, file, true, element)}
+        : previewTemplate(cid, file, element, () => {
+            renderReviewButton(element);
+            syncDrawIn(element);
+            syncComments(element, cid, file);
+            observePreviews(element, cid);
+          })}
     </article>
     <div class="report-comments"></div>
     <div class="doc-review-actions">
@@ -693,12 +692,13 @@ function fileErrorBanner(
   fileKey?: string,
 ): unknown {
   if (fileKey && value.failedDeletion?.key !== fileKey) return nothing;
-  return value.failedDeletion || value.error || value.notice
+  const error = value.error ?? value.displayError;
+  return value.failedDeletion || error || value.notice
     ? html`<div class="files-error" role="alert">
         ${value.failedDeletion
           ? `Couldn’t delete ${value.failedDeletion.name}.`
-          : value.error || value.notice}
-        ${value.notice && !value.error && !value.failedDeletion
+          : error || value.notice}
+        ${value.notice && !error && !value.failedDeletion
           ? nothing
           : html`<button
               class="btn sm"
@@ -707,7 +707,9 @@ function fileErrorBanner(
                 if (value.failedDeletion)
                   void deleteFile(id, value.failedDeletion);
                 else {
+                  if (value.displayError && value.inflight) abandon(value);
                   value.error = null;
+                  value.displayError = null;
                   await loadPage(id);
                   const selection = selections.get(id);
                   if (
@@ -761,6 +763,7 @@ function renderPane(element: FilesEl, id: string): void {
       )
         void loadPage(id);
     });
+  const error = value.error ?? value.displayError;
   const hash = JSON.stringify({
     id,
     shown: shown?.key ?? (selections.has(id) ? "pending" : null),
@@ -772,7 +775,7 @@ function renderPane(element: FilesEl, id: string): void {
       filter: value.filter,
       query,
     },
-    error: value.error,
+    error,
     notice: value.notice,
     failedDeletion: value.failedDeletion?.key,
     changes: shown && previewChangesStamp(id, shown),
@@ -785,6 +788,7 @@ function renderPane(element: FilesEl, id: string): void {
     ]),
   });
   if (element._filesHash === hash) {
+    if (previewPending(element)) return;
     // A refresh can abort a preview request without changing its placeholder.
     if (shown && value.previews.get(shown.key)?.status === "idle")
       observePreviews(element, id);
@@ -792,8 +796,10 @@ function renderPane(element: FilesEl, id: string): void {
     return syncComments(element, id, selections.has(id) ? shown : null);
   }
   element._filesHash = hash;
-  element._markdownAbort?.abort();
-  if (!shown) renderPowerbarControls(element, nothing);
+  if (!shown) {
+    releaseViewers(element);
+    renderPowerbarControls(element, nothing);
+  }
   const status = !value.initialized
     ? html`<div class="files-state" role="status">Loading files…</div>`
     : !files.length && value.complete
@@ -816,18 +822,12 @@ function renderPane(element: FilesEl, id: string): void {
               total: steps.length,
             },
           )}`
-        : value.error
+        : error
           ? html`${backButton(id)}${errorBanner}`
           : html`<div class="files-state" role="status">Loading file…</div>`,
       element,
     );
-    if (shown) renderReviewButton(element);
-    mountViewers(element);
-    syncDraw();
-    syncComments(element, id, shown);
-    requestAnimationFrame(() => {
-      if (shownId === id) observePreviews(element, id);
-    });
+    if (!previewPending(element)) syncComments(element, id, shown);
     return;
   }
   syncComments(element, id, null);
@@ -884,7 +884,6 @@ function renderPane(element: FilesEl, id: string): void {
         : nothing}`,
     element,
   );
-  releaseViewers();
   requestAnimationFrame(() => {
     if (shownId === id) observePreviews(element, id);
   });
@@ -938,7 +937,6 @@ function renderFile(element: FilesEl, cid: string, file: SessionFile): void {
       !element.querySelector(".files-detail .report-doc")
     ) {
       element._filesHash = hash;
-      element._markdownAbort?.abort();
       render(
         html`<div class="files-errors"></div>
           ${detailTemplate(element, cid, file, versions, position)}`,
@@ -951,10 +949,11 @@ function renderFile(element: FilesEl, cid: string, file: SessionFile): void {
     fileErrorBanner(cid, value, file.key),
     element.querySelector<HTMLElement>(".files-errors")!,
   );
-  mountViewers(element);
-  syncComments(element, cid, file);
-  syncDraw();
-  observePreviews(element, cid);
+  if (!previewPending(element)) {
+    syncComments(element, cid, file);
+    syncDrawIn(element);
+    observePreviews(element, cid);
+  }
 }
 
 function navigateFiles(element: HTMLElement, command: PaneNavigation): boolean {
@@ -1102,6 +1101,7 @@ registerFileTabSource("files", (key, id) => {
       const file = attempt?.file;
       if (!file || ctx.agentId !== cid) {
         if (file !== undefined || !fileViews.has(body)) {
+          releaseViewers(body);
           delete body._filesHash;
           render(
             html`<div class="files-state" role="status">

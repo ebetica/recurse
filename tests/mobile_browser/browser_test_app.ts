@@ -23,7 +23,7 @@ const app = await buildApp({
   ownerNow: () => userTime ?? Date.now() / 1000,
 });
 const { instance, router } = app;
-installMcpCheckGate(instance.mcpChecks, router);
+installMcpCheckGate(router);
 const fx = createFixture(instance);
 const { load } = fx;
 const { create } = fx.agents;

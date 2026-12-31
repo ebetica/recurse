@@ -13,23 +13,26 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
+import { searchArtifactGitIn } from "../../src/extensions/plugins/artifacts/artifacts/store/git";
 import { measure } from "../../src/observability/startup_metrics";
 
 async function listAfterRestart(
   ctx: artifacts.ArtifactContext,
   owner: string | null,
-  options: { compact?: boolean } = {},
+  options: { compact?: boolean; limit?: number } = {},
+  times = 1,
 ) {
   const child = Bun.spawn(
     [
       process.execPath,
       "--eval",
-      `import * as artifacts from ${JSON.stringify(join(import.meta.dir, "../../src/artifacts.ts"))};
+      `import * as artifacts from ${JSON.stringify(join(import.meta.dir, "../../src/extensions/plugins/artifacts/artifacts.ts"))};
        import { measure } from ${JSON.stringify(join(import.meta.dir, "../../src/observability/startup_metrics.ts"))};
        await measure("restart", async (measurement) => {
          const start = performance.now();
-         const result = await artifacts.listArtifacts(JSON.parse(process.argv[1]), process.argv[2] || null, JSON.parse(process.argv[3]));
+         let result;
+         for (let run = 0; run < ${times}; run++) result = await artifacts.listArtifacts(JSON.parse(process.argv[1]), process.argv[2] || null, JSON.parse(process.argv[3]));
          console.log(JSON.stringify({ result, ms: performance.now() - start, git: measurement.counters.get("artifact_git_subprocesses") ?? 0, history: measurement.counters.get("artifact_history_lookups") ?? 0 }));
        }, { write() {} });`,
       JSON.stringify(ctx),
@@ -177,7 +180,7 @@ test("Artifact listings and directory migrations preserve only live storage", as
       [
         process.execPath,
         "--eval",
-        `import * as artifacts from ${JSON.stringify(join(import.meta.dir, "../../src/artifacts.ts"))};
+        `import * as artifacts from ${JSON.stringify(join(import.meta.dir, "../../src/extensions/plugins/artifacts/artifacts.ts"))};
       for (const owner of ["interrupted", "interrupted-populated"]) {
         try { await artifacts.pruneEmptyOwner(JSON.parse(process.argv[1]), owner); } catch {}
       }`,
@@ -490,6 +493,95 @@ test("Artifact lists reuse metadata and refresh real ref/config changes", async 
       [],
     );
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// Regression: #4410 an agent's newest Artifact was missing from its list once it had more than 100
+test("an Artifact list cut at its limit keeps the newest without a Git call for each one", async () => {
+  const root = await mkdtemp(join(tmpdir(), "artifact-newest-"));
+  const ctx = {
+    artifactsDir: join(root, "artifacts"),
+    trashDir: join(root, "trash"),
+  };
+  try {
+    const repos: string[] = [];
+    for (let index = 0; index < 4; index++) {
+      const item = await artifacts.create(ctx, {
+        owner: "agent-A",
+        title: "Document",
+      });
+      repos.push(String(item.repo_path));
+    }
+    repos.sort();
+    for (const [index, repo] of repos.entries()) {
+      const time = new Date(Date.UTC(2030, 0, 1 + index));
+      for (const file of [artifacts.GIT_REF, "HEAD"])
+        await utimes(join(repo, ".git", file), time, time).catch(() => {});
+    }
+    for (const owner of ["agent-A", null])
+      for (const compact of [false, true]) {
+        const listed = await listAfterRestart(ctx, owner, {
+          limit: 2,
+          compact,
+        });
+        expect(
+          listed.result.artifacts.map(
+            (item: { repo_path: string }) => item.repo_path,
+          ),
+        ).toEqual([repos[3], repos[2]]);
+        expect(listed.result.more).toBe(2);
+        expect(listed.git).toBe(0);
+      }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// Regression: #4420 one unreadable Artifact made the whole list fail
+test("a broken Artifact is left out of the list and logged once, while missing or stopped Git still fails it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "artifact-broken-"));
+  const ctx = {
+    artifactsDir: join(root, "data", "artifacts"),
+    trashDir: join(root, "data", "trash"),
+  };
+  const make = (title: string) =>
+    artifacts.create(ctx, {
+      owner: "agent-A",
+      title,
+      source: { path: "index.md", bytes: new TextEncoder().encode("# Doc\n") },
+    });
+  try {
+    const healthy = await make("Healthy");
+    const broken = await make("Broken");
+    const repo = String(broken.repo_path);
+    await symlink("index.md", join(repo, "alias.md"));
+    await git(repo, "add", "alias.md");
+    await git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Alias");
+    await git(repo, "update-ref", artifacts.GIT_REF, "HEAD");
+    const listed = await listAfterRestart(ctx, "agent-A", {}, 2);
+    expect(listed.result.artifacts).toEqual([healthy]);
+    expect(listed.stderr.split(String(broken.id))).toHaveLength(2);
+    await expect(
+      artifacts.listArtifacts({ ...ctx, gitTimeoutMs: 1 }, "agent-A"),
+    ).rejects.toThrow("artifact Git operation timed out");
+    const killed = join(root, "killed");
+    await mkdir(killed);
+    await writeFile(
+      join(killed, "git"),
+      '#!/bin/sh\n[ "$1" = --version ] || kill -9 $$\n',
+      { mode: 0o755 },
+    );
+    searchArtifactGitIn([killed]);
+    await expect(artifacts.listArtifacts(ctx, "agent-A")).rejects.toThrow(
+      "artifact Git operation was killed",
+    );
+    searchArtifactGitIn([join(root, "empty")]);
+    await expect(
+      artifacts.listArtifacts(ctx, "agent-A"),
+    ).rejects.toBeInstanceOf(artifacts.ArtifactGitMissing);
+  } finally {
+    searchArtifactGitIn();
     await rm(root, { recursive: true, force: true });
   }
 });

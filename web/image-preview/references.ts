@@ -7,6 +7,8 @@ import { parseConversationId } from "../backends/conversation-id/index.js";
 import type { SessionFile } from "../files/model.js";
 import { localImagePath } from "../../src/shared/image_reference.js";
 
+import { imageVersion } from "../working-folder-url.js";
+
 const PATH_IMAGE_ROUTE =
   /^\/api(?:\/backends\/[A-Za-z0-9._-]{1,32})?\/conversations\/[^/]+\/path-image$/;
 const DATA_IMAGE = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i;
@@ -68,6 +70,7 @@ export function referenceImageUrl(
   source: string | null,
   cid: string | null,
   documentPath?: string,
+  machine?: string,
 ): string | null {
   if (!source) return null;
   if (source.length <= 256 * 1024 && DATA_IMAGE.test(source)) return source;
@@ -80,6 +83,8 @@ export function referenceImageUrl(
       query: {
         path,
         thumbnail: "1",
+        machine,
+        v: imageVersion(cid),
         ...(documentPath ? { document: documentPath } : {}),
       },
     }),
@@ -157,12 +162,12 @@ export function imageFailure(
 /** Share the Files viewer for document images, local references and uploads. */
 export function installReferenceImageViewer(
   selected: () => string | null,
-  open: (cid: string, file: SessionFile) => void,
+  open: (cid: string, image: HTMLImageElement, file: SessionFile) => void,
   attachment: (cid: string, id: string) => unknown,
 ): void {
   const activate = (event: MouseEvent) => {
     const image = (event.target as Element).closest?.("img");
-    if (!image || image.closest("button, a, .explorer-binary")) return;
+    if (!image || image.closest("button, a, [data-inline-images]")) return;
     const owner = imageDocument(image);
     if (event.type === "dblclick") {
       if (!owner?.doubleClickImages) return;
@@ -198,7 +203,7 @@ export function installReferenceImageViewer(
       )
         url.pathname = url.pathname.replace(/\/thumbnail$/, "/preview");
       const source = originalPathImage(url.href) || url.href;
-      open(cid, {
+      open(cid, image, {
         key: source,
         image_url: source,
         storage: "published",
@@ -217,7 +222,7 @@ export function installReferenceImageViewer(
       const name = source?.split("/").pop() || image.alt || "Image";
       const absolute =
         source?.startsWith("/") && !params.has("document") ? source : undefined;
-      open(cid, {
+      open(cid, image, {
         key: absolute ?? path,
         path: absolute,
         image_url: path,

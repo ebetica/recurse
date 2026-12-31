@@ -1,2 +1,3 @@
 import "../../web/app.js";
-export { FileTabs } from "../../web/panes/file-tabs.js";
+import { FileTabs, paneList } from "../../web/panes/index.js";
+export const tabs = new FileTabs(new Set(), () => false, paneList([]));

@@ -1,9 +1,18 @@
 import { expect } from "bun:test";
-import type { Page } from "playwright";
-import { rootAgentId } from "./harness";
+import type { Context } from "@earendil-works/pi-ai";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
+import {
+  addComment,
+  listComments,
+} from "../../src/extensions/plugins/artifacts/artifacts/index";
+import type { Browser, Locator, Page } from "playwright";
+import { expect as browserExpect } from "playwright/test";
+import { openPage, rootAgentId } from "./harness";
 
 export const ARTIFACT_VERSION = "a".repeat(40);
-export const OLDER_ARTIFACT_VERSION = "b".repeat(40);
+const OLDER_ARTIFACT_VERSION = "b".repeat(40);
 const SVG_IMAGE = Buffer.from(
   '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10" fill="red"/></svg>',
 );
@@ -114,7 +123,7 @@ export async function dispatchArtifactSelection(
   );
 }
 
-export async function stageArtifactComment(
+export async function postArtifactComment(
   page: Page,
   pointerType: "mouse" | "touch",
   needle: string,
@@ -126,32 +135,29 @@ export async function stageArtifactComment(
   await popover.locator(".report-comment-popover-submit").click();
 }
 
-export async function dispatchArtifactTap(
-  page: Page,
-  pointerType = "mouse",
+export async function expectOneButtonRow(
+  card: Locator,
+  names: string[],
 ): Promise<void> {
-  await page.evaluate((pointerType) => {
-    const browser = globalThis as any;
-    const target = browser.document.querySelector(".artifact-markdown p");
-    if (!target) throw new Error("artifact paragraph is not rendered");
-    target.dispatchEvent(
-      new browser.PointerEvent("pointerdown", {
-        bubbles: true,
-        pointerId: 23,
-        pointerType,
-      }),
-    );
-    browser.window.getSelection()?.removeAllRanges();
-    browser.document.dispatchEvent(new browser.Event("selectionchange"));
-    target.dispatchEvent(
-      new browser.PointerEvent("pointerup", {
-        bubbles: true,
-        pointerId: 23,
-        pointerType,
-      }),
-    );
-    target.dispatchEvent(new browser.MouseEvent("click", { bubbles: true }));
-  }, pointerType);
+  const buttons = card.getByRole("button");
+  await browserExpect(buttons).toHaveText(names);
+  const middles = await buttons.evaluateAll((elements) =>
+    elements.map((element) => {
+      const { top, height } = element.getBoundingClientRect();
+      return Math.round(top + height / 2);
+    }),
+  );
+  expect(new Set(middles).size, names.join(", ")).toBe(1);
+}
+
+export async function submitArtifactComments(
+  page: Page,
+  pointerType: "mouse" | "touch" = "mouse",
+): Promise<void> {
+  const submit = page.locator(".comment-bar-submit");
+  if (pointerType === "touch") await submit.tap();
+  else await submit.click();
+  await submit.waitFor({ state: "detached" });
 }
 
 export async function assertArtifactVersionMenuEscape(
@@ -204,4 +210,206 @@ export async function assertArtifactVersionMenuEscape(
     }),
   ).toBeTrue();
   await pane.waitFor();
+}
+
+export function commentHighlights(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    [...((globalThis as any).CSS.highlights.get("artifact-comment") ?? [])]
+      .filter((range: any) => range.startContainer.isConnected)
+      .map((range: any) => range.toString()),
+  );
+}
+
+export async function resolveArtifactComment(
+  page: Page,
+  quote?: string,
+): Promise<string> {
+  const resolve = page.getByRole("button", {
+    name: quote ? `Resolve comment on “${quote}”` : /^Resolve comment on/,
+  });
+  for (let step = 0; !(await resolve.isVisible()); step++) {
+    if (step > 20) throw new Error(`no open comment on ${quote}`);
+    await page.getByRole("button", { name: "Next comment" }).click();
+  }
+  const text = await resolve
+    .locator("xpath=ancestor::*[contains(@class,'comment-thread')]")
+    .innerText();
+  await resolve.click();
+  return text;
+}
+
+export async function publishedDoc(
+  data: string,
+  title: string,
+  markdown: string,
+  files: Record<string, string | Uint8Array> = {},
+  owner = rootAgentId(),
+) {
+  const store = {
+    artifactsDir: join(data, "data", "artifact_repos"),
+    trashDir: join(data, "data", "trash"),
+  };
+  const artifact = await artifacts.create(store, { owner, title });
+  const id = String(artifact.id);
+  const write = (name: string, content: string | Uint8Array) =>
+    writeFile(join(String(artifact.repo_path), name), content);
+  const publish = async (markdown: string) => {
+    await write("index.md", markdown);
+    return String((await artifacts.publish(store, owner, id)).version);
+  };
+  for (const [name, content] of Object.entries(files))
+    await write(name, content);
+  const version = await publish(markdown);
+  return { id, version, owner, store, write, publish };
+}
+
+export async function deliveredBy(
+  page: Page,
+  agent: string,
+  action: () => Promise<unknown>,
+): Promise<string> {
+  const delivered = page.waitForRequest((request) =>
+    request.url().endsWith(`/api/conversations/${agent}/deliver`),
+  );
+  await action();
+  return (await delivered).postDataJSON().content;
+}
+
+type Doc = Awaited<ReturnType<typeof publishedDoc>>;
+
+export const reader = {
+  id: "operator",
+  name: "Owner",
+  kind: "operator",
+  moderator: true,
+} as const;
+
+export const mapFile = {
+  "map.svg":
+    '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="teal"/></svg>',
+};
+export const mapBox = {
+  x: 0.2,
+  y: 0.2,
+  w: 0.3,
+  h: 0.3,
+  image: 1,
+  src: "map.svg",
+  alt: "Map",
+};
+
+export const seedComment = (
+  doc: Doc,
+  item: Omit<Parameters<typeof addComment>[4], "version">,
+  author: Parameters<typeof addComment>[3] = reader,
+) =>
+  addComment(doc.store, doc.owner, doc.id, author, {
+    version: doc.version,
+    ...item,
+  });
+
+export const commentsOnServer = async (doc: Doc) =>
+  (await listComments(doc.store, doc.owner, doc.id, reader))
+    .map(({ status, text }) => `${status} ${text}`)
+    .sort();
+
+export async function docPage(
+  browser: Browser,
+  base: string,
+  doc: Doc,
+  width = 1280,
+) {
+  const { context, page, errors } = await openPage(browser, {
+    viewport: { width, height: 844 },
+    touch: width < 700,
+  });
+  const delivered: string[] = [];
+  context.on("response", (response) => {
+    const request = response.request();
+    if (
+      response.ok() &&
+      request.url().endsWith(`/api/conversations/${doc.owner}/deliver`)
+    )
+      delivered.push(String(request.postDataJSON().content));
+  });
+  const pane = page.locator('.pane-body[data-pane="report"]');
+  const url = `${base}#agent=${doc.owner}&artifact=${doc.id}`;
+  const press = (button: Locator) =>
+    width < 700 ? button.tap() : button.click();
+  const open = async () => {
+    await page.goto(url);
+    await pane.locator(".report-doc > *").first().waitFor();
+  };
+  return {
+    context,
+    page,
+    pane,
+    url,
+    open,
+    openWide: async () => {
+      await open();
+      await pane
+        .getByRole("button", { name: "Edit", exact: true })
+        .waitFor({ state: "attached" });
+      await page
+        .getByRole("button", { name: "Close Chat", exact: true })
+        .click();
+    },
+    press,
+    reply: async (thread: Locator, text: string) => {
+      await press(thread.getByRole("button", { name: /^Reply to/ }));
+      await thread.getByLabel("Your reply").fill(text);
+      await press(thread.getByRole("button", { name: "Reply", exact: true }));
+    },
+    thread: (hasText: string) => pane.locator(".comment-thread", { hasText }),
+    submit: pane.locator(".comment-bar-submit"),
+    alert: (hasText: string) =>
+      pane.locator(".comment-bar").getByRole("alert").filter({ hasText }),
+    highlighted: async () => (await commentHighlights(page)).sort(),
+    delivered,
+    errors,
+  };
+}
+
+export async function gateWrites(page: Page, doc: Doc) {
+  const writes = {
+    gate: Promise.withResolvers<void>(),
+    saves: 0,
+    answer: "normal" as "lost" | "busy" | "down" | "normal",
+    hold: () => (writes.gate = Promise.withResolvers<void>()),
+    release: () => writes.gate.resolve(),
+  };
+  await page.route(
+    (url) => url.pathname.startsWith(`/api/artifacts/${doc.id}/comments`),
+    async (route) => {
+      if (route.request().method() === "GET") return route.fallback();
+      if (/\/comments$/.test(new URL(route.request().url()).pathname))
+        writes.saves++;
+      await writes.gate.promise;
+      const { answer } = writes;
+      if (answer === "normal") return route.fallback();
+      if (answer === "lost") {
+        writes.answer = "normal";
+        await route.fetch();
+      }
+      if (answer === "busy") {
+        writes.answer = "normal";
+        return route.fulfill({ status: 500, json: { detail: "busy" } });
+      }
+      await route.abort();
+    },
+  );
+  return writes;
+}
+
+export async function userMessages(page: Page, base: string, agent: string) {
+  const captured = await page.request.get(
+    `${base}api/conversations/${agent}/prompt`,
+  );
+  const { request } = (await captured.json()) as {
+    request?: { context: Context };
+  };
+  return (request?.context.messages ?? []).flatMap((message) =>
+    message.role === "user" ? [message.content] : [],
+  );
 }

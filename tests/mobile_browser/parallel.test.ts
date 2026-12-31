@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { usableCpus } from "../../src/extensions/extra/fff/usable_cpus";
+import { usableCpus } from "../../src/extensions/plugins/search/usable_cpus";
 import { expect as browserExpect } from "playwright/test";
 import { retire } from "../../src/utils/trash";
 import { groups } from "./index";

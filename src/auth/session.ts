@@ -3,6 +3,7 @@
 // Factor changes revoke cookies, not backend keys. Recovery: stop, remove
 // DATA_DIR/auth.json, restart. Restores env password (else open); clears 2FA.
 
+import { AsyncMutex } from "../utils";
 import {
   createHash,
   createHmac,
@@ -14,7 +15,10 @@ import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { promisify } from "node:util";
 
+import { pyError } from "./provider_store";
+import { utf8 } from "./session_fingerprint";
 import { FONT_SANS } from "../themes/fonts";
+import { htmlEscape } from "../shared/html_escape";
 import { brandingFile, brandResponse, readBrand } from "../branding";
 import { readTheme } from "../themes";
 import { parsePythonJson } from "../utils/python-json";
@@ -31,7 +35,10 @@ import {
 const pbkdf2 = promisify(pbkdf2Callback);
 
 export const COOKIE_NAME = "chat_auth";
-export const COOKIE_DAYS = 30;
+const COOKIE_DAYS = 30;
+export function sessionCookieHeader(token: string, secure = true): string {
+  return `${COOKIE_NAME}=${token}; HttpOnly; Max-Age=${COOKIE_DAYS * 86400}; Path=/; SameSite=lax${secure ? "; Secure" : ""}`;
+}
 const PBKDF2_ITERS = 600_000;
 
 type Creds = readonly [salt: string, hash: string];
@@ -53,9 +60,6 @@ interface PendingSetup {
   version: string;
   expires: number;
 }
-
-const pyError = (name: string, message: string) =>
-  Object.assign(new Error(message), { name });
 
 const PY_ASCII_SPACE = new Set([" ", "\t", "\n", "\r", "\x0b", "\x0c"]);
 
@@ -93,23 +97,6 @@ function compareStr(a: string, b: string): boolean {
   return timingSafeEqual(left, right);
 }
 
-/** str.encode() in Python: refuses lone surrogates. */
-function utf8(text: string): Uint8Array {
-  if (!text.isWellFormed())
-    throw pyError("UnicodeEncodeError", "surrogates not allowed");
-  return new Uint8Array(Buffer.from(text, "utf8"));
-}
-
-/** html.escape(text, quote=True). */
-export function htmlEscape(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#x27;");
-}
-
 interface OwnerAuthOptions {
   /** `DATA_DIR/auth.json`. */
   readonly authFile: string;
@@ -125,6 +112,7 @@ interface OwnerAuthOptions {
 }
 
 export class OwnerAuth {
+  readonly signedOut = new EventTarget();
   readonly authFile: string;
   private readonly env: OwnerAuthOptions["env"];
   private readonly displayName: string;
@@ -132,13 +120,11 @@ export class OwnerAuth {
   private readonly defaultIconUrl: OwnerAuthOptions["defaultIconUrl"];
   private readonly now: () => number;
   private pending: PendingSetup | null = null;
-  private passwords: Promise<unknown> = Promise.resolve();
+  private readonly passwords = new AsyncMutex();
 
   /** Serialize password/code attempts and session-changing handlers. */
   withPasswordLock<T>(work: () => Promise<T>): Promise<T> {
-    const task = this.passwords.then(work);
-    this.passwords = task.catch(() => {});
-    return task;
+    return this.passwords.run(work);
   }
 
   constructor(options: OwnerAuthOptions) {
@@ -459,19 +445,34 @@ export class OwnerAuth {
     );
   }
 
-  /** The sign-in page in the selected colour theme, if a themes file is set. */
   async loginPage(error = "", value = ""): Promise<string> {
+    const twoFactor = await this.twoFactorEnabled();
+    return this.themedPage((css, name) =>
+      this.loginHtml(error, value, css, name, twoFactor),
+    );
+  }
+
+  /** A page around `form`, whose HTML must already be escaped. */
+  async formPage(form: (app: string) => string): Promise<string> {
+    return this.themedPage((css, name) => {
+      const app = htmlEscape(name);
+      return FORM_HTML.replace(
+        /__APP__|__THEME__|__FORM__/gu,
+        (token) =>
+          ({ __APP__: app, __THEME__: css, __FORM__: form(app) })[token]!,
+      );
+    });
+  }
+
+  /** `render` in the selected colour theme, name and icon, if any are set. */
+  private async themedPage(
+    render: (themeCss: string, name: string) => string,
+  ): Promise<string> {
     const css = this.themesFile ? (await readTheme(this.themesFile)).css : "";
     const brand = this.themesFile
       ? await readBrand(brandingFile(dirname(this.themesFile)))
       : null;
-    const html = this.loginHtml(
-      error,
-      value,
-      css,
-      brand?.name ?? this.displayName,
-      await this.twoFactorEnabled(),
-    );
+    const html = render(css, brand?.name ?? this.displayName);
     const icon =
       (brand && brandResponse(brand, this.displayName).icon) ??
       (await this.defaultIconUrl?.());
@@ -501,15 +502,7 @@ function validFactor(value: unknown): boolean {
   );
 }
 
-/** A fixed-size, content-free identity for a session cookie. */
-export function sessionFingerprint(
-  token: string | null | undefined,
-): string | null {
-  if (!token) return null;
-  return createHash("sha256").update(utf8(token)).digest("hex");
-}
-
-const LOGIN_HTML = `<!doctype html><html><head><meta charset="utf-8">
+const FORM_HTML = `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__APP__</title><style>
   :root { color-scheme:light dark; }
@@ -530,9 +523,22 @@ const LOGIN_HTML = `<!doctype html><html><head><meta charset="utf-8">
   button { background:var(--accent, AccentColor); border:0; border-radius:10px; padding:10px;
     font:inherit; font-weight:600; color:var(--text-on-accent, AccentColorText); cursor:pointer; }
   button:hover { background:var(--accent-hover, AccentColor); }
+  button.plain { background:transparent; color:var(--text, CanvasText); font-weight:400; }
+  button.plain:hover { background:var(--panel-2, Field); }
+  fieldset { border:0; margin:0; padding:0; display:flex; flex-wrap:wrap; gap:8px; }
+  legend { padding:0 0 4px; }
+  fieldset button.plain { border:1px solid var(--border, GrayText); min-height:44px; padding:10px 14px;
+    max-width:100%; overflow-wrap:anywhere; }
+  button:focus-visible { outline:2px solid var(--accent, AccentColor); outline-offset:2px; }
+  .hint { color:var(--muted, CanvasText); font-size:13.5px; margin:0; }
   .err { color:var(--danger, CanvasText); font-size:13.5px; text-align:center; min-height:1.2em; margin:0; }
 </style><style id="theme">__THEME__</style></head><body>
-<form method="post" action="/login">
+__FORM__
+</body></html>`;
+
+const LOGIN_HTML = FORM_HTML.replace(
+  "__FORM__",
+  `<form method="post" action="/login">
   <div class="dot"></div><h1>__APP__</h1>
   <label>Password<input type="password" name="password" value="__VALUE__" placeholder="Password" autofocus autocomplete="current-password"></label>
   __CODE__
@@ -543,5 +549,5 @@ const LOGIN_HTML = `<!doctype html><html><head><meta charset="utf-8">
   // After a wrong password, highlight what was typed so the next attempt types over it.
   var p = document.querySelector('input[name=password]');
   if (p && p.value) { p.focus(); p.select(); }
-</script>
-</body></html>`;
+</script>`,
+);

@@ -51,7 +51,9 @@ export class ConfigFiles {
           // oxlint-disable-next-line no-restricted-properties -- known: zero-window CLI snapshots remain synchronous
           fs.readFileSync(path, "utf8"),
         );
-      } catch {}
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") text = "";
+      }
       return { text, value: parsed(text), checkedAt: this.now(), revision: 0 };
     }
     const cached = this.files.get(path);
@@ -193,7 +195,9 @@ export class ConfigFiles {
       encoding: "utf8",
       signal: this.controller.signal,
     })
-      .catch(() => undefined)
+      .catch((error: NodeJS.ErrnoException) =>
+        error.code === "ENOENT" ? undefined : "",
+      )
       .then((text) => {
         if (this.controller.signal.aborted || this.files.get(path) !== entry)
           return;

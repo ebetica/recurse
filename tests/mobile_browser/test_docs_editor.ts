@@ -6,12 +6,18 @@ import { expect as browserExpect } from "playwright/test";
 import {
   captureErrors,
   openPage,
+  waitForJson,
   postFixture,
   runBrowserTests,
   screenshot,
   type BrowserTest,
 } from "./harness";
 import { checkedHitPoint, expectHitCorners } from "./page_checks";
+import {
+  commentHighlights,
+  resolveArtifactComment,
+  submitArtifactComments,
+} from "./artifact_support";
 import { surveyNotes, surveyNote } from "./document_links";
 
 const unsent = "# Field report\n\nThree nests counted offline.\n";
@@ -209,6 +215,9 @@ export const tests: BrowserTest[] = [
       await page.keyboard.type("redo");
       await page.keyboard.press("Enter");
       await browserExpect(line).toBeVisible();
+      await browserExpect(page.locator(".doc-mode [role=status]")).toHaveText(
+        "Saved",
+      );
     } finally {
       await context.close();
     }
@@ -328,14 +337,12 @@ export const tests: BrowserTest[] = [
         }
         await browserExpect(note).toBeFocused();
         await note.fill("Check the shoreline");
-        await activate(page.locator(".report-comment-popover-submit"));
-        await browserExpect(body).toBeEditable();
         const delivered = page.waitForRequest((req) =>
           req.url().endsWith(`/api/conversations/${agent}/deliver`),
         );
-        await activate(
-          page.getByRole("button", { name: "Submit comments", exact: true }),
-        );
+        await activate(page.locator(".report-comment-popover-submit"));
+        await browserExpect(body).toBeEditable();
+        await submitArtifactComments(page, phone ? "touch" : "mouse");
         expect((await delivered).postDataJSON().content).toContain(
           "> North shore\nCheck the shoreline",
         );
@@ -586,6 +593,7 @@ export const tests: BrowserTest[] = [
         await browserExpect(body.locator("h1")).toHaveText(
           "Spring survey results today",
         );
+        await browserExpect(status).toHaveText("Saved");
       } finally {
         release.resolve();
         await context.close();
@@ -691,7 +699,7 @@ export const tests: BrowserTest[] = [
       }
     }
   },
-  // Feature: #4207 Read and comment before opening the editor, then save and return to reading.
+  // Feature: #4207 Read, comment, edit and return to reading; #4416 #4421 Done reloaded the Doc and removed Edit.
   async function test_doc_edit_button(browser, base) {
     const markdown =
       "# Spring survey\n\nNorth shore\n\nSeven nests were active.\n\n" +
@@ -703,9 +711,13 @@ export const tests: BrowserTest[] = [
       "\n\nEnd of the survey.\n";
     for (const width of [1280, 412]) {
       const phone = width === 412;
-      const { agent, id, repo } = await postFixture(base, "seed-doc-editor", {
-        markdown,
-      });
+      const { agent, id, repo, version } = await postFixture(
+        base,
+        "seed-doc-editor",
+        {
+          markdown,
+        },
+      );
       const { context, page, errors } = await openPage(browser, {
         viewport: { width, height: 844 },
         touch: phone,
@@ -717,13 +729,16 @@ export const tests: BrowserTest[] = [
         const edit = pane.getByRole("button", { name: "Edit", exact: true });
         const done = pane.getByRole("button", { name: "Done", exact: true });
         const editor = pane.getByRole("textbox", { name: "Doc text" });
-        const loads: string[] = [];
-        page.on("request", (request) => {
-          if (new URL(request.url()).pathname.startsWith("/static/doc-editor-"))
-            loads.push(request.url());
-        });
         await page.goto(`${base}#agent=${agent}&artifact=${id}`);
         await browserExpect(edit).toBeInViewport({ ratio: 1 });
+        const loads: string[] = [];
+        page.on("request", (request) => {
+          if (
+            request.resourceType() === "script" &&
+            request.url().startsWith(`${base}static/plugins/artifacts/`)
+          )
+            loads.push(request.url());
+        });
         await browserExpect(editor).toHaveCount(0);
         await browserExpect(
           pane.getByRole("button", { name: "Source", exact: true }),
@@ -747,17 +762,28 @@ export const tests: BrowserTest[] = [
         await expectHitCorners(note, { scroll: false });
         await screenshot(page, `comment-${width}`);
         await activate(page.locator(".report-comment-popover-submit"));
-        await browserExpect(pane.locator("mark.report-cmark")).toHaveText(
-          "North shore",
-        );
+        await browserExpect
+          .poll(() => commentHighlights(page))
+          .toEqual(["North shore"]);
         await expectHitCorners(edit, { scroll: false });
         expect(loads).toHaveLength(0);
         await activate(edit);
         await browserExpect(editor).toBeEditable();
-        expect(loads).toHaveLength(1);
-        await browserExpect(editor.locator("mark.report-cmark")).toHaveText(
-          "North shore",
-        );
+        expect(loads.length).toBeGreaterThan(0);
+        loads.length = 0;
+        await browserExpect
+          .poll(() =>
+            editor.evaluate((root) =>
+              [
+                ...((globalThis as any).CSS.highlights.get(
+                  "artifact-comment",
+                ) ?? []),
+              ]
+                .filter((range: any) => root.contains(range.startContainer))
+                .map((range: any) => range.toString()),
+            ),
+          )
+          .toEqual(["North shore"]);
         await browserExpect(
           pane.locator(".artifact-shell .doc-mode"),
         ).toHaveCount(0);
@@ -779,6 +805,9 @@ export const tests: BrowserTest[] = [
         ).toBeEditable();
         await expectHitCorners(formatted, { scroll: false });
         await activate(formatted);
+        await browserExpect
+          .poll(() => commentHighlights(page))
+          .toEqual(["North shore"]);
         await activate(editor.getByText("Seven nests were active."));
         await page.keyboard.press("Home");
         await page.keyboard.press("Shift+End");
@@ -788,6 +817,17 @@ export const tests: BrowserTest[] = [
         await browserExpect(note).toBeHidden();
         await page.keyboard.press("End");
         await page.keyboard.type(" Recheck in May.");
+        const endpoint = `${base}api/artifacts/${id}/edit`;
+        await page.route(`${base}api/artifacts/${id}/file?*`, () => {});
+        const loading = page.waitForRequest(
+          `${base}api/artifacts/${id}/file?*`,
+        );
+        await page.route(endpoint, async (route) => {
+          const response = await route.fetch();
+          await loading;
+          await route.fulfill({ response });
+        });
+        const firstSave = page.waitForResponse(endpoint);
         await activate(done);
         await browserExpect(edit).toBeEnabled();
         await browserExpect(editor).toHaveCount(0);
@@ -797,10 +837,56 @@ export const tests: BrowserTest[] = [
         expect(await readFile(join(repo, "index.md"), "utf8")).toBe(
           markdown.replace("active.", "active. Recheck in May."),
         );
-        await browserExpect(
-          pane.locator(".report-comment textarea"),
-        ).toHaveValue("Confirm the location");
+        await browserExpect
+          .poll(() => commentHighlights(page))
+          .toEqual(["North shore"]);
         await expectHitCorners(edit, { scroll: false });
+        await activate(edit);
+        await browserExpect(editor).toBeEditable();
+        await page.unroute(endpoint);
+        const { version: saved } = await (await firstSave).json();
+        const reading = Promise.withResolvers<void>();
+        const secondSave = page.waitForResponse(endpoint);
+        await page.route(
+          `${base}api/artifacts?*`,
+          async (route) => {
+            const response = await route.fetch();
+            reading.resolve();
+            await secondSave;
+            await route.fulfill({ response });
+          },
+          { times: 1 },
+        );
+        const latest = waitForJson(
+          page,
+          (r) => new URL(r.url()).pathname === "/api/artifacts",
+          ({ artifacts }) => {
+            const item = artifacts.find((a: { id: string }) => a.id === id);
+            return !!item && ![version, saved].includes(item.version);
+          },
+        );
+        await page.evaluate(
+          (agentId) =>
+            window.dispatchEvent(
+              new CustomEvent("recurse:revision:artifacts", {
+                detail: { agentId },
+              }),
+            ),
+          agent,
+        );
+        await reading.promise;
+        await activate(editor.getByText("Seven nests were active."));
+        await page.keyboard.press("End");
+        await page.keyboard.type(" Bring binoculars.");
+        await activate(done);
+        await latest;
+        await expectHitCorners(edit, { scroll: false });
+        await browserExpect(
+          pane.getByText("Recheck in May. Bring binoculars."),
+        ).toBeVisible();
+        await activate(edit);
+        await browserExpect(editor).toBeEditable();
+        expect(loads).toHaveLength(0);
         expect(errors).toEqual([]);
       } finally {
         await context.close();
@@ -998,38 +1084,55 @@ export const tests: BrowserTest[] = [
           .click({ clickCount: 3 });
         await comment.fill("Check the shore");
         await startEditing.click();
-        await browserExpect(body.locator(".report-cmark")).toHaveText(
-          "North shore",
-        );
         await page
-          .getByRole("button", { name: /Remove comment on .*North shore/ })
+          .getByRole("dialog", { name: "Discard your comment?" })
+          .getByRole("button", { name: "Keep editing", exact: true })
           .click();
+        await browserExpect(comment).toHaveValue("Check the shore");
+        await page.locator(".report-comment-popover-submit").click();
+        await browserExpect(comment).toBeHidden();
+        await startEditing.click();
+        await browserExpect
+          .poll(() => commentHighlights(page))
+          .toEqual(["North shore"]);
+        await submitArtifactComments(page, phone ? "touch" : "mouse");
+        await resolveArtifactComment(page, "North shore");
+        await browserExpect.poll(() => commentHighlights(page)).toEqual([]);
         const quote = phone ? "Seven nests were active." : "Lake";
         await done.click();
         await reader.getByText(quote, { exact: true }).click({ clickCount: 3 });
         await comment.fill("Check the survey");
         await page.locator(".report-comment-popover-submit").click();
         await startEditing.click();
-        await browserExpect(
-          body.locator(phone ? "p .report-cmark" : "td .report-cmark"),
-        ).toHaveText(quote);
+        await browserExpect
+          .poll(() =>
+            body.evaluate(
+              (_root, cell) =>
+                [
+                  ...((globalThis as any).CSS.highlights.get(
+                    "artifact-comment",
+                  ) ?? []),
+                ]
+                  .filter((range: any) =>
+                    range.startContainer.parentElement?.closest(cell),
+                  )
+                  .map((range: any) => range.toString()),
+              phone ? "p" : "td",
+            ),
+          )
+          .toEqual([quote]);
         await source.click();
-        await browserExpect(raw.locator(".report-cmark")).toHaveText(quote);
+        await browserExpect.poll(() => commentHighlights(page)).toEqual([]);
         await expectHitCorners(
           page.locator(".doc-source .code-status button"),
           {
             scroll: false,
           },
         );
-        await expectHitCorners(
-          page.locator(".report-sendbar.on .report-sendbar-send"),
-          { scroll: false },
-        );
-        await page
-          .getByRole("button", { name: `Remove comment on “${quote}”` })
-          .click();
         expect(await readSource()).toBe(markdown);
         await source.click();
+        await submitArtifactComments(page, phone ? "touch" : "mouse");
+        await resolveArtifactComment(page, quote);
         await body.getByText("North shore").click();
         await page.keyboard.press("End");
         await page.keyboard.type(" in ");

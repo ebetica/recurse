@@ -1,11 +1,13 @@
 // Bounded conversation metadata and text caches. Request currency is
 // checked on both sides of decoding; an open pane owns its own refresh.
+import { PAGE_READ } from "../api.js";
 import type { FilePage } from "../../src/shared/session_files.js";
 import { askToConfirm } from "../confirm-dialog.js";
 import { backendFor } from "../backends/index.js";
 import { apiPath } from "../../src/shared/api/index.js";
 import { fetchPaneData } from "../panes.js";
 import { state } from "../state.js";
+import { imageVersion } from "../working-folder-url.js";
 import type { PaneContext } from "../types.js";
 import { rendersAsMarkdown, selectedFile, type SessionFile } from "./model.js";
 
@@ -38,6 +40,7 @@ export interface CacheEntry {
   inflight: boolean;
   pending?: Promise<void>;
   error: string | null;
+  displayError: string | null;
   notice?: string;
   failedDeletion: SessionFile | null;
   request: number;
@@ -104,6 +107,7 @@ export function entry(id: string): CacheEntry {
     capped: false,
     inflight: false,
     error: null,
+    displayError: null,
     failedDeletion: null,
     request: 0,
     controller: null,
@@ -146,6 +150,10 @@ export function revalidate(value: CacheEntry, generation: number | null): void {
     value.displayFiles = new Map(value.files);
   value.files.clear();
   value.cursor = null;
+  value.displayError =
+    value.generation === generation
+      ? (value.error ?? value.displayError)
+      : null;
   value.generation = generation;
   value.complete = false;
   value.capped = false;
@@ -191,7 +199,7 @@ export function loadPage(
     },
   });
   return (value.pending = backendFor(id)
-    .api(url, { signal: activeSignal })
+    .api(url, { signal: activeSignal }, PAGE_READ)
     .then(async (response) => {
       if (
         (lastSelectedId && lastSelectedId !== id) ||
@@ -258,6 +266,7 @@ export function loadPage(
       value.complete = !!page.done || !page.cursor;
       value.initialized = true;
       value.error = null;
+      value.displayError = null;
       value.displayFiles = null;
     })
     .catch(() => {
@@ -383,7 +392,9 @@ export async function attachmentFile(
 ): Promise<SessionFile | null> {
   const value = entry(cid);
   let file = selectedFile(visibleFiles(value).values(), { id: attachmentId });
-  if (!file && value.complete) revalidate(value, value.generation);
+  // A listing started before this reply may not include its attachment.
+  if (!file && (value.complete || value.inflight))
+    revalidate(value, value.generation);
   while (!file && !value.complete && !value.error && cid === state.selectedId) {
     await loadPage(cid);
     file = selectedFile(visibleFiles(value).values(), { id: attachmentId });
@@ -392,26 +403,30 @@ export async function attachmentFile(
 }
 
 /** A live path publication this server can show: its original bytes from disk. */
-export function pathImageHref(cid: string, file: SessionFile): string | null {
+function pathImageHref(cid: string, file: SessionFile): string | null {
   if (file.storage !== "path" || !file.path || file.preview !== "image")
     return null;
   return backendFor(cid).url(
     apiPath("GET /api/conversations/{cid}/path-image", {
       params: { cid },
-      query: { path: file.path, v: file.id },
+      query: {
+        path: file.path,
+        machine: file.machine,
+        v: imageVersion(cid, file.id),
+      },
     }),
   );
 }
 
 export function downloadHref(cid: string, file: SessionFile): string | null {
   if (file.download_url) return file.download_url;
-  const path = pathImageHref(cid, file);
-  if (path) return `${path}&download=1`;
   if (file.image_url)
     return file.image_url.replace(
       /^(\/api\/[^#]*\/path-image\?[^#]*)$/,
       "$1&download=1",
     );
+  const path = pathImageHref(cid, file);
+  if (path) return `${path}&download=1`;
   if (!file.id || file.unavailable) return null;
   return backendFor(cid).url(
     apiPath("GET /api/conversations/{cid}/attachments/{attachment_id}", {
@@ -492,11 +507,11 @@ export function reloadPreview(id: string, key: string): void {
   changed();
 }
 
-export let markdownReader: typeof import("../artifacts/doc-view.js");
+export let markdownReader: typeof import("../markdown-editor/index.js");
 let warming = false;
 
 async function loadReader() {
-  markdownReader = await import("../artifacts/doc-view.js");
+  markdownReader = await import("../markdown-editor/index.js");
 }
 
 export function warmMarkdown(files: SessionFile[]) {

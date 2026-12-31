@@ -1,3 +1,6 @@
+import type { Harness } from "@earendil-works/pi-durable";
+import { held } from "./fixtures/durable_host/host";
+import { repositories } from "./fixtures/instance/world";
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, rmSync } from "node:fs";
 import { link, readFile, stat, unlink, writeFile } from "node:fs/promises";
@@ -8,11 +11,11 @@ import {
   fauxAssistantMessage,
   fauxProvider,
 } from "@earendil-works/pi-ai";
-import * as artifacts from "../../src/artifacts";
-import { setSafetyReviewOff } from "../../src/extensions/core/safety/durable";
-import { searchArtifactGitIn } from "../../src/artifacts/store/git";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
+import { setSafetyReviewOff } from "../../src/safety/durable";
+import { searchArtifactGitIn } from "../../src/extensions/plugins/artifacts/artifacts/store/git";
 import { buildApp, WebLogSink, type App } from "../../src/web/app";
-import { type RunningServer } from "../../src/server";
+import { type RunningServer } from "../../src/http_server";
 import { retire } from "../../src/utils/trash";
 import { seedPiModelList } from "./pi_model_list_fixture";
 import { appWorld, PASSWORD } from "./web_app_support";
@@ -107,6 +110,64 @@ test("a sign-in proxy names the owner only from a trusted peer", async () => {
       (await call("/api/settings/sign-in", as("ALICE@corp.example"))).text,
     ),
   ).toEqual({ proxy_login: "alice@corp.example" });
+  const visit = (path: string, headers = {}, body?: Record<string, string>) =>
+    fetch(`${running.url}${path}`, {
+      redirect: "manual",
+      headers: { ...as("alice@corp.example"), ...headers },
+      ...(body ? { method: "POST", body: new URLSearchParams(body) } : {}),
+    });
+  const browser = { accept: "text/html,*/*" };
+  expect((await visit("/?customCss=off", browser)).status).toBe(200);
+  expect(await (await visit("/name")).text()).toContain(
+    'name="name" value="alice@corp.example"',
+  );
+  for (const name of [
+    "",
+    " \u200b ",
+    "\u2800",
+    "\u3164",
+    "\ufe0f",
+    "a".repeat(41),
+    "<b>x</b>",
+    "[Ada]",
+  ]) {
+    const refused = await visit("/name", {}, { name, to: "" });
+    expect([name, refused.status]).toEqual([name, 422]);
+    expect(refused.headers.get("set-cookie")).toBeNull();
+    expect(await refused.text()).not.toContain("<b>");
+  }
+  for (const [to, location] of [
+    ["?customCss=off#agent=main", "/?named=1&customCss=off#agent=main"],
+    ["//evil.example", "/?named=1"],
+    ["#a\r\nx: y", "/?named=1"],
+  ] as const) {
+    const saved = await visit("/name", {}, { name: " Ada\t Lovelace ", to });
+    expect([saved.status, saved.headers.get("location")]).toEqual([
+      303,
+      location,
+    ]);
+    const cookie = saved.headers.get("set-cookie")!;
+    expect(cookie).toMatch(/^recurse_name=Ada%20Lovelace; Max-Age=/);
+    const named = { ...browser, cookie: cookie.split(";")[0]! };
+    expect((await visit("/", named)).status).toBe(200);
+  }
+  for (const [typed, kept] of [
+    ["ශ්‍රී", "ශ්‍රී"],
+    ["نیک‌زاد", "نیک‌زاد"],
+    ["葛\u{e0100}", "葛\u{e0100}"],
+    ["Zoë 👨‍👩‍👧 🏴󠁧󠁢󠁳󠁣󠁴󠁿 ❤️", "Zoë 👨‍👩‍👧 🏴󠁧󠁢󠁳󠁣󠁴󠁿 ❤️"],
+    ["A\u200dd\u200d\u200da\u200d \u{e0041}\u3164", "A\u200dda"],
+    ["e\u00ad\u0301lodie", "élodie"],
+    ["A \u3164\ufe0f", "A"],
+    ["Ada\u2800\ufe0f", "Ada"],
+  ] as const) {
+    const saved = await visit("/name", {}, { name: typed, to: "" });
+    const cookie = saved.headers.get("set-cookie")!.split(";")[0]!;
+    expect(decodeURIComponent(cookie)).toBe(`recurse_name=${kept}`);
+    expect(await (await visit("/name", { cookie })).text()).toContain(
+      `value="${kept}"`,
+    );
+  }
   for (const headers of <Record<string, string>[]>[
     { "x-auth-request-email": "alice@corp.example" },
     { ...as("alice@corp.example"), "recurse-proxy-secret": "wrong" },
@@ -184,6 +245,25 @@ test("a sign-in proxy names the owner only from a trusted peer", async () => {
         .text,
     ),
   ).toMatchObject({ role: "guest", name: "bob@corp.example" });
+  const here = async (login: string, headers: Record<string, string>) =>
+    JSON.parse((await call("/api/version", { ...as(login), ...headers })).text);
+  await here("bob@corp.example", {
+    cookie: guest,
+    "x-recurse-viewing": `00000000000000aa ${agent}`,
+  });
+  expect(
+    (
+      await here("alice@corp.example", {
+        "x-recurse-viewing": "00000000000000bb",
+      })
+    ).people,
+  ).toEqual([
+    {
+      name: expect.stringMatching(/^anonymous /),
+      guest: true,
+      agents: [agent],
+    },
+  ]);
   expect(
     (
       await call("/api/settings/share-links", {
@@ -290,7 +370,169 @@ test("listen first: 503 Retry-After 2 until the projection applies", async () =>
   expect(log).toContain("event=application_started");
 });
 
-test("view polls during shutdown return a quiet retryable 503", async () => {
+// Regression: #4483 a create whose answer was lost made a second agent when sent again.
+test("a repeated create returns the agent of its first try", async () => {
+  const { root, env } = appWorld();
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  const start = async () => {
+    const app = await compose(env);
+    const running = await app.serve({ port: 0 });
+    await until(async () => app.instance.lifecycle.readinessSnapshot().ready);
+    const post = async (path: string, body: object) => {
+      const response = await fetch(`${running.url}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, id: (await json(response)).id };
+    };
+    const get = (path: string) => fetch(`${running.url}${path}`);
+    const agents = async () =>
+      (await json(await get("/api/tree")))
+        .map((row: { id: string }) => row.id)
+        .sort();
+    const stop = async () => {
+      await running.close();
+      await app.instance.shutdown();
+    };
+    return { app, post, get, agents, stop };
+  };
+  const text = { id: "aaaaaaaaaaaa", title: "Text only" };
+  const made = { status: 200, id: text.id };
+  let server = await start();
+  const create = (body: object) => server.post("/api/conversations", body);
+  expect(await Promise.all([create(text), create(text)])).toEqual([made, made]);
+  expect(await create(text)).toEqual(made);
+
+  const { drafts, create: agent } = server.app.instance;
+  const stoppedCreate = async (id: string) => {
+    const token = (await server.post("/api/attachment-drafts", {})).id;
+    const file = await drafts.addDraftUpload(
+      token,
+      new TextEncoder().encode(id),
+      "note.txt",
+    );
+    await drafts.claimAttachmentDraft(token, id);
+    return { id, attachment_draft: token, file: String(file.id) };
+  };
+  const unsaved = await stoppedCreate("bbbbbbbbbbbb");
+  const saved = await stoppedCreate("cccccccccccc");
+  await agent.create({ cid: saved.id });
+  await server.stop();
+
+  server = await start();
+  cleanup.push(server.stop);
+  expect(await create(text)).toEqual(made);
+  expect(await create({ ...text, parent: "deleted-since" })).toEqual(made);
+  for (const { file, ...body } of [unsaved, saved, unsaved, saved]) {
+    expect(await create(body)).toEqual({ status: 200, id: body.id });
+    const kept = await server.get(
+      `/api/conversations/${body.id}/attachments/${file}`,
+    );
+    expect(await kept.text()).toBe(body.id);
+  }
+  expect(await server.agents()).toEqual([text.id, unsaved.id, saved.id]);
+});
+
+// Feature: #4632 Stop marks the original run before startup resumes it.
+test("Stop during startup leaves only the queued message for the provider", async () => {
+  const { root, env } = appWorld();
+  cleanup.push(() => void retire(root, join(dirname(root), ".trash")));
+  seedPiModelList(join(root, "data", "config"));
+  const build = async () => {
+    const app = await compose(env);
+    const host = app.instance.durable;
+    const faux = fauxProvider({ tokensPerSecond: 20_000 });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    host.deps.models = models;
+    host.deps.settings = () => ["faux/faux-1", "off"];
+    return { app, host, faux };
+  };
+  const first = await build();
+  const reply = held(fauxAssistantMessage("late answer"));
+  first.faux.setResponses([reply.step]);
+  const server = await first.app.serve({ port: 0, installSignals: false });
+  cleanup.push(() => server.close());
+  await until(
+    async () => first.app.instance.lifecycle.readinessSnapshot().ready,
+  );
+  const cid = String(
+    (await first.app.instance.create.create({ title: "Receiver" })).id,
+  );
+  await first.host.send(cid, "first", "r1");
+  await reply.started;
+  const original = await first.host.open(cid);
+  const task = original.row.runTaskId!;
+  const run = original.row.runId!;
+  await first.host.send(cid, "queued", "r2");
+  await server.close();
+  await first.app.instance.shutdown();
+  reply.release();
+
+  const { host, app, faux } = await build();
+  const requests: string[] = [];
+  faux.setResponses([
+    (request) => {
+      requests.push(JSON.stringify(request.messages));
+      return fauxAssistantMessage("next answer");
+    },
+  ]);
+  const opening = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const envFor = host.deps.agentEnv;
+  host.deps.agentEnv = async (...args) => {
+    opening.resolve();
+    await resume.promise;
+    return envFor(...args);
+  };
+  const open = host.open.bind(host);
+  host.open = (id) => {
+    resume.resolve();
+    return open(id);
+  };
+  const prototype: Harness = Object.getPrototypeOf(original.harness);
+  const start = prototype.resume;
+  let marked: Promise<boolean | undefined> | undefined;
+  prototype.resume = function () {
+    marked = this.getTask(task, BACKGROUND_CONTEXT).then(
+      (record) => record?.abortRequested,
+    );
+    start.call(this);
+  };
+  try {
+    const running = await app.serve({ port: 0, installSignals: false });
+    cleanup.push(() => running.close());
+    await opening.promise;
+    const url = `${running.url}/api/conversations/${cid}`;
+    const stopped = await fetch(`${url}/deliver`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ run_id: run, stop_id: "stop-reopened" }),
+    });
+    expect(stopped.status).toBe(200);
+    expect(await marked).toBe(true);
+    await until(async () => requests.length > 0 && !host.isRunning(cid));
+    const { harness } = await host.open(cid);
+    expect(
+      (await harness.getTask(task, BACKGROUND_CONTEXT))?.state.outcome?.status,
+    ).toBe("aborted");
+    expect(requests).toEqual([expect.stringContaining("queued")]);
+    expect(faux.state.callCount).toBe(1);
+    const page = await json(await fetch(`${url}/view`));
+    expect(page.turn_status).toBe("idle");
+    expect(page.blocks.map((block: { text: string }) => block.text)).toEqual([
+      "first",
+      "queued",
+      "next answer",
+    ]);
+  } finally {
+    prototype.resume = start;
+    resume.resolve();
+  }
+});
+
+test("shutdown finishes an in-flight view poll and refuses new polls with a retryable 503", async () => {
   const { root, env } = appWorld();
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const logs: string[] = [];
@@ -303,9 +545,23 @@ test("view polls during shutdown return a quiet retryable 503", async () => {
   cleanup.push(() => running.close());
   await until(async () => app.instance.lifecycle.readinessSnapshot().ready);
   await app.instance.create.create({ cid: "main", title: "Main" });
-  const closing = app.instance.durable.close();
-  const response = await fetch(`${running.url}/api/conversations/main/view`);
+  const { durable } = app.instance;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const envFor = durable.deps.agentEnv;
+  durable.deps.agentEnv = async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return envFor(...args);
+  };
+  const url = `${running.url}/api/conversations/main/view`;
+  const poll = fetch(url);
+  await entered.promise;
+  const closing = durable.close();
+  release.resolve();
+  expect((await poll).status).toBe(200);
   await closing;
+  const response = await fetch(url);
   expect(response.status).toBe(503);
   expect(response.headers.get("retry-after")).toBe("2");
   expect(logs.some((line) => line.includes("event=http_unhandled_error"))).toBe(
@@ -418,7 +674,7 @@ test("the next owner request includes one Doc edit note for repeated autosaves",
   cleanup.push(() => running.close());
   await until(async () => instance.lifecycle.readinessSnapshot().ready);
   const owner = String((await instance.create.create({ title: "Survey" })).id);
-  const doc = await artifacts.create(instance.artifacts, {
+  const doc = await artifacts.create(repositories(instance), {
     owner,
     title: "Survey notes",
     source: {
@@ -427,7 +683,11 @@ test("the next owner request includes one Doc edit note for repeated autosaves",
     },
   });
   await writeFile(join(doc.repo_path, "methods.md"), "North shore\n");
-  const published = await artifacts.publish(instance.artifacts, owner, doc.id);
+  const published = await artifacts.publish(
+    repositories(instance),
+    owner,
+    doc.id,
+  );
   const edit = async (
     base: string,
     value: string,
@@ -486,7 +746,7 @@ exec git "$@"
   ).toBeNull();
   await setSafetyReviewOff(refused.conversation, false, BACKGROUND_CONTEXT);
   await instance.durable.clear(owner);
-  await until(async () => !instance.durable.clears.has(owner));
+  await until(async () => !instance.durable.owners.get(owner)?.clear);
   const { conversation } = await instance.durable.open(owner);
   const ask = async (question: string) => {
     await instance.delivery.deliver(owner, question, {
@@ -566,13 +826,13 @@ exec git "$@"
       "Seven nests\n",
     );
   const observations = await artifacts.publish(
-    instance.artifacts,
+    repositories(instance),
     owner,
     doc.id,
   );
   const restore = () =>
     artifacts.restore(
-      instance.artifacts,
+      repositories(instance),
       owner,
       doc.id,
       first,
@@ -581,7 +841,7 @@ exec git "$@"
   await link(join(dirname(doc.repo_path), ".revision"), duplicate);
   await expect(restore()).rejects.toBeInstanceOf(artifacts.ArtifactInvalid);
   await unlink(duplicate);
-  const restored = await artifacts.get(instance.artifacts, owner, doc.id);
+  const restored = await artifacts.get(repositories(instance), owner, doc.id);
   expect(restored.version).not.toBe(observations.version);
   await expect(restore()).rejects.toBeInstanceOf(artifacts.ArtifactConflict);
   expect(faux.state.callCount).toBe(4);
@@ -591,7 +851,7 @@ exec git "$@"
   expect(review).toContain("Changed paths (partial)");
 });
 
-test("post-listen recovery finishes an interrupted artifact deletion", async () => {
+test("a foreign commit hook does not block other documents or post-listen deletion recovery", async () => {
   const { root, env } = appWorld();
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const app = await compose(env);
@@ -606,9 +866,22 @@ test("post-listen recovery finishes an interrupted artifact deletion", async () 
   const info = await artifacts.publish(ctx, owner, id);
   await artifacts.deleteArtifact(ctx, owner, id, String(info.version));
   expect(await artifacts.recoverableDeletions(ctx)).toHaveLength(1);
+  const kept = await artifacts.create(ctx, {
+    owner,
+    title: "Kept",
+    source: { path: "index.md", bytes: new TextEncoder().encode("# Kept\n") },
+  });
+  const foreign = await artifacts.create(ctx, { owner, title: "Foreign" });
+  const hook = join(foreign.repo_path, ".git", "hooks", "post-commit");
+  await writeFile(hook, "#!/bin/sh\nexit 0\n");
   const running = await app.serve({ port: 0 });
   cleanup.push(() => running.close());
   await Promise.all(app.detached);
+  const response = await fetch(
+    `${running.url}/api/artifacts/${kept.id}/file?agent=${owner}&path=index.md`,
+  );
+  expect(await response.text()).toBe("# Kept\n");
+  expect(await readFile(hook, "utf8")).toBe("#!/bin/sh\nexit 0\n");
   expect(await artifacts.recoverableDeletions(ctx)).toEqual([]);
 });
 
@@ -633,9 +906,14 @@ test("startup refreshes existing Artifact commit hooks once", async () => {
     .replace(" .\n", " publish-commit .\n");
   expect(old).not.toBe(current);
   await writeFile(hook, old);
+  const previous = await stat(hook);
   const running = await app.serve({ port: 0 });
   cleanup.push(() => running.close());
+  await Promise.all(app.detached);
   expect(await readFile(hook, "utf8")).toBe(current);
+  const replaced = await stat(hook);
+  expect(replaced.ino).not.toBe(previous.ino);
+  expect(replaced.mode & 0o777).toBe(0o700);
   await writeFile(join(repo, "index.md"), "# Published by commit\n");
   await Bun.$`git -C ${repo} add --all`.quiet();
   const committed =
@@ -648,7 +926,6 @@ test("startup refreshes existing Artifact commit hooks once", async () => {
   await writeFile(hook, old);
   await artifacts.migrateCommitHooks(ctx);
   expect(await readFile(hook, "utf8")).toBe(old);
-  await Promise.all(app.detached);
 });
 
 function within<T>(work: Promise<T>, ms = 10_000): Promise<T> {

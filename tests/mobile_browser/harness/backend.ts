@@ -131,6 +131,7 @@ type BrowserServer = {
 
 type BrowserServerOptions = {
   auth?: boolean;
+  pluginSwitches?: Record<string, boolean>;
   sourceRoot?: string;
   frontendRoot?: string;
 };
@@ -149,6 +150,11 @@ export async function startServer(
   const data = await mkdtemp(join(tmpdir(), "recurse-browser-"));
   await mkdir(join(data, "home"), { recursive: true });
   await mkdir(join(data, "data"), { recursive: true });
+  if (options.pluginSwitches)
+    await Bun.write(
+      join(data, "data", "config", "plugins.json"),
+      JSON.stringify(options.pluginSwitches),
+    );
   await mkdir(join(data, "settings", "pi-agent"), {
     recursive: true,
     mode: 0o700,

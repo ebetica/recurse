@@ -1,0 +1,9 @@
+{
+  "name": "files",
+  "title": "Explorer and attach button",
+  "description": "Browse and edit files. Add files to a message with the + button, by pasting or by dragging them in.",
+  "icon": "files",
+  "default": true,
+  "guests": true,
+  "composerStart": true
+}

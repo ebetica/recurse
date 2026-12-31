@@ -4,6 +4,7 @@
 // delete. Opens agents and repaints the list through the sidebar hooks.
 import { conversationUiState } from "./conversation-ui-state/index.js";
 import { currentParent, goUp } from "./agent-history.js";
+import { forgetAgentSends } from "./composer/index.js";
 import { treeLinkUrl } from "./deep-link.js";
 import { $, titleEl } from "./dom.js";
 import { can } from "./access.js";
@@ -113,6 +114,7 @@ function settleRemovalSelection(op: PendingDelete): void {
     if (op.treeFocused) focusAgentTree();
   } finally {
     for (const id of removedIds) conversationUiState.remove(id);
+    forgetAgentSends([...removedIds]);
   }
 }
 

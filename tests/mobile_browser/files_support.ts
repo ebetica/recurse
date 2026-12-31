@@ -1,9 +1,21 @@
 import type { Locator, Page } from "playwright";
+import { openPhonePane } from "./pane_layout";
 
 export const filesSurface = (page: Page) =>
   page.locator(
     '.pane-col[data-pane="files"], .pane-col.file-tab:visible:has(.files-detail)',
   );
+
+export async function openFiles(
+  page: Page,
+  base: string,
+  agent: string,
+): Promise<void> {
+  await page.goto(`${base}#agent=${agent}`, { waitUntil: "domcontentloaded" });
+  if (page.viewportSize()!.width <= 700)
+    await openPhonePane(page, "Files", "tap");
+  else await page.locator('.rail-btn[data-pane="files"]').click();
+}
 
 async function revealDock(page: Page): Promise<void> {
   const exit = page

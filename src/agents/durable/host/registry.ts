@@ -1,6 +1,6 @@
 // Harness extension order is hook order: guard, tools, hooks, side fork.
 // Safety review is always installed; user hooks run just before it, so it
-// reviews the call as they changed it. RTK rewrites only after approval.
+// reviews the call as they changed it.
 // Prompts snapshot per request; wrappers shorten help, not Pi tool behavior.
 import type { RunEnd } from "../follow.ts";
 import { tmpdir } from "node:os";
@@ -13,35 +13,39 @@ import {
 import type {
   Conversation,
   DocumentReader,
+  Extension,
   HarnessOptions,
   Registry,
 } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { LOCAL_ENVIRONMENT } from "../../../environments";
+import { LOCAL_ENVIRONMENT } from "../../../shared/environment_label";
 import type { DurableHost } from "./host.ts";
+import type { Place } from "./places";
 import type { RequestCaptures } from "../request_capture.ts";
 import { DATA_IS_ON_HOME } from "../../../auth/agent_token";
-import { BUILD_DIR } from "../../../build_dir.ts";
-import { usablePath } from "./home.ts";
 import {
   ensureAgentToken,
   maskAgentToken,
 } from "../../../auth/agent_token/index.ts";
-import { MCP_FILE_NAME } from "../../../mcp_config.ts";
-import {
-  hooksCompactionExtension,
-  hooksExtension,
-  type HookScope,
-} from "../../../extensions/extra/hooks";
+import type { Models } from "@earendil-works/pi-ai";
+import { Type as T } from "typebox";
+import { point } from "../../../shared/extension_points";
+import type { Points, WorkScope as HookScope } from "../../../plugin";
+import { pluginEvents, scripts } from "../../../extensions/plugins/own";
 import { WARNING } from "../../../observability/runtime_logging";
 import { startSlowSpan } from "../../../observability/slow-span";
 import { modelRef } from "../model_selection";
 import { maskedStream, modelStep, modelTracing } from "../../../utils";
 import type { Opening } from "./open.ts";
-import { permitTools } from "./permitted_tools.ts";
+import {
+  mcpServer,
+  permitTools,
+  permittedTools,
+  toolEntry,
+} from "./permitted_tools.ts";
 import type { HomeData } from "./data_paths.ts";
-import { storedPermissions } from "../../../permissions";
+import { agentFolders, currentPermissions } from "../../../permissions";
 import type { Runtime } from "./load.ts";
 import { transcriptPath } from "../../runtime";
 
@@ -89,18 +93,19 @@ function codemodeTool(
   rt: Runtime,
   target: Opening,
   sandbox: InstanceType<Runtime["CodemodeSandbox"]>,
+  work: Tools["scripts"],
 ) {
   const inner = rt.createCodemodeTool({ sandbox, models: false });
   return {
     ...inner,
     // Invariant: Pi caches the agent across beforeTool/execute. Resolve
     // hook-installed tools afresh (codemode.js:215).
-    execute: (
+    execute: async (
       args: { code?: unknown },
       api: Parameters<typeof inner.execute>[1],
       ctx: Parameters<typeof inner.execute>[2],
-    ) =>
-      inner.execute(
+    ) => {
+      const result = await inner.execute(
         { ...args, code: withDefaultBudget(String(args.code)) },
         {
           ...api,
@@ -111,7 +116,10 @@ function codemodeTool(
             ))!.agent(readContext),
         },
         ctx,
-      ),
+      );
+      if (result.kind) return result;
+      return work.finish(result, { api, context: ctx });
+    },
   };
 }
 
@@ -122,22 +130,32 @@ export interface Tools {
   registry: Registry;
   context: ReturnType<Runtime["createContext"]>;
   shells: ReturnType<Runtime["createShells"]>;
+  /** File writes after user hooks have expanded or changed the path. */
+  folderLimits: Extension;
+  onDemand: Extension;
+  permissionAnswer: ReturnType<Runtime["createFolderLimits"]>["answered"];
+  /** Read again what the owner allowed once, which ends with its run. */
+  refreshOnce(): Promise<void>;
   shellState: ReturnType<DurableHost["shellState"]>;
-  search: Awaited<ReturnType<Runtime["createFff"]>>;
-  mcp: InstanceType<Runtime["McpServers"]>;
+  scripts: ReturnType<typeof scripts>;
   sandbox: InstanceType<Runtime["CodemodeSandbox"]>;
   captures: RequestCaptures;
   reviewCaptures: RequestCaptures;
-  warmer: ReturnType<Runtime["createCacheWarm"]>;
+  warmer: ReturnType<Runtime["createCacheDeadline"]>;
   /** The local environment's pi-env connection for file tools, shells and MCP servers. */
   environment: ReturnType<Runtime["localEnvironment"]>;
+  files(
+    label: string,
+    id: Conversation["id"],
+  ): Promise<{ env: ExecutionEnv; collection: string }>;
   /** The tool environment of a conversation, on its current environment. */
   env(
     target: Parameters<NonNullable<HarnessOptions["env"]>>[0],
     context: Context,
   ): Promise<ExecutionEnv>;
-  /** Model-bound copies of messages: the clock, then Codex replay cleanup. */
-  transforms: ReturnType<Runtime["createModelClock"]>;
+  turn(models: Models): Models["streamSimple"];
+  review(models: Models, id: string): Models["completeSimple"];
+  fallbackSummary: Parameters<Runtime["withCurrentToolNamesReplayed"]>[1];
   /** The cwd and tool environment of the conversation's next tool call. */
   scope(): Promise<{
     cwd: string;
@@ -154,6 +172,7 @@ export interface Tools {
   agentToken(): Promise<string>;
   /** Where hook files run: the cwd and environment, and a remote environment. */
   hookScope: HookScope;
+  events: Extension;
   /** Close the shells, search, codemode workers, MCP servers and environment. */
   release(shellStop?: Promise<void>): Promise<void>;
 }
@@ -182,6 +201,13 @@ const transcript = (host: DurableHost, cid: string) => {
 /** The conversation that owns Durable conversation `id`: a side's or main. */
 const owner = (target: Opening, id: Conversation["id"] | undefined) =>
   (id === undefined ? undefined : target.owners.get(String(id))) ?? target.cid;
+
+const shellLabel = (
+  host: DurableHost,
+  target: Opening,
+  id: Conversation["id"],
+  label: string | undefined,
+) => label ?? host.currentEnvironment(owner(target, id));
 
 /** Install the side guard and the conversation's tools; open its search,
  * MCP servers, codemode sandbox and request captures. */
@@ -235,9 +261,7 @@ export async function installTools(
       [LOCAL_ENVIRONMENT]: hookDoc?.vars ?? {},
     }).filter(([, vars]) => Object.keys(vars).length);
     if (perEnvironment.length) {
-      const live = new Set(
-        (await host.hooks.files(cid)).map((file) => file.path),
-      );
+      const live = await plugins.calls.environmentSources(cid);
       for (const [label, vars] of perEnvironment) {
         const text = rt.hookEnvironmentText(vars, live, names);
         if (text) hookEnvironment[label] = text;
@@ -264,12 +288,8 @@ export async function installTools(
     const label = remote ? remote.label : LOCAL_ENVIRONMENT;
     const tmpOn = (on: string) => {
       if (on === LOCAL_ENVIRONMENT) return baseEnv.RECURSE_AGENT_TMPDIR;
-      const state = host.environments?.has(on)
-        ? host.environments.client(on).state
-        : null;
-      return state?.state === "connected" && state.welcome.agents
-        ? join(state.welcome.agents, cid, "tmp")
-        : undefined;
+      const agents = host.places.place(on)?.state().agents;
+      return agents ? join(agents, cid, "tmp") : undefined;
     };
     return {
       label,
@@ -278,23 +298,37 @@ export async function installTools(
     };
   };
   const multiEnvironment = () =>
-    (host.environments?.labels(host.currentEnvironment(cid)).length ?? 1) > 1 ||
+    host.places.labels(host.currentEnvironment(cid)).length > 1 ||
     host.currentEnvironment(cid) !== LOCAL_ENVIRONMENT;
-  const registry = permitTools(
-    rt.createRegistry(),
-    storedPermissions(conv.permissions),
-    cid,
-    {
-      dataDir: host.deps.dataDir,
-      piAgentDir: host.deps.piAgentDir,
-      cwd: async () => (await target.conversation!.agent(context)).cwd ?? cwd,
-      environment: () => host.currentEnvironment(cid),
-      environmentArguments: () => multiEnvironment(),
-      home: () => (host.home() === null ? null : host.defaultEnvironment),
-      homeData,
-      launcherOf: (label) => host.environments?.launcherOf(label),
-    },
+  const mayDo = () =>
+    currentPermissions(
+      host.deps.load(cid, ["permissions", "allowed_once"]) ?? conv,
+    );
+  const created = rt.createRegistry();
+  const plugins = await host.agentPlugins();
+  const values = {
+    permissions: () => folderLimits.permissions(),
+    id: cid,
+    agentOf: (id: Conversation["id"]) => owner(target, id),
+    environment: (id: string) => host.currentEnvironment(id),
+  };
+  const work = scripts(values);
+  const everything = plugins.wrapRegistry(
+    created,
+    values,
+    () => mayDo().set,
+    permittedTools,
   );
+  const registry = permitTools(created, mayDo, cid, {
+    dataDir: host.deps.dataDir,
+    piAgentDir: host.deps.piAgentDir,
+    cwd: async () => (await target.conversation!.agent(context)).cwd ?? cwd,
+    environment: () => host.currentEnvironment(cid),
+    environmentArguments: () => multiEnvironment(),
+    home: () => (host.home() === null ? null : host.defaultEnvironment),
+    homeData,
+    places: host.places,
+  });
   registry.install(rt.sideGuard((id) => owner(target, id) !== cid));
   const fileTools = [
     rt.createReadTool({ images: await host.imageService() }),
@@ -313,17 +347,112 @@ export async function installTools(
       ),
     }),
   );
-  const transforms = rt.createModelClock({
-    after: [rt.codexReplay],
-    now: host.deps.wallClock,
-  });
+  type ModelRequest = Parameters<Points["model.request"]>[0];
+  const refreshes = new WeakMap<object, NonNullable<ModelRequest["cache"]>>();
+  const session = {};
+  const watch = <A extends unknown[]>(callback?: (...args: A) => unknown) =>
+    callback &&
+    ((...args: A) => {
+      void Promise.resolve()
+        .then(() => callback(...structuredClone(args)))
+        .catch(() => {}); // Observer errors cannot turn a denial into an unavailable review.
+    });
+  const streamResult = {
+    sync: true,
+    once: true,
+    layers: () => plugins.hostLayers.get("model.request")!,
+    schema: T.Refine(T.Unknown(), (value) => {
+      const stream = value as ReturnType<Models["streamSimple"]> | undefined;
+      return (
+        typeof stream?.result === "function" &&
+        typeof stream[Symbol.asyncIterator] === "function"
+      );
+    }),
+    error: "Return the model stream synchronously.",
+  };
+  const stream =
+    (
+      models: Models,
+      purpose: ModelRequest["purpose"],
+      agent?: string,
+    ): Models["streamSimple"] =>
+    (model, context, options) => {
+      const id = agent ?? target.sessions.get(options?.sessionId ?? "") ?? cid;
+      const replay = rt.compactionReplay(
+        context.messages,
+        transcript(host, cid),
+      );
+      const request = point(
+        "model.request",
+        ({ model, context, options, cache, checkpoint }) => {
+          const final = replay.apply(
+            context.messages,
+            model,
+            models,
+            options,
+            checkpoint?.block,
+          );
+          if (purpose === "turn" && final.options && cache)
+            refreshes.set(final.options, cache);
+          return models.streamSimple(
+            model,
+            { ...context, messages: final.messages },
+            final.options,
+          );
+        },
+        streamResult,
+      );
+      // Pi's payload hook belongs to the running task; only wrapper transforms survive for cache refresh.
+      let prior = purpose === "turn" ? options?.onPayload : undefined;
+      const response = request({
+        agent: id,
+        checkpoint: replay.checkpoint,
+        session,
+        now: (host.deps.wallClock ?? Date.now)(),
+        purpose,
+        model,
+        context,
+        options: prior
+          ? {
+              ...options,
+              onPayload: (payload, actual) => prior?.(payload, actual),
+            }
+          : options,
+      });
+      if (prior) {
+        const release = () => {
+          prior = undefined;
+        };
+        void response.result().then(release, release);
+      }
+      return response;
+    };
   const settingsConfig =
     host.deps.config ??
     rt.createConfig({
       env: { ...process.env, CHAT_DATA_DIR: host.deps.dataDir },
     });
+  const compact = point("model.compact", async () => undefined, {
+    layers: () => plugins.hostLayers.get("model.compact")!,
+    once: true,
+    schema: T.Union([
+      T.Undefined(),
+      T.Object(
+        {
+          type: T.Literal("compaction"),
+          id: T.String({ minLength: 1, maxLength: 1024 }),
+          encrypted_content: T.String({
+            minLength: 1,
+            maxLength: 16 * 1024 * 1024,
+          }),
+        },
+        { additionalProperties: false },
+      ),
+    ]),
+  });
   const contextExtension = rt.createContext({
     models: target.models,
+    summary: (id) => stream(target.models, "summary", owner(target, id)),
     idleCompactionCacheMiss: (id) =>
       host.deps.log("durable_idle_compaction_cache_miss", {
         cid: owner(target, id),
@@ -343,19 +472,18 @@ export async function installTools(
         : { harness: target.harness!, conversation: found };
     },
     report: (event, error) => report(event)(error),
-    transcript: (id) => transcript(host, owner(target, id)),
-    providerCompaction: (messages, agent, api, ctx) =>
-      rt.requestCodexCompaction(
+    transcript: () => transcript(host, cid),
+    providerCompaction: (messages, agent, api, ctx, onUsage) =>
+      rt.requestProviderCompaction(
+        compact,
         target.models,
-        // Invariant: keep request order without changing clock state.
-        (m) =>
-          transforms.transform(rt.systemBeforeUser(m), "openai-codex", true),
-        messages,
+        stream(target.models, "compaction", owner(target, api.conversationId)),
+        rt.systemBeforeUser(messages),
         agent,
         api,
         ctx,
-        target.followed.get(String(api.conversationId)) ?? target.conversation!,
-        transcript(host, owner(target, api.conversationId)),
+        transcript(host, cid),
+        onUsage,
       ),
   });
   // Hooks never get the agent's env overrides, so it can't change what they load.
@@ -366,7 +494,7 @@ export async function installTools(
     return remote
       ? {
           cwd: remote.cwd,
-          env: remoteEnvironment(label),
+          env: remoteEnvironment(label, remote.state),
           environment: {
             connection: remote.connection,
             install: remote.install,
@@ -377,7 +505,17 @@ export async function installTools(
           env: { ...baseEnv, RECURSE_AGENT_ID: cid },
         };
   };
-  registry.install(hooksCompactionExtension(rt, host.hooks, cid, hookScope));
+  const events = pluginEvents(
+    values,
+    hookScope,
+    async (id) =>
+      target.followed.get(String(id)) ??
+      (await target.harness!.conversation(id, context)) ??
+      target.conversation!,
+    rt.HookEnvironmentDoc,
+    () => plugins.calls.environmentSources(cid),
+  );
+  registry.install(events.compact);
   for (const extension of contextExtension.extensions)
     registry.install(extension);
   const shellState = host.shellState(cid);
@@ -385,9 +523,10 @@ export async function installTools(
   let script: ReturnType<typeof codemodeTool> | undefined;
   const shells = rt.createShells({
     ...shellState,
+    baseEnv,
     connection: () => environment,
     environmentFor: (api, label, ctx) => shellEnvironment(api, label, ctx),
-    script: () => (script ??= codemodeTool(rt, target, sandbox)),
+    script: () => (script ??= codemodeTool(rt, target, sandbox, work)),
     scope: async () => ({
       key: cid,
       ...(await scope()),
@@ -398,6 +537,20 @@ export async function installTools(
         ...host.deps.shellConfig,
       },
     }),
+    limits: async ({ cwd, env }, _api, ctx) =>
+      rt.sandboxOn(settingsConfig)
+        ? rt.limitCommand(rt.sandboxCommand, {
+            allowed: mayDo().set,
+            dataDir: settingsConfig.paths.DATA_DIR,
+            scratch: baseEnv.RECURSE_AGENT_TMPDIR!,
+            worktrees: settingsConfig.paths.WORKTREES,
+            folders: await folderLimits.writable(),
+            cwd,
+            env,
+            canAsk: folderLimits.canAsk(),
+            signal: ctx.abortSignal,
+          })
+        : undefined,
     report: report("durable_shell_report"),
     longWait: (waiting) => host.reportHolds.longWait(cid, waiting),
   });
@@ -410,96 +563,78 @@ export async function installTools(
       async (cwd) => host.deps.cwdChanged?.(cid, cwd),
     ),
   );
-  registry.install(
-    rt.createPublish(host.collection(cid, baseEnv), cid, () => {
-      const label = host.currentEnvironment(cid);
-      return label === LOCAL_ENVIRONMENT ? null : label;
+  const folderLimits = rt.createFolderLimits({
+    ownFolders: () =>
+      agentFolders(
+        settingsConfig.paths,
+        host.deps.load(cid, ["id", "workdir"]) ?? { id: cid },
+      ),
+    allowed: () => mayDo().set,
+    allowAlways: async (added, tree) =>
+      host.deps.allowAlways!(cid, added, tree),
+    allowOnce: (added) => host.deps.allowOnce?.(cid, added),
+    entryFor: (tool) =>
+      toolEntry(everything(), host.deps.config?.pluginSwitches() ?? {}, tool),
+    pluginTitle: (name) => host.ownPlugins?.titleOf(name) ?? name,
+    inTree: () => host.deps.inTree?.(cid) ?? false,
+    scope,
+    conversation: () => target.conversation!,
+    documents: () => target.harness!,
+    storage: () => target.storage!,
+    // Unknown switch: keep folder limits, but allow file repairs in permitted folders.
+    enabled: () => {
+      const { sandbox } = settingsConfig.pluginSwitches();
+      return (
+        settingsConfig.loadingPlugins ||
+        (sandbox !== undefined && sandbox !== false)
+      );
+    },
+    canAsk: () =>
+      registry
+        .snapshot()
+        .tools()
+        .some(({ tool }) => tool.name === "extend_permissions"),
+    environment: () => host.currentEnvironment(cid),
+  });
+  await yieldToFocus();
+  const closePlugins = await plugins.openAgent(
+    Object.assign(values, {
+      cwd,
+      dataDir: join(path, ".."),
+      scope: async () => {
+        if (!target.conversation) throw new Error("Agent is still opening");
+        const remote = await remotePlace();
+        const { cwd, env } = remote ?? (await scope());
+        return {
+          cwd,
+          env,
+          connection: remote?.connection ?? environment,
+          inheritEnv: !!remote,
+        };
+      },
+      streamMask: async (emit: (text: string) => void) =>
+        // A failed mint was logged by scope().
+        maskedStream(await agentToken().catch(() => undefined), emit),
+      // Side chats have no tool to wait for a shell or stop one.
+      background: ((job, api, context) =>
+        owner(target, api.conversationId) === cid
+          ? shells.background(job, api, context)
+          : job.run(context)) satisfies typeof shells.background,
     }),
   );
-  const { removeArtifact } = host.deps;
-  registry.install(
-    rt.createArtifact(
-      {
-        artifactsDir:
-          host.deps.config?.paths.ARTIFACTS_DIR ??
-          join(host.deps.dataDir, "artifact_repos"),
-        trashDir: host.deps.trashDir,
-        home: () => host.home(),
-        markdownCheckWorker: host.deps.markdownCheckWorker,
-      },
-      cid,
-      removeArtifact && ((id, signal) => removeArtifact(id, cid, signal)),
-      async (_path, id, ctx) => {
-        const current = host.currentEnvironment(cid);
-        return current === homeData().label
-          ? null
-          : environmentEnv(
-              current,
-              id as Conversation["id"],
-              target.harness!,
-              ctx,
-            );
-      },
-      () => String(host.deps.load(cid, ["title"])?.title || cid),
-    ),
-  );
-  const remotes = host.remoteSettings;
-  registry.install(
-    rt.createSettings(
-      host.deps.config ??
-        rt.createConfig({
-          env: { ...process.env, CHAT_DATA_DIR: host.deps.dataDir },
-        }),
-      (id) => host.deps.load(id, ["id", "parent", "side_of"]),
-      host.deps.sidebarScript && { script: host.deps.sidebarScript, by: cid },
-      remotes && {
-        request: (label, url) => remotes.request(label, url, cid),
-        list: () =>
-          remotes.listForAgents((id) => {
-            const row = host.deps.load(id, ["id", "title"]);
-            return row ? String(row.title ?? id) : undefined;
-          }),
-      },
-      host.environments && {
-        add: (label, address, token) =>
-          host.environments!.add(label, address, token),
-        remove: (label) => host.environments!.remove(label),
-        list: () => host.environments!.overview(host.currentEnvironment(cid)),
-      },
-      async (id, ctx) =>
-        (await (target.followed.get(id) ?? target.conversation!).agent(ctx))
-          .cwd ?? cwd,
-    ),
-  );
-  await yieldToFocus();
-  const search = await rt.createFff({
-    worker: host.searchService(rt.FffWorker),
-    cwd,
-    owner: cid,
-    streamMask: async (emit) =>
-      // A failed mint was logged by scope().
-      maskedStream(await agentToken().catch(() => undefined), emit),
-    flags: {
-      "fff-frecency-db": join(path, "..", "search-frecency"),
-      "fff-history-db": join(path, "..", "search-history"),
-    },
-  });
   phase("search");
   const environment = rt.localEnvironment((text) =>
     host.deps.log("durable_environment_log", { cid, text }),
   );
-  const environments = host.environments;
+  const { places } = host;
   // Remote environments this Harness attached to, detached when it closes.
-  const attached = new Set<string>();
+  const attached = new Map<string, Place>();
   /** What commands on a remote environment add to its own environment. */
   const remoteEnvironment = (
     label: string,
+    welcome: ReturnType<Place["state"]>,
     overrides?: Record<string, string>,
   ) => {
-    const state = environments?.has(label)
-      ? environments.client(label).state
-      : null;
-    const welcome = state?.state === "connected" ? state.welcome : null;
     const dir = welcome?.agents ? join(welcome.agents, cid) : null;
     const scratch = dir ? join(dir, "tmp") : null;
     return {
@@ -513,7 +648,7 @@ export async function installTools(
       RECURSE_HOME_ENVIRONMENT: host.defaultEnvironment,
       // Invariant: worktrees live in that environment's own data folder, set
       // after the overrides so `env set` can't redirect it.
-      ...(usablePath(welcome?.data) ? { WORKTREE_ROOT: welcome!.data } : {}),
+      ...(welcome?.data ? { WORKTREE_ROOT: welcome.data } : {}),
       ...(welcome?.install ? { RECURSE_SRC: welcome.install.root } : {}),
       // Where Recurse tools there find .recurse/server.json (never the token).
       ...(dir ? { RECURSE_ENVIRONMENT_AGENT_DIR: dir } : {}),
@@ -527,18 +662,7 @@ export async function installTools(
         : {}),
     };
   };
-  /** The client for remote `label`; never falls back to the local environment. */
-  const usableEnvironment = (label: string) => {
-    if (!environments?.has(label))
-      throw new Error(
-        `environment ${label} is not set up; use environment: local or ask the user`,
-      );
-    const client = environments.client(label);
-    const state = client.state.state;
-    if (state !== "connected" && state !== "connecting")
-      throw new Error(`environment ${label} is not connected`);
-    return client;
-  };
+
   /** An environment whose every use fails with `error`. */
   const refusingEnv = (error: unknown) =>
     new Proxy({} as ExecutionEnv, {
@@ -551,6 +675,33 @@ export async function installTools(
                 throw error;
               },
     });
+  const remoteFiles = async (
+    label: string,
+    id: Conversation["id"],
+    read: Pick<DocumentReader, "snapshot">,
+    ctx: Context,
+  ) => {
+    const overrides = (await read.snapshot(rt.EnvironmentDoc, id, ctx))
+      ?.overrides;
+    const directory = (await read.snapshot(rt.EnvironmentsDoc, id, ctx))?.cwds[
+      label
+    ];
+    // scope() already logged agent_token_failed.
+    const token = await agentToken().catch(() => undefined);
+    const place = await places.usable(label, ctx.abortSignal);
+    const pairing = places.pairing(place);
+    const state = place.state();
+    const env = remoteEnvironment(label, state, overrides);
+    attached.set(`${label}:${pairing}`, place);
+    const files = await rt.remoteFiles(
+      place.connection(cid, token),
+      label,
+      directory,
+      env,
+    );
+    return { files, env, state, pairing };
+  };
+
   /** An environment on `label` in the conversation's directory there. */
   const environmentEnv = async (
     label: string,
@@ -559,32 +710,22 @@ export async function installTools(
     ctx: Context,
     localCwd?: string,
   ): Promise<ExecutionEnv> => {
+    if (label !== LOCAL_ENVIRONMENT)
+      return (await remoteFiles(label, id, read, ctx)).files;
     const overrides = (await read.snapshot(rt.EnvironmentDoc, id, ctx))
       ?.overrides;
-    if (label === LOCAL_ENVIRONMENT) {
-      const at =
-        localCwd ??
-        (
-          await (target.followed.get(String(id)) ?? target.conversation!).agent(
-            ctx,
-          )
-        ).cwd ??
-        cwd;
-      return rt.localFiles(environment, at, {
-        ...rt.scopedEnvironment(baseEnv, overrides),
-        RECURSE_WORKDIR: at,
-      });
-    }
-    await environments?.ready(label);
-    const client = usableEnvironment(label);
-    attached.add(label);
-    return rt.remoteFiles(
-      // The environment writes the token where the agent's Recurse tools find it.
-      client.connection(cid, await agentToken().catch(() => undefined)),
-      label,
-      (await read.snapshot(rt.EnvironmentsDoc, id, ctx))?.cwds[label],
-      remoteEnvironment(label, overrides),
-    );
+    const at =
+      localCwd ??
+      (
+        await (target.followed.get(String(id)) ?? target.conversation!).agent(
+          ctx,
+        )
+      ).cwd ??
+      cwd;
+    return rt.localFiles(environment, at, {
+      ...rt.scopedEnvironment(baseEnv, overrides),
+      RECURSE_WORKDIR: at,
+    });
   };
   /** Where a bash call runs when that is a remote environment (shells' seam). */
   const shellEnvironment = async (
@@ -592,25 +733,17 @@ export async function installTools(
     label: string | undefined,
     ctx: Context,
   ) => {
-    const where =
-      label ?? host.currentEnvironment(owner(target, api.conversationId));
+    const where = shellLabel(host, target, api.conversationId, label);
     if (where === LOCAL_ENVIRONMENT) return undefined;
-    const env = (await environmentEnv(
+    const { files, env, pairing } = await remoteFiles(
       where,
       api.conversationId,
       api,
       ctx,
-    )) as Awaited<ReturnType<Runtime["remoteFiles"]>>;
-    const overrides = (
-      await api.snapshot(rt.EnvironmentDoc, api.conversationId, ctx)
-    )?.overrides;
+    );
     return {
-      cwd: env.cwd,
-      environment: {
-        label: where,
-        connection: env.connection,
-        env: remoteEnvironment(where, overrides),
-      },
+      cwd: files.cwd,
+      environment: { label: where, pairing, connection: files.connection, env },
     };
   };
   /** Remote environment `label` (default: the agent's current one), where its
@@ -618,34 +751,24 @@ export async function installTools(
   const remotePlace = async (label = host.currentEnvironment(cid)) => {
     if (label === LOCAL_ENVIRONMENT) return undefined;
     const conversation = target.conversation!;
-    const env = (await environmentEnv(
+    const { files, env, state } = await remoteFiles(
       label,
       conversation.id,
       target.harness!,
       context,
-    )) as Awaited<ReturnType<Runtime["remoteFiles"]>>;
-    const state = usableEnvironment(label).state;
-    const install =
-      state.state === "connected" ? state.welcome.install : undefined;
-    if (install === undefined)
+    );
+    if (!state.install)
       throw new Error(`environment ${label} is not connected`);
-    const overrides = (
-      await target.harness!.snapshot(
-        rt.EnvironmentDoc,
-        conversation.id,
-        context,
-      )
-    )?.overrides;
     return {
-      connection: env.connection,
-      cwd: env.cwd,
-      env: remoteEnvironment(label, overrides),
-      install,
+      connection: files.connection,
+      cwd: files.cwd,
+      env,
+      install: state.install,
+      state,
     };
   };
   const environmentTools = rt.environmentTools({
-    labels: () =>
-      environments?.labels(host.currentEnvironment(cid)) ?? [LOCAL_ENVIRONMENT],
+    labels: () => places.labels(host.currentEnvironment(cid)),
     current: (id) => host.currentEnvironment(owner(target, id)),
     env: (label, id, ctx) => environmentEnv(label, id, target.harness!, ctx),
     credential: async (path) => {
@@ -669,21 +792,7 @@ export async function installTools(
     else registry.uninstall(environmentTools);
   };
   placeEnvironmentTools();
-  const unwatchEnvironments = environments?.onChange(placeEnvironmentTools);
-  const mcp = new rt.McpServers({
-    configPath: join(host.deps.piAgentDir, MCP_FILE_NAME),
-    scope: async () => (await remotePlace()) ?? (await scope()),
-    environment: async () => {
-      const remote = await remotePlace();
-      return remote
-        ? { connection: remote.connection, inheritEnv: true }
-        : { connection: environment };
-    },
-    report: report("durable_mcp_report"),
-    status: (server, state, reason) =>
-      host.deps.log("durable_mcp_status", { cid, server, state, reason }),
-    providerToken: (provider) => host.providerToken(provider),
-  });
+  const unwatchEnvironments = places.onChange(placeEnvironmentTools);
   const workers = new Set<Promise<void>>();
   let finishWorkerStart: (() => void) | undefined;
   const sandbox = new rt.CodemodeSandbox({
@@ -701,9 +810,14 @@ export async function installTools(
       void exited.then(() => workers.delete(exited));
     },
   });
-  const warmer = rt.createCacheWarm({
-    models: () => target.requestModels!,
-    enabled: () => settingsConfig.keepPromptCacheWarm(),
+  const warmer = rt.createCacheDeadline({
+    send: (model, context, options) =>
+      target.requestModels!.streamSimple(model, context, options).result(),
+    failed: (signal, error) =>
+      plugins.hostLayers
+        .get("model.request")!
+        .find(({ build }) => build.signal === signal)
+        ?.build.fail("Cache refresh", error),
     compactIdle: () => settingsConfig.compactIdleConversations(),
     minimumTokens: () => settingsConfig.idleCompactionMinimumTokens(),
     compact: async (id, allowed) => {
@@ -769,21 +883,35 @@ export async function installTools(
       review
         ? undefined
         : (id, capture, model, requestContext, requestOptions) =>
-            warmer.capture(id, capture, model, requestContext, requestOptions),
+            warmer.capture(
+              id,
+              capture,
+              model,
+              requestContext,
+              requestOptions,
+              requestOptions && refreshes.get(requestOptions),
+            ),
       host.captureWorker,
     );
   return {
     registry,
     context: contextExtension,
     shells,
+    folderLimits: folderLimits.extension,
+    onDemand: rt.onDemandTools(),
+    permissionAnswer: folderLimits.answered,
+    refreshOnce: () => folderLimits.refreshOnce(context),
     shellState,
-    search,
-    mcp,
+    scripts: work,
     sandbox,
     captures: createCaptures(false),
     reviewCaptures: createCaptures(true),
     warmer,
     environment: environment,
+    files: async (label, id) => ({
+      env: await environmentEnv(label, id, target.harness!, context),
+      collection: host.collection(owner(target, id), baseEnv),
+    }),
     // Every call resolves this default; on an unusable current environment it
     // refuses each use, so calls naming environment: local still work.
     env: (envTarget, ctx) =>
@@ -794,23 +922,73 @@ export async function installTools(
         ctx,
         envTarget.cwd ?? cwd,
       ).catch((error: unknown) => refusingEnv(error)),
-    transforms,
+    turn: (models) => stream(models, "turn"),
+    review: (models, agent) => (model, context, options) => {
+      // Only observations cross back from the wrapper chain. It never owns the send or the reply.
+      const copy = rt.createAssistantMessageEventStream();
+      const hooks: NonNullable<typeof options> = {};
+      try {
+        point(
+          "model.request",
+          ({ options: watched }) => {
+            hooks.onResponse = watch(watched?.onResponse);
+            hooks.onProviderStreamEvent = watch(watched?.onProviderStreamEvent);
+            return copy;
+          },
+          streamResult,
+        )({
+          purpose: "review",
+          agent,
+          session,
+          now: (host.deps.wallClock ?? Date.now)(),
+          ...structuredClone({
+            model,
+            context,
+            options: { ...options, signal: undefined, onPayload: undefined },
+          }),
+        });
+      } catch {
+        // A broken observer must not make review unavailable.
+      }
+      const result = models.completeSimple(model, context, {
+        ...options,
+        ...hooks,
+      });
+      void result
+        .then((reply) => copy.end(structuredClone(reply)))
+        .catch(() => {}); // The reviewer handles the original request failure.
+      return result;
+    },
+    fallbackSummary: (messages, session) => {
+      const id = target.sessions.get(session ?? "") ?? cid;
+      const conversation =
+        [...target.followed.values()].find((c) => owner(target, c.id) === id) ??
+        target.conversation!;
+      return rt.readableCompactionMessages(
+        target.harness!,
+        conversation.id,
+        messages,
+        context,
+        {
+          transcript: transcript(host, cid),
+        },
+      );
+    },
     scope,
     hookScope,
+    events: events.main,
     agentToken,
     release: async (shellStop) => {
       warmer.close();
       host.cacheWarmers.delete(warmer);
       try {
         await (shellStop ?? shells.shutdown());
-        await search.close();
+        await closePlugins();
         await sandbox.close();
         await Promise.all(workers);
-        await mcp.close();
       } finally {
-        unwatchEnvironments?.();
-        for (const label of attached)
-          if (environments?.has(label)) environments.client(label).release(cid);
+        unwatchEnvironments();
+        for (const place of attached.values()) places.release(place, cid);
         // Last: shells stopped with TERM first; its daemon KILLs the rest.
         environment.close();
       }
@@ -829,7 +1007,7 @@ export function installHooks(
   tools: Tools,
 ) {
   const { cid, conv, cwd, env: baseEnv } = target;
-  const { registry, mcp, sandbox, scope, hookScope, agentToken } = tools;
+  const { registry, sandbox, scope, hookScope, agentToken } = tools;
   const trusted = Object.freeze({
     modelPolicy: baseEnv.RECURSE_MODEL_POLICY,
     workspaceRoot: baseEnv.RECURSE_WORKSPACE_ROOT,
@@ -839,18 +1017,18 @@ export function installHooks(
     dataDir: host.deps.dataDir,
     statsRoot: baseEnv.RECURSE_SAFETY_DIR,
   });
-  const mcpServers = new Map<string, string>();
-  const catalog = rt.trustedModelCatalog(target.models);
-  const { models: reviewModels } = rt.createCodex({
-    models:
-      host.deps.usageLimits && catalog !== target.models
-        ? rt.observeUsageLimits(catalog, host.deps.usageLimits)
-        : catalog,
-    reviewer: true,
-  });
+  const reviewModels = rt.trustedModelCatalog(target.models);
   const review = rt.createDurableSafety({
-    mcpServer: (name) => mcpServers.get(name),
-    models: target.models,
+    reviewDisabled: () => host.reviewDisabled,
+    wrapReview: (base) => host.ownPlugins?.access.review(base) ?? base,
+    mcpServer: (name) => {
+      const match = registry
+        .snapshot()
+        .tools()
+        .find(({ tool }) => tool.name === name);
+      return match ? mcpServer(match.extension, match.tool) : undefined;
+    },
+    complete: tools.review,
     reviewModels: (id) =>
       rt.captureRequests(reviewModels, tools.reviewCaptures, id, (failedId) =>
         reviewCaptureFailed(host, failedId),
@@ -864,7 +1042,7 @@ export function installHooks(
             host.deps.config!.safetyReview.trustedModelPolicy(acting),
         }
       : {}),
-    shells: () => host.shells(cid).items,
+    shells: () => host.shells(cid, Date.now(), false).items,
     reviewOffAllowed: (id, rev) => host.safetyOffAllowed(id, rev),
     agent: async (api?: { conversationId: Conversation["id"] }) => {
       const id = owner(target, api?.conversationId);
@@ -884,25 +1062,6 @@ export function installHooks(
       };
     },
   });
-  let mcpExtensions: string[] = [];
-  const readyMcp = async (code?: string) => {
-    const tools = await mcp.tools(code);
-    mcpServers.clear();
-    for (const tool of tools) mcpServers.set(tool.name, tool.server);
-    const servers = Map.groupBy(tools, (tool) => tool.server);
-    const names = [...servers.keys()].map((server) => `recurse-mcp:${server}`);
-    for (const name of mcpExtensions)
-      if (!names.includes(name))
-        registry.uninstall(rt.defineExtension({ name }));
-    for (const [server, group] of servers)
-      registry.install(
-        rt.defineExtension({
-          name: `recurse-mcp:${server}`,
-          tools: group,
-        }),
-      );
-    mcpExtensions = names;
-  };
   const codemode = {
     extensions: [
       rt.createCodemodeExtension({
@@ -915,11 +1074,10 @@ export function installHooks(
           rt.wrapSection("codemode", (inner) => ({
             ...inner,
             render: (input) => {
-              // Invariant: name model-callable deferred tools (Pi's
-              // agent.deferred); mcp_servers names on-demand MCP servers.
+              // tools_on_demand and mcp_servers name the deferred ones.
               const scripts = input.agent.callable.filter(
                 (tool) =>
-                  (!tool.deferred || input.agent.deferred.includes(tool)) &&
+                  !tool.deferred &&
                   !input.agent.tools.some(
                     (native) => native.name === tool.name,
                   ),
@@ -945,22 +1103,9 @@ export function installHooks(
             beforeTool: async (call, _api, ctx) => {
               if (call.name === "codemode" && !call.parent)
                 await awaitWithContext(
-                  readyMcp(String(call.arguments.code ?? "")),
+                  tools.scripts.prepare(String(call.arguments.code ?? "")),
                   ctx,
                 );
-              return undefined;
-            },
-            afterTool: async (call, result) => {
-              if (call.name !== "codemode" || call.parent) return;
-              const unavailable = await mcp.unavailable();
-              if (unavailable)
-                return {
-                  ...result,
-                  output: [
-                    ...(result.output ?? []),
-                    { type: "text", text: `\n${unavailable}` },
-                  ],
-                };
               return undefined;
             },
           }),
@@ -968,9 +1113,6 @@ export function installHooks(
       }),
     ],
   };
-  const codex = rt.createCodex({ models: tools.context.models });
-  const { transforms } = tools;
-  let hooksSection: Promise<string> | undefined;
   /** Prompt state; resources load from the local cwd, and with more than one
    * environment the runtime context names the current environment and its cwd. */
   const promptSnapshot = (input: {
@@ -981,7 +1123,7 @@ export function installHooks(
     const id = owner(target, input.conversationId);
     const record = host.deps.load(id) ?? conv;
     const current = host.currentEnvironment(id);
-    const labels = host.environments?.labels(current) ?? [];
+    const labels = host.places.labels(current);
     if (labels.length < 2)
       return host.deps.promptSnapshot(
         record,
@@ -1000,9 +1142,6 @@ export function installHooks(
   const prompt = rt.createPromptExtension(
     async (input) => ({
       ...(await promptSnapshot(input)),
-      // Once per session, so the list doesn't change the prompt mid-session.
-      recurse_hooks: await (hooksSection ??= host.hooks.section(cid)),
-      mcp_servers: await mcp.section(),
     }),
     cid,
   );
@@ -1012,28 +1151,28 @@ export function installHooks(
     target.conversation!;
   registry.install(rt.refusalsExtension(byId));
   for (const extra of [
-    tools.search,
+    { extensions: [prompt, rt.createBasicSearch()] },
     {
       extensions: [
-        hooksExtension(rt, host.hooks, cid, hookScope, byId, () =>
-          host.currentEnvironment(cid),
-        ),
-        prompt,
+        tools.events,
+        // After hooks, which can change a path; before review, which only
+        // expands it.
+        tools.folderLimits,
+        { name: "recurse-system-order", hooks: [rt.systemBeforeUserHook] },
         review,
       ],
     },
     codemode,
-    rt.createRtk({ scope, buildDir: BUILD_DIR, baseEnv }),
-    transforms,
   ])
     for (const extension of extra.extensions) registry.install(extension);
   registry.install(
-    rt.createCodexCheckpoints({
-      conversation: (_ctx, id) => byId(id),
+    rt.serverCheckpoints({
+      transcript: () => transcript(host, cid),
+      conversation: byId,
       report: (event, error) => failureLog(host, cid)(event)(error),
-      transcript: (id) => transcript(host, owner(target, id)),
     }),
   );
+  registry.install(tools.onDemand);
   registry.install(rt.replyTimesExtension(byId));
   const side = rt.sideExtension(
     async (id, message) => {
@@ -1060,7 +1199,12 @@ export function installHooks(
     }),
   );
   const runHooks = {
-    settled: (end: RunEnd) => void host.hooks.settled(cid, hookScope, end),
+    settled: (end: RunEnd) => {
+      void tools
+        .refreshOnce()
+        .catch(failureLog(host, cid)("allowed_once_read_failed"));
+      void host.hooks.settled(cid, hookScope, end);
+    },
   };
-  return { side, transforms, models: codex.models, readyMcp, runHooks };
+  return { side, models: tools.context.models, runHooks };
 }

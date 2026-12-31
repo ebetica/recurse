@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { buildApp, WebLogSink } from "../../src/web/app";
 import { appWorld } from "./web_app_support";
+import { retireTemp } from "./fixtures/retire_temp";
 import { AgentStore } from "../../src/agents/storage/agent_store";
 
 const chunk = (delta: object, finish: string | null = null) =>
@@ -15,20 +16,39 @@ const TEXT =
 
 const seen: string[] = [];
 const turns: string[] = [];
+const approved: boolean[] = [];
+const paper: boolean[] = [];
+const release = Promise.withResolvers<void>();
+let rotations = 0;
 let provider: ReturnType<typeof Bun.serve>;
 beforeAll(() => {
   provider = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(request) {
+      if (new URL(request.url).pathname === "/rotate") {
+        rotations++;
+        await release.promise;
+        return Response.json({ access: "paper-approved" });
+      }
       const body = (await request.json()) as { model?: string };
       seen.push(String(body.model));
       if (
         !JSON.stringify(body).includes(
           "Name the conversation from the message.",
         )
-      )
+      ) {
+        if (body.model === "blue")
+          approved.push(
+            request.headers.get("authorization") === "Bearer paint-approved",
+          );
+        if (body.model === "page")
+          paper.push(
+            request.headers.get("authorization") ===
+              (paper.length ? "Bearer paper-approved" : "Bearer paper-key"),
+          );
         turns.push(String(body.model));
+      }
       return new Response(TEXT, {
         headers: { "Content-Type": "text/event-stream" },
       });
@@ -405,3 +425,197 @@ test("an off-ladder model create runs its first turn on that model", async () =>
     rmSync(root, { recursive: true, force: true });
   }
 }, 180_000);
+
+// Feature: #4532 an installed provider signs two agents in with one token refresh.
+test("an installed model provider signs in, refreshes once across agents and forgets the sign-in on removal", async () => {
+  const { env, root } = appWorld();
+  const config = join(env.CHAT_DATA_DIR!, "config");
+  mkdirSync(config, { recursive: true });
+  writeFileSync(
+    join(config, "model-providers.json"),
+    JSON.stringify({
+      providers: {
+        paper: {
+          base_url: "http://127.0.0.1:" + provider.port + "/v1",
+          wire_api: "completions",
+          env_key: "PAPER_MODEL_KEY",
+          models: [{ id: "page", context_window: 100000 }],
+        },
+      },
+    }),
+  );
+  const name = "colours";
+  const model = "paint/blue";
+  const folder = join(env.CHAT_DATA_DIR!, "plugins", name);
+  const source = () => {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, "plugin.json"),
+      JSON.stringify({
+        name,
+        title: "Colours",
+        description: "A model for painting.",
+      }),
+    );
+    writeFileSync(
+      join(folder, "server.ts"),
+      `export default ({wrap,route})=>{
+     let refreshes=0;
+     const models={base_url:"http://127.0.0.1:${provider.port}/v1",wire_api:"completions",models:[{id:"blue",context_window:100000,effort:null}]};
+     const signIn={
+       async start(){return {url:"https://example.test/authorize",state:"private-verifier"}},
+       async finish(code,state){if(code!=="confirmed"||state!=="private-verifier")throw Error("private-verifier");return {access:"old-paint",refresh:"new-brush",expires:1}},
+       async refresh(value){if(value!=="new-brush")throw Error();refreshes++;return {access:"paint-approved"}}
+     };
+     let waiting=false;
+     const device={
+       async start(){return {url:"https://example.test/device",code:"SKY",state:"private-verifier"}},
+       async finish(code,state,signal){
+         if(code!==undefined||state!=="private-verifier")throw Error();
+         waiting=true;
+         return new Promise((_,reject)=>signal.addEventListener("abort",()=>reject(Error("private-verifier"))));
+       }
+     };
+     const paper={...signIn,async refresh(_,signal){return (await fetch("http://127.0.0.1:${provider.port}/rotate",{signal})).json()}};
+     wrap("models.providers",next=>()=>[...next(),{name:"paint",models,signIn},{name:"ink",models,signIn:device},{name:"paper",signIn:paper}]);
+     route("GET","/waiting",()=>Response.json(waiting));
+     route("GET","/refreshes",()=>Response.json(refreshes));
+   }`,
+    );
+  };
+  source();
+  const open = () => buildApp({ env, sink: new WebLogSink(() => {}) });
+  let app = await open();
+  let running = await app.serve({ port: 0 });
+  const close = async () => {
+    await running.close();
+    await app.instance.shutdown();
+    await Promise.all(app.detached);
+  };
+  try {
+    const api = async (path: string, body?: object, status = 200) => {
+      const response = await fetch(running.url + path, {
+        method: body ? "POST" : "GET",
+        headers: { origin: running.url, "content-type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      expect(response.status).toBe(status);
+      const data = await json(response);
+      expect(JSON.stringify(data)).not.toMatch(
+        /private-verifier|old-paint|new-brush|paint-approved|paper-approved|paper-key/,
+      );
+      return data;
+    };
+    await until(async () => app.instance.lifecycle.readinessSnapshot().ready);
+    const own = (action: string) =>
+      api("/api/settings/plugins/own", { name, action });
+    const list = async () =>
+      (await api("/api/v1/providers")).providers.find(
+        (p: { name: string }) => p.name === "custom:paint",
+      );
+    const saved = "/api/v1/providers/custom:paper/sign-in";
+    await api(saved, { key: "paper-key" });
+    await own("on");
+    const page = (
+      await api("/api/conversations", { title: "paper", model: "paper/page" })
+    ).id;
+    const write = () =>
+      api("/api/conversations/" + page + "/deliver", { content: "hello" });
+    await write();
+    await until(async () => !app.instance.durable.isRunning(page));
+    expect(paper).toEqual([true]);
+    expect(await list()).toMatchObject({ signed_in: false });
+    const path = "/api/v1/providers/custom:paint/sign-in";
+    const stale = await api(path, {});
+    const { url, attempt } = await api(path, {});
+    expect(url).toBe("https://example.test/authorize");
+    await api(path, { cancel: stale.attempt });
+    await api(path + "?attempt=" + attempt, { code: "wrong" }, 502);
+    await api(path + "?attempt=" + attempt, { code: "confirmed" });
+    await api(path, { cancel: attempt });
+    expect(await list()).toMatchObject({ signed_in: true });
+    const ids: string[] = [];
+    for (const title of ["sky", "sea"])
+      ids.push((await api("/api/conversations", { title, model })).id);
+    await Promise.all(
+      ids.map((id) =>
+        api("/api/conversations/" + id + "/deliver", { content: "hello" }),
+      ),
+    );
+    await until(async () =>
+      ids.every((id) => !app.instance.durable.isRunning(id)),
+    );
+    for (const id of ids)
+      expect(
+        JSON.stringify(await api("/api/conversations/" + id + "/view")),
+      ).toContain("scripted reply");
+    expect(approved).toEqual([true, true]);
+    expect(await api("/plugins/colours/refreshes")).toBe(1);
+    const device = "/api/v1/providers/custom:ink/sign-in";
+    const current = await api(device, {});
+    expect(current.user_code).toBe("SKY");
+    const polling = api(
+      device + "?attempt=" + current.attempt,
+      { poll: true },
+      502,
+    );
+    await until(() => api("/plugins/colours/waiting"));
+    const login = await api(saved, {});
+    await api(saved + "?attempt=" + login.attempt, { code: "confirmed" });
+    const form = "/api/pi/custom-provider-auth/paper/";
+    await api(form + "logout?plugin=", {}, 409);
+    await api(form + "api-key?plugin=", { key: "from-old-form" }, 409);
+    const dialog = await api(saved, {});
+    await write();
+    await until(async () => rotations === 1);
+    expect(await app.instance.durable.stop(page)).toBe(true);
+    await own("off");
+    await polling;
+    release.resolve();
+    await api(saved + "?plugin=colours", { cancel: dialog.attempt }, 409);
+    await api(form + "logout?plugin=colours", {}, 409);
+    expect((await api("/api/pi/custom-provider-auth")).paper.configured).toBe(
+      true,
+    );
+    await expect(
+      app.instance.durable.send(
+        ids[0]!,
+        "After turning off",
+        "disabled-provider",
+      ),
+    ).rejects.toThrow("Pick an effort level again");
+    expect(await list()).toBeUndefined();
+    expect(app.instance.conversations.load(ids[0]!)?.model).toBe(model);
+    await own("on");
+    await api(device + "?attempt=" + current.attempt, { poll: true }, 502);
+    expect(await list()).toMatchObject({ signed_in: true });
+    await until(async () => !app.instance.durable.isRunning(page));
+    await write();
+    await until(async () => !app.instance.durable.isRunning(page));
+    expect(rotations).toBe(1);
+    expect(paper).toEqual([true, true]);
+    const pending = await api(device, {});
+    const during = api(
+      device + "?attempt=" + pending.attempt,
+      { poll: true },
+      502,
+    );
+    await until(() => api("/plugins/colours/waiting"));
+    await own("remove");
+    await during;
+    await close();
+    source();
+    app = await open();
+    running = await app.serve({ port: 0 });
+    await until(async () => app.instance.lifecycle.readinessSnapshot().ready);
+    await own("on");
+    expect(await list()).toMatchObject({ signed_in: false });
+    const status = await api("/api/pi/custom-provider-auth");
+    expect(status.ink.configured).toBe(false);
+    expect(status.paper).toMatchObject({ configured: true, signed_in: false });
+  } finally {
+    release.resolve();
+    await close();
+    await retireTemp(root);
+  }
+});

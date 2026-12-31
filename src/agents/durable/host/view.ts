@@ -59,6 +59,10 @@ export async function view(
     active_run_start: state.active_run_start,
     run_state_clock: state.run_state_clock,
     running_hooks: state.running_hooks,
+    questions:
+      options.owner === false
+        ? state.questions?.filter(({ signInTo }) => !signInTo)
+        : state.questions,
   };
 }
 
@@ -75,15 +79,9 @@ async function storageView(
   const conv = host.deps.load(cid);
   if (conv === null || !host.owns(conv) || host.deleting(cid))
     throw new Error(`not a durable conversation: ${cid}`);
-  if (host.closing || host.rotating.has(cid) || host.clears.has(cid))
-    return null;
+  if (host.closing || host.owners.get(cid)?.clearing) return null;
   const parent = typeof conv.side_of === "string" ? conv.side_of : cid;
-  if (
-    host.rotating.has(parent) ||
-    host.clears.has(parent) ||
-    host.deleting(parent)
-  )
-    return null;
+  if (host.owners.get(parent)?.clearing || host.deleting(parent)) return null;
   const path = host.storagePath(parent);
   const finished = Promise.withResolvers<void>();
   const readers = host.storageReads.get(path) ?? new Set();

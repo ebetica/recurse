@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { expect as browserExpect } from "playwright/test";
 import type { Request, Route } from "playwright";
 import { captureErrors, postFixture, type BrowserTest } from "./harness";
-import { focusComposer, waitForLayout } from "./app_page";
+import { focusComposer, openSettingsPanel, waitForLayout } from "./app_page";
 import {
   checkedTap,
   expectHitCorners,
@@ -50,6 +50,35 @@ export const tests: BrowserTest[] = [
           });
         await popup.press("Escape");
       }
+      const settings = pages[2]!;
+      const phone = pages[1]!;
+      await phone.locator("#model-trigger").click();
+      await openSettingsPanel(settings);
+      await settings
+        .locator('#settings-nav button[data-cat="plugins"]')
+        .click();
+      const toggle = settings.getByRole("switch", { name: /^Safety review/ });
+      await toggle.click();
+      const second = pages[0]!;
+      await openSettingsPanel(second);
+      await second.locator('#settings-nav button[data-cat="plugins"]').click();
+      const other = second.getByRole("switch", { name: /^Safety review/ });
+      await browserExpect(other).not.toBeChecked();
+      await other.focus();
+      const perAgent = phone.locator("#safety-btn");
+      await browserExpect(perAgent).toBeDisabled();
+      await browserExpect(phone.locator("#safety-reason")).toHaveText(
+        "Safety review is off in Settings → Plugins",
+      );
+      await toggle.click();
+      await browserExpect(perAgent).toBeEnabled();
+      await browserExpect(perAgent).toBeChecked();
+      await browserExpect(other).toBeChecked();
+      await browserExpect(other).toBeFocused();
+      await second.locator("#settings-close").click();
+      await second.goto(`${base}#agent=${agent}`);
+      await phone.keyboard.press("Escape");
+      await settings.locator("#settings-close").click();
       const page = pages[0]!;
       const inputBox = async () => {
         await focusComposer(page);
@@ -216,6 +245,7 @@ export const tests: BrowserTest[] = [
         });
         await view.reload();
         await browserExpect(warning).toBeVisible();
+        await browserExpect(view.locator("#context-mini")).toBeVisible();
         await waitForLayout(view);
         await visibleAndUncovered(view, "#model-trigger");
         const composer = view.locator("#composer");
@@ -229,9 +259,9 @@ export const tests: BrowserTest[] = [
         const positions = await view.locator("#composer").evaluate((composer) =>
           [
             "#attach",
+            "#model-trigger",
             "#safety-warning",
             "#context-mini",
-            "#model-trigger",
             "#send",
           ].map((id) => {
             const { x, y, width, height } = composer

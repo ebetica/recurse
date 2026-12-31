@@ -1,6 +1,12 @@
-// Run each agent's tools, prompts, provenance, memory and temporary files.
+// Run each agent's tools, prompts, provenance and temporary files.
 // Keep imports from the agent tree and supervisor out of this runtime.
-export { agentContext, invalidateContextUsage } from "./context_usage";
-export { escapeOriginMarkers, stampMessage } from "./prompt_stamp";
+export {
+  promptTokens,
+  estimateRequestTokens,
+  assistantContextUsage,
+  agentContext,
+  invalidateContextUsage,
+} from "./context_usage";
+export { stampMessage } from "./prompt_stamp";
 export { pyTruthy } from "./turn_prep";
 export { transcriptPath } from "./prompts";

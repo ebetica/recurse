@@ -135,12 +135,20 @@ test("FIFO mutex skips cancelled waiters and event wakes all current waiters", a
   const first = await mutex.acquire();
   const cancelled = new AbortController();
   const gone = mutex.acquire(cancelled.signal);
-  const active = mutex.acquire();
+  const order: number[] = [];
+  const failed = mutex.run(async () => {
+    order.push(1);
+    throw new Error("failed");
+  });
+  const active = mutex.run(async () => order.push(2));
   cancelled.abort();
   await expect(gone).rejects.toBeInstanceOf(Cancelled);
+  expect(order).toEqual([]);
   first();
-  const second = await active;
-  second();
+  await expect(failed).rejects.toThrow("failed");
+  await active;
+  expect(order).toEqual([1, 2]);
+  expect(mutex.locked).toBe(false);
   const event = new AsyncEvent();
   const one = event.wait();
   const two = event.wait();

@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import {
   isReadOnlyBashCommand,
   safeEnvironmentOverrides,
-} from "../../../../src/extensions/core/safety/read-only-bash.ts";
+} from "../../../../src/safety/read-only-bash.ts";
 
 const allowed = (...commands: string[]) => {
   for (const command of commands)

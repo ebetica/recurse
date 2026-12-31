@@ -175,7 +175,7 @@ export async function applyCase(
             spec.manifest!,
             () => "00000000000000000000000000000001",
           );
-        else await cleanupDebris(fd, OWNER);
+        else await cleanupDebris(fd);
       } finally {
         await fd.close();
       }

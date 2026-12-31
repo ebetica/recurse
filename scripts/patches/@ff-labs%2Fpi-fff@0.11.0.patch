@@ -172,7 +172,7 @@ index 12e1ecb..07ee247 100644
      return { root: candidate, suffix: parts.slice(i).join("/") };
    }
 diff --git a/src/file-picker.ts b/src/file-picker.ts
-index d77ed02..9e7b6b9 100644
+index d77ed02..a64e8e6 100644
 --- a/src/file-picker.ts
 +++ b/src/file-picker.ts
 @@ -6,24 +6,75 @@ export interface PickerOptions {
@@ -231,7 +231,7 @@ index d77ed02..9e7b6b9 100644
    private dbDisabled = false;
 +  private scans = new WeakMap<
 +    FileFinderApi,
-+    { at: number; pending?: Promise<unknown> }
++    { at: number; complete: Promise<unknown>; pending?: Promise<unknown> }
 +  >();
    private readonly frecencyDbPath: string;
    private readonly historyDbPath: string;
@@ -251,18 +251,12 @@ index d77ed02..9e7b6b9 100644
    }
  
    /** True once the databases were given up on, so pickers open without them. */
-@@ -33,26 +84,48 @@ export class FilePickerFactory {
+@@ -33,26 +84,54 @@ export class FilePickerFactory {
  
    /** Opens a scanned, ready-to-use picker. Throws if it cannot be created. */
    async create(options: PickerOptions): Promise<FileFinderApi> {
 -    const { FileFinder } = await loadSdk();
 -    const result = this.openWithDbFallback(FileFinder, options);
--
--    if (!result.ok) {
--      throw new Error(
--        `Failed to create FFF file picker for ${options.basePath}: ${result.error}`,
--      );
--    }
 +    return scheduleScan(async () => {
 +      const { FileFinder } = await loadSdk();
 +      const result = this.openWithDbFallback(FileFinder, options);
@@ -271,10 +265,21 @@ index d77ed02..9e7b6b9 100644
 +          `Failed to create FFF file picker for ${options.basePath}: ${result.error}`,
 +        );
 +      }
++      const complete = result.value.waitForScan(Infinity);
 +      await result.value.waitForScan(SCAN_TIMEOUT_MS);
-+      this.scans.set(result.value, { at: Date.now() });
++      this.scans.set(result.value, { at: Date.now(), complete });
 +      return result.value;
 +    });
++  }
+ 
+-    if (!result.ok) {
+-      throw new Error(
+-        `Failed to create FFF file picker for ${options.basePath}: ${result.error}`,
+-      );
+-    }
++  /** Settles when the first scan ends, which create() awaits for 15 s at most. */
++  complete(finder: FileFinderApi): Promise<unknown> | undefined {
++    return this.scans.get(finder)?.complete;
 +  }
  
 -    // waitForScan() also resolves on timeout, so this bounds startup rather
@@ -314,7 +319,7 @@ index d77ed02..9e7b6b9 100644
  
      const result = FileFinder.create({
 diff --git a/src/index.ts b/src/index.ts
-index 0d0d61b..be3c28d 100644
+index 0d0d61b..f8d12e9 100644
 --- a/src/index.ts
 +++ b/src/index.ts
 @@ -30,7 +30,7 @@ import type {
@@ -326,7 +331,7 @@ index 0d0d61b..be3c28d 100644
  import { isFsRoot, isHomeDir, resolveDbPaths } from "./paths";
  import { buildQuery } from "./query";
  
-@@ -89,12 +89,18 @@ function toolNameList(names: ToolNames): string[] {
+@@ -89,12 +89,24 @@ function toolNameList(names: ToolNames): string[] {
  // Cursor store — simple bounded Map for pagination cursors
  // ---------------------------------------------------------------------------
  
@@ -339,28 +344,36 @@ index 0d0d61b..be3c28d 100644
 +
 +const cursorCache = new Map<string, StoredGrepCursor>();
  let cursorCounter = 0;
++// Conversations change processes: a cursor from another one must not match here.
++const CURSOR_RUN = crypto.randomUUID().slice(0, 8);
++
++function expired(id: string): Error {
++  return new Error(`Cursor ${id} has expired; search again without it.`);
++}
  
 -function storeCursor(cursor: GrepCursor): string {
-+function storeCursor(cursor: GrepCursor, cwd: string, root: string): string {
-   const id = `fff_c${++cursorCounter}`;
+-  const id = `fff_c${++cursorCounter}`;
 -  cursorCache.set(id, cursor);
++function storeCursor(cursor: GrepCursor, cwd: string, root: string): string {
++  const id = `fff_${CURSOR_RUN}_${++cursorCounter}`;
 +  cursorCache.set(id, { cursor, cwd, root });
    if (cursorCache.size > 200) {
      const first = cursorCache.keys().next().value;
      if (first) cursorCache.delete(first);
-@@ -102,8 +108,9 @@ function storeCursor(cursor: GrepCursor): string {
+@@ -102,8 +114,10 @@ function storeCursor(cursor: GrepCursor): string {
    return id;
  }
  
 -function getCursor(id: string): GrepCursor | undefined {
 -  return cursorCache.get(id);
-+function getCursor(id: string, cwd: string, root: string): GrepCursor | undefined {
++function getCursor(id: string, cwd: string, root: string): GrepCursor {
 +  const stored = cursorCache.get(id);
-+  return stored?.cwd === cwd && stored.root === root ? stored.cursor : undefined;
++  if (stored?.cwd !== cwd || stored.root !== root) throw expired(id);
++  return stored.cursor;
  }
  
  // Find pagination uses a page-index cursor: native `fileSearch` takes
-@@ -115,6 +122,7 @@ interface FindCursor {
+@@ -115,13 +129,14 @@ interface FindCursor {
    pageSize: number;
    nextPageIndex: number;
    auxRoot?: string;
@@ -368,19 +381,28 @@ index 0d0d61b..be3c28d 100644
  }
  
  const findCursorCache = new Map<string, FindCursor>();
-@@ -130,8 +138,9 @@ function storeFindCursor(cursor: FindCursor): string {
+ let findCursorCounter = 0;
+ 
+ function storeFindCursor(cursor: FindCursor): string {
+-  const id = `${++findCursorCounter}`;
++  const id = `${CURSOR_RUN}_${++findCursorCounter}`;
+   findCursorCache.set(id, cursor);
+   if (findCursorCache.size > 200) {
+     const first = findCursorCache.keys().next().value;
+@@ -130,8 +145,10 @@ function storeFindCursor(cursor: FindCursor): string {
    return id;
  }
  
 -function getFindCursor(id: string): FindCursor | undefined {
 -  return findCursorCache.get(id);
-+function getFindCursor(id: string, cwd: string): FindCursor | undefined {
++function getFindCursor(id: string, cwd: string): FindCursor {
 +  const stored = findCursorCache.get(id);
-+  return stored?.cwd === cwd ? stored : undefined;
++  if (stored?.cwd !== cwd) throw expired(id);
++  return stored;
  }
  
  // ---------------------------------------------------------------------------
-@@ -446,10 +455,18 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -446,10 +463,18 @@ export default function fffExtension(pi: ExtensionAPI) {
    let pickers: FilePickerFactory | null = null;
    let auxPool: AuxFinderPool | null = null;
  
@@ -399,7 +421,7 @@ index 0d0d61b..be3c28d 100644
        frecencyDbPath: resolvedDbPaths.frecency,
        historyDbPath: resolvedDbPaths.history,
        onDbFailure: (error) =>
-@@ -459,6 +476,7 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -459,6 +484,7 @@ export default function fffExtension(pi: ExtensionAPI) {
          ),
      });
      auxPool = new AuxFinderPool({
@@ -407,7 +429,7 @@ index 0d0d61b..be3c28d 100644
        enableFsRootScanning,
        enableHomeDirScanning,
        followSymlinks,
-@@ -479,12 +497,15 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -479,12 +505,15 @@ export default function fffExtension(pi: ExtensionAPI) {
    }
  
    // in case cwd changes we need to figure this out
@@ -426,7 +448,13 @@ index 0d0d61b..be3c28d 100644
  
      if (finderPromise) return finderPromise;
  
-@@ -503,6 +524,9 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -498,13 +527,16 @@ export default function fffExtension(pi: ExtensionAPI) {
+       // if the dbs can't be opened the factory falls back to a db-less picker,
+       // e.g. when some other process corrupts the lock
+       if (!pickers) throw new Error("FFF picker factory is not initialized");
++      finderCwd = cwd;
+       mainFinder = await pickers.create({
+         basePath: cwd,
          enableHomeDirScanning,
          enableFsRootScanning,
          followSymlinks,
@@ -434,9 +462,11 @@ index 0d0d61b..be3c28d 100644
 +        disableMmapCache: true,
 +        disableWatch: true,
        });
-       finderCwd = cwd;
+-      finderCwd = cwd;
        return mainFinder;
-@@ -513,6 +537,61 @@ export default function fffExtension(pi: ExtensionAPI) {
+     })().finally(() => {
+       finderPromise = null;
+@@ -513,6 +545,64 @@ export default function fffExtension(pi: ExtensionAPI) {
      return finderPromise;
    }
  
@@ -448,13 +478,16 @@ index 0d0d61b..be3c28d 100644
 +    cwd: string,
 +    signal: AbortSignal | undefined,
 +    resume = false,
++    partial = false,
 +  ): Promise<{ finder: FileFinderApi; release: () => void }> {
 +    admittedSearches++;
 +    clearTimeout(idleTimer);
 +    let resolveTurn!: () => void;
 +    const turn = new Promise<void>((resolve) => { resolveTurn = resolve; });
-+    const previous = searchTail;
-+    searchTail = previous.then(() => turn);
++    const tail = searchTail;
++    searchTail = tail.then(() => turn);
++    // A partial search takes no turn: it only reads the finder, in one step.
++    const previous = partial && finderCwd === cwd ? Promise.resolve() : tail;
 +    let released = false;
 +    const release = () => {
 +      if (released) return;
@@ -498,7 +531,7 @@ index 0d0d61b..be3c28d 100644
    function stopHomeScanStatus(): void {
      if (homeScanTimer) {
        clearInterval(homeScanTimer);
-@@ -546,6 +625,8 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -546,6 +636,8 @@ export default function fffExtension(pi: ExtensionAPI) {
    }
  
    function destroyFinder() {
@@ -507,7 +540,7 @@ index 0d0d61b..be3c28d 100644
      stopHomeScanStatus();
      if (mainFinder && !mainFinder.isDestroyed) {
        mainFinder.destroy();
-@@ -562,47 +643,54 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -562,47 +654,54 @@ export default function fffExtension(pi: ExtensionAPI) {
      pathParam: string | undefined,
      pattern: string,
      exclude: string | string[] | undefined,
@@ -584,7 +617,7 @@ index 0d0d61b..be3c28d 100644
      ui: {
        addAutocompleteProvider?: (
          factory: (current: AutocompleteProvider) => AutocompleteProvider,
-@@ -614,7 +702,9 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -614,7 +713,9 @@ export default function fffExtension(pi: ExtensionAPI) {
      if (typeof ctx.ui.addAutocompleteProvider !== "function") return;
  
      ctx.ui.addAutocompleteProvider((current) => {
@@ -595,7 +628,7 @@ index 0d0d61b..be3c28d 100644
  
        return {
          async getSuggestions(lines, cursorLine, cursorCol, options) {
-@@ -992,7 +1082,7 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -992,7 +1093,7 @@ export default function fffExtension(pi: ExtensionAPI) {
    });
  
    queueTool(() => toolNames.grep, {
@@ -604,7 +637,7 @@ index 0d0d61b..be3c28d 100644
      promptSnippet: "Grep contents",
      promptGuidelines: (names) => [
        `${names.grep}: prefer bare identifiers as patterns. Literal queries are most efficient.`,
-@@ -1002,13 +1092,19 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1002,13 +1103,21 @@ export default function fffExtension(pi: ExtensionAPI) {
      ],
      parameters: grepSchema,
  
@@ -621,13 +654,15 @@ index 0d0d61b..be3c28d 100644
 +        params.path, pattern, params.exclude, cwd, Boolean(params.cursor),
 +      );
 +      const searchRoot = aux?.root ?? cwd;
++      const cursor = params.cursor ? getCursor(params.cursor, cwd, searchRoot) : null;
  
 -      const picker = aux ? aux.finder : await ensureFinder(activeCwd);
 +      const picker = aux ? aux.finder : search.finder;
++      await pickers?.complete(picker);
        const effectiveLimit = Math.max(1, params.limit ?? DEFAULT_GREP_LIMIT);
        // pageSize caps TOTAL matches across all files (soft cap: the current file
        // is always finished first). maxMatchesPerFile stays decoupled at the engine
-@@ -1017,7 +1113,7 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1017,7 +1126,7 @@ export default function fffExtension(pi: ExtensionAPI) {
        const context = clampContext(params.context);
        const query = aux
          ? aux.query
@@ -636,16 +671,16 @@ index 0d0d61b..be3c28d 100644
  
        // Auto-detect: regex if the pattern has regex metacharacters AND parses
        // as a valid regex, otherwise plain literal. The fuzzy fallback below
-@@ -1064,7 +1160,7 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1064,7 +1173,7 @@ export default function fffExtension(pi: ExtensionAPI) {
          smartCase,
          maxMatchesPerFile: GREP_MAX_MATCHES_PER_FILE,
          pageSize,
 -        cursor: (params.cursor ? getCursor(params.cursor) : null) ?? null,
-+        cursor: (params.cursor ? getCursor(params.cursor, cwd, searchRoot) : null) ?? null,
++        cursor,
          beforeContext: context,
          afterContext: context,
          classifyDefinitions: true,
-@@ -1116,7 +1212,7 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1116,7 +1225,7 @@ export default function fffExtension(pi: ExtensionAPI) {
          notices.push(`Invalid regex: ${result.regexFallbackError}, used literal match`);
        }
        if (result.nextCursor) {
@@ -654,7 +689,7 @@ index 0d0d61b..be3c28d 100644
        }
  
        if (notices.length > 0) output += `\n\n[${notices.join(". ")}]`;
-@@ -1129,6 +1225,9 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1129,6 +1238,9 @@ export default function fffExtension(pi: ExtensionAPI) {
            totalFiles: result.totalFiles,
          },
        };
@@ -664,7 +699,7 @@ index 0d0d61b..be3c28d 100644
      },
  
      renderCall(args, theme, context) {
-@@ -1195,11 +1294,17 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1195,11 +1307,19 @@ export default function fffExtension(pi: ExtensionAPI) {
      ],
      parameters: findSchema,
  
@@ -672,8 +707,10 @@ index 0d0d61b..be3c28d 100644
 +    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
        if (signal?.aborted) throw new Error("Operation aborted");
 +      const cwd = ctx.cwd;
++      // Set for a person's search, never by the model's schema.
++      const partial = (params as { partial?: boolean }).partial === true;
 +      // Filename-only: a rescan rereads every text file to classify it.
-+      const search = await acquireSearch(cwd, signal, true);
++      const search = await acquireSearch(cwd, signal, true, partial);
 +      try {
  
        // if resumed we use the same picker as before
@@ -684,7 +721,7 @@ index 0d0d61b..be3c28d 100644
        const pool = auxPool;
        if (!pool) throw new Error("FFF auxiliary finder pool is not initialized");
        const aux = resumed
-@@ -1209,9 +1314,11 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1209,9 +1329,12 @@ export default function fffExtension(pi: ExtensionAPI) {
                root: resumed.auxRoot,
              }
            : null
@@ -695,10 +732,11 @@ index 0d0d61b..be3c28d 100644
  
 -      const picker = aux ? aux.finder : await ensureFinder(activeCwd);
 +      const picker = aux ? aux.finder : search.finder;
++      if (!partial) await pickers?.complete(picker);
        const effectiveLimit = resumed
          ? resumed.pageSize
          : Math.max(1, params.limit ?? DEFAULT_FIND_LIMIT);
-@@ -1220,7 +1327,7 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1220,7 +1343,7 @@ export default function fffExtension(pi: ExtensionAPI) {
          ? resumed.query
          : aux && "query" in aux
            ? (aux as { query: string }).query
@@ -707,7 +745,7 @@ index 0d0d61b..be3c28d 100644
  
        const pattern = resumed ? resumed.pattern : params.pattern;
        const pageIndex = resumed?.nextPageIndex ?? 0;
-@@ -1257,6 +1364,7 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1257,6 +1380,7 @@ export default function fffExtension(pi: ExtensionAPI) {
            pageSize: effectiveLimit,
            nextPageIndex: pageIndex + 1,
            auxRoot,
@@ -715,7 +753,7 @@ index 0d0d61b..be3c28d 100644
          });
          notices.push(
            `${remaining} more match${remaining === 1 ? "" : "es"} available. cursor="${cursorId}" to continue`,
-@@ -1269,10 +1377,14 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1269,10 +1393,14 @@ export default function fffExtension(pi: ExtensionAPI) {
          details: {
            totalMatched: result.totalMatched,
            totalFiles: result.totalFiles,
@@ -730,7 +768,7 @@ index 0d0d61b..be3c28d 100644
      },
  
      renderCall(args, theme, context) {
-@@ -1331,12 +1443,15 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1331,12 +1459,15 @@ export default function fffExtension(pi: ExtensionAPI) {
        ],
        parameters: multiGrepSchema,
  
@@ -748,7 +786,7 @@ index 0d0d61b..be3c28d 100644
          const effectiveLimit = Math.max(1, params.limit ?? DEFAULT_GREP_LIMIT);
          const pageSize = Math.min(effectiveLimit, GREP_PAGE_SIZE_MAX);
          const context = clampContext(params.context);
-@@ -1347,7 +1462,7 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1347,7 +1478,7 @@ export default function fffExtension(pi: ExtensionAPI) {
            maxMatchesPerFile: GREP_MAX_MATCHES_PER_FILE,
            pageSize,
            smartCase: true,
@@ -757,7 +795,7 @@ index 0d0d61b..be3c28d 100644
            beforeContext: context,
            afterContext: context,
          });
-@@ -1362,7 +1477,7 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1362,7 +1493,7 @@ export default function fffExtension(pi: ExtensionAPI) {
            notices.push(`${effectiveLimit}+ matches (refine patterns)`);
          if (result.nextCursor)
            notices.push(
@@ -766,7 +804,7 @@ index 0d0d61b..be3c28d 100644
            );
  
          if (notices.length > 0) output += `\n\n[${notices.join(". ")}]`;
-@@ -1375,6 +1490,9 @@ export default function fffExtension(pi: ExtensionAPI) {
+@@ -1375,6 +1506,9 @@ export default function fffExtension(pi: ExtensionAPI) {
              patterns: params.patterns,
            },
          };

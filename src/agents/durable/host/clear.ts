@@ -1,20 +1,26 @@
 // Clear a conversation: a request waits until queued input has run, the queue
 // is empty and reports are delivered; then the host rotates its storage
-// (maybeRotate). Sends meanwhile are held, mirrored in
+// (tryClear). Sends meanwhile are held, mirrored in
 // conversations/<cid>/clear.json, and submitted in order to the fresh storage.
 import type { QueuedAction } from "../../../shared/api/index";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { closeHarness } from "./close.ts";
 import { runtime } from "./load.ts";
 import type { Opened } from "./open.ts";
 import { retirePath } from "../../../utils/trash-sweep";
 import { modelStep } from "../../../utils";
-import { slowSpan } from "../../../observability/slow-span";
-import { isDirectory } from "../archive.ts";
+import { slowSpan, WARNING } from "../../../observability";
 import type { DurableHost } from "./host.ts";
+import { taskQuestions } from "../../../extensions/plugins/own";
 import { type Held, submitInput } from "./submission.ts";
 
 export interface ClearState {
@@ -35,88 +41,69 @@ export async function requestClear(
     throw new Error("a side conversation cannot be cleared");
   await host.serial(cid, async () => {
     await host.open(cid);
-    if (host.clears.has(cid)) return;
+    if (host.owners.get(cid)?.clear) return;
     const state = {
       held: [],
       rotated: false,
       archive: randomBytes(4).toString("hex"),
     };
     await writeClear(host, cid, state);
-    host.clears.set(cid, state);
+    const owner = host.owner(cid);
+    owner.clear = state;
+    owner.used();
+    modelStep("AgentOwner", "ClearRequest", owner.trace);
   });
-  void host.maybeRotate(cid);
+  void host.owners.get(cid)?.tryClear();
   return { id: cid, action: "clear", queued: host.isRunning(cid) };
 }
 
-// Rotate requested clear only when idle, queue empty and reports delivered.
-// Failed close keeps storage for retry. Report passes must not kick reporting
-// again, or each pass would trigger the next forever.
-export async function maybeRotate(
-  host: DurableHost,
-  cid: string,
-  reported: boolean,
-  reopen: () => Promise<Opened>,
-): Promise<void> {
-  const clear = host.clears.get(cid);
-  const opened = host.opened.get(cid);
-  if (
-    clear === undefined ||
-    clear.rotated ||
-    opened === undefined ||
-    host.rotating.has(cid) ||
-    host.closing ||
-    host.deleting(cid)
-  )
-    return;
-  const handle = await opened.catch(() => null);
-  if (handle === null || !handle.ready) return;
+export async function idle(
+  { harness, conversation, registry }: Opened,
+  clearing: boolean,
+) {
   const { InboxDoc, LiveDoc } = await runtime();
-  const idle = async () =>
-    (await handle.harness.snapshot(LiveDoc, handle.conversation.id, context))
-      ?.run === undefined &&
-    !(await handle.harness.snapshot(InboxDoc, handle.conversation.id, context))
-      ?.items.length;
-  if (!(await idle())) return;
+  if (
+    (await harness.snapshot(LiveDoc, conversation.id, context))?.run ||
+    (await harness.snapshot(InboxDoc, conversation.id, context))?.items.length
+  )
+    return false;
+  const { tasks } = await harness.inspect(context);
+  if (!clearing) return !tasks.length;
+  return !tasks.some(
+    ({ record: { kind, state }, state: scheduled }) =>
+      state.status !== "sleeping" &&
+      scheduled.kind !== "blocked" &&
+      !!taskQuestions(registry.snapshot().task(kind)),
+  );
+}
+
+export async function readyToClear(handle: Opened, reported: boolean) {
+  if (!(await idle(handle, true))) return false;
   if (handle.reporter !== null) {
     if (!reported) await handle.reporter.kick();
-    if (!handle.reporter.caughtUp) return;
+    if (!handle.reporter.caughtUp) return false;
   }
-  if (!(await idle())) return;
-  // Invariant: Commits and report passes call this concurrently: only the
-  // first past the last await rotates.
-  if (
-    host.rotating.has(cid) ||
-    host.opened.get(cid) !== opened ||
-    host.clears.get(cid) !== clear ||
-    clear.rotated ||
-    host.closing ||
-    host.deleting(cid)
-  )
-    return;
-  host.rotating.add(cid);
+  return idle(handle, true);
+}
+
+export async function prepareClear(
+  host: DurableHost,
+  cid: string,
+  handle: Opened,
+  clear: ClearState,
+) {
   host.deps.log("durable_clear", { cid, held: clear.held.length });
-  // Invariant: Rotation retires the storage that holds the forks.
   host.deps.clearingSides?.(cid);
-  const rotation = (async () => {
-    try {
-      // A run's agent_settled hooks read their cwd from this session.
-      await host.hooks.prepared(cid);
-      await closeHarness(host, cid, opened);
-      await retireCleared(host, cid, clear);
-      host.deps.cwdChanged?.(cid, null);
-      return await reopen();
-    } finally {
-      host.rotating.delete(cid);
-      host.idle.retain(cid);
-      host.viewChanged(cid);
-    }
-  })();
-  host.opened.set(cid, rotation);
-  host.watchFailure(cid, rotation);
-  rotation.catch((error) => {
-    if (host.opened.get(cid) === rotation) host.opened.delete(cid);
-    host.deps.log("durable_clear_failed", { cid, error: String(error) });
-  });
+  await host.hooks.prepared(cid);
+  for (const { record } of (await handle.harness.inspect(context)).tasks) {
+    const handler = taskQuestions(handle.registry.snapshot().task(record.kind));
+    if (handler && !handler.open(record))
+      host.deps.log(
+        "durable_answer_dropped",
+        { cid, task: record.id },
+        WARNING,
+      );
+  }
 }
 
 function clearPath(host: DurableHost, cid: string): string {
@@ -138,13 +125,14 @@ export function writeClear(
     await writeFile(tmp, JSON.stringify(state), { mode: 0o600 });
     await rename(tmp, path);
   };
-  const done = (host.clearWrites.get(cid) ?? Promise.resolve()).then(write);
-  const tail = done.catch(() => undefined);
-  host.clearWrites.set(cid, tail);
-  void tail.then(() => {
-    if (host.clearWrites.get(cid) === tail) host.clearWrites.delete(cid);
-  });
+  const owner = host.owner(cid);
+  const done = owner.writes.then(write);
+  owner.writes = done.catch(() => undefined);
   return done;
+}
+
+function missing(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== "ENOENT") throw error;
 }
 
 /** The conversation's clear state, read from clear.json on first open. */
@@ -152,16 +140,17 @@ export async function resumeClear(
   host: DurableHost,
   cid: string,
 ): Promise<ClearState | undefined> {
-  let clear = host.clears.get(cid);
+  const owner = host.owner(cid);
+  let clear = owner.clear;
   if (clear === undefined) {
     const text = await slowSpan("clear_read_call", cid, () =>
       readFile(clearPath(host, cid), "utf8"),
-    ).catch(() => undefined);
+    ).catch(missing);
     clear =
       text === undefined
         ? undefined
         : slowSpan("clear_parse", cid, () => JSON.parse(text) as ClearState);
-    if (clear !== undefined) host.clears.set(cid, clear);
+    if (clear !== undefined) owner.clear = clear;
   }
   // Invariant: A clear stopped while archiving (its archive directory exists)
   // is finished before anything opens the partly moved old store.
@@ -169,14 +158,16 @@ export async function resumeClear(
   if (
     clear &&
     !clear.rotated &&
-    (await slowSpan("clear_archive_stat_call", cid, () => isDirectory(kept)))
+    (await slowSpan("clear_archive_stat_call", cid, () => stat(kept)).catch(
+      missing,
+    ))
   )
     await retireCleared(host, cid, clear);
   return clear;
 }
 
 /** Archive, then retire, the closed storage of a clear. */
-async function retireCleared(
+export async function retireCleared(
   host: DurableHost,
   cid: string,
   clear: ClearState,
@@ -201,8 +192,8 @@ async function retireCleared(
       ),
       host.deps.dataDir,
     );
+  await writeClear(host, cid, { ...clear, rotated: true });
   clear.rotated = true;
-  await writeClear(host, cid, clear);
 }
 
 /** Submit a rotated clear's held input to the fresh storage, then end it. */
@@ -213,6 +204,7 @@ export async function submitHeld(
   opened: Opened,
 ): Promise<void> {
   const { conversation } = opened;
+  const owner = host.owner(cid);
   // Invariant: A cleared conversation's fresh storage receives the input held
   // while the clear waited. A send during this loop joins it; one after the
   // clear ends submits directly. A cancel no longer edits the held list once
@@ -221,7 +213,7 @@ export async function submitHeld(
     const item = clear.held[0]!;
     const existing =
       !item.note &&
-      host.deps.deliverDocEdits &&
+      host.deps.deliverNotes &&
       (await opened.storage.submissionByRequest(
         conversation.id,
         item.requestId,
@@ -235,8 +227,10 @@ export async function submitHeld(
         cid,
         request_id: item.requestId,
       });
+    modelStep("AgentOwner", "SubmitHeld", owner.trace);
+    owner.ended.throwIfAborted();
     clear.held.splice(clear.held.indexOf(item), 1);
   }
-  host.clears.delete(cid);
+  owner.clear = undefined;
   await writeClear(host, cid, null);
 }

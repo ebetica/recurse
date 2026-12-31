@@ -11,7 +11,11 @@ import {
   type LogSink,
   type RuntimeLogRecord,
 } from "../../src/observability/runtime_logging";
-import { composeApp, startServer, type RunningServer } from "../../src/server";
+import {
+  composeApp,
+  startServer,
+  type RunningServer,
+} from "../../src/http_server";
 import { registerLoginRoutes } from "../../src/web/login";
 import { registerTwoFactorRoutes } from "../../src/web/two_factor";
 import {

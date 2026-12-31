@@ -17,8 +17,8 @@ import { gotoRoot, waitForLayout } from "./app_page";
 import { checkedHitPoint, themeColors } from "./page_checks";
 import { type Fixture } from "./files_support";
 import { tests as dockZoom } from "./test_dock_zoom";
-import { ARTIFACT_APP_PAGE_CSP } from "../../src/artifacts";
-import { ARTIFACT_APP_SANDBOX } from "../../src/shared/artifacts";
+import { ARTIFACT_APP_PAGE_CSP } from "../../src/extensions/plugins/artifacts";
+import { ARTIFACT_APP_SANDBOX } from "recurse/artifacts";
 
 export const tests: BrowserTest[] = [
   ...dockZoom,
@@ -832,6 +832,13 @@ export const tests: BrowserTest[] = [
       viewport: { width: 1280, height: 800 },
     });
     const fixture = (await postFixture(base, "seed-files-pane")) as Fixture;
+    await postFixture(base, "publish-review-artifact", {
+      agent: fixture.demo,
+      markdown: "# Plan",
+    });
+    await page.request.post(`${base}api/conversations/${fixture.demo}/side`, {
+      data: {},
+    });
     await page.route(`**/api/conversations/${fixture.demo}/diff*`, (route) =>
       route.fulfill({
         json: {
@@ -849,7 +856,9 @@ export const tests: BrowserTest[] = [
       waitUntil: "domcontentloaded",
     });
     const filesButton = page.locator('.rail-btn[data-pane="files"]');
-    await page.locator('.rail-btn[data-pane="files"]').waitFor();
+    await filesButton.waitFor();
+    await page.locator('.rail-btn[data-pane="side"]').waitFor();
+    await page.locator('.rail-btn[data-pane="report"]').waitFor();
     await page.locator('.rail-btn[data-pane="diff"]').waitFor();
     const railIds = await page
       .locator("#pane-rail .rail-btn")
@@ -858,9 +867,13 @@ export const tests: BrowserTest[] = [
           (button) => (button as { dataset?: { pane?: string } }).dataset?.pane,
         ),
       );
-    expect(railIds).toContain("diff");
-    expect(railIds).toContain("files");
-    expect(railIds.indexOf("diff")).toBe(railIds.indexOf("files") + 1);
+    expect(railIds.slice(0, 5)).toEqual([
+      "chat",
+      "report",
+      "files",
+      "side",
+      "diff",
+    ]);
     await filesButton.click();
     const badgeStyle = (await page
       .waitForFunction(

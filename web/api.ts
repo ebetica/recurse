@@ -2,6 +2,7 @@
 // Authenticated successes recover; aborts/optional failures are neutral.
 // Home 401s reload (guests see the link-ended page); stale cookies first
 // verify a renewed session. Caller cancellation owns streamed bodies.
+import type { ApiRoutes } from "../src/shared/api/routes";
 import { ConnectionHealth, type RequestOutcome } from "./connection/health.js";
 import { interactionTrace } from "./interaction-timing.js";
 import { guest, showLinkEnded } from "./access.js";
@@ -15,8 +16,15 @@ import {
 interface ApiHealthOptions {
   availability?: "core" | "optional";
   timeoutMs?: number;
+  /** Instead of a time limit: end once no data has arrived for this long. */
+  idleMs?: number;
+  /** Called for each piece of data that arrives; needs idleMs. */
+  onData?: () => void;
   renewsSession?: boolean;
 }
+
+/** For reads: a hung one frees its connection and whatever waits for it. */
+export const PAGE_READ = { idleMs: 30_000 } as const;
 
 let sessionGeneration = 0;
 const sessionChanges = new Set<Promise<void>>();
@@ -55,6 +63,22 @@ export function responseOutcome(status: number): RequestOutcome {
   return "neutral";
 }
 
+/** Restart the limit with every piece of data. A copy is read here: the tools
+ * of a browser lose a reply that the page reads piece by piece. */
+async function watch(
+  copy: Response,
+  startLimit: () => void,
+  onData?: () => void,
+): Promise<void> {
+  const reader = copy.body?.getReader();
+  try {
+    do {
+      startLimit();
+      onData?.();
+    } while (reader && !(await reader.read()).done);
+  } catch {}
+}
+
 async function apiRequest<T>(
   health: ConnectionHealth,
   home: boolean,
@@ -78,6 +102,7 @@ async function apiRequest<T>(
   const callerSignal = opts.signal;
   let callerAborted = callerSignal?.aborted || false;
   let timedOut = false;
+  let bodyOpen = false;
   const onCallerAbort = () => {
     callerAborted = true;
     controller.abort();
@@ -87,16 +112,21 @@ async function apiRequest<T>(
   // Invariant: Core reads are shorter than the poller's wedge
   // escape. Optional uploads/provider exchanges keep their existing
   // browser-managed lifetime unless a caller explicitly supplies a timeout.
-  const timeoutMs =
+  const { idleMs } = healthOptions;
+  const limitMs =
+    idleMs ??
     healthOptions.timeoutMs ??
     (availability === "core" || sessionChange ? 10_000 : 0);
-  const timeout =
-    timeoutMs > 0
-      ? setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-        }, timeoutMs)
-      : 0;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const startLimit = () => {
+    clearTimeout(timeout);
+    if (limitMs > 0)
+      timeout = setTimeout(() => {
+        timedOut = true;
+        controller.abort(new Error("Network error. Try again."));
+      }, limitMs);
+  };
+  startLimit();
   try {
     const headers = new Headers(opts.headers);
     const trace = interactionTrace();
@@ -105,10 +135,12 @@ async function apiRequest<T>(
     const response = await fetch(path, {
       ...opts,
       headers,
-      signal: callerSignal
-        ? AbortSignal.any([callerSignal, controller.signal])
-        : controller.signal,
+      // Invariant: Never AbortSignal.any here. Safari collects the combined
+      // signal while fetch waits, and then no timeout or abort reaches it.
+      signal: controller.signal,
     });
+    bodyOpen = !consume;
+    if (idleMs) void watch(response.clone(), startLimit, healthOptions.onData);
     // Invariant: Keep timeout/abort ownership through body consumption. Headers
     // cannot settle health or release a probe whose body is stuck.
     if (sessionChange && response.ok) sessionGeneration++;
@@ -162,9 +194,25 @@ async function apiRequest<T>(
       sessionChanges.delete(sessionChange);
       finishSessionChange?.();
     }
-    if (timeout) clearTimeout(timeout);
-    callerSignal?.removeEventListener("abort", onCallerAbort);
+    clearTimeout(timeout);
+    // A body the caller still reads, such as a stream, stays abortable.
+    if (!bodyOpen) callerSignal?.removeEventListener("abort", onCallerAbort);
   }
+}
+
+/** Read the whole body inside the request's limit, so a reply that stalls
+ * after its headers fails instead of hanging the caller. */
+async function buffered(response: Response): Promise<Response> {
+  return new Response(
+    [204, 205, 304].includes(response.status)
+      ? null
+      : await response.arrayBuffer(),
+    {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    },
+  );
 }
 
 export function createApiClient(
@@ -172,12 +220,26 @@ export function createApiClient(
   home: boolean,
   listedUrl: (path: string) => string = (path) => path,
 ) {
+  /** With a time limit the body counts too; without one it may be a stream. */
   const api = async (
     path: string,
     opts: RequestInit = {},
     healthOptions: ApiHealthOptions = {},
-  ): Promise<Response> =>
-    (await apiRequest(health, home, path, opts, healthOptions)).response;
+  ): Promise<Response> => {
+    const limited =
+      healthOptions.idleMs ??
+      healthOptions.timeoutMs ??
+      healthOptions.availability === "core";
+    const { response, data } = await apiRequest(
+      health,
+      home,
+      path,
+      opts,
+      healthOptions,
+      limited ? buffered : undefined,
+    );
+    return data ?? response;
+  };
   const apiJson = async <T>(
     path: string,
     opts: RequestInit = {},
@@ -208,39 +270,30 @@ export function createApiClient(
       healthOptions,
     );
   /** A route on src/shared/api's list: typed path, body and `json()`. */
-  const call = async <K extends ApiKey>(
+  const call = async <K extends ApiKey<R>, R = ApiRoutes>(
     key: K,
-    ...[args, healthOptions]: CallArgs<K>
-  ): Promise<ApiResponse<K>> => {
-    const { path, init } = listedRequest(key, (args ?? {}) as ApiArgs<K>);
-    // Invariant: the body is read inside the request's deadline, as apiJson
-    // does, so a stalled reply settles health instead of hanging the caller.
+    ...[args, healthOptions]: CallArgs<K, R>
+  ): Promise<ApiResponse<K, R>> => {
+    const { path, init } = listedRequest<K, R>(
+      key,
+      (args ?? {}) as ApiArgs<K, R>,
+    );
     const { data } = await apiRequest(
       health,
       home,
       listedUrl(path),
       init,
       healthOptions ?? {},
-      async (response) =>
-        new Response(
-          [204, 205, 304].includes(response.status)
-            ? null
-            : await response.arrayBuffer(),
-          {
-            status: response.status,
-            statusText: response.statusText,
-            headers: response.headers,
-          },
-        ),
+      buffered,
     );
-    return data as ApiResponse<K>;
+    return data as ApiResponse<K, R>;
   };
   return { api, apiJson, jpost, call };
 }
 
-type CallArgs<K extends ApiKey> =
-  {} extends ApiArgs<K>
-    ? [args?: ApiArgs<K>, healthOptions?: ApiHealthOptions]
-    : [args: ApiArgs<K>, healthOptions?: ApiHealthOptions];
+type CallArgs<K extends ApiKey<R>, R = ApiRoutes> =
+  {} extends ApiArgs<K, R>
+    ? [args?: ApiArgs<K, R>, healthOptions?: ApiHealthOptions]
+    : [args: ApiArgs<K, R>, healthOptions?: ApiHealthOptions];
 
 export const { api, jpost, call } = createApiClient(connectionHealth, true);

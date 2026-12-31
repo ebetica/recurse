@@ -1,9 +1,12 @@
-// DOM owner for the shared Send/Stop composer button.
+// DOM owner for the shared Send/Stop composer button, and plugins' buttons.
+import { nothing, render } from "lit";
+import { point } from "../../src/shared/extension_points/index.js";
 import { selectionMoving } from "../navigation/index.js";
-import { sendEl, titleEl } from "../dom.js";
+import { $, sendEl, titleEl } from "../dom.js";
 import { attachHoldTip } from "../hold-tip.js";
 import { SEND_ICON, STOP_ICON } from "../icons.js";
-import { primaryPointerIsCoarse } from "../state.js";
+import { primaryPointerIsCoarse, state } from "../state.js";
+import { alternateSend } from "./commands.js";
 import { refreshSendMenu } from "./send-menu.js";
 import {
   activateComposerControlState,
@@ -62,7 +65,16 @@ function cancelStopPreparation(): void {
   preparationGeneration++;
 }
 
-function paintComposerControl(): void {
+let canAttach = false;
+const composerStart = point("composer.start", () => nothing);
+const composerActions = point("composer.actions", () => nothing);
+
+export function paintComposerControl(): void {
+  // A guest's page has no message box.
+  const start = $<HTMLElement>("#composer-start");
+  if (start) render(composerStart(state.selectedId, canAttach), start);
+  const actions = $<HTMLElement>("#composer-actions");
+  if (actions) render(composerActions(state.selectedId), actions);
   const stopMode = !controlState.hasPayload && controlState.stopAvailable;
   const armed =
     stopMode &&
@@ -83,8 +95,8 @@ function paintComposerControl(): void {
   const disabled =
     preparingStop ||
     (controlState.hasPayload ? !controlState.sendable : !stopMode);
-  const hasMenu = !stopMode && primaryPointerIsCoarse();
-  // A disabled Send action can still explain why btw is unavailable.
+  const hasMenu = !stopMode && primaryPointerIsCoarse() && !!alternateSend();
+  // A disabled Send action can still explain why the alternate action is unavailable.
   sendEl.disabled = disabled && !hasMenu;
   if (hasMenu && disabled) sendEl.setAttribute("aria-disabled", "true");
   else sendEl.removeAttribute("aria-disabled");
@@ -104,7 +116,9 @@ function paintComposerControl(): void {
 export function setComposerSendState(
   hasPayload: boolean,
   sendable: boolean,
+  attachmentsAvailable: boolean,
 ): void {
+  canAttach = attachmentsAvailable;
   controlState = updateComposerControl(controlState, { hasPayload, sendable });
   if (hasPayload) cancelStopPreparation();
   if (controlState.armedTargetId === null) clearTimeout(disarmTimer);

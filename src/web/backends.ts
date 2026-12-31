@@ -1,7 +1,8 @@
 // Agents request/list connections, never supply credentials or contact URLs.
-// Only owner sessions sign in, dismiss or disconnect. Listing probes stale
+// Only owner sessions sign in. Listing probes stale
 // connections in the background; remotes reach /api/remote-events only with
 // a callback token.
+import { isV1Command } from "./route_audience";
 import { authMethod, callerAgent, isOwner } from "./request_auth";
 import type { ConnectedBackends } from "../backends/connected";
 import { apiBody, jsonDictBody } from "./request";
@@ -27,6 +28,10 @@ export function requireBackendOwner(ex: Exchange): void {
     throw new HttpError(403, "instance owner session required");
 }
 
+export function requireRemoteCaller(ex: Exchange) {
+  if (!isV1Command(ex)) requireBackendOwner(ex);
+}
+
 export function registerBackendRoutes(
   router: Router,
   store: ConnectedBackends,
@@ -49,7 +54,7 @@ export function registerBackendRoutes(
   };
   const requireOwner = requireBackendOwner;
   router.api("GET /api/backends", async (ex) => {
-    if (!requester(ex)) requireOwner(ex);
+    if (!requester(ex)) requireRemoteCaller(ex);
     return store.listForAgents(agents.title);
   });
   router.api("POST /api/backends", async (ex) => {
@@ -61,10 +66,15 @@ export function registerBackendRoutes(
     } catch {
       throw new HttpError(400, "invalid JSON body");
     }
-    if (cid) {
+    const requestedBy =
+      cid ??
+      (ex.path === "/api/v1/remotes" && typeof body.requested_by === "string"
+        ? body.requested_by
+        : null);
+    if (requestedBy) {
       if ("password" in body || "code" in body)
         throw new HttpError(403, "agents cannot supply passwords");
-      await store.request(body.label, body.url, cid);
+      await store.request(body.label, body.url, requestedBy);
     } else await store.connect(body.label, body.url, body.password, body.code);
     return { ok: true };
   });
@@ -106,7 +116,7 @@ export function registerBackendRoutes(
     return jsonResponse({ ok: true });
   });
   router.api("DELETE /api/backends/{label}", async (ex) => {
-    requireOwner(ex);
+    requireRemoteCaller(ex);
     return { ok: true, warning: await store.disconnect(ex.params.label!) };
   });
 }

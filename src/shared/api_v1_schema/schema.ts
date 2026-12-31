@@ -3,8 +3,14 @@ import { Type, type Static } from "typebox";
 import { EFFORT_MAX_LEVEL, EFFORT_MIN_LEVEL } from "../effort_levels";
 import { ENVIRONMENT_LABEL_PATTERN } from "../environment_label";
 
+import { agentRoutes, restoreRequest } from "./agents";
+import { eventRoutes } from "./events";
+import { messageRoutes } from "./messages";
+import { accountRoutes } from "./account";
+import { settingsRoutes } from "./settings";
+
 export const API_MAJOR = 1;
-export const API_REVISION = 19;
+export const API_REVISION = 20;
 
 const TagSchema = Type.Object({
   at: Type.Number(),
@@ -96,6 +102,21 @@ const ShellSchema = Type.Object({
   command: Type.String(),
   elapsed_seconds: Type.Number({ minimum: 0 }),
 });
+const ShellOutput = Type.Object({
+  id: Type.String(),
+  running: Type.Boolean(),
+  exit_code: Type.Union([Type.Integer(), Type.Null()]),
+  output: Type.String({ description: "Output so far, trimmed like bash." }),
+});
+const place = {
+  in: Type.Optional(
+    Type.Literal("attachments", {
+      description:
+        "Use an attachment id to read or delete, a filename to upload. Omit for paths on the agent's environment.",
+    }),
+  ),
+};
+const ok = Type.Object({ ok: Type.Literal(true) });
 const EnvironmentSchema = Type.Object({
   label: Type.String(),
   address: Type.String(),
@@ -153,12 +174,29 @@ const ErrorSchema = Type.Object({
     Type.Literal("conflict"),
     Type.Literal("too_large"),
     Type.Literal("rate_limited"),
+    Type.Literal("guest_link_invalid"),
+    Type.Literal("guest_refused"),
+    Type.Literal("refused"),
+    Type.Literal("unreachable"),
   ]),
 });
 export const apiSchema = {
   api: API_MAJOR,
   revision: API_REVISION,
   routes: {
+    ...agentRoutes,
+    ...messageRoutes,
+    ...eventRoutes,
+    "POST /api/v1/agents/{id}/restore": {
+      request: restoreRequest,
+      response: Type.Object({ agent: AgentStatusSchema }),
+    },
+    ...accountRoutes,
+    "POST /api/v1/plugins/{name}/{function}": {
+      request: Type.Record(Type.String(), Type.Unknown()),
+      response: Type.Unknown(),
+    },
+    ...settingsRoutes,
     "GET /api/v1/version": {
       response: Type.Object({
         api: Type.Literal(API_MAJOR),
@@ -189,6 +227,14 @@ export const apiSchema = {
       }),
     },
     "GET /api/v1/environments": {
+      query: Type.Object({
+        viewer: Type.Optional(
+          Type.String({
+            description:
+              "Show only launchers’ machines visible from this environment.",
+          }),
+        ),
+      }),
       response: Type.Object({
         environments: Type.Array(EnvironmentSchema),
         launchers: Type.Array(Type.String(), {
@@ -316,7 +362,7 @@ export const apiSchema = {
     },
     "POST /api/v1/agents/{id}/messages": {
       request: Type.Object({
-        text: Type.String({ minLength: 1, maxLength: 32768 }),
+        text: Type.String({ minLength: 1 }),
         interrupt: Type.Optional(Type.Boolean()),
         client_message_id: Type.Optional(
           Type.String({ pattern: "^[A-Za-z0-9._-]{1,64}$" }),
@@ -329,6 +375,96 @@ export const apiSchema = {
         interrupted: Type.Optional(Type.Boolean()),
       }),
     },
+    "GET /api/v1/agents/{id}/files": {
+      query: Type.Object({
+        ...place,
+        path: Type.Optional(Type.String()),
+        q: Type.Optional(Type.String()),
+        cursor: Type.Optional(Type.String()),
+        limit: Type.Optional(Type.Integer()),
+        generation: Type.Optional(Type.Integer()),
+      }),
+      response: Type.Object({
+        files: Type.Array(
+          Type.Object({
+            name: Type.String(),
+            path: Type.String(),
+            type: Type.Optional(Type.String()),
+            size: Type.Optional(Type.Number()),
+            ignored: Type.Optional(Type.Boolean()),
+          }),
+        ),
+        cursor: Type.Union([Type.String(), Type.Null()]),
+        generation: Type.Optional(Type.Integer()),
+        stale: Type.Optional(Type.Boolean()),
+        root: Type.Optional(Type.String()),
+      }),
+    },
+    "GET /api/v1/agents/{id}/files/{path}": {
+      query: Type.Object(place),
+      raw: true as const,
+      response: Type.String({ format: "binary" }),
+    },
+    "PUT /api/v1/agents/{id}/files/{path}": {
+      query: Type.Object({
+        ...place,
+        upload: Type.Optional(
+          Type.String({
+            pattern: "^[a-f0-9]{32}$",
+            description:
+              "Send parts with this random id and total size; omit offset to ask how many bytes arrived.",
+          }),
+        ),
+        size: Type.Optional(Type.Integer({ minimum: 1 })),
+        offset: Type.Optional(Type.Integer({ minimum: 0 })),
+        version: Type.Optional(Type.String()),
+        canonical_path: Type.Optional(Type.String()),
+        overwrite: Type.Optional(Type.Boolean()),
+      }),
+      bytes: true as const,
+      request: Type.String({ format: "binary" }),
+      response: Type.Union([
+        Type.Object({
+          id: Type.String(),
+          url: Type.String(),
+          filename: Type.String(),
+          is_image: Type.Boolean(),
+        }),
+        Type.Object({ received: Type.Integer() }),
+        ok,
+      ]),
+    },
+    "DELETE /api/v1/agents/{id}/files/{path}": {
+      query: Type.Object(place),
+      response: ok,
+    },
+    "POST /api/v1/agents/{id}/files/show": {
+      request: Type.Object({
+        paths: Type.Array(Type.String(), { minItems: 1 }),
+        name: Type.Optional(Type.String()),
+        call: Type.Optional(Type.String()),
+        publication: Type.Optional(Type.String({ pattern: "^[0-9a-f]{32}$" })),
+      }),
+      response: Type.Object({
+        files: Type.Array(
+          Type.Object({
+            path: Type.String(),
+            name: Type.String(),
+            inline: Type.Optional(Type.Literal(true)),
+            error: Type.Optional(Type.String()),
+          }),
+        ),
+      }),
+    },
+    "GET /api/v1/agents/{id}/shells": {
+      response: Type.Object({ shells: Type.Array(ShellSchema) }),
+    },
+    "POST /api/v1/agents/{id}/shells": {
+      request: Type.Object({ command: Type.String({ minLength: 1 }) }),
+      response: ShellOutput,
+    },
+    "GET /api/v1/agents/{id}/shells/{shell}": { response: ShellOutput },
+    "DELETE /api/v1/agents/{id}/shells/{shell}": { response: ok },
     "GET /api/v1/agents/{id}/idle": {
       response: Type.Object({
         idle: Type.Boolean(),

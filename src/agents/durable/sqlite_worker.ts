@@ -17,7 +17,7 @@ import {
   slowSpan,
   workerReply,
 } from "../../observability/slow-span";
-import { modelStep } from "../../utils";
+import { AsyncMutex, modelStep } from "../../utils";
 import type { SearchTarget, SyncStats } from "../../search";
 import type {
   NativeOpenCosts,
@@ -51,7 +51,7 @@ interface Thread {
   >;
   dead: Error | null;
   exited: Promise<void>;
-  tail: Promise<unknown>;
+  tail: AsyncMutex;
 }
 
 /** One lazy Worker per database, stopped when its last connection closes. */
@@ -77,7 +77,7 @@ export class SqliteWorker {
       waiting: new Map(),
       dead: null,
       exited: exited.promise,
-      tail: Promise.resolve(),
+      tail: new AsyncMutex(),
     };
     thread.worker.onmessage = (event: MessageEvent<ThreadReply>) => {
       const reply = slowSpan(
@@ -228,12 +228,10 @@ export class SqliteWorker {
     costs?: SqliteOpenCosts,
   ): Promise<T> {
     const queued = costs ? performance.now() : 0;
-    const result = thread.tail.then(() => {
+    return thread.tail.run(() => {
       if (costs) costs.queue_ms += performance.now() - queued;
       return operation();
     });
-    thread.tail = result.catch(() => undefined);
-    return result;
   }
 
   /** Closing actors still own their native handle until their exit event. */

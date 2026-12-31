@@ -1,19 +1,19 @@
-import type { McpChecks } from "../../../src/mcp_checks";
+import { McpChecks } from "../../../src/extensions/plugins/mcp/mcp_checks";
 import { jsonResponse, type Router } from "../../../src/web/router";
 
-export function installMcpCheckGate(checks: McpChecks, router: Router) {
+export function installMcpCheckGate(router: Router) {
   let held: Promise<void> | undefined;
   let entered: Promise<void> | undefined;
   let enter: (() => void) | undefined;
   let release: (() => void) | undefined;
   let returnedBeforeAdmission = false;
-  const start = checks.start.bind(checks);
-  checks.start = async (name) => {
+  const start = McpChecks.prototype.start;
+  McpChecks.prototype.start = async function (name) {
     if (held) {
       enter!();
       await held;
     }
-    return start(name);
+    return start.call(this, name);
   };
   const route = router
     .routes()

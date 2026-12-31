@@ -9,11 +9,8 @@ import {
 } from "@earendil-works/chord/context";
 import { RemoteExecutionEnv } from "@earendil-works/pi-env";
 import type { GitText } from "./git";
-import {
-  asConnection,
-  ENVIRONMENT_GIT_ENV,
-  type EnvironmentClient,
-} from "./environments";
+import { ENVIRONMENT_GIT_ENV } from "./git_env";
+import type { Place } from "./agents/durable/host/places";
 import { anyAbortSignal } from "./utils";
 import type { GitPlace } from "./workdir_git";
 
@@ -27,18 +24,18 @@ export class RemoteGitPlace implements GitPlace {
   readonly #files: RemoteExecutionEnv;
 
   constructor(
-    private readonly client: EnvironmentClient,
+    private readonly place: Place,
     label: string,
     agent: string,
     private readonly deadline: AbortSignal,
   ) {
-    const state = client.state;
-    if (state.state !== "connected")
+    const state = place.state();
+    if (!state.connected)
       throw new Error(`environment ${label} is not connected`);
     this.#files = new RemoteExecutionEnv({
-      connection: asConnection(client.connection(agent)),
+      connection: place.connection(agent),
       id: `pi-env:machine:${label}`,
-      cwd: state.welcome.data ?? "/",
+      cwd: state.data ?? "/",
     });
   }
 
@@ -82,8 +79,7 @@ export class RemoteGitPlace implements GitPlace {
     const text = new TextDecoder().decode(concat(kept, size));
     if (truncated) return { text, truncated: true, code: 1 };
     if (!ran?.ok) {
-      if (ran && this.client.state.state !== "connected")
-        this.unavailable = true;
+      if (ran && !this.place.state().connected) this.unavailable = true;
       return FAILED;
     }
     return { text, truncated: false, code: ran.value.exitCode };

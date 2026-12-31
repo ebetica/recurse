@@ -1,16 +1,25 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   fauxAssistantMessage,
   fauxToolCall,
   type AssistantMessage,
+  type FauxResponseFactory,
   type ToolCall,
 } from "@earendil-works/pi-ai";
 import { ensureAgentToken } from "../../src/auth/agent_token";
-import { ConfiguredEnvironments } from "../../src/environments";
-import { startEnvironment } from "../../src/environments/serve";
+import {
+  asConnection,
+  ConfiguredEnvironments,
+} from "../../src/extensions/plugins/environments";
+import {
+  startEnvironment,
+  connectMachines,
+  machineClient,
+} from "./fixtures/environment";
+import { ShellRegistry } from "../../src/extensions/core/shells/registry";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import { fauxHost, idle, until } from "./fixtures/durable_host/host";
 import { appWorld } from "./web_app_support";
@@ -57,7 +66,7 @@ test("an agent placed on an environment works there, reaches the local environme
   const data = await mkdtemp(join(tmpdir(), "placement-data-"));
   const { faux, host, records, work } = fauxHost(data);
   cleanup.push(() => host.close());
-  host.environments = environments;
+  await connectMachines(host, environments);
   records.c1!.machine = "m1";
   host.deps.environmentChanged = (cid, environment) => {
     records[cid]!.machine = environment;
@@ -69,6 +78,22 @@ test("an agent placed on an environment works there, reaches the local environme
     "agents",
     "c1",
   );
+  const folder = join(host.deps.dataDir, "plugins", "place");
+  await mkdir(folder, { recursive: true });
+  await writeFile(
+    join(folder, "plugin.json"),
+    JSON.stringify({ name: "place", order: 1 }),
+  );
+  await writeFile(
+    join(folder, "server.ts"),
+    `export default ({wrap})=>{wrap("agent.tools",next=>agent=>next(agent));wrap("tool.call",next=>async(call,agent)=>{
+    if(!call.result&&call.arguments.command==="pwd # place")return {arguments:{...call.arguments,environment:"local"}};
+    return next(call,agent);
+  });}`,
+  );
+  expect((await (await host.agentPlugins()).apply("place", "on")).running).toBe(
+    true,
+  );
   await writeFile(join(work, "local.txt"), "alpha\n");
   await mkdir(join(data, "hooks", "agents", "c1"), { recursive: true });
   await writeFile(
@@ -78,14 +103,25 @@ export default function (pi) {
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName === "copy" && event.input.fromEnvironment === "local")
       await writeFile(ctx.cwd + "/copy-hook", "yes");
+    if(event.input.command==="pwd # place")await writeFile(ctx.cwd+"/placed-call",event.input.environment);
+  });
+  pi.on("tool_result", async (event,ctx)=>{
+    if(event.input.command==="pwd # place"){
+      await writeFile(ctx.cwd+"/placed-result",event.input.environment);
+      return {env:{PLACED:"here"}};
+    }
   });
 }
 `,
   );
+  const probe = crypto.randomUUID();
   const results: string[] = [];
   const completion: string[] = [];
   const answers = [
-    step("bash", { command: "pwd; echo bash > made.txt" }),
+    step("bash", {
+      command:
+        "pwd; nice > made.txt; mkdir '$PROBE'; echo LOADED=from-m1 > '$PROBE/remote.env'",
+    }),
     step("bash", { command: "pwd", environment: "local" }),
     step("bash", {
       command:
@@ -104,6 +140,11 @@ export default function (pi) {
       to: join(work, "copied.txt"),
       toEnvironment: "local",
     }),
+    step("env_vars", { action: "set", name: "PROBE", value: probe }),
+    step("bash", {
+      command:
+        'printf %s "$PROBE" | grep -slaFf - /proc/[0-9]*/cmdline; echo "[$PROBE]"',
+    }),
     step("chdir", { directory: work, environment: "local" }),
     step("write", { path: "here.txt", content: "local\n" }),
     step("chdir", { directory: ".", environment: "m1" }),
@@ -115,14 +156,28 @@ export default function (pi) {
     }),
     step("copy", { from: tmpdir(), fromEnvironment: "local", to: "dir" }),
     step("read", { path: "back.txt" }),
+    step("env_vars", { action: "load", path: "$PROBE/remote.env" }),
+    step("bash", { command: 'test "$LOADED" = from-m1 && echo loaded' }),
+    step("find", { path: ".", pattern: "remo*.txt", environment: "m1" }),
+    step("bash", { command: "pwd # place", environment: "m1" }),
+    step("bash", { command: 'echo "local:$PLACED"', environment: "local" }),
+    step("bash", {
+      command: 'echo "remote:${PLACED:-missing}"',
+      environment: "m1",
+    }),
     () =>
       step("read", {
         path: /full log: (\S+)/.exec(results[2]!)![1]!,
         environment: "local",
       }),
   ];
+  const shown: Record<string, object> = {};
   faux.setResponses([
-    ...answers.map((answer) => (context: { messages: unknown[] }) => {
+    ...answers.map<FauxResponseFactory>((answer) => (context) => {
+      for (const message of context.messages)
+        if (message.role === "system")
+          for (const t of message.toolsAdded ?? [])
+            shown[t.name] = t.parameters;
       const last = context.messages.at(-1) as {
         role: string;
         content: { type: string; text?: string }[];
@@ -147,13 +202,26 @@ export default function (pi) {
   await until(idle(host), 30_000);
   expect(host.shells("c1").items).toHaveLength(1);
   expect(results[0]).toContain(agentDir);
-  expect(await readFile(join(agentDir, "made.txt"), "utf8")).toBe("bash\n");
+  expect(Number(await readFile(join(agentDir, "made.txt"), "utf8"))).toBe(
+    Math.min(getPriority() + 10, 19),
+  );
   expect(results[1]).toContain(work);
   expect(results[2]).toContain("started");
   expect(results[2]).toContain('with environment: "m1"');
   expect(results[2]).toContain(
     'Read with offset/limit and environment: "local" to continue.',
   );
+  for (const tool of ["grep", "find"])
+    expect(shown[tool]).toHaveProperty("properties.environment");
+  expect(results.at(-7)).toContain("Set LOADED.");
+  expect(results.at(-7)).not.toContain("from-m1");
+  expect(results.at(-6)).toContain("loaded");
+  expect(results.at(-5)).toContain("remote.txt");
+  expect(results.at(-4)).toContain(work);
+  expect(await readFile(join(work, "placed-call"), "utf8")).toBe("local");
+  expect(await readFile(join(work, "placed-result"), "utf8")).toBe("local");
+  expect(results.at(-3)).toContain("local:here");
+  expect(results.at(-2)).toContain("remote:missing");
   expect(results.at(-1)).toContain("started");
   await writeFile(join(agentDir, "go"), "");
   await until(async () => host.shells("c1").items.length === 0, 30_000);
@@ -161,6 +229,7 @@ export default function (pi) {
   expect(completion[0]).toContain("finished");
   expect(completion[0]).toContain('.log (read with environment: \\"local\\")');
   expect(await readFile(join(agentDir, "remote.txt"), "utf8")).toBe("on m1\n");
+  expect(results[8]).toStartWith(`[${probe}]\n`);
   expect(results[4]).toContain("on m1");
   expect(await readFile(join(work, "local.txt"), "utf8")).toBe("beta\n");
   expect(await readFile(join(work, "copied.txt"), "utf8")).toBe("on m1\n");
@@ -183,12 +252,16 @@ export default function (pi) {
     id: "c2",
     backend: "durable",
     workdir: work,
-    permissions: { name: "custom", set: { tools: ["files"] } },
+    permissions: { name: "custom", set: { tools: ["copy", "env_vars"] } },
   };
   const hook = join(data, "hooks", "agents", "c2", "x.ts");
   const refused: string[] = [];
   faux.setResponses([
-    step("copy", { from: join(work, "local.txt"), to: hook }),
+    step("env_vars", { action: "load", path: "remote.env" }),
+    (context: { messages: unknown[] }) => {
+      refused.push(JSON.stringify(context.messages.at(-1)));
+      return step("copy", { from: join(work, "local.txt"), to: hook });
+    },
     (context: { messages: unknown[] }) => {
       const last = context.messages.at(-1) as {
         content: { text?: string }[];
@@ -204,7 +277,8 @@ export default function (pi) {
   ]);
   await host.send("c2", "copy into hooks", "r3");
   await until(idle(host), 30_000);
-  expect(refused[0]).toContain("copy is refused: without the shell tools");
+  expect(refused[0]).toContain("env_vars load requires read");
+  expect(refused[1]).toContain("copy is refused: without the shell tools");
   expect(await stat(hook).catch(() => null)).toBeNull();
   await host.send("c1", "start a long command", "r2");
   await until(idle(host), 30_000);
@@ -368,6 +442,34 @@ test("users add, list and remove environments; agents are placed where their cre
   expect(created.status).toBe(200);
   const createdId = ((await created.json()) as { id: string }).id;
   expect(app.instance.conversations.load(createdId)!.machine).toBe("m1");
+  const folder = join(environmentDir, "published");
+  await mkdir(folder);
+  const target = join(folder, "created.txt");
+  const publish = (body: string, path = target) =>
+    fetch(
+      `${running.url}/api/v1/agents/${createdId}/files/${encodeURIComponent(path)}?overwrite=false&size=3&offset=0&upload=${crypto.randomUUID().replaceAll("-", "")}`,
+      { method: "PUT", body },
+    );
+  expect((await publish("dir", folder)).status).toBe(409);
+  const writes = await Promise.all([publish("one"), publish("two")]);
+  expect(writes.map((r) => r.status).sort()).toEqual([200, 409]);
+  expect(await Bun.file(target).text()).toBe(writes[0]!.ok ? "one" : "two");
+  await writeFile(join(folder, "other.txt"), "other");
+  const page = async (cursor = "") =>
+    (
+      await api(
+        "GET",
+        `/api/v1/agents/${createdId}/files?path=${encodeURIComponent(folder)}&limit=1&cursor=${cursor}`,
+      )
+    ).json() as Promise<{ files: { name: string }[]; cursor: string | null }>;
+  const first = await page();
+  expect(first.cursor).toBeString();
+  const last = await page(first.cursor!);
+  expect(last.cursor).toBeNull();
+  expect([...first.files, ...last.files].map((f) => f.name).sort()).toEqual([
+    "created.txt",
+    "other.txt",
+  ]);
   expect(
     (
       await api("POST", "/api/conversations", {
@@ -499,7 +601,8 @@ test("an agent on a removed environment is refused there, never run locally, and
   const data = await mkdtemp(join(tmpdir(), "placement-data-"));
   const { faux, host, records, work } = fauxHost(data);
   cleanup.push(() => host.close());
-  host.environments = environments;
+  await environments.remove("m1");
+  await connectMachines(host, environments);
   records.c1!.machine = "m1";
   host.deps.environmentChanged = (cid, environment) => {
     records[cid]!.machine = environment;
@@ -507,39 +610,66 @@ test("an agent on a removed environment is refused there, never run locally, and
   await writeFile(join(work, "local.txt"), "alpha\n");
   const outside = await mkdtemp(join(tmpdir(), "placement-outside-"));
   await writeFile(join(outside, "local.txt"), "alpha\n");
-  await environments.remove("m1");
+  await writeFile(join(outside, "local.env"), "LOCAL_ONLY=here\n");
   const results: string[] = [];
+  const path = join(outside, "local.txt");
+  const calls: Record<string, ToolCall["arguments"]> = {
+    bash: { command: `echo ran > ${join(work, "marker.txt")}` },
+    read: { path },
+    write: { path, content: "changed" },
+    edit: { path, edits: [{ oldText: "alpha", newText: "beta" }] },
+    find: { path: outside, pattern: "local" },
+    grep: { path, pattern: "alpha" },
+    chdir: { directory: outside },
+    copy: { from: path, to: "copy", toEnvironment: "local" },
+    env_vars: { action: "load", path: join(outside, "local.env") },
+  };
+  const { registry } = await host.open("c1");
+  const names = new Set(
+    registry
+      .snapshot()
+      .tools()
+      .filter(({ tool }) => {
+        const { properties } = tool.parameters as {
+          properties?: Record<string, unknown>;
+        };
+        return (
+          tool.name === "env_vars" ||
+          Object.keys(properties ?? {}).some((key) => /environment$/i.test(key))
+        );
+      })
+      .map(({ tool }) => tool.name),
+  );
+  expect(names).toEqual(new Set(Object.keys(calls)));
   const answers = [
-    step("bash", { command: `echo ran > ${join(work, "marker.txt")}` }),
-    step("read", { path: join(outside, "local.txt") }),
+    ...[...names].map((name) => step(name, calls[name]!)),
+    step("copy", { from: path, fromEnvironment: "local", to: "copy" }),
     step("chdir", { directory: work, environment: "local" }),
     step("read", { path: "local.txt" }),
   ];
   faux.setResponses([
-    ...answers.map((answer) => (context: { messages: unknown[] }) => {
-      const last = context.messages.at(-1) as {
-        role: string;
-        content: { type: string; text?: string }[];
-      };
-      if (last.role === "toolResult")
-        results.push(last.content.map((part) => part.text ?? "").join(""));
-      return answer;
-    }),
-    (context: { messages: unknown[] }) => {
-      const last = context.messages.at(-1) as {
-        content: { text?: string }[];
-      };
-      results.push(last.content.map((part) => part.text ?? "").join(""));
+    ...answers,
+    ({ messages }) => {
+      for (const message of messages)
+        if (message.role === "toolResult")
+          results.push(
+            message.content
+              .map((part) => (part.type === "text" ? part.text : ""))
+              .join(""),
+          );
       return fauxAssistantMessage("done");
     },
   ]);
-  const notSetUp =
-    "environment m1 is not set up; use environment: local or ask the user";
   await host.send("c1", "work on m1", "r1");
   await until(idle(host), 30_000);
-  expect(results[0]).toContain(notSetUp);
-  expect(results[1]).toContain(notSetUp);
-  expect(results[1]).not.toContain("alpha");
+  expect(results).toHaveLength(answers.length);
+  for (const result of results.slice(0, -2)) {
+    expect(result).toContain(
+      "Tool call blocked: Environment m1 isn't set up on this Recurse",
+    );
+    expect(result).not.toContain("alpha");
+  }
+  expect(await readFile(path, "utf8")).toBe("alpha\n");
   expect(await stat(join(work, "marker.txt")).catch(() => null)).toBeNull();
   expect(results.at(-1)).toContain("alpha");
   expect(records.c1!.machine).toBe("local");
@@ -550,7 +680,7 @@ test("an agent limited to the local environment is refused every tool call on an
   const data = await mkdtemp(join(tmpdir(), "placement-data-"));
   const { faux, host, records, work } = fauxHost(data);
   cleanup.push(() => host.close());
-  host.environments = environments;
+  await connectMachines(host, environments);
   host.defaultEnvironment = "m1";
   records.c1!.permissions = {
     name: "local-only",
@@ -575,6 +705,7 @@ test("an agent limited to the local environment is refused every tool call on an
     step("copy", { from: "x.txt", fromEnvironment: "m1", to: "y.txt" }),
     step("chdir", { directory: ".", environment: "m1" }),
     step("read", { path: "local.txt" }),
+    step("tool_search", { query: "artifact recurse_settings" }),
     step("artifact", { action: "list" }),
     step("recurse_settings", { action: "set_level", level: 1 }),
     step("recurse_settings", { action: "set_default_permissions", name: "x" }),
@@ -623,12 +754,13 @@ test("an agent whose set excludes the local environment is refused settings file
   const data = await mkdtemp(join(tmpdir(), "placement-data-"));
   const { faux, host, records, work } = fauxHost(data);
   cleanup.push(() => host.close());
-  host.environments = environments;
+  await connectMachines(host, environments);
   records.c1!.machine = "m1";
   records.c1!.permissions = { name: "m1-only", set: { machines: ["m1"] } };
   await writeFile(join(work, "theme"), "background = #000000\n");
   const results: string[] = [];
   faux.setResponses([
+    step("tool_search", { query: "recurse_settings" }),
     step("recurse_settings", {
       action: "add_theme",
       name: "t",
@@ -659,7 +791,7 @@ test.each([
     const data = await mkdtemp(join(tmpdir(), "placement-data-"));
     const { faux, host, records, work } = fauxHost(data);
     cleanup.push(() => host.close());
-    host.environments = environments;
+    await connectMachines(host, environments);
     let reads = -1;
     Object.defineProperty(records.c1!, "machine", {
       get: () => (reads < 0 || reads++ === 0 ? "local" : "m1"),
@@ -697,7 +829,7 @@ test("a chdir to another environment is refused while another call of the agent 
   const data = await mkdtemp(join(tmpdir(), "placement-data-"));
   const { faux, host, records, work } = fauxHost(data);
   cleanup.push(() => host.close());
-  host.environments = environments;
+  await connectMachines(host, environments);
   records.c1!.machine = "m1";
   host.deps.environmentChanged = (cid, environment) => {
     records[cid]!.machine = environment;
@@ -765,7 +897,7 @@ test("a call that a hook blocks, that fails or that is stopped no longer counts 
   const data = await mkdtemp(join(tmpdir(), "placement-data-"));
   const { faux, host, records, work } = fauxHost(data);
   cleanup.push(() => host.close());
-  host.environments = environments;
+  await connectMachines(host, environments);
   records.c1!.machine = "m1";
   host.deps.environmentChanged = (cid, environment) => {
     records[cid]!.machine = environment;
@@ -812,7 +944,7 @@ test("on another environment file tools refuse Recurse data paths with a hint an
   const data = await mkdtemp(join(tmpdir(), "placement-data-"));
   const { faux, host, records } = fauxHost(data);
   cleanup.push(() => host.close());
-  host.environments = environments;
+  await connectMachines(host, environments);
   records.c1!.machine = "m1";
   const agentDir = join(
     dataDir,
@@ -841,6 +973,7 @@ test("on another environment file tools refuse Recurse data paths with a hint an
     }),
     step("write", { path: "$HOME/x.md", content: "x" }),
     step("write", { path: "source.md", content: "# From m1\n" }),
+    step("tool_search", { query: "artifact" }),
     step("artifact", { action: "create", title: "Gone", from_file: "gone.md" }),
     step("artifact", {
       action: "create",
@@ -864,6 +997,7 @@ test("on another environment file tools refuse Recurse data paths with a hint an
       )![0];
       return step("artifact", { action: "state", id, set_file: "state.json" });
     },
+    step("env_vars", { action: "load", path: "$CHAT_DATA_DIR/vars.env" }),
     (context: { messages: unknown[] }) => {
       for (const message of context.messages as {
         role: string;
@@ -887,8 +1021,8 @@ test("on another environment file tools refuse Recurse data paths with a hint an
     "write is refused: unknown variable $HOME in path",
   );
   expect(await gone(join(agentDir, "$HOME"))).toBe(true);
-  expect(results[6]).toContain(`file not found: ${join(agentDir, "gone.md")}`);
-  const created = JSON.parse(results[7]!.split("<harness>")[0]!) as {
+  expect(results[7]).toContain(`file not found: ${join(agentDir, "gone.md")}`);
+  const created = JSON.parse(results[8]!.split("<harness>")[0]!) as {
     id: string;
   };
   expect(
@@ -897,11 +1031,12 @@ test("on another environment file tools refuse Recurse data paths with a hint an
       "utf8",
     ),
   ).toBe("# From m1\n");
-  expect(results[9]).toContain("scratch");
-  expect(results[10]).toContain(
+  expect(results[10]).toContain("scratch");
+  expect(results[11]).toContain(
     `file not found: ${join(agentDir, "none.json")}`,
   );
-  expect(results[11]).toContain('{"n":1}');
+  expect(results[12]).toContain('{"n":1}');
+  expect(results[13]).toContain('use chdir with environment: "local"');
 });
 
 test("an agent limited to another environment is refused Recurse data on the home environment", async () => {
@@ -909,7 +1044,7 @@ test("an agent limited to another environment is refused Recurse data on the hom
   const data = await mkdtemp(join(tmpdir(), "placement-data-"));
   const { faux, host, records } = fauxHost(data);
   cleanup.push(() => host.close());
-  host.environments = environments;
+  await connectMachines(host, environments);
   records.c1!.machine = "m1";
   records.c1!.permissions = { name: "m1-only", set: { machines: ["m1"] } };
   const results: string[] = [];
@@ -944,7 +1079,7 @@ test("a command whose connection is replaced or lost is stopped on the environme
   const data = await mkdtemp(join(tmpdir(), "placement-data-"));
   const { faux, host, records } = fauxHost(data);
   cleanup.push(() => host.close());
-  host.environments = environments;
+  await connectMachines(host, environments);
   records.c1!.machine = "m1";
   const alive = (pid: number) => {
     try {
@@ -979,16 +1114,145 @@ test("a command whose connection is replaced or lost is stopped on the environme
   ]);
   await host.send("c1", "run a long command", "r1");
   const replaced = await started(first);
-  environments.client("m1").connection("c1", "rmt_rotated-token-0123456789");
+  machineClient(host, "m1").connection("c1", "rmt_rotated-token-0123456789");
   await until(idle(host), 30_000);
   await until(() => !alive(replaced), 30_000);
   expect(alive(replaced)).toBe(false);
   await host.send("c1", "run another long command", "r2");
   const lost = await started(second);
-  environments.client("m1").connection("c1").lose("tunnel dropped");
+  machineClient(host, "m1").connection("c1").lose("tunnel dropped");
   await until(idle(host), 30_000);
   await host.send("c1", "run a short command", "r3");
   await until(idle(host), 30_000);
   await until(() => !alive(lost), 30_000);
   expect(alive(lost)).toBe(false);
+});
+
+// Feature: #4427 programs a command leaves running on an environment stay its background shell
+test("what a command on an environment leaves running in its group is kept as a background shell there until it ends or is stopped", async () => {
+  const { environments } = await loopbackEnvironment();
+  const data = await mkdtemp(join(tmpdir(), "placement-data-"));
+  const { faux, host, records } = fauxHost(data);
+  cleanup.push(() => host.close());
+  await connectMachines(host, environments);
+  records.c1!.machine = "m1";
+  const seen: string[] = [];
+  faux.setResponses(
+    Array.from({ length: 30 }, () => (context: { messages: unknown[] }) => {
+      const { role, content } = context.messages.at(-1) as {
+        role: string;
+        content: string | { text?: string }[];
+      };
+      const text =
+        typeof content === "string"
+          ? content
+          : content.map((part) => part.text ?? "").join("");
+      seen.push(text);
+      return role === "user" && text.startsWith("RUN ")
+        ? step("bash", { command: text.slice(4).split("\n")[0] })
+        : fauxAssistantMessage("noted");
+    }),
+  );
+  let runs = 0;
+  const run = async (command: string) => {
+    const from = seen.length;
+    await host.send("c1", `RUN ${command}`, `r${runs++}`);
+    await until(() => seen.length >= from + 2, 30_000);
+    await until(idle(host), 30_000);
+    return seen[from + 1]!;
+  };
+  const shells = () => host.shells("c1").items.map(({ left }) => left);
+
+  expect(await run("true & echo nothing-left")).not.toContain("Still running");
+  expect(shells()).toEqual([]);
+
+  const kept = await run("mkfifo fifo; cat fifo & echo started; exit 3");
+  expect(kept).toMatch(/^Command exited 3\.\nstarted\n/);
+  expect(kept).toMatch(
+    /Still running: cat \(pid \d+\) — now background shell `\w+`\. You will be notified when it ends\. Stop it with environment: "m1": `kill -- -\d+`\. Log: \S+ \(read with environment: "local"\)/,
+  );
+  expect(shells()).toEqual(["notify"]);
+  await run("echo last words > fifo");
+  await until(() => shells().length === 0, 30_000);
+  await until(
+    () =>
+      seen.some(
+        (text) =>
+          text.includes("what it left running has ended") &&
+          text.includes("last words"),
+      ),
+    30_000,
+  );
+  await until(idle(host), 30_000);
+
+  const quiet = await run("sleep 600 >/dev/null 2>&1 & echo helper");
+  expect(quiet).toContain("You will not be notified when it ends.");
+  expect(shells()).toEqual(["quiet"]);
+  await run(/`(kill -- -\d+)`/.exec(quiet)![1]!);
+  await until(() => shells().length === 0, 30_000);
+
+  const stopped = await run("sleep 600 & echo server");
+  const pid = Number(/\(pid (\d+)\)/.exec(stopped)![1]);
+  expect(() => process.kill(pid, 0)).not.toThrow();
+  await host.stopProcesses("c1");
+  await until(() => shells().length === 0, 30_000);
+  await until(() => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  }, 30_000);
+});
+
+// Regression: #4427 a report that arrived before the command's last output handed the shell over without it
+test("a command on an environment that leaves something running is handed over with all its output, also when its report arrives first", async () => {
+  const { environments } = await loopbackEnvironment();
+  const connection = asConnection(environments.client("m1").connection("c1"));
+  const request = connection.request.bind(connection);
+  connection.request = (op, json, options) => {
+    const onEvent = options?.onEvent;
+    if (op !== "process" || !onEvent) return request(op, json, options);
+    const late: Parameters<typeof onEvent>[] = [];
+    let delivered = false;
+    return request(op, json, {
+      ...options,
+      onEvent: (...event) => {
+        const { kind, stream } = event[0];
+        if (kind === "output" && stream !== "stderr" && !delivered)
+          return void late.push(event);
+        onEvent(...event);
+        if (stream !== "stderr") return;
+        setTimeout(() => {
+          delivered = true;
+          for (const held of late.splice(0)) onEvent(...held);
+        }, 50);
+      },
+    });
+  };
+  const logDir = await mkdtemp(join(tmpdir(), "placement-logs-"));
+  const registry = new ShellRegistry(
+    { send: () => {}, error: () => {} },
+    { logDir },
+  );
+  const shell = registry.run(
+    "cat /proc/$PPID/cmdline; seq 1 9000; echo LAST; sleep 600 &",
+    "foreground",
+    "/",
+    undefined,
+    undefined,
+    {
+      label: "m1",
+      pairing: environments.client("m1").pairing,
+      connection,
+      env: {},
+    },
+  );
+  cleanup.push(() => registry.stop(shell));
+  await registry.waitForExit(shell, 30_000);
+  expect(shell.left).toBe("notify");
+  expect((await readFile(shell.logPath, "utf8")).slice(-10)).toBe(
+    "9000\nLAST\n",
+  );
 });

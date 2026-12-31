@@ -21,7 +21,7 @@ import {
   LoginThrottle,
   publishLoopbackToken,
 } from "../../src/web/request_auth";
-import { resolvePeer } from "../../src/server";
+import { resolvePeer } from "../../src/http_server";
 import {
   exchange,
   normalise,
@@ -230,6 +230,7 @@ test("backend key lifecycle preserves operator and service boundaries", async ()
       expect([method, path, response.status]).toEqual([method, path, 403]);
       expect(await response.json()).toEqual({
         detail: "backend key not allowed here",
+        ...(path!.startsWith("/api/v1/") && { code: "forbidden" }),
       });
     }
     const service = {

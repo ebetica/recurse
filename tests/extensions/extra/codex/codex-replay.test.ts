@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filterCodexReplay } from "../../../../src/extensions/extra/codex/codex-replay.ts";
+import { filterCodexReplay } from "../../../../src/extensions/plugins/codex/codex-replay.ts";
 
 const thinking = (id: string) => ({
   type: "thinking" as const,

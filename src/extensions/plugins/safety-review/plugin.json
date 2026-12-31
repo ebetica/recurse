@@ -1,0 +1,9 @@
+{
+  "name": "safety-review",
+  "title": "Safety review",
+  "description": "Checks tool calls for accidental damage and exposure of credentials.",
+  "icon": "lock",
+  "order": -1000,
+  "reviewer": true,
+  "default": true
+}

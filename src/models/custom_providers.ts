@@ -19,8 +19,24 @@ interface ProviderModel {
 export interface ProviderSpec {
   base_url: string;
   env_key: string;
-  wire_api: "responses" | "completions";
+  wire_api: "responses" | "completions" | "messages";
   models: ProviderModel[];
+  /** Only on the in-memory copy, never parsed from Settings. */
+  plugin?: {
+    owner: string;
+    settings: boolean;
+    configured(): boolean;
+    resolve(signal: AbortSignal): Promise<string | undefined>;
+    link: boolean;
+    change(
+      action: "key" | "start" | "code" | "poll" | "cancel" | "logout",
+      value: string | undefined,
+      caller: AbortSignal,
+      attempt?: string,
+    ): Promise<
+      { url: string; user_code?: string; attempt: string } | undefined
+    >;
+  };
 }
 
 function validEnvironmentKey(value: string): boolean {
@@ -38,49 +54,86 @@ function validProviderName(name: string): boolean {
 
 function providerHeader(
   value: unknown,
+  plugin?: "link" | "key",
 ): (Omit<ProviderSpec, "models"> & { models: unknown[] }) | null {
   if (!isObject(value)) return null;
   const { base_url, env_key, wire_api, models } = value;
   if (
     typeof base_url !== "string" ||
     !/^https?:\/\//u.test(base_url) ||
-    typeof env_key !== "string" ||
-    !validEnvironmentKey(env_key) ||
-    (wire_api !== "responses" && wire_api !== "completions") ||
+    (!(plugin === "link" && env_key === undefined) &&
+      (typeof env_key !== "string" || !validEnvironmentKey(env_key))) ||
+    (wire_api !== "responses" &&
+      wire_api !== "completions" &&
+      !(plugin && wire_api === "messages")) ||
     !Array.isArray(models)
   )
     return null;
-  return { base_url, env_key, wire_api, models };
+  return {
+    base_url,
+    env_key: plugin === "link" ? "" : env_key!,
+    wire_api,
+    models,
+  };
 }
 
 function parseProviderModel(
   name: string,
   value: unknown,
-  strict = false,
+  strict: boolean | "plugin" = false,
 ): ProviderModel | null {
+  if (!isObject(value)) return null;
+  const { id, label, context_window, effort } = value;
+  if (typeof id !== "string" || !id || !validModelScopeKey(`${name}/${id}`))
+    return null;
+  const entry: ProviderModel = { id, effort: null };
+  if (typeof label === "string" && label) entry.label = label;
   if (
-    !isObject(value) ||
-    typeof value.id !== "string" ||
-    !value.id ||
-    !validModelScopeKey(`${name}/${value.id}`)
+    typeof context_window === "number" &&
+    Number.isInteger(context_window) &&
+    context_window > 0
+  )
+    entry.context_window = context_window;
+  if (
+    strict === "plugin" &&
+    ((label !== undefined && typeof label !== "string") ||
+      (context_window !== undefined &&
+        (entry.context_window === undefined ||
+          !Number.isSafeInteger(context_window))) ||
+      (effort != null && typeof effort !== "string"))
   )
     return null;
-  const entry: ProviderModel = { id: value.id, effort: null };
-  if (typeof value.label === "string" && value.label) entry.label = value.label;
-  if (
-    typeof value.context_window === "number" &&
-    Number.isInteger(value.context_window) &&
-    value.context_window > 0
-  )
-    entry.context_window = value.context_window;
-  if (value.effort != null) {
+  if (effort != null) {
     try {
-      entry.effort = parseThinking(value.effort);
+      entry.effort = parseThinking(effort);
     } catch {
       if (strict) return null;
     }
   }
   return entry;
+}
+
+/** A plugin contributes one whole endpoint or none of it. Settings keeps its
+ * existing file format, including its narrower choice of wire APIs. */
+export function pluginEndpoint(
+  name: string,
+  raw: unknown,
+  signIn: boolean,
+): ProviderSpec | undefined {
+  if (!validProviderName(name) || name.includes("/")) return;
+  const header = providerHeader(raw, signIn ? "link" : "key");
+  if (!header || !URL.canParse(header.base_url)) return;
+  const length = header.models.length;
+  if (!Number.isSafeInteger(length) || length < 1) return;
+  const models: ProviderModel[] = [];
+  const ids = new Set<string>();
+  for (let i = 0; i < length; i++) {
+    const model = parseProviderModel(name, header.models[i], "plugin");
+    if (!model || ids.has(model.id)) return;
+    ids.add(model.id);
+    models.push(model);
+  }
+  return { ...header, models };
 }
 
 export function readProvidersDocument(

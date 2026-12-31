@@ -5,6 +5,7 @@ import {
   removeOptimisticMessageById,
   type OptimisticEntry,
 } from "./pending-message.js";
+import type { ViewPage } from "../../src/shared/conversation_view.js";
 import type { Conversation, MessageEntry, Turn } from "../types.js";
 
 const optimisticPending: Record<string, OptimisticEntry[]> = {};
@@ -42,6 +43,21 @@ export function recordOptimisticPending(
     echoed: false,
     confirmed: false,
   });
+}
+
+// Marks the sends in `confirmed` that a history page's own queue leaves out.
+// Older servers send no queue, so their pages mark nothing.
+export function markSendsPlaced(
+  cid: string,
+  confirmed: ReadonlySet<number>,
+  queue: ViewPage["pending"],
+): boolean {
+  const placed = optPending(cid).filter(
+    (entry) =>
+      confirmed.has(entry.seq) && queue?.every((row) => row.id !== entry.id),
+  );
+  for (const entry of placed) entry.placed = true;
+  return placed.length > 0;
 }
 
 // Committed inputs in oldest-first order for optimistic reconciliation.

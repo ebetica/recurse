@@ -105,6 +105,8 @@ export function presentAgentState(
   };
 }
 
+export const QUESTION_DESCRIPTION = "Waiting for your answer";
+
 export function queuedLabel(count: number): string {
   return String(count);
 }

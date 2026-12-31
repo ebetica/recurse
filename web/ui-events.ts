@@ -3,8 +3,8 @@ import { embedded } from "./state.js";
 import type { AgentTreeStatus, TreeNode } from "./types.js";
 
 export const UI_REFRESH_EVENT = "recurse:ui-refresh";
-export const ARTIFACTS_REFRESH_EVENT = "recurse:artifacts-refresh";
 export const PRS_REFRESH_EVENT = "recurse:prs-refresh";
+export const PLUGINS_CHANGED = "recurse:plugins-changed";
 export const UI_STATUS_EVENT = "recurse:ui-status";
 
 const ACTIVE_TURN_STATUSES: ReadonlySet<AgentTreeStatus> = new Set([
@@ -51,11 +51,10 @@ export function requestUiRefresh(agentId: string): void {
   );
 }
 
-/** Refresh Artifacts without implying that the worktree is quiescent. */
-export function requestArtifactsRefresh(agentId: string): void {
+export function requestPluginRefresh(agentId: string, name: string): void {
   if (embedded) return;
   window.dispatchEvent(
-    new CustomEvent(ARTIFACTS_REFRESH_EVENT, { detail: { agentId } }),
+    new CustomEvent(`recurse:revision:${name}`, { detail: { agentId } }),
   );
 }
 

@@ -4,7 +4,7 @@ import {
   loadTrustedModelPolicy,
   MODEL_POLICY_ENV,
   pickReviewerCandidates,
-} from "../../../../src/extensions/core/safety/model-policy.ts";
+} from "../../../../src/extensions/plugins/safety-review/model-policy.ts";
 
 const valid = {
   version: 1,

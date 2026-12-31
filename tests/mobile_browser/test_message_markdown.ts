@@ -84,6 +84,134 @@ async function expectTableScrolls(wrapper: Locator) {
 }
 
 export const tests: BrowserTest[] = [
+  // Feature: #4345 Render math in diagram labels.
+  async function test_diagram_math(browser, base) {
+    const markdown = [
+      "```mermaid",
+      "flowchart LR",
+      'A["Area $$x^2 + y^2$$<br/>Ratio $$\\frac{a}{b}$$"] -->|"$$\\sqrt{x}$$"| B',
+      "```",
+      "",
+      "```mermaid",
+      "sequenceDiagram",
+      "Alice->>Bob: Solve $$x^2 + y^2$$",
+      "```",
+    ].join("\n");
+    const { agent } = await postFixture(base, "seed-markdown-reply", {
+      markdown,
+    });
+    const { page, context, errors } = await openPage(browser, {
+      viewport: { width: 412, height: 900 },
+      touch: true,
+    });
+    try {
+      await page.goto(`${base}#agent=${agent}`);
+      await page.locator("#input:enabled").fill("Draw the equations.");
+      await page.locator("#send").click();
+      const diagrams = page.locator(".msg.assistant .mermaid-host");
+      await browserExpect(diagrams.first().locator(".katex")).toHaveCount(3);
+      await browserExpect(diagrams.nth(1).locator(".katex")).toBeVisible();
+      const checkNode = async (root: Locator) => {
+        const node = root.locator('.pele-node[data-id="A"]');
+        await browserExpect(node.locator(".katex")).toHaveCount(2);
+        expect(
+          await node.evaluate((element) => {
+            const box = element.querySelector("rect")!.getBoundingClientRect();
+            return [...element.querySelectorAll(".katex")].every((math) => {
+              const label = math.getBoundingClientRect();
+              return (
+                label.left >= box.left &&
+                label.right <= box.right &&
+                label.top >= box.top &&
+                label.bottom <= box.bottom
+              );
+            });
+          }),
+        ).toBe(true);
+      };
+      await checkNode(diagrams.first());
+      await diagrams
+        .first()
+        .getByRole("button", { name: "Open diagram" })
+        .tap();
+      const viewer = page.getByRole("dialog", { name: "Diagram viewer" });
+      await viewer.getByRole("button", { name: "Zoom in" }).tap();
+      await checkNode(viewer);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
+  },
+  // Regression: #4497 Streaming replaced the start of a long paragraph and broke it into separate blocks.
+  async function test_streaming_keeps_the_start_of_a_paragraph(browser, base) {
+    const paragraph =
+      "First result. " +
+      "The command ran in the work directory. ".repeat(24) +
+      "Last result.";
+    const code =
+      "const first = 42;\nconst second = first + 1;\nconst last = 43;\n";
+    const markdown = [
+      paragraph,
+      "- parent\n  - child\n- sibling",
+      "|Key|Value|\n|---|---|\n|a|42|",
+      "- first\n\n- second",
+      "```ts\n" + code + "```",
+      "Answer: $6 \\times 7 = 42$.",
+    ].join("\n\n");
+    const { agent } = await postFixture(base, "seed-markdown-reply", {
+      markdown,
+      pauseAfter: markdown.indexOf("const last"),
+      tokensPerSecond: 100,
+      stream: true,
+    });
+    const { page, context } = await openPage(browser, {
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    try {
+      await page.goto(`${base}#agent=${agent}`);
+      await page.locator("#input:enabled").fill("Show the results.");
+      await page.locator("#send").click();
+      const reply = page.locator(".msg.assistant .reveal-chunk p");
+      const start = reply.filter({ hasText: "First result. The command" });
+      await start.waitFor();
+      const first = await start.evaluateHandle((node) => node.firstChild!);
+      await browserExpect(start).toHaveText(paragraph);
+      expect(await first.evaluate((node) => node.isConnected)).toBe(true);
+      const content = page.locator(".msg.assistant .content");
+      await content.locator("pre").scrollIntoViewIfNeeded();
+      const numbers = content.locator("pre .hljs-number");
+      const token = await numbers
+        .filter({ hasText: "42" })
+        .evaluateHandle((node) => node);
+      await postFixture(base, "release", { agent, gate: "partial" });
+      await content.locator(".reveal-chunk .katex").waitFor();
+      await numbers.filter({ hasText: "43" }).waitFor();
+      expect(await token.evaluate((node) => node.isConnected)).toBe(true);
+      await content.getByRole("button", { name: "Copy code" }).click();
+      await content.getByRole("button", { name: "Code copied" }).waitFor();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+        code,
+      );
+      await postFixture(base, "release", { agent });
+      const snapshot = async () => {
+        await content
+          .locator(".reveal-chunk")
+          .first()
+          .waitFor({ state: "detached" });
+        await content.locator(".katex").waitFor();
+        await content.locator("pre").scrollIntoViewIfNeeded();
+        await numbers.filter({ hasText: "43" }).waitFor();
+        return content.evaluate((el) =>
+          Array.from(el.children, (node) => node.outerHTML),
+        );
+      };
+      const settled = await snapshot();
+      await page.reload();
+      expect(await snapshot()).toEqual(settled);
+    } finally {
+      await context.close();
+    }
+  },
   // Regression: #4285 Literal disclosure tags in code and prose hid the rest of a streaming reply.
   async function test_streamed_details_example(browser, base) {
     for (const width of [1280, 412]) {
@@ -116,7 +244,7 @@ export const tests: BrowserTest[] = [
       }
     }
   },
-  // Regression: #4294 (public issue ebetica/recurse#3) Dollar math appeared as text. Feature: #4285 Render an agent reply with Doc markup and copy its formatting.
+  // Regression: #4462 A section the reader closed reopened when the reply finished; #4294 (public issue ebetica/recurse#3) Dollar math appeared as text. Feature: #4285 Render an agent reply with Doc markup and copy its formatting.
   async function test_doc_reply(browser, base) {
     const shell =
       "$HOME/$USER/bin, cd $REPO/$NAME, $PATH:$HOME, ${HOME}/${USER}, echo $A$B, $HOME/$(pwd)";
@@ -129,11 +257,12 @@ export const tests: BrowserTest[] = [
       "`$$example$$` and `$code$`. Escaped \\$z\\$.",
       "---",
       shell,
-      '<details open><summary>Results</summary>\n\nSee [data](https://example.org/ "Details").\n\n</details>\nAfter **results**',
+      '<details open><summary>Survey<BR/>Results</summary>\n\nSee<br />[data](https://example.org/ "Details").\n\n</details>\nAfter **results**',
+      "North<br>South\nEast <b>literal</b> <script>sample</script>",
       "~~Old~~ \\(x+y\\)",
-      "- [x] Reviewed",
+      "- [x] Reviewed<br/>today",
       "```ts test\nlet x = 1\n$$code$$\n```",
-      "|Key|Value|\n|---|---|\n|a|b|\n|Site|The northern cove is accessible only at low tide. Walk past the dunes to find the entrance to the beach.|\n|c|",
+      "|Key|Value|\n|---|---|\n|a|b<Br />c|\n|Site|The northern cove is accessible only at low tide. Walk past the dunes to find the entrance to the beach.|\n|c|",
       "[Report](/report) · [Call](tel:+15551234567) · ![Shore](https://example.org/shore.png)",
       "[^1]: Source",
       "<i>literal</i>",
@@ -142,6 +271,8 @@ export const tests: BrowserTest[] = [
     for (const width of [1280, 412]) {
       const { agent, id } = await postFixture(base, "seed-markdown-reply", {
         markdown,
+        earlier:
+          "<details open><summary>Survey<br>Results</summary>\n\nLast survey\n\n</details>",
         stream: true,
       });
       const { page, context, errors } = await openPage(browser, {
@@ -152,7 +283,9 @@ export const tests: BrowserTest[] = [
       await page.goto(`${base}#agent=${agent}`);
       await page.locator("#input:enabled").fill("Show the results.");
       await page.locator("#send").click();
-      const content = page.locator(".msg.assistant .content");
+      const earlier = page.getByText("Last survey", { exact: true });
+      const reply = page.locator(".msg.assistant").last();
+      const content = reply.locator(".content");
       const summary = content.locator(".doc-toggle-summary");
       const link = content.locator(".doc-toggle-body a");
       const streamed = content.locator(".reveal-chunk");
@@ -175,13 +308,31 @@ export const tests: BrowserTest[] = [
       await browserExpect(
         content.getByText(shell, { exact: true }),
       ).toBeVisible();
-      await browserExpect(summary).toHaveText("Results");
       await browserExpect(streamed.filter({ hasText: "Finish" })).toBeVisible();
+      expect(await summary.innerText()).toBe("Survey\nResults");
+      expect(await streamed.locator("tbody td").nth(1).innerText()).toBe(
+        "b\nc",
+      );
       const visible = await content.innerText();
+      expect(visible).toContain(
+        "North\nSouth\nEast <b>literal</b> <script>sample</script>",
+      );
+      const toggle = () => (width === 412 ? summary.tap() : summary.click());
+      await toggle();
+      await browserExpect(link).toBeHidden();
       await postFixture(base, "release", { agent });
+      await browserExpect(reply).toHaveAttribute("data-row-id", /^row:\d+$/);
       await browserExpect(streamed).toHaveCount(0);
+      await browserExpect(link).toBeHidden();
+      await browserExpect(earlier).toBeVisible();
+      await toggle();
+      await browserExpect(link).toBeVisible();
       await browserExpect(content).toHaveText(visible, { useInnerText: true });
       await browserExpect(content.locator("hr")).toBeVisible();
+      await browserExpect(content.locator("b, script")).toHaveCount(0);
+      await browserExpect(
+        content.locator(".doc-toggle-body br, li br"),
+      ).toHaveCount(2);
       const cells = content.locator("tbody tr").last().locator("td");
       await browserExpect(cells).toHaveText(["c", ""]);
       await browserExpect(cells.last()).toBeVisible();
@@ -198,11 +349,6 @@ export const tests: BrowserTest[] = [
       await browserExpect(content.locator("strong")).toHaveText("results");
       await browserExpect(link).toHaveAttribute("href", "https://example.org/");
       await browserExpect(link).toHaveAttribute("title", "Details");
-      const toggle = () => (width === 412 ? summary.tap() : summary.click());
-      await toggle();
-      await browserExpect(link).toBeHidden();
-      await toggle();
-      await browserExpect(link).toBeVisible();
       await browserExpect(content.locator(".doc-task")).toBeChecked();
       await browserExpect(content.locator(".katex")).toHaveCount(4);
       await browserExpect(content.locator(".code-head .code-lang")).toHaveText(
@@ -221,10 +367,14 @@ export const tests: BrowserTest[] = [
         "<del>Old</del>",
         "[x]",
         "<pre><code>let x = 1",
-        "<td>b</td>",
+        "North<br>South<br>East",
+        "<td>b<br>c</td>",
         "Finish",
       ])
         expect(html).toContain(part);
+      const text = await page.evaluate(() => navigator.clipboard.readText());
+      expect(text).toContain("North\nSouth\nEast");
+      expect(text).toContain("b\nc");
       expect(html).not.toMatch(
         /<button|\s(?:style|class|background|data-[\w-]+)=/i,
       );
@@ -244,16 +394,48 @@ export const tests: BrowserTest[] = [
           "<details open><summary>S</summary>\n\nSee [x][r]\n\n</details>",
           "<details><summary><b>S</b></summary>\n\nSee [y][r]\n\n</details>",
           "[r]: https://r.test",
+          [
+            "Site|January|February|March|April|May|June|July|August|September|October|November|December",
+            "---|".repeat(13),
+            ...Array.from(
+              { length: 36 },
+              (_, i) => `Station ${i + 1}|` + "Within normal range|".repeat(12),
+            ),
+          ].join("\n"),
         ].join("\n\n"),
       });
       await page.goto("about:blank");
       await page.goto(`${base}#agent=${refs.agent}`);
-      await page.locator("#input:enabled").fill("Show the links.");
+      await page
+        .locator("#input:enabled")
+        .fill("Show the links and monthly readings.");
       await page.locator("#send").click();
       await browserExpect(summary).toHaveText("S");
       await browserExpect(
         content.locator('a[href="https://r.test"]'),
       ).toHaveText(["x", "y"]);
+      const expand = content.getByRole("button", { name: "Expand table" });
+      await expectHitCorners(
+        expand,
+        width === 412 ? { verticalInset: -8 } : {},
+      );
+      await screenshot(page, `chat-table-${width}`);
+      if (width === 412) await expand.tap();
+      else await expand.click();
+      const viewer = page.getByRole("dialog", { name: "Table viewer" });
+      await browserExpect(
+        viewer.getByText("Station 1", { exact: true }),
+      ).toBeVisible();
+      await screenshot(page, `expanded-table-${width}`);
+      const scroller = viewer.locator(".table-scroll");
+      await expectTableScrolls(scroller);
+      await page.mouse.wheel(0, 200);
+      await browserExpect
+        .poll(() => scroller.evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(0);
+      if (width === 412) await page.goBack();
+      else await page.keyboard.press("Escape");
+      await browserExpect(expand).toBeFocused();
       expect(errors).toEqual([]);
       await context.close();
     }
@@ -674,9 +856,13 @@ export const tests: BrowserTest[] = [
         prompts.push(dialog.message());
         await dialog.dismiss();
       });
-      const staged = artifact
-        .locator(".report-comment")
-        .getByText("Check the labels before sharing.");
+      const note = "Check the labels before sharing.";
+      const checkThread = async () => {
+        await artifact.getByRole("button", { name: "Next comment" }).tap();
+        await browserExpect(
+          artifact.locator(".comment-thread .report-comment-body"),
+        ).toHaveText(note);
+      };
       if (phone) {
         await artifact.getByRole("button", { name: "Done", exact: true }).tap();
         await dispatchArtifactSelection(
@@ -686,11 +872,9 @@ export const tests: BrowserTest[] = [
           artifact.locator(".report-doc"),
         );
         const comment = page.locator(".report-comment-popover:not([hidden])");
-        await comment
-          .locator("textarea")
-          .fill("Check the labels before sharing.");
+        await comment.locator("textarea").fill(note);
         await comment.locator(".report-comment-popover-submit").click();
-        await staged.waitFor({ state: "attached" });
+        await checkThread();
         await artifact.getByRole("button", { name: "Edit", exact: true }).tap();
       }
       await expectTableScrolls(documentTables.last());
@@ -730,7 +914,8 @@ export const tests: BrowserTest[] = [
         await browserExpect(viewer).toBeHidden();
         await browserExpect(doc).toBeVisible();
         expect(prompts).toEqual([]);
-        await browserExpect(staged).toBeAttached();
+        await artifact.getByRole("button", { name: "Done", exact: true }).tap();
+        await checkThread();
       }
       if (originalTheme)
         await page.request.post(themeUrl, {

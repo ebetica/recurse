@@ -1295,15 +1295,15 @@ export const tests: BrowserTest[] = [
     await popover.getByRole("button", { name: "Comment", exact: true }).tap();
     await browserExpect(count).toHaveText("2 comments total");
     for (const [direction, position, photo] of [
-      ["Next", 1, firstPhoto],
-      ["Previous", 2, secondPhoto],
+      ["Next", 2, secondPhoto],
+      ["Previous", 1, firstPhoto],
     ] as const) {
       await viewer.getByRole("button", { name: `${direction} comment` }).tap();
       await browserExpect(count).toHaveText(`${position} of 2`);
       await browserExpect(detail).toHaveAccessibleName(photo!);
       await expectHitCorners(detail.locator("mark.report-cbox[aria-current]"), {
         scroll: false,
-        hitSibling: "img.files-image",
+        exact: true,
       });
     }
     await viewer

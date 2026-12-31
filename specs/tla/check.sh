@@ -39,7 +39,9 @@ run_case() {
     key=${line#"${line%%[! ]*}"}; key=${key%% *}
     if [[ "$line" = '  '* && -v "set[$key]" ]]; then line="  $key = ${set[$key]}"
     elif [[ "$key" = INVARIANTS && -v "set[INVARIANTS]" ]]; then line="INVARIANTS ${set[INVARIANTS]//,/ }"
-    elif [[ "$key" = PROPERTY && -v "set[PROPERTY]" ]]; then continue
+    elif [[ "$key" = PROPERTY && -v "set[PROPERTY]" ]]; then
+      [[ -n "${set[PROPERTY]}" ]] || continue
+      line="PROPERTY ${set[PROPERTY]}"
     fi
     printf '%s\n' "$line"
   done < "$source_dir/${spec_path%.tla}.cfg" > "$run/$name.cfg"
@@ -76,7 +78,7 @@ failed() {
 # Trace recordings run real tests in two chains, so at most two run at once
 # beside the model cases: one for recordings that build web/dist and drive
 # Chromium (a build must never replace files a running browser test serves),
-# one for the rest, Permissions first because its conformance check is longest.
+# one for the rest.
 in_turn() {
   local item
   for item in "$@"; do
@@ -94,7 +96,6 @@ for row in "${rows[@]}"; do
   [[ "$expected" = trace ]] || continue
   model=$(basename "$spec_path" .tla)
   if [[ "$model" =~ ^(ArtifactEdit|ConversationRun|ViewportHolds)$ ]]; then browser+=("$name|$model")
-  elif [[ "$model" = Permissions ]]; then backend=("$name|$model" "${backend[@]}")
   else backend+=("$name|$model")
   fi
 done

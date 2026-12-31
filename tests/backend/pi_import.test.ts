@@ -29,7 +29,7 @@ import { EnvironmentDoc } from "../../src/extensions/core/environment/managed_to
 import { ReplyTimesDoc } from "../../src/agents/durable/reply_times";
 import { WARNING } from "../../src/observability/runtime_logging";
 const { safetyReviewOff } = (await import(
-  new URL("../../src/extensions/core/safety/durable.ts", import.meta.url).href
+  new URL("../../src/safety/durable.ts", import.meta.url).href
 )) as {
   safetyReviewOff: (
     harness: Harness,

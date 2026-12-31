@@ -87,6 +87,7 @@ export async function remoteStream(
   longRunning: boolean,
   agent?: string,
   report?: (fields: RemoteTiming) => void,
+  person: string | null = null,
 ): Promise<Response> {
   const span = timing(path, report);
   const controller = new AbortController();
@@ -107,6 +108,8 @@ export async function remoteStream(
   if (backend.key) {
     headers.set("authorization", `Bearer ${backend.key}`);
     if (agent) headers.set("x-recurse-agent-caller", agent);
+    else if (person !== null)
+      headers.set("x-recurse-person-name", encodeURIComponent(person));
   }
   // Invariant: Raw agent markers restrict inspector reads, never assert identity.
   if (

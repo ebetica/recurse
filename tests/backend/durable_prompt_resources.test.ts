@@ -53,11 +53,7 @@ test(
     expect(value.contextFiles.map((file) => file.content)).toContain(
       "Repo rules.\n",
     );
-    expect(value.skills.map((skill) => skill.name)).toEqual([
-      "notes",
-      "recurse-settings",
-      "slides",
-    ]);
+    expect(value.skills.map((skill) => skill.name)).toEqual(["notes"]);
     expect(fallbacks).toEqual([]);
   },
   THREAD_TEST_MS,
@@ -152,7 +148,7 @@ test(
 test("a read that the host's close overtakes starts no thread", async () => {
   const { root, repo, agentDir } = roots();
   const { host } = fauxHost(join(root, "data"));
-  const loaded = host.promptResources(repo, agentDir, []);
+  const loaded = host.promptResources(repo, agentDir);
   await host.close();
   expect(await loaded).toEqual(await loadPromptResources(repo, agentDir, []));
   expect((host as unknown as { promptWorker: unknown }).promptWorker).toBe(

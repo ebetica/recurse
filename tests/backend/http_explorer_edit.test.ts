@@ -17,10 +17,9 @@ import { gzipSync } from "node:zlib";
 import { BackendKeys } from "../../src/auth/backend_keys";
 import { OwnerAuth } from "../../src/auth/session";
 import { ServiceAuth } from "../../src/auth/service";
-import { FffWorker } from "../../src/extensions/extra/fff/fff_worker";
 import { logger } from "../../src/observability/runtime_logging";
-import { composeApp, startServer } from "../../src/server";
-import { registerExplorerRoutes } from "../../src/web/explorer";
+import { composeApp, startServer } from "../../src/http_server";
+import { findFiles, registerExplorerRoutes } from "../../src/web/explorer";
 import { EXPLORER_EDIT_BYTES } from "../../src/web/explorer_io";
 import type { ExplorerPreview } from "../../src/shared/explorer_types";
 import { publishLoopbackToken, requestAuth } from "../../src/web/request_auth";
@@ -39,8 +38,7 @@ async function editor() {
   const router = new Router();
   const io = registerExplorerRoutes(router, {
     cwd: async (cid) => (cid === "c1" ? work : null),
-    search: (cid, cwd, query, signal) =>
-      host.searchService(FffWorker).fileNames(cid, cwd, query, signal),
+    search: findFiles,
   });
   const sink = { write() {} };
   const running = startServer({

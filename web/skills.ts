@@ -3,21 +3,19 @@
 // Real-conversation actions remain usable while registry discovery loads,
 // without pending status copy; completed rows preserve selection by identity.
 
+import { PAGE_READ } from "./api.js";
 import { backendFor } from "./backends/backend.js";
 import { parseConversationId } from "./backends/conversation-id/index.js";
+import type { Command } from "../src/shared/extension_points/index.js";
 import { $ } from "./dom.js";
-import { DRAFT, state } from "./state.js";
+import { DRAFT, embeddedFrameHidden, state } from "./state.js";
 import {
   PersistentSkillCache,
   SKILL_CACHE_KEY,
   SkillLoader,
 } from "./skills/loader.js";
 import { commandTokenToClear, skillMenuOwnsKey } from "./skills/keys.js";
-import {
-  type CommandContext,
-  type ComposerCommand,
-  matchingCommands,
-} from "./composer/commands.js";
+import { type CommandContext, matchingCommands } from "./composer/commands.js";
 import {
   composerAutocompleteIs,
   hideComposerAutocomplete,
@@ -33,7 +31,7 @@ interface SkillToken {
   canonicalSkill: boolean;
 }
 type MenuItem =
-  | { kind: "command"; command: ComposerCommand }
+  | { kind: "command"; command: Command }
   | { kind: "skill"; skill: SkillChoice };
 
 const inputEl = $("#input") as HTMLTextAreaElement;
@@ -258,7 +256,7 @@ function optionRow(item: MenuItem, index: number): HTMLElement {
 // skills (Skills group). `saved` marks a stale-cache skill list; `status` shows
 // a completed discovery error beneath the visible items.
 function renderMenu(
-  commands: ComposerCommand[],
+  commands: Command[],
   skills: SkillChoice[],
   saved = false,
   status = "",
@@ -343,6 +341,7 @@ const skillLoader = new SkillLoader(
     const response = await backendFor(cid).call(
       "GET /api/conversations/{cid}/skills",
       { params: { cid: parseConversationId(cid).cid }, init: { headers } },
+      PAGE_READ,
     );
     const context =
       response.headers.get("X-Recurse-Skill-Context") || expectedContext;
@@ -369,6 +368,8 @@ const skillLoader = new SkillLoader(
 // delaying its thread, and the same loader serves the picker if `/` is typed
 // while the request is still in flight.
 export function preloadSkills(force = false): void {
+  // Invariant: A hidden Side frame sends nothing; showing it polls again.
+  if (embeddedFrameHidden()) return;
   const source = skillSource();
   if (source) void skillLoader.preload(source.agentId, source.context, force);
 }
@@ -395,9 +396,6 @@ export function refreshSkillAutocomplete(): void {
     closeSkillAutocomplete();
     return;
   }
-  // Invariant: A canonical /skill:name token is an explicit request for pi's
-  // skill. Never let a same-named platform action (for example /compact) shadow
-  // it.
   const commands = matchingCommands(
     token.query,
     commandContext(),

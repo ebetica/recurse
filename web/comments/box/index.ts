@@ -1,4 +1,5 @@
 export {
+  boxImageIdentity,
   configureBoxCommentOffer,
   findBoxFrame,
   inlineBoxSource,

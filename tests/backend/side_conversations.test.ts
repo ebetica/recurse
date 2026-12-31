@@ -18,7 +18,7 @@ import {
   SIDE_INSTRUCTIONS,
   sideForks,
 } from "../../src/agents/durable/side_conversations";
-import { safetyReviewOff } from "../../src/extensions/core/safety/durable";
+import { safetyReviewOff } from "../../src/safety/durable";
 import { appWorld } from "./web_app_support";
 import { fauxHost, until } from "./fixtures/durable_host/host";
 
@@ -88,6 +88,8 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
     }
     if (hold !== undefined)
       return fauxAssistantMessage(fauxText(`${hold} resumed`));
+    if (text.includes("wait across restart"))
+      return fauxAssistantMessage("queued answer");
     if (text.includes("run bash now"))
       return fauxAssistantMessage(
         [fauxToolCall("bash", { command: `touch ${promoted}` })],
@@ -147,6 +149,10 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
         wallClock,
       },
     );
+    const arrivals: string[] = [];
+    const unsubscribe = app.instance.events.subscribe((event) => {
+      if (event.type === "message.arrived") arrivals.push(event.agent);
+    });
     const running = await app.serve({ port: 0 });
     const url = running.url;
     const api = async (path: string, body?: object, method?: string) =>
@@ -162,11 +168,12 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
     const host = app.instance.durable;
     const settled = () => host.runningCount() === 0;
     const stop = async () => {
+      unsubscribe();
       await running.close();
       await app.instance.shutdown();
       await Promise.all(app.detached);
     };
-    return { app, api, host, settled, stop, url };
+    return { app, api, host, settled, stop, url, arrivals };
   };
   let world = await start();
   try {
@@ -295,6 +302,11 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
       content: "hold one",
     });
     await until(() => held.includes("hold one"));
+    const beforeQueue = world.arrivals.length;
+    await world.api(`/api/conversations/${side}/deliver`, {
+      content: "wait across restart",
+    });
+    await until(() => world.arrivals.slice(beforeQueue).includes(side));
     await world.host.close();
     await expect(
       world.app.instance.nodes.node(side).setSafety(false),
@@ -310,6 +322,12 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
         await (await world.api(`/api/conversations/${side}/view`)).text()
       ).includes("hold one resumed"),
     );
+    await until(async () =>
+      (
+        await (await world.api(`/api/conversations/${side}/view`)).text()
+      ).includes("queued answer"),
+    );
+    expect(world.arrivals).not.toContain(side);
     expect(world.host.safetyOffActive(side)).toBe(false);
     expect(
       (
@@ -393,6 +411,32 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
       await safetyReviewOff(fork.harness, fork.conversation, context),
     ).toBe(false);
     expect(world.host.safetyOffActive(second)).toBe(false);
+    const watchDeletion = (id: string) => {
+      const events: string[] = [];
+      const stop = world.app.instance.events.subscribe((event) => {
+        if (
+          "agent" in event &&
+          event.agent === id &&
+          event.type !== "agent.renamed" &&
+          event.type.startsWith("agent.")
+        )
+          events.push(event.type);
+      });
+      return async () => {
+        await until(() => events.includes("agent.deleted"));
+        stop();
+        expect(events).toEqual([
+          "agent.started",
+          "agent.finished",
+          "agent.deleted",
+        ]);
+      };
+    };
+    const checkSubtree = watchDeletion(second);
+    await world.api(`/api/conversations/${second}/deliver`, {
+      content: "hold subtree",
+    });
+    await until(() => held.includes("hold subtree"));
     expect(
       (await world.api(`/api/conversations/${parent}`, undefined, "DELETE"))
         .status,
@@ -403,6 +447,7 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
       20_000,
     );
 
+    await checkSubtree();
     const other = String(
       ((await (await world.api("/api/conversations", {})).json()) as Rec).id,
     );
@@ -415,6 +460,7 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
       ).includes("main answer"),
     );
     const third = await branch(other);
+    const checkSide = watchDeletion(third);
     await world.api(`/api/conversations/${third}/deliver`, {
       content: "hold two",
     });
@@ -441,6 +487,7 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
         .status,
     ).toBe(202);
     await until(() => load(third) === null, 20_000);
+    await checkSide();
     await until(() => !existsSync(thirdFile));
     expect(
       (await sideForks(host.harness, host.conversation))[third],

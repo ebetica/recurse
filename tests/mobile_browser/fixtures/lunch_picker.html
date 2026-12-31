@@ -1,0 +1,18 @@
+<!doctype html>
+<title>Lunch picker</title>
+<label>Lunch <input id="choice" value="pizza" /></label>
+<button id="send" style="min-height: 44px">Send choice</button>
+<output id="status"></output>
+<output id="unattended"></output>
+<script>
+  const send = (value, feedback) =>
+    window.recurse.send(value).then(
+      () => (feedback.value = "Sent"),
+      (error) => (feedback.value = error.message),
+    );
+  const field = document.getElementById("choice");
+  const feedback = document.getElementById("status");
+  document.getElementById("send").onclick = () =>
+    send({ lunch: field.value }, feedback);
+  send("Sent without the user", document.getElementById("unattended"));
+</script>

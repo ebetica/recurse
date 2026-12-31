@@ -3,13 +3,18 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as artifacts from "../../src/artifacts";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import {
   git as runGit,
   searchArtifactGitIn,
-} from "../../src/artifacts/store/git";
-import { commit, context, publishRef } from "../../src/artifacts/store";
-import { parseDeck, serializeDeck } from "../../src/shared/slides";
+} from "../../src/extensions/plugins/artifacts/artifacts/store/git";
+import {
+  commit,
+  context,
+  publishRef,
+  receipts,
+} from "../../src/extensions/plugins/artifacts/artifacts/store";
+import { parseDeck, serializeDeck } from "recurse/artifacts";
 import { retire, sweep } from "../../src/utils/trash";
 import { until } from "./fixtures/durable_host/host";
 import { buildRoutesApp } from "./http_routes_app";
@@ -376,7 +381,6 @@ test("document saves merge, retain conflicts and recover interrupted publication
   await put(withImage(await fixture.upload("owner", Buffer.from("text"))), 400);
   await put(withImage("../map.png"), 400);
   const first = request(doc.version!, "First\n\nClosing\n");
-  await put({ ...first, agent: "other" }, 404);
   await put(first, 403, { origin: "https://another-site.example" });
   await put(first, 403, { "x-recurse-agent": "owner" });
   await put(request(doc.version!, "ä".repeat(1024 * 1024)), 413);
@@ -395,6 +399,7 @@ test("document saves merge, retain conflicts and recover interrupted publication
   });
   await restart();
   expect(await put(first)).toEqual(saved);
+  expect(await put({ ...first, agent: "other" })).toEqual(saved);
   const other = join(repo, "notes.md");
   await writeFile(other, "first draft");
   await git("add", "notes.md");
@@ -496,6 +501,7 @@ test("document saves merge, retain conflicts and recover interrupted publication
   expect(await git("rev-parse", "HEAD^{tree}")).toBe(
     await git("rev-parse", newest + "^{tree}"),
   );
+  expect((await restore(restored.version!)).version).toBe(restored.version);
   expect(await readFile(page, "utf8")).toBe("Fourth\n\nLater\n");
   const versions = (await artifacts.versions(fixture.ctx, "owner", doc.id))
     .versions;
@@ -641,10 +647,21 @@ test("unfinished publication survives a full window of completed receipts", asyn
   await put(pending, 409);
   const interrupted = await git("rev-parse", "HEAD");
   await unlink(lock);
-  let base = (await put(request(doc.version!, "Opening\n\nClosing\n")))
-    .version!;
-  for (let i = 1; i < 64; i++)
-    base = (await put(request(base, String(i)))).version!;
+  const first = await put(request(doc.version!, "Opening\n\nClosing\n"));
+  const ledger = join(repo, ".git/recurse-edits.json");
+  const rows = await receipts(ledger);
+  const saved = rows.find((row) => row.state === "saved")!;
+  await writeFile(
+    ledger,
+    JSON.stringify([
+      ...rows,
+      ...Array.from({ length: 62 }, () => ({ ...saved, key: randomUUID() })),
+    ]),
+  );
+  const base = (await put(request(first.version!, "Later\n"))).version!;
+  expect(
+    (await receipts(ledger)).filter((row) => row.state === "saved"),
+  ).toHaveLength(64);
   await restart();
   expect((await put(pending)).version).toBe(interrupted);
   expect(await git("rev-parse", "refs/recurse/published")).toBe(base);

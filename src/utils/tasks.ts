@@ -189,13 +189,17 @@ export class TaskSet {
 
 // FIFO async lock; cancelled waiters are removed rather than stealing a turn.
 export class AsyncMutex {
-  private locked = false;
+  private held = false;
   private readonly queue: Array<() => void> = [];
+
+  get locked(): boolean {
+    return this.held;
+  }
 
   async acquire(signal?: AbortSignal): Promise<() => void> {
     if (signal) checkAbort(signal);
-    if (!this.locked) {
-      this.locked = true;
+    if (!this.held) {
+      this.held = true;
       return this.release();
     }
     return new Promise<() => void>((resolve, reject) => {
@@ -222,7 +226,7 @@ export class AsyncMutex {
       released = true;
       const next = this.queue.shift();
       if (next) next();
-      else this.locked = false;
+      else this.held = false;
     };
   }
 
@@ -232,6 +236,23 @@ export class AsyncMutex {
       return await fn();
     } finally {
       unlock();
+    }
+  }
+}
+
+export class KeyedMutex<K = string> {
+  private readonly tails = new Map<K, Promise<void>>();
+
+  async withLock<T>(key: K, fn: () => Promise<T>): Promise<T> {
+    const prior = this.tails.get(key);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.tails.set(key, promise);
+    await prior;
+    try {
+      return await fn();
+    } finally {
+      if (this.tails.get(key) === promise) this.tails.delete(key);
+      resolve();
     }
   }
 }

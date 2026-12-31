@@ -3,7 +3,7 @@
 // Invariant: A rate-limited exchange returns {fallback: "local", command}: the
 // user runs it on their own computer and pastes the token JSON it prints.
 import { copyText } from "../tool_details.js";
-import { pasteSignInForm } from "./paste-sign-in.js";
+import { pasteSignInForm } from "../paste-sign-in.js";
 import type { Backend } from "../backends/backend.js";
 import type { ApiReply } from "../../src/shared/api/index.js";
 

@@ -1,0 +1,11 @@
+{
+  "name": "artifacts",
+  "title": "Artifacts",
+  "description": "Agents can make Docs, Slides and Apps for you and answer your comments on them.",
+  "icon": "document",
+  "default": true,
+  "guests": true,
+  "switch": "agent",
+  "skills": "on-demand",
+  "order": 10
+}

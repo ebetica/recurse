@@ -43,6 +43,8 @@ export interface ViewRow {
   args: string;
   ran_args?: string;
   hook_env?: string;
+  /** No longer sent; the API list keeps it. */
+  mcp_sign_ins?: string[];
   result: string | null;
   tool_output_tail?: string;
   tool_started_at_ms?: number;
@@ -69,6 +71,17 @@ export interface ViewRow {
   files?: readonly Json[];
 }
 
+export interface OpenQuestion {
+  id: string;
+  question: string;
+  detail?: string;
+  /** Why the agent asks, in its own words. */
+  reason?: string;
+  /** The MCP server this asks to sign in to; guests don't get the question. */
+  signInTo?: string;
+  answers: string[];
+}
+
 export interface ViewEnvelope {
   generation?: number;
   turn_status?: string;
@@ -77,7 +90,10 @@ export interface ViewEnvelope {
   active_run_start?: number | null;
   run_state_clock?: [string, number];
   running_hooks?: { label: string; at: number }[];
+  questions?: OpenQuestion[];
   pending?: Json[];
+  /** `pending` lists every waiting message; older servers omit inbox rows. */
+  pending_complete?: boolean;
   pending_actions?: string[];
   files_pending?: boolean;
   latest_thinking?: {

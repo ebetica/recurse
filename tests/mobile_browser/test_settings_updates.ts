@@ -71,7 +71,7 @@ export const tests: BrowserTest[] = [
       await browserExpect(
         footer.getByRole("button", { name: "Check for updates" }),
       ).toBeHidden();
-      await page.locator('#settings-nav button[data-cat="account"]').click();
+      await page.locator('#settings-nav button[data-cat="access"]').click();
       await browserExpect(
         page.getByRole("button", { name: "Change password", exact: true }),
       ).toBeVisible();

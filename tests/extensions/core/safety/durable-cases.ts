@@ -1,3 +1,4 @@
+import { createReviewer } from "../../../../src/extensions/plugins/safety-review/server";
 import { Type } from "typebox";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -34,9 +35,9 @@ import {
   DeniedReviewDoc,
   setSafetyReviewOff,
   safetyReviewUnavailable,
-} from "../../../../src/extensions/core/safety/durable.ts";
-import type { OwnedShell } from "../../../../src/extensions/core/safety/shell-context.ts";
-import { clearReviewerEvidenceCache } from "../../../../src/extensions/core/safety/review-journal.ts";
+} from "../../../../src/safety/durable.ts";
+import type { OwnedShell } from "../../../../src/extensions/plugins/safety-review/shell-context.ts";
+import { clearReviewerEvidenceCache } from "../../../../src/extensions/plugins/safety-review/review-journal.ts";
 
 const workspace = process.env.RECURSE_WORKSPACE_ROOT!;
 mkdirSync(workspace, { recursive: true });
@@ -234,22 +235,30 @@ const stub = (
 
 function stubTools(ran: Array<{ name: string; args: unknown }>) {
   const s = Type.String();
-  return defineExtension({
-    name: "stub-tools",
-    tools: [
-      stub("bash", Type.Object({ command: s }), ran),
+  const from = (name: string, ...tools: ReturnType<typeof stub>[]) =>
+    defineExtension({ name, tools });
+  return [
+    from("recurse-shells", stub("bash", Type.Object({ command: s }), ran)),
+    from(
+      "recurse-file-tools",
       stub("write", Type.Object({ path: s, content: s }), ran),
       stub("edit", Type.Object({ path: s, oldText: s, newText: s }), ran),
       stub("read", Type.Object({ path: s }), ran),
+    ),
+    from(
+      "recurse-managed-tools",
       stub("chdir", Type.Object({ directory: s }), ran),
+    ),
+    from(
+      "recurse-places",
       stub(
         "copy",
         Type.Object({ from: s, to: s, fromEnvironment: s, toEnvironment: s }),
         ran,
       ),
-      stub("mcp__srv__tool", Type.Object({}), ran),
-    ],
-  });
+    ),
+    from("recurse-mcp:srv", stub("mcp__srv__tool", Type.Object({}), ran)),
+  ];
 }
 
 type DurableSetup = {
@@ -307,14 +316,19 @@ async function openDurable(
     },
   });
   const env = { ...baseEnv(), ...c.env };
+  const reviewer = createReviewer({
+    configDir: "/tmp/pi-agent",
+    dataDir: env.CHAT_DATA_DIR,
+    statsRoot: process.env.RECURSE_SAFETY_DIR,
+  });
   const registry = createRegistry();
-  registry.install(stubTools(ran));
+  for (const extension of stubTools(ran)) registry.install(extension);
   if (options.extra) registry.install(options.extra);
   let harness!: Harness;
   let conversation!: Conversation;
   registry.install(
     createDurableSafety({
-      models,
+      wrapReview: () => reviewer,
       reviewModels: models,
       configDir: "/tmp/pi-agent",
       log: (event, fields) => observed.logs!.push({ event, fields }),
@@ -1172,13 +1186,14 @@ test("the escape hatch follows only the setter, not the model, tools, or PI_SAFE
     expect(proposed()).toEqual([
       attempts[0]!.args,
       attempts[1]!.args,
+      attempts[3]!.args,
       probe(1)[0]!.args,
     ]);
     await setSafetyReviewOff(setup.conversation, true, BG, 1);
     await (
       await setup.conversation.submit({ type: "input", content: "off" }, BG)
     ).wait(BG);
-    expect(proposed()).toHaveLength(3);
+    expect(proposed()).toHaveLength(4);
     expect(setup.ran.at(-1)).toEqual({ name: "bash", args: probe(2)[0]!.args });
     await setSafetyReviewOff(setup.conversation, false, BG);
     await (

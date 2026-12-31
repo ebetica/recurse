@@ -7,12 +7,12 @@ import {
   logger,
   type LogSink,
 } from "../../../../src/observability/runtime_logging";
-import { composeApp, startServer } from "../../../../src/server";
+import { composeApp, startServer } from "../../../../src/http_server";
 import {
   conditionalBytes,
   conditionalJson,
   PRIVATE_REVALIDATE,
-} from "../../../../src/web/caching";
+} from "../../../../src/http_caching";
 import { HttpError, jsonResponse, Router } from "../../../../src/web/router";
 import { materialise, type BodySpec } from "../../http_corpus";
 import appSpec from "./app.json";

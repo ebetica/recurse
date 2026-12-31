@@ -3,10 +3,10 @@
 // rotates hash and reissues cookie. Only direct browser HTTP omits Secure;
 // forwarding hints, missing origins and Serve keep it and all other flags.
 
+import { sessionFingerprint } from "../auth";
 import {
-  COOKIE_DAYS,
+  sessionCookieHeader,
   COOKIE_NAME,
-  sessionFingerprint,
   type OwnerAuth,
 } from "../auth/session";
 import {
@@ -140,9 +140,7 @@ function requireStr(value: unknown): string {
   return value;
 }
 
-export function sessionCookieHeader(token: string, secure = true): string {
-  return `${COOKIE_NAME}=${token}; HttpOnly; Max-Age=${COOKIE_DAYS * 86400}; Path=/; SameSite=lax${secure ? "; Secure" : ""}`;
-}
+export { sessionCookieHeader };
 
 /** Starlette's delete_cookie: `expires=0` renders as the current time. */
 function clearCookieHeader(now: Date = new Date(), secure = true): string {
@@ -216,6 +214,8 @@ export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
   router.post("/logout", async (ex) => {
     // Invariant: The middleware already required a valid cookie; tell the
     // browser to drop it.
+    const session = sessionFingerprint(sessionCookie(ex));
+    if (session) owner.signedOut.dispatchEvent(new Event(session));
     const response = jsonResponse({ ok: true });
     response.headers.append(
       "set-cookie",

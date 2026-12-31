@@ -1,8 +1,8 @@
 // web/ imports src/ only via src/shared/, which imports no other src/, web/
-// or server-only module; src/, tools/ and scripts/ never import web/.
-// Type-only imports count; tests/ may import both sides.
+// or server-only module. Only browser plugins can import page APIs from src/.
+// Type-only imports count. Tests may import both sides.
 import { builtinModules } from "node:module";
-import { posix } from "node:path";
+import { posix, relative } from "node:path";
 import ts from "typescript";
 
 const SHARED = "src/shared/";
@@ -16,7 +16,15 @@ const under = (path: string, ...roots: string[]) =>
 function violation(file: string, specifier: string): string | undefined {
   const target = specifier.startsWith(".")
     ? posix.normalize(posix.join(posix.dirname(file), specifier))
-    : undefined;
+    : specifier.startsWith("recurse/")
+      ? relative(process.cwd(), Bun.resolveSync(specifier, process.cwd()))
+      : undefined;
+  const shared = "src/extensions/plugins/shared/";
+  const page = /^src\/extensions\/plugins\/[^/]+\/web[./-]/.test(file);
+  if (target?.startsWith(shared + "web/") && !page)
+    return "only plugin pages can import page modules";
+  if (target?.startsWith(shared + "server/") && page)
+    return "plugin pages cannot import server modules";
   if (file.startsWith(SHARED)) {
     if (serverOnly(specifier))
       return "src/shared/ cannot use server-only modules";
@@ -26,7 +34,7 @@ function violation(file: string, specifier: string): string | undefined {
     if (target && under(target, "src") && !target.startsWith(SHARED))
       return "web/ imports src/ only through src/shared/";
   } else if (under(file, "src", "tools", "scripts")) {
-    if (target && under(target, "web"))
+    if (target && under(target, "web") && !file.startsWith(shared + "web/"))
       return "server code cannot import web/; move shared code to src/shared/";
   }
   return undefined;
@@ -36,14 +44,14 @@ function violation(file: string, specifier: string): string | undefined {
 export function checkFiles(
   files: readonly { file: string; text: string }[],
 ): string[] {
-  return files.flatMap(({ file, text }) =>
-    ts
+  return files.flatMap(({ file, text }) => {
+    return ts
       .preProcessFile(text, true, true)
       .importedFiles.flatMap(({ fileName, pos }) => {
         const reason = violation(file, fileName);
         if (!reason) return [];
         const line = text.slice(0, pos).split("\n").length;
         return [`${file}:${line}: imports "${fileName}"; ${reason}`];
-      }),
-  );
+      });
+  });
 }

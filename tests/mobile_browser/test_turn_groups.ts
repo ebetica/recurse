@@ -924,8 +924,9 @@ export const turnGroupTests: BrowserTest[] = [
     for (const width of [412, 1280]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       try {
-        const trigger =
-          "(turn started by an agent message; received 1 from the user; 1 earlier turn ended)";
+        const [started, received] =
+          width === 412 ? ["an App", "App"] : ["a plugin", "plugin"];
+        const trigger = `(turn started by ${started} message; received 1 from the user, 1 ${received}; 1 earlier turn ended)`;
         const senders = [
           [
             "child",

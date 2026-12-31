@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
-import { usableCpus } from "../../src/extensions/extra/fff/usable_cpus";
+import { usableCpus } from "../../src/extensions/plugins/search/usable_cpus";
 import { retire } from "../../src/utils/trash";
 
 // Regression: #4113 search and test pools ignored CPU quotas below host affinity.

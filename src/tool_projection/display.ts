@@ -328,6 +328,53 @@ export function toolStat(
   return { kind };
 }
 
+export const CODEMODE_CALLS_MAX = 100;
+export function codemodeText(value: unknown): string {
+  return typeof value === "string"
+    ? truncateToolDetail(oneLine(value), 300)
+    : "";
+}
+
+export function codemodeOverflow(
+  calls: unknown[],
+  alreadyOmitted = 0,
+): JsonObject | null {
+  const omitted =
+    Math.max(0, calls.length - CODEMODE_CALLS_MAX) + alreadyOmitted;
+  if (!omitted) return null;
+  const summary = new Map<string, JsonObject>();
+  for (const call of calls.slice(CODEMODE_CALLS_MAX)) {
+    if (!isRecord(call)) continue;
+    const name = codemodeText(call.name) || "tool";
+    const stat = toolStat(name, call.args, null);
+    const key = JSON.stringify([name, stat.kind, stat.action]);
+    const counted = summary.get(key) ?? {
+      name,
+      stat: { kind: stat.kind, ...(stat.action && { action: stat.action }) },
+      count: 0,
+    };
+    counted.count = Number(counted.count) + 1;
+    const totals = counted.stat as JsonObject;
+    for (const field of ["added", "removed"])
+      if (typeof stat[field] === "number")
+        totals[field] = Number(totals[field] ?? 0) + Number(stat[field]);
+    summary.set(key, counted);
+  }
+  if (alreadyOmitted)
+    summary.set("omitted", {
+      name: "tool",
+      stat: { kind: "other" },
+      count: alreadyOmitted,
+    });
+  return {
+    name: "",
+    args: "",
+    status: "omitted",
+    omitted,
+    summary: [...summary.values()],
+  };
+}
+
 function decimalDigit(char: string): number | null {
   const code = char.codePointAt(0)!;
   for (const zero of PYTHON_DECIMAL_ZEROES)

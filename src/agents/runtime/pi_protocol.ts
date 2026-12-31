@@ -53,11 +53,9 @@ export function buildSubmission(
   };
   if (attachmentIds?.length)
     msg["attachment_ids"] = [...new Set(attachmentIds)];
-  if (sender) {
-    msg["from"] = sender;
-    if (senderTitle && strip(senderTitle))
-      msg["from_name"] = [...strip(senderTitle)].slice(0, 256).join("");
-  }
+  if (sender) msg["from"] = sender;
+  if ((sender || origin === "operator") && senderTitle && strip(senderTitle))
+    msg["from_name"] = [...strip(senderTitle)].slice(0, 256).join("");
   if (origin) msg["origin"] = origin;
   if (interruptId) msg["interrupt_id"] = interruptId;
   if (nextTurnOnly) msg["next_turn_only"] = true;

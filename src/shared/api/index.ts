@@ -1,5 +1,5 @@
 // Public entry for the browser's API route list and its call helpers.
-export { apiPath, apiRequest, apiRoute } from "./call";
+export { apiPath, apiRequest, apiRoute, encodePathValue } from "./call";
 export type {
   ApiArgs,
   ApiBody,
@@ -11,8 +11,6 @@ export type {
 export type {
   ApiKeyRow,
   ShareLinkRow,
-  ConfiguredEnvironment,
-  LaunchedEnvironment,
   Delivered,
   Download,
   EventStream,
@@ -20,7 +18,6 @@ export type {
   ConnectedHome,
   ConnectedRemote,
   EffortLevels,
-  McpServerStatus,
   Moved,
   OpenAIStatus,
   PermissionSet,
@@ -31,5 +28,4 @@ export type {
   ThemeSettings,
   UpdateStatus,
   Uploaded,
-  UsageLimits,
 } from "./routes";

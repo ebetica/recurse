@@ -13,6 +13,7 @@ import type { DurableHost } from "./host.ts";
 import { splitPiUserText } from "../../view";
 import { modelRef, requireModel } from "../model_selection";
 import { WARNING } from "../../../observability/runtime_logging";
+import { modelStep } from "../../../utils";
 import { writeClear } from "./clear.ts";
 import { startTitle } from "./title.ts";
 import { runtime } from "./load.ts";
@@ -27,7 +28,7 @@ export interface SendOptions {
 
 /**
  * Admit one input; resolves with its request id once Durable committed it,
- * or null when the conversation is being deleted or refuses service input.
+ * or null when the conversation is being deleted or refuses outside input.
  */
 export async function send(
   host: DurableHost,
@@ -50,13 +51,25 @@ export async function send(
 
     const opened = await host.open(cid);
     const { conversation } = opened;
-    const clear = host.clears.get(cid);
+    const owner = host.owners.get(cid);
+    const clear = owner?.clear;
+    if (clear !== undefined && requestId.startsWith("op:app:")) {
+      // An App is told once that its message was sent, so it is never held
+      // where a later safety change could drop it.
+      const admitted = await opened.storage.submissionByRequest(
+        conversation.id,
+        requestId,
+        context,
+      );
+      return admitted === undefined ? null : requestId;
+    }
     if (clear !== undefined) {
       const existing = clear.held.some((item) => item.requestId === requestId);
       const expectedRun = opened.row.runId;
+      if (!existing) clear.held.push(held);
+      await writeClear(host, cid, clear);
       if (!existing) {
-        clear.held.push(held);
-        await writeClear(host, cid, clear);
+        modelStep("AgentOwner", "SendHold", owner?.trace);
         if (requestId.startsWith("op:operator:"))
           host.deps.userMessageAdmitted?.(cid, Date.now() / 1000);
       }
@@ -77,7 +90,7 @@ export async function send(
     opened.row.modelError = undefined;
     const fromUser = requestId.startsWith("op:operator:");
     const existing =
-      fromUser || options.interrupt || (!held.note && host.deps.deliverDocEdits)
+      fromUser || options.interrupt || (!held.note && host.deps.deliverNotes)
         ? await opened.storage.submissionByRequest(
             conversation.id,
             requestId,
@@ -101,6 +114,7 @@ export async function send(
       host.deps.log("durable_send_refused", { cid, request_id: requestId });
       return null;
     }
+    modelStep("AgentOwner", "SendCommit", owner?.trace);
     if (fromUser && existing === undefined) {
       if (
         before &&
@@ -207,7 +221,7 @@ export function cancel(
     // Invariant: Held input is withdrawn from the list until the old storage
     // is retired; from then on the fresh storage receives it, and it is
     // withdrawn there.
-    const clear = host.clears.get(cid);
+    const clear = host.owners.get(cid)?.clear;
     const at = clear?.held.findIndex((item) => item.requestId === requestId);
     if (clear !== undefined && !clear.rotated && at !== undefined && at >= 0) {
       clear.held.splice(at, 1);

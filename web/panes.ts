@@ -5,6 +5,7 @@
 import { sharedArtifact } from "./access.js";
 import { currentUiOwnerId, DRAFT, embedded, state } from "./state.js";
 import { phoneListEntry } from "./phone-nav.js";
+import { pluginsStarting } from "./plugins.js";
 import {
   dropLinkedPhonePane,
   openLinkedPhonePane,
@@ -15,6 +16,7 @@ import {
   ARTIFACTS_PANE_ID,
   createPublishedPaneAttention,
   createPaneBodies,
+  paneList,
   CHAT_PANE,
   createPaneRail,
   createPanePowerbar,
@@ -30,7 +32,7 @@ import {
 } from "./panes/index.js";
 import { visibleFocusable } from "./focus_trap.js";
 import { $, inputEl, scrollEl } from "./dom.js";
-import { stageOpenComment, pendingCommentCount } from "./comments.js";
+import { pendingCommentCount } from "./comments.js";
 import { selectionCommentOwner } from "./comments/selection-draft/index.js";
 import { storedPanesWidth, ensurePanesGrip } from "./resize.js";
 import { DesktopDock } from "./dock/desktop.js";
@@ -40,9 +42,9 @@ import { backgroundWork } from "./background-work.js";
 import { conversationUiState } from "./conversation-ui-state/store.js";
 import type { PaneVisibility } from "./conversation-ui-state/schema.js";
 import type { PaneContext, PaneDef, PaneNavigation } from "./types.js";
-export { focusWhenReady, setPaneLoading } from "./panes/index.js";
 
 const registry: PaneDef[] = [];
+const panes = paneList(registry);
 const open = new Set<string>();
 let mobileActive: string | null = null;
 let fullId: string | null = null;
@@ -51,15 +53,13 @@ const focusOrigins = new Map<string, HTMLElement>();
 const mq = matchMedia("(max-width: 700px)");
 const isMobile = (): boolean => mq.matches;
 const bodies = createPaneBodies({
-  paneDefinitions,
   buildCtxFor,
   conversationUiState,
-  stageOpenComment,
   isMobile,
 });
-const fileTabs = new FileTabs(open, bodies.retains);
+const fileTabs = new FileTabs(open, bodies.retains, panes);
 function paneDefinitions(): PaneDef[] {
-  return [...registry, ...fileTabs.definitions()];
+  return [...panes(), ...bodies.held(), ...fileTabs.definitions()];
 }
 let paneVisitAgentId: string | null = null;
 let paneVisitOwnerId: string | null = null;
@@ -107,24 +107,33 @@ panesEl.addEventListener("comments-submitting", (event) => {
 });
 
 const desktopDock = new DesktopDock(panesEl, {
+  stageHidden: bodies.stageHidden,
   refresh: () => {
     layout();
     syncPanes();
   },
   known: (id, parameters) =>
-    (parameters === undefined && registry.some((pane) => pane.id === id)) ||
+    (parameters === undefined && panes().some((pane) => pane.id === id)) ||
     fileTabs.restore(id, parameters),
+  hasTabs: (id) => panes().some((pane) => pane.id === id && pane.tabSource),
+  hasSource: (source) => !!fileTabs.source(source),
+  starting: pluginsStarting,
   prepare: (ids) => fileTabs.prepare(ids),
-  restore: (ids) => {
+  restore: (ids, keepOpen) => {
     const extra = [...open].filter((id) => !ids.includes(id));
-    if (extra.length && selectionCommentOwner()) return false;
-    for (const id of extra) closePane(id);
+    if (!keepOpen && extra.length && selectionCommentOwner()) return null;
+    const kept = extra.filter((id) => keepOpen || !closePane(id));
+    const skipped: string[] = [];
     for (const id of ids) {
+      if (fileTabs.has(id) && !fileTabs.canOpen(id)) {
+        skipped.push(id);
+        continue;
+      }
       open.add(id);
       desktopDock.opening(id, true);
     }
     layout();
-    return true;
+    return { kept, skipped };
   },
   closed: (id, restoreFocus = true) => closePane(id, true, restoreFocus),
   element: (id) => bodies.get(id)?.closest<HTMLElement>(".pane-col") ?? null,
@@ -134,9 +143,7 @@ const desktopDock = new DesktopDock(panesEl, {
       ? paneFullscreenControl(body)
       : null;
   },
-  focus: (id) => {
-    focusPaneContent(id);
-  },
+  focus: (id) => focusPaneContent(id),
   fullscreen: toggleFull,
   leaveFullscreen: () => {
     if (fullId) {
@@ -174,7 +181,7 @@ export function beginPaneVisit(
   const held = !!paneForTarget(document.activeElement);
   const outgoingOwnerId = paneVisitOwnerId;
   desktopDock.beginVisit(ownerId);
-  for (const id of Array.from(open)) closePane(id);
+  for (const id of Array.from(open)) detachPane(id);
   if (outgoingOwnerId) conversationUiState.flush(outgoingOwnerId);
   if (held) restoreAgentFocus();
 
@@ -284,7 +291,12 @@ export function registerPane(def: PaneDef): void {
   if (def.cache && !validPaneCacheDef(def.cache))
     def = { ...def, cache: undefined };
   registry.push(def);
+  panesChanged();
+}
+
+export function panesChanged(): void {
   rail.invalidate();
+  desktopDock.panesChanged();
   syncPanes();
 }
 
@@ -323,7 +335,7 @@ export function replaceFileTab(
   column.replaceChildren();
   const replacement = ensureColumn(id, buildCtx(), column);
   noteUserPaneAction(id, true);
-  desktopDock.fileChanged(id, next.pane.title || id, next.descriptor);
+  desktopDock.panelChanged(id, next.pane.title || id, next.descriptor);
   layout();
   if (focused) focusPaneContent(id);
   return replacement ?? null;
@@ -346,14 +358,21 @@ function buildCtx(): PaneContext {
   return buildCtxFor(state.selectedId);
 }
 
-// A plugin mutation can discard only its detached rendered instances. Active
-// bodies refresh normally and will be cached from their new state when closed.
-export function invalidatePaneCache(id: string, instanceKey?: string): void {
-  bodies.invalidate(id, instanceKey);
-}
-
 function availableFor(ctx: PaneContext, discovering?: Set<string>): PaneDef[] {
-  return paneDefinitions().filter((p) => {
+  const list: PaneDef[] = [];
+  const ordered: PaneDef[] = [];
+  for (const pane of paneDefinitions()) {
+    const order = pane.order;
+    if (order && order > 0 && Number.isSafeInteger(order)) ordered.push(pane);
+    else list.push(pane);
+  }
+  let next = 0;
+  for (const pane of ordered.sort((a, b) => a.order! - b.order!)) {
+    const index = Math.max(next, pane.order! - 1);
+    list.splice(index, 0, pane);
+    next = index + 1;
+  }
+  return list.filter((p) => {
     if (fileTabs.has(p.id) && !open.has(p.id)) return false;
     try {
       const available = p.available ? p.available(ctx) : true;
@@ -426,19 +445,20 @@ export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
     return false;
   const focusHeading = options.focusHeading !== false;
   const userInitiated = options.userInitiated !== false;
+  if (isMobile() && open.has(id)) {
+    mobileActive = id;
+    layout();
+    if (focusHeading && focusedPaneId() !== id) focusPaneContent(id);
+    return true;
+  }
   // Phones replace the open pane, so it may refuse as it would a close.
-  if (isMobile() && userInitiated)
-    for (const openId of open) {
-      const pane = paneDefinitions().find((pane) => pane.id === openId);
-      const body = bodies.get(openId);
+  if (isMobile())
+    for (const openId of open)
       if (
         openId !== id &&
-        pane?.guardClose &&
-        body &&
-        !pane.guardClose(body, () => openPane(id, options))
+        !bodies.canClose(openId, () => openPane(id, options))
       )
         return false;
-    }
   for (const openId of open) if (openId !== id) bodies.capture(openId);
   const active = document.activeElement;
   if (isMobile()) focusOrigins.clear();
@@ -487,15 +507,21 @@ function closePane(
   restoreFocus = userInitiated,
 ): boolean {
   if (!open.has(id)) return false;
-  const body = bodies.get(id);
-  if (userInitiated && body) {
-    const pane = paneDefinitions().find((pane) => pane.id === id);
-    if (
-      pane?.guardClose &&
-      !pane.guardClose(body, () => closePane(id, userInitiated, restoreFocus))
+  if (
+    !bodies.canClose(
+      id,
+      userInitiated ? () => closePane(id, true, restoreFocus) : syncPanes,
     )
-      return false;
-  }
+  )
+    return false;
+  return detachPane(id, userInitiated, restoreFocus);
+}
+
+function detachPane(
+  id: string,
+  userInitiated = false,
+  restoreFocus = false,
+): boolean {
   bodies.capture(id);
   if (userInitiated) noteUserPaneAction(id, false);
   else dropLinkedPhonePane(id);
@@ -559,7 +585,7 @@ export function closeOpenPane(id: string): boolean {
 export function restorePhonePane(id: string, file?: unknown): boolean | null {
   if (file && !fileTabs.has(id) && !fileTabs.restore(id, { file })) return null;
   if (!paneDefinitions().some((pane) => pane.id === id)) return null;
-  return open.has(id) || openPane(id, { cacheForBack: true });
+  return openPane(id, { cacheForBack: true });
 }
 
 /** Whether pane `id` is offered for the open agent. */
@@ -605,6 +631,7 @@ function syncFull(): void {
     if (fs) updateFullscreenControl(fs, on);
   }
   desktopDock.refreshActions();
+  bodies.stageHidden();
 }
 
 addEventListener("keydown", (event: KeyboardEvent) => {
@@ -804,7 +831,7 @@ export function runWindowCommand(command: WindowCommand): boolean {
 }
 
 /** Expand or restore one open pane (the Artifact-only view uses this). */
-export function setPaneFullscreen(id: string, on: boolean): void {
+export function setPaneFullscreen(id: string, on = fullId !== id): void {
   if ((fullId === id) === on || (on && !open.has(id))) return;
   fullId = on ? id : null;
   syncFull();
@@ -835,6 +862,7 @@ function ensureColumn(
     col.dataset.pane = id;
     col.dataset.theme = "pane";
   }
+  if (column) desktopDock.panelChanged(id, p.title || id);
   const head = createPanePowerbar(
     id,
     p.title || id,
@@ -1066,6 +1094,11 @@ function restorePanePreference(availableIds: ReadonlySet<string>): boolean {
 function syncPanesNow(): void {
   const ctx = buildCtx();
   const mobile = isMobile();
+  bodies.discardStopped((id, column) => {
+    const body = ensureColumn(id, ctx, column);
+    if (body) syncFull();
+    return body;
+  });
   let ownLayout = !mobile && desktopDock.restoreLayout();
   if (paneVisitAgentId !== ctx.agentId) return;
   desktopDock.finishPreview();
@@ -1073,7 +1106,7 @@ function syncPanesNow(): void {
   const rendered =
     paneRenderedAgentId === ctx.agentId &&
     paneVisitOwnerId === currentUiOwnerId();
-  if (!mobile && [...open].some((id) => !bodies.get(id))) layout();
+  if ([...open].some((id) => !bodies.get(id))) layout();
   const discovering = new Set<string>();
   const avail = availableFor(ctx, discovering);
   const availIds = new Set(avail.map((p) => p.id));
@@ -1086,8 +1119,7 @@ function syncPanesNow(): void {
       // focus, hand focus back to the canonical tree/menu target so a Pane-mode
       // user is never dropped onto <body>.
       const held = paneForTarget(document.activeElement)?.dataset.pane === id;
-      closePane(id);
-      if (held) restoreAgentFocus();
+      if (closePane(id) && held) restoreAgentFocus();
     }
 
   // Invariant: Explicit state wins over per-visit defaults and asynchronous
@@ -1098,7 +1130,7 @@ function syncPanesNow(): void {
     ownLayout = desktopDock.restoreLayout(availIds);
   if (!ownLayout && restorePanePreference(availIds)) return;
 
-  const autoOpen = published.observe(ctx, registry, open, availIds);
+  const autoOpen = published.observe(ctx, panes(), open, availIds);
   if (autoOpen) {
     openPane(autoOpen, { focusHeading: false, userInitiated: false });
     return;

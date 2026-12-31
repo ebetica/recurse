@@ -331,6 +331,8 @@ export const tests: BrowserTest[] = [
       await page.keyboard.press(key);
       await page.locator("#window-key-hints").waitFor({ state: "hidden" });
     };
+    await go("2");
+    await focused('.pane-col[data-pane="report"] .pane-body');
     await page.keyboard.press("p");
     await focused('.pane-col[data-pane="report"] .pane-body');
     const appCounter = pane.frameLocator("iframe").locator("#count");

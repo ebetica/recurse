@@ -22,7 +22,8 @@ import {
   type JsonObject,
 } from "../view/session_entries";
 import { entryAtOffset } from "./pi_detail_reader";
-import { escapeOriginMarkers, formatHiddenMessages } from "./prompt_stamp";
+import { escapeOriginMarkers } from "../../shared/message_origins";
+import { formatHiddenMessages } from "./prompt_stamp";
 import { uploadDiskPaths } from "./attachments/published";
 
 export type Conv = Record<string, unknown>;
@@ -71,8 +72,6 @@ export interface PromptsDeps {
   ): Record<string, string>;
   effectiveWorkdir(conv: Conv): string;
   chatSettings(model: string | null): [model: string, effort: string];
-  /** Memory snapshot + render for one conversation id. */
-  memoryPrompt(cid: string): Promise<string>;
   /** Remote home's data folder (null: never connected); undefined: local. */
   homeDataDir?(): string | null | undefined;
   boundSessionFile(
@@ -174,11 +173,9 @@ export class Prompts {
     return `You are "${this.deps.displayName}", a coding assistant working with a tree of agents.
 
 - Prefer chdir and relative paths
-- For searching, use the built-in \`grep\`/\`find\` tools; use \`rg\` when bash is required, not \`grep\`
 - Read files with \`read\`, not cat/sed/python; use offset/limit around search hits, but read known external paths directly.
 - Batch independent reads/searches: several calls in one message, or one codemode script to loop or filter.
 - Combine a file's changes in one edit call; keep oldText regions minimal and unique. Use write only for new files or complete rewrites.
-- Share generated files with the native \`publish\` tool.
 - Never read or print secrets; ask the user to save them in a file and use it by path.
 - For diagrams use \`\`\`mermaid fences; for math use \\(...\\) inline and \\[...\\] display math.
 - Text between tool calls may not be displayed. Put everything the user needs from this turn in your final message, including any answer you gave mid-turn, unless they asked for results elsewhere.
@@ -214,7 +211,7 @@ Only with user authorization, edit \`$PI_CODING_AGENT_DIR/pi-safety.md\` to over
       home === null
         ? "- Full history: kept in the default environment, which has not connected yet."
         : `- Full history, including compacted parts: use the native read tool on \`${transcriptPath(dataDir, String(cid))}\` (offset and limit are line numbers). Earlier cleared histories: \`${join(dataDir, "agent-archive", `${String(cid)}.clear-*`, "transcript.txt")}\`.`,
-      "- Put disposable files in $RECURSE_AGENT_TMPDIR, your scratch space, cleared when the agent is deleted; TMPDIR/TMP/TEMP is fast local scratch that a restart may clear. Keep durable work in your worktree or memory.",
+      `- Put disposable files in $RECURSE_AGENT_TMPDIR, your scratch space, cleared when the agent is deleted; TMPDIR/TMP/TEMP is fast local scratch that a restart may clear. Keep durable work in your worktree.`,
       `- Your agent id ($RECURSE_AGENT_ID): ${String(cid)}`,
     ].join("\n");
   }
@@ -399,10 +396,6 @@ Only with user authorization, edit \`$PI_CODING_AGENT_DIR/pi-safety.md\` to over
     }
     lines.push(notice("agent-tree"));
     return lines.join("\n");
-  }
-
-  captureMemoryPrompt(conv: Conv): Promise<string> {
-    return this.deps.memoryPrompt(String(conv.id));
   }
 
   needsFirstMessageBlock(conv: Conv): boolean {

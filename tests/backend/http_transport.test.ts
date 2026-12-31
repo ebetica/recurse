@@ -12,7 +12,7 @@ import {
   resolvePeer,
   startServer,
   type RunningServer,
-} from "../../src/server";
+} from "../../src/http_server";
 import { jsonResponse, Router } from "../../src/web/router";
 import { scriptedApp } from "./fixtures/http_transport/app";
 import fixture from "./fixtures/http_transport/cases.json";

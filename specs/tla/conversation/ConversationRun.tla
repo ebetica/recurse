@@ -50,7 +50,7 @@ Mode(r, t) ==
   ELSE IF Busy(r, t) /\ (r.warm \/ Bug = "warm-switch") /\ Bug # "no-warm"
        THEN "warm"
   ELSE IF Allowed(r, t) THEN "compact" ELSE "none"
-\* cache-warm.ts reconcile(): it runs after every commit, so a send step that
+\* cache-deadline.ts reconcile(): it runs after every commit, so a send step that
 \* changes own work reconciles in the same step.
 Reconcile(r, t) ==
   LET mode == Mode(r, t)

@@ -1,19 +1,56 @@
 import { join } from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import * as artifacts from "../../../../src/artifacts";
+import {
+  fauxAssistantMessage,
+  fauxToolCall,
+  type FauxProviderHandle,
+  type FauxResponseFactory,
+  type FauxResponseStep,
+} from "@earendil-works/pi-ai";
+import * as artifacts from "../../../../src/extensions/plugins/artifacts";
 import { type Fixture, type Routes, hex } from "../fixture";
-import { searchArtifactGitIn } from "../../../../src/artifacts/store/git";
-import { context } from "../../../../src/artifacts/store/layout";
-import { commit, publishRef } from "../../../../src/artifacts/store/refs";
+import { searchArtifactGitIn } from "../../../../src/extensions/plugins/artifacts/artifacts/store/git";
+import { context } from "../../../../src/extensions/plugins/artifacts/artifacts/store/layout";
+import {
+  commit,
+  publishRef,
+} from "../../../../src/extensions/plugins/artifacts/artifacts/store/refs";
+
+function answerComments(faux: FauxProviderHandle, steps: FauxResponseStep[]) {
+  const reply: FauxResponseFactory = (context, ...rest) => {
+    faux.appendResponses([reply]);
+    const last = context.messages.at(-1);
+    const text =
+      last?.role !== "user"
+        ? ""
+        : typeof last.content === "string"
+          ? last.content
+          : last.content
+              .map((part) => ("text" in part ? part.text : ""))
+              .join("");
+    if (/^- (?:comment|reply in comment thread) [0-9a-f]{16}[,:]/m.test(text))
+      return fauxAssistantMessage("Noted the comment.");
+    const step = steps.shift();
+    if (!step) throw new Error("no scripted response left");
+    return typeof step === "function" ? step(context, ...rest) : step;
+  };
+  faux.setResponses([reply]);
+}
 
 export function routes(fx: Fixture): Routes {
   const { load, rootAgentId, once, dirs, instance } = fx;
-  const { create, appendNative, publishFiles, script, submitDurable } =
-    fx.agents;
+  const {
+    create,
+    appendNative,
+    publishFiles,
+    sayDurable,
+    script,
+    submitDurable,
+  } = fx.agents;
   const { seedHistory } = fx.history;
   const { PNG_1X1 } = fx.media;
+  const appPrompts = new Map<string, string[]>();
   return {
     "hide-git": async ({ hidden }) => {
       searchArtifactGitIn(
@@ -21,18 +58,36 @@ export function routes(fx: Fixture): Routes {
       );
       return {};
     },
-    "seed-markdown-reply": async ({ markdown, stream }) => {
+    "seed-markdown-reply": async ({
+      markdown,
+      earlier,
+      stream,
+      tokensPerSecond,
+      pauseAfter,
+    }) => {
       const agent = `markdown-reply-${hex(4)}`;
       await create(agent, "Markdown report");
-      const finish = stream ? fx.agents.hold(agent) : undefined;
-      script(
+      let finish: Promise<void> | undefined;
+      const pause = pauseAfter ? fx.agents.hold(agent, "partial") : undefined;
+      let received = 0;
+      const faux = script(
         agent,
+        tokensPerSecond,
         undefined,
-        undefined,
-        finish
-          ? (event) => (event.type === "text_end" ? finish : undefined)
+        stream
+          ? (event) => {
+              if (event.type === "text_end") return finish;
+              if (event.type === "text_delta" && pause) {
+                received += event.delta.length;
+                if (received > pauseAfter) return pause;
+              }
+              return undefined;
+            }
           : undefined,
-      ).setResponses([fauxAssistantMessage(markdown)]);
+      );
+      if (earlier) await sayDurable(agent, "Show the last results.", earlier);
+      if (stream) finish = fx.agents.hold(agent);
+      faux.setResponses([fauxAssistantMessage(markdown)]);
       const item = await artifacts.create(dirs, {
         owner: agent,
         title: "Report",
@@ -123,7 +178,7 @@ export function routes(fx: Fixture): Routes {
           ],
           { stopReason: "toolUse" },
         );
-      script(agent).setResponses([
+      answerComments(script(agent), [
         revise("Seven nests", "Eight nests"),
         fauxAssistantMessage("Updated the count."),
         revise("Eight nests", "Nine nests"),
@@ -156,7 +211,7 @@ export function routes(fx: Fixture): Routes {
         body.markdown.replaceAll("$ARTIFACT", String(item.id)),
       );
       const { version } = await artifacts.publish(dirs, agent, String(item.id));
-      script(agent).setResponses([
+      answerComments(script(agent), [
         fauxAssistantMessage(
           [
             body.replyMarkdown,
@@ -174,6 +229,10 @@ export function routes(fx: Fixture): Routes {
       await create(agent, "Native tools");
       let id = "";
       script(agent).setResponses([
+        fauxAssistantMessage(
+          fauxToolCall("tool_search", { query: "artifact recurse_settings" }),
+          { stopReason: "toolUse" },
+        ),
         fauxAssistantMessage(
           [
             fauxToolCall("artifact", {
@@ -215,6 +274,10 @@ export function routes(fx: Fixture): Routes {
         "Import this deck theme.",
         "Imported.",
         [
+          fauxAssistantMessage(
+            fauxToolCall("tool_search", { query: "recurse_settings" }),
+            { stopReason: "toolUse" },
+          ),
           fauxAssistantMessage(
             fauxToolCall("recurse_settings", {
               action: "add_theme",
@@ -401,7 +464,94 @@ git add -A && git commit -m 'Publish field notes'`;
       );
       return { ...(await artifacts.publish(dirs, owner, String(app.id))) };
     },
-    "run-artifact-tool": async ({ action, id, replacement }) => {
+    "seed-lunch-picker": async () => {
+      const owner = `lunch-${hex(4)}`;
+      await create(owner, "Lunch orders");
+      const received: string[] = [];
+      appPrompts.set(owner, received);
+      const faux = script(owner);
+      const answer: FauxResponseFactory = ({ messages }) => {
+        faux.appendResponses([answer]);
+        received.push(
+          JSON.stringify(
+            messages.findLast(({ role }) => role === "user")!.content,
+          ),
+        );
+        return fauxAssistantMessage("Ordered.");
+      };
+      faux.setResponses([answer]);
+      const app = await artifacts.create(dirs, {
+        owner,
+        title: "Lunch picker",
+      });
+      const page = join(String(app.repo_path), "index.html");
+      const html = await Bun.file(
+        new URL("../../fixtures/lunch_picker.html", import.meta.url),
+      ).text();
+      await Bun.write(page, html);
+      const old = await artifacts.publish(dirs, owner, String(app.id));
+      await Bun.write(page, `${html}<p>Now with salad.</p>\n`);
+      await artifacts.publish(dirs, owner, String(app.id));
+      return { agent: owner, id: app.id, old: old.version };
+    },
+    "seed-broken-app": async () => {
+      const agent = `chart-${hex(4)}`;
+      await create(agent, "Chart maker");
+      const { id, repo_path: repo } = await artifacts.create(dirs, {
+        owner: agent,
+        title: "Sales chart",
+      });
+      await Bun.write(
+        join(String(repo), "index.html"),
+        '<!doctype html><title>Sales chart</title><p>Sales</p><script type="module" src="./app.ts"></script>',
+      );
+      const publish = (chart: number) =>
+        fauxAssistantMessage(
+          fauxToolCall("bash", {
+            command: `cd ${JSON.stringify(repo)} && cat > app.ts <<'TS'
+const rows: number[] = [];
+setTimeout(() => {
+  if (!rows.length) throw ${chart < 4 ? "new TypeError" : ""}("chart ${chart} is empty");
+});
+TS
+git add -A && git commit -m 'Publish chart ${chart}'`,
+          }),
+          { stopReason: "toolUse" },
+        );
+      await fx.agents.sayDurable(
+        agent,
+        "Make a sales chart.",
+        `[Sales chart](#artifact=${id})`,
+        [publish(1)],
+      );
+      const { version } = await artifacts.get(dirs, agent, id);
+      const received: string[] = [];
+      appPrompts.set(agent, received);
+      const faux = script(agent);
+      const answer: FauxResponseFactory = ({ messages }) => {
+        faux.appendResponses([answer]);
+        const last = messages.at(-1)!;
+        const text = JSON.stringify(last.content);
+        if (last.role !== "user" || !text.includes("[recurse-origin: app]"))
+          return fauxAssistantMessage("Noted.");
+        const reports = received.push(text);
+        return reports < 4
+          ? publish(reports + 1)
+          : fauxAssistantMessage("Noted.");
+      };
+      faux.setResponses([answer]);
+      return { agent, id, version };
+    },
+    "app-prompts": async ({ agent }) => ({ prompts: appPrompts.get(agent)! }),
+    "run-artifact-tool": async ({
+      action,
+      id,
+      replacement,
+      comment,
+      quote,
+      reply,
+      resolve,
+    }) => {
       const actor = `artifact-tool-${hex(8)}`;
       const scratch = await mkdtemp(join(tmpdir(), "browser-saved-app-"));
       try {
@@ -413,6 +563,10 @@ git add -A && git commit -m 'Publish field notes'`;
         const args = {
           action,
           ...(id !== undefined && { id }),
+          ...(comment !== undefined && { comment }),
+          ...(quote !== undefined && { quote }),
+          ...(reply !== undefined && { reply }),
+          ...(resolve !== undefined && { resolve }),
           ...(action === "list" && { all: true }),
           ...(action === "create" && {
             title: "Notes",
@@ -429,6 +583,10 @@ git add -A && git commit -m 'Publish field notes'`;
         }
         let result: unknown;
         script(actor).setResponses([
+          fauxAssistantMessage(
+            [fauxToolCall("tool_search", { query: "artifact" })],
+            { stopReason: "toolUse" },
+          ),
           fauxAssistantMessage([fauxToolCall("artifact", args)], {
             stopReason: "toolUse",
           }),
@@ -448,9 +606,11 @@ git add -A && git commit -m 'Publish field notes'`;
               ? "Create an Artifact."
               : action === "list"
                 ? "List all Artifacts."
-                : replacement === undefined
-                  ? "Read the saved App state."
-                  : "Replace the saved App state with the supplied JSON.";
+                : action === "comments"
+                  ? "Answer the Artifact comment."
+                  : replacement === undefined
+                    ? "Read the saved App state."
+                    : "Replace the saved App state with the supplied JSON.";
         await submitDurable(
           actor,
           `## Message\n[recurse-origin: operator]\n${request}`,

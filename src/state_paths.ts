@@ -18,6 +18,10 @@ export const RECURSE_REPO_URL = "https://github.com/ebetica/recurse.git";
 
 export type Environment = Readonly<Record<string, string | undefined>>;
 
+export function deletionReceiptName(artifactId: string): string {
+  return `.deleted-${artifactId}.json`;
+}
+
 export interface StatePaths {
   DATA_DIR: string;
   RECURSE_SERVICE_TOKEN_FILE: string | null;

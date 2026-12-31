@@ -8,7 +8,7 @@ import {
   verify,
   type ECDH,
 } from "node:crypto";
-import { readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -223,6 +223,11 @@ test("finished notices wait for shells and descendants; top-level and taken-over
   const slowly = Promise.withResolvers<void>();
   const later = Promise.withResolvers<void>();
   const stuck = Promise.withResolvers<void>();
+  const started = new Set<string>();
+  const behind = Promise.withResolvers<void>();
+  const during = Promise.withResolvers<void>();
+  const asking = Promise.withResolvers<void>();
+  let folder = "/srv/reports";
   let quiet = false;
   const reply: FauxResponseFactory = async (request) => {
     fixture.faux.appendResponses([reply]);
@@ -238,11 +243,34 @@ test("finished notices wait for shells and descendants; top-level and taken-over
         }),
         { stopReason: "toolUse" },
       );
+    if (last.includes("say question")) {
+      const [load, ask] = [
+        fauxToolCall("tool_search", { query: "extend_permissions" }),
+        fauxToolCall("extend_permissions", {
+          folders: [folder],
+          reason: "a report",
+        }),
+      ].map((call) => fauxAssistantMessage(call, { stopReason: "toolUse" }));
+      const asked: FauxResponseFactory = async (...args) => {
+        if (folder === "/srv/drafts") await asking.promise;
+        return reply(...args);
+      };
+      fixture.faux.setResponses([ask!, asked]);
+      return load!;
+    }
     const word = /say (\w+)/.exec(last)?.[1];
+    if (word === "fail")
+      return fauxAssistantMessage("", {
+        stopReason: "error",
+        errorMessage: "Request refused",
+      });
     if (word === "beta") await beta.promise;
     if (word === "slowly") await slowly.promise;
     if (word === "hush") await later.promise;
     if (word === "stuck") await stuck.promise;
+    if (word === "behind" || word === "during") started.add(word);
+    if (word === "behind") await behind.promise;
+    if (word === "during") await during.promise;
     if (word === "silent" || word === "hush" || (quiet && !word))
       return fauxAssistantMessage([]);
     return fauxAssistantMessage(`**Done**: ${word}\nsecond line`);
@@ -251,6 +279,9 @@ test("finished notices wait for shells and descendants; top-level and taken-over
   const logs: string[] = [];
   const sink = new WebLogSink(() => {});
   sink.write = (record: RuntimeLogRecord) => void logs.push(record.message);
+  const config = join(env.CHAT_DATA_DIR!, "config");
+  await mkdir(config, { recursive: true });
+  await writeFile(join(config, "plugins.json"), '{"sandbox":true}');
   const app = await buildApp({ env, sink });
   const fake = (fixture.host as unknown as { deps: DurableHostDeps }).deps;
   const { durable } = app.instance;
@@ -263,11 +294,11 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     titleSettings: () => ["faux/faux-1", "off"],
   });
   const reportRun = deps.report!;
-  const reportPaused = Promise.withResolvers<void>();
-  const reportReleased = Promise.withResolvers<void>();
+  let reportPaused = Promise.withResolvers<void>();
+  let reportReleased = Promise.withResolvers<void>();
   deps.report = async (cid, report) => {
     const outcome = await reportRun(cid, report);
-    if (report.requestId === "pause-report") {
+    if (report.requestId?.startsWith("pause-report")) {
       reportPaused.resolve();
       await reportReleased.promise;
     }
@@ -505,6 +536,7 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     stuck.resolve();
 
     await app.instance.durable.setSafetyReviewOff(top, true);
+    await app.instance.config.setPluginSwitch("sandbox", false);
     for (const mode of ["shell", "monitor"]) {
       await acknowledge(top);
       const before = pushes.length;
@@ -529,6 +561,9 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     ).toEqual({ subscribed: false });
     await durable.send(top, "say silent", "pause-report");
     await reportPaused.promise;
+    await json("/api/settings/notifications/devices", {
+      subscription: device("/read"),
+    });
     const { conversation, reporter } = await durable.open(top);
     const abort = new AbortController();
     const viewing = await fetch(
@@ -554,6 +589,13 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     reportReleased.resolve();
     await reporter!.kick();
     expect(await unread(top)).toBe(false);
+    await until(
+      () => !app.instance.tasks.names().includes(`agent-notification:${top}`),
+    );
+    expect(pushes.length).toBe(7);
+    await json("/api/settings/notifications/devices/remove", {
+      endpoint: device("/read").endpoint,
+    });
     await say(top, "delta");
     expect(pushes.length).toBe(7);
     expect(await unread(top)).toBe(true);
@@ -644,9 +686,100 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     await until(() => !app.instance.notifications.hasViewer(top));
     await say(top, "disconnected");
     await until(() => pushes.length === beforeViews + 2);
+    await app.instance.config.setPluginSwitch("sandbox", true);
+    await say(top, "question");
+    await until(() => pushes.length === beforeViews + 3);
+    expect(JSON.parse(decrypt(pushes.at(-1)!.body, ua, auth)).body).toBe(
+      "Asks: Allow this agent to do this?",
+    );
+    await app.instance.delivery.deliver(top, "say relayed", {
+      origin: "agent",
+      sender: child,
+    });
+    await until(() => pushes.length === beforeViews + 4);
+    expect(JSON.parse(decrypt(pushes.at(-1)!.body, ua, auth)).body).toBe(
+      "Done: relayed",
+    );
+    await say(top, "answered");
+    await until(() => pushes.length === beforeViews + 5);
+    expect(JSON.parse(decrypt(pushes.at(-1)!.body, ua, auth)).body).toBe(
+      "Done: answered",
+    );
+
+    const last = () => JSON.parse(decrypt(pushes.at(-1)!.body, ua, auth));
+    const held = () =>
+      logs.filter(
+        (line) =>
+          line.includes("event=durable_report_held") && line.includes(child),
+      ).length;
+    const heldRun = async (word: string) => {
+      const before = held();
+      await json(`/api/conversations/${child}/deliver`, {
+        content: `say ${word}`,
+      });
+      await until(() => held() > before);
+    };
+    const work = async (word: string) => {
+      await json(`/api/conversations/${grandchild}/deliver`, {
+        content: `say ${word}`,
+      });
+      await until(() => started.has(word));
+    };
+    await work("behind");
+    await heldRun("question");
+    await until(() => pushes.length === beforeViews + 6);
+    expect(last().body).toBe("Asks: Allow this agent to do this?");
+    behind.resolve();
+    await until(() => pushes.length === beforeViews + 7);
+    expect(last()).toEqual({
+      cid: child,
+      title: "Child agent",
+      body: "Parent read it",
+    });
+
+    folder = "/srv/drafts";
+    await work("during");
+    await heldRun("iota");
+    const childDone = reported(child);
+    const grandchildDone = reported(grandchild);
+    await json(`/api/conversations/${child}/deliver`, {
+      content: "say question",
+    });
+    await until(() => pushes.length === beforeViews + 8);
+    expect(last().body).toBe("Asks: Allow this agent to do this?");
+    during.resolve();
+    await until(() => reported(grandchild) > grandchildDone);
+    asking.resolve();
+    await until(() => reported(child) > childDone);
+    await until(
+      () => !app.instance.tasks.names().includes(`agent-notification:${child}`),
+    );
+    expect(pushes.length).toBe(beforeViews + 8);
+
+    reportPaused = Promise.withResolvers<void>();
+    reportReleased = Promise.withResolvers<void>();
+    const close = await view(top);
+    await durable.send(top, "say silent", "pause-report-again");
+    await reportPaused.promise;
+    await durable.send(top, "say seen", "seen-report");
+    await conversation.waitForIdle(context);
+    close();
+    await until(() => !app.instance.notifications.hasViewer(top));
+    await durable.send(top, "say fail", "failed-report");
+    await conversation.waitForIdle(context);
+    reportReleased.resolve();
+    await reporter!.kick();
+    await until(
+      () => !app.instance.tasks.names().includes(`agent-notification:${top}`),
+    );
+    expect(await unread(top)).toBe(false);
+    expect(last().body).toContain("Failed: Request refused");
   } finally {
     beta.resolve();
     slowly.resolve();
+    behind.resolve();
+    during.resolve();
+    asking.resolve();
     reportReleased.resolve();
     await running.close();
     await app.instance.shutdown();

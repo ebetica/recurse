@@ -2,6 +2,7 @@
 import { Plugin } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { lexDocumentMarkdown } from "../../src/shared/markdown/index.js";
+import { followSection } from "../message-link.js";
 import { readAgentLink, readArtifactLink } from "../deep-link.js";
 import type { DocumentMarkdownOptions } from "../document-markdown.js";
 import { scrollDocumentFragment } from "../document-scroll.js";
@@ -92,9 +93,9 @@ export function documentLink(
     if (name) link.className = "artifact-page-link";
     if (!readArtifactLink(resolved) && !readAgentLink(resolved).present)
       link.onclick = (e) => {
-        e.preventDefault();
         if (options.artifactId || !editing())
-          scrollDocumentFragment(root, resolved);
+          followSection(link, e, () => scrollDocumentFragment(root, resolved));
+        else e.preventDefault();
       };
   } else {
     link.href = resolved + fragment;

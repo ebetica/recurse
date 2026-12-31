@@ -2,21 +2,24 @@
 // request through callerAgent (the agent token), the one place that names the calling agent.
 // The owner and remote backends carry no local set and are not limited.
 // Family/tree messages also limit reads: other agents look missing (readableBy).
-import { LOCAL_ENVIRONMENT } from "../environments";
+import type { Config } from "../config";
+import { LOCAL_ENVIRONMENT } from "../shared/environment_label";
 import { isEffortLevel } from "../shared/effort_levels";
 import {
+  checkLimits,
   allowsEnvironment,
   createPermissions,
+  currentPermissions,
   placementRefusal,
   refusal,
   storedPermissions,
   withinReach,
   type PermissionRecord,
   type PermissionRequest,
-  type PermissionSets,
   PermissionRefused,
   type Created,
   type CreateStep,
+  type Requested,
   CUSTOM,
   PERMISSIONS_TRACE,
 } from "../permissions";
@@ -27,18 +30,25 @@ import { HttpError, type Exchange } from "./router";
 
 type Load = (cid: string) => Record<string, unknown> | null;
 
-/** The calling agent and its stored set; null when the owner calls. */
+/**
+ * The calling agent, its stored set, which an agent it creates or revives gets
+ * at most, and what it may do now; null when the owner calls.
+ */
 export function callerPermissions(
   ex: Exchange,
   load: Load,
-): { id: string; record: PermissionRecord } | null {
+): { id: string; record: PermissionRecord; now: PermissionRecord } | null {
   // Invariant (R8): only the agent's own token names the caller, never a header.
   const id = callerAgent(ex);
   if (id === null) return null;
   const conv = load(id);
   if (conv === null)
     throw new HttpError(403, "the calling agent is unavailable");
-  return { id, record: storedPermissions(conv.permissions) };
+  return {
+    id,
+    record: storedPermissions(conv.permissions),
+    now: currentPermissions(conv),
+  };
 }
 
 const parentIn = (load: Load) => (cid: string) => {
@@ -55,7 +65,7 @@ export function readableBy(
   load: Load,
 ): ((cid: string) => boolean) | null {
   const caller = callerPermissions(ex, load);
-  const level = caller?.record.set.messages;
+  const level = caller?.now.set.messages;
   if (caller === null || level === undefined || level === "all") return null;
   const parentOf = parentIn(load);
   return (cid) => withinReach(level, caller.id, cid, parentOf);
@@ -69,11 +79,11 @@ export function requireActReach(
 ): void {
   const caller = callerPermissions(ex, load);
   if (caller === null) return;
-  const level = caller.record.set.messages;
+  const level = caller.now.set.messages;
   if (!withinReach(level, caller.id, target, parentIn(load)))
     throw new HttpError(
       403,
-      refusal(caller.record, `messages limited to ${level}`),
+      refusal(caller.now, `messages limited to ${level}`),
     );
 }
 
@@ -84,11 +94,11 @@ export function requireMessagesAll(
   action: string,
 ): void {
   const caller = callerPermissions(ex, load);
-  const level = caller?.record.set.messages;
+  const level = caller?.now.set.messages;
   if (caller !== null && level !== undefined && level !== "all")
     throw new HttpError(
       403,
-      refusal(caller.record, `${action} needs messages: all (yours: ${level})`),
+      refusal(caller.now, `${action} needs messages: all (yours: ${level})`),
     );
 }
 
@@ -114,12 +124,13 @@ function permissionRequest(body: Record<string, unknown>): PermissionRequest {
 export async function spawnPermissions(
   ex: Exchange,
   body: Record<string, unknown>,
-  sets: PermissionSets,
+  config: Pick<Config, "permissions" | "pluginSwitches" | "paths" | "env">,
   load: Load,
   defaultEnvironment: string,
   creator: string | null = null,
   launcherOf: (label: string) => string | undefined = () => undefined,
 ): Promise<{ permissions: string; narrowed: string[] | null }> {
+  const sets = config.permissions;
   const request = permissionRequest(body);
   const creatorConv = creator === null ? null : load(creator);
   if (creator !== null && creatorConv === null)
@@ -149,19 +160,20 @@ export async function spawnPermissions(
   let remoteCap: PermissionRecord | null = null;
   if (ex.state.backend_agent != null)
     try {
-      remoteCap = sets.resolve({});
+      remoteCap = await sets.resolve({});
     } catch (error) {
       throw new HttpError(422, (error as Error).message);
     }
   let created: Created;
   try {
-    created = createPermissions(
+    created = await createPermissions(
       sets,
       request,
       caller?.record ?? remoteCap,
       isEffortLevel(body.effort) ? body.effort : null,
       isEffortLevel(level) ? level : null,
     );
+    await checkLimits(config, created.record.set);
   } catch (error) {
     if (error instanceof PermissionRefused)
       throw new HttpError(403, error.message);
@@ -197,6 +209,11 @@ export async function spawnPermissions(
   if (body.workdir !== undefined) body.environment = placed;
   if (created.effort !== null) body.effort = created.effort;
   body.permission_grant = created.record;
+  if (caller !== null)
+    body.permission_request = {
+      creator: caller.id,
+      set: created.requestedSet,
+    } satisfies Requested;
   // The model has no remote actor: a remote create is the owner's with the capped set.
   const step: CreateStep = {
     caller: caller?.id ?? null,

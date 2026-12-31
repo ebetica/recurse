@@ -6,7 +6,7 @@ import {
   clearReviewerEvidenceCache,
   ReviewerJournalError,
   updateReviewerJournal,
-} from "../../../../src/extensions/core/safety/review-journal.ts";
+} from "../../../../src/extensions/plugins/safety-review/review-journal.ts";
 
 type Row = {
   type: string;

@@ -9,11 +9,15 @@ EXTENDS Naturals, Sequences, TLC
 \* host dies. Code records every
 \* action but Crash with modelStep("ShellHandoff", ...);
 \* tests/dev/model_trace.ts conforms the traces without hidden steps.
-\* `group` is TRUE from spawn until code proves the group gone. Crash is the
+\* `group` is the command's process group, TRUE from spawn until code proves it
+\* gone. Programs in a session of their own are not modelled: code finds them by
+\* launch id, keeps the shell for them (Leave), and kills them when the command
+\* is stopped or killed (Exit, Abort) or its host died (Recover). At shutdown
+\* those of an ended command run on until Recover. Crash is the
 \* host process ending: the trace check inserts it between the traces one
 \* shell leaves in successive processes.
 \* Environment actions: Crash
-CONSTANTS ReadPinBug, FlushBug, CompletionHandoffBug, MaxReaders
+CONSTANTS ReadPinBug, FlushBug, CompletionHandoffBug, UntrackedBug, MaxReaders
 VARIABLE s
 vars == <<s>>
 
@@ -25,7 +29,8 @@ Init ==
          ack |-> "none", queue |-> <<>>, flight |-> "idle", disk |-> "none",
          flushed |-> FALSE, unsettledHandoff |-> FALSE, watched |-> FALSE,
          watchExit |-> FALSE, closing |-> FALSE, owner |-> "tool",
-         task |-> FALSE, checkpoint |-> "none", posted |-> FALSE]
+         task |-> FALSE, checkpoint |-> "none", posted |-> FALSE,
+         left |-> "no"]
 
 \* Actions of the host process that registered the shell.
 Live == ~s.crashed
@@ -71,6 +76,18 @@ Snapshot ==
 Background ==
   /\ Live /\ s.phase = "running" /\ ~s.notify
   /\ s' = [s EXCEPT !.notify = TRUE, !.queue = Write("live")]
+
+\* The command ended but processes it started run on: its shell stays, as a
+\* background shell, until they end. "quiet" ones end without a notice.
+Leave(k) ==
+  /\ Live /\ s.phase = "running" /\ s.left = "no"
+  /\ s' = [s EXCEPT !.left = k, !.notify = TRUE, !.queue = Write("live")]
+
+\* A foreground call returns its command's result without a shell task.
+Return ==
+  /\ Live /\ s.owner = "tool" /\ s.phase # "launching"
+  /\ ~s.group \/ UntrackedBug
+  /\ s' = [s EXCEPT !.owner = "done"]
 
 BeginRead ==
   /\ Live /\ s.tracked /\ s.log /\ s.readers < MaxReaders
@@ -184,17 +201,22 @@ Checkpoint ==
 \* watching, the exit notice once checkpointed.
 Post ==
   /\ s.task /\ s.checkpoint \in {"watch", "notify"}
+  /\ s.checkpoint = "notify" => s.left # "quiet"
   /\ s' = [s EXCEPT !.posted = s.posted \/ s.checkpoint = "notify"]
 
-Ended == [s EXCEPT !.task = FALSE, !.owner = "done", !.checkpoint = "done",
-          !.group = FALSE, !.watchExit = FALSE]
+\* A remote machine may not answer. Losing the watch ends the task, not
+\* the group: the live record remains recovery's until a confirmed stop.
+Deferred == s.crashed /\ s.disk = "live" /\ s.group
+Ended == [s EXCEPT !.task = FALSE, !.checkpoint = "done", !.watchExit = FALSE,
+          !.owner = IF Deferred THEN "recovery" ELSE "done",
+          !.group = Deferred]
 
 FinishTask ==
-  /\ s.task /\ s.checkpoint = "notify" /\ s.posted
+  /\ s.task /\ s.checkpoint = "notify"
+  /\ s.posted \/ s.left = "quiet"
   /\ s' = Ended
 
-\* A resumed task with no watch reports its shell lost: the crashed host's
-\* daemon killed the group.
+\* A resumed task with no watch reports its shell lost.
 Lost ==
   /\ s.crashed /\ s.task /\ s.checkpoint = "watch" /\ ~s.watched
   /\ s' = Ended
@@ -204,7 +226,8 @@ Abort ==
   /\ s.task /\ s.checkpoint \in {"watch", "notify"}
   /\ s' = [Ended EXCEPT !.closing = TRUE]
 
-\* Before resume, recovery stops a recorded group and removes the record.
+\* An unanswered attempt stutters. Recover on open or after reconnection;
+\* confirmed removal also ends this server's responsibility.
 Recover ==
   /\ s.crashed /\ s.disk # "none" /\ Idle
   /\ s' = [s EXCEPT !.group = FALSE, !.queue = Enq("none"),
@@ -226,6 +249,7 @@ Crash ==
           !.owner = IF s.owner = "tool" THEN "recovery" ELSE s.owner]
 
 Next == StoreBegin \/ StoreEnd \/ Flush \/ Spawn \/ Snapshot \/ Background
+        \/ (\E k \in {"notify", "quiet"} : Leave(k)) \/ Return
         \/ BeginRead \/ EndRead \/ BeginMonitor \/ EndMonitor \/ Exit \/ Release
         \/ Format \/ Finish \/ Notify \/ RequestAck \/ AckRemove
         \/ FinishAck \/ Evict \/ Prune \/ Freeze \/ Watch
@@ -250,6 +274,7 @@ TypeOK ==
   /\ s.disk \in Kinds
   /\ s.owner \in {"tool", "task", "recovery", "done"}
   /\ s.checkpoint \in {"none", "watch", "notify", "done"}
+  /\ s.left \in {"no", "notify", "quiet"}
 
 OutputRetained ==
   ~s.crashed /\ (s.readers > 0 \/ s.finalPin \/ s.monitor) => s.log

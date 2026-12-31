@@ -1,0 +1,5 @@
+{
+  "name": "plain-rows",
+  "title": "Plain rows",
+  "description": "Shows only each agent's name, and whether it is working."
+}

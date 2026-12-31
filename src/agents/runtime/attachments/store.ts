@@ -222,33 +222,21 @@ function validBinding(value: Manifest): boolean {
   );
 }
 
-/** Remove orphaned blobs and temporaries; returns the valid manifests read. */
-export async function cleanupDebris(
-  ownerFd: FileHandle,
-  owner: string,
-): Promise<Manifest[]> {
-  let names: string[];
+/** Remove temporaries and blobs without a manifest file. Judges by name, so
+ * the cost does not grow with the files kept; the caller holds the lock. */
+export async function cleanupDebris(ownerFd: FileHandle): Promise<void> {
+  let names: Set<string>;
   try {
-    names = await readdirAt(ownerFd.fd);
+    names = new Set(await readdirAt(ownerFd.fd));
   } catch {
-    return [];
+    return;
   }
   await cropMarkers(ownerFd);
   await cropBarrier(ownerFd);
-  const manifests = new Set<string>();
-  const valid: Manifest[] = [];
-  for (const name of names) {
-    if (!name.endsWith(".json") || !FILE_ID_REGEX.test(name.slice(0, -5)))
-      continue;
-    const manifest = await readManifest(ownerFd, owner, name.slice(0, -5));
-    if (!manifest) continue;
-    manifests.add(name.slice(0, -5));
-    valid.push(manifest);
-  }
   for (const name of names) {
     let remove = name.startsWith(".") && name.endsWith(".tmp");
     if (name.endsWith(".blob") && FILE_ID_REGEX.test(name.slice(0, -5)))
-      remove ||= !manifests.has(name.slice(0, -5));
+      remove ||= !names.has(manifestName(name.slice(0, -5)));
     const staged =
       name.startsWith(".") && name.endsWith(`.${STAGED_UPLOAD_SUFFIX}`);
     if (remove || staged) {
@@ -262,7 +250,6 @@ export async function cleanupDebris(
       } catch {}
     }
   }
-  return valid;
 }
 
 export async function existingForCall(
@@ -341,6 +328,7 @@ export async function iterManifests(
   fd: FileHandle,
   owner: string,
   incomplete?: () => void,
+  known?: ReadonlyMap<string, Manifest>,
 ): Promise<Array<[string, Manifest]>> {
   let names: string[];
   try {
@@ -352,8 +340,9 @@ export async function iterManifests(
   const out: Array<[string, Manifest]> = [];
   for (const name of names)
     if (name.endsWith(".json") && FILE_ID_REGEX.test(name.slice(0, -5))) {
-      const manifest = await readManifest(fd, owner, name.slice(0, -5));
-      if (manifest) out.push([name.slice(0, -5), manifest]);
+      const id = name.slice(0, -5);
+      const manifest = known?.get(id) ?? (await readManifest(fd, owner, id));
+      if (manifest) out.push([id, manifest]);
       else incomplete?.();
     }
   return out;

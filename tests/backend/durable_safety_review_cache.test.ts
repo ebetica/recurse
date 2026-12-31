@@ -17,7 +17,7 @@ import { createFauxCore } from "@earendil-works/pi-ai/providers/faux";
 import { DurableHost } from "../../src/agents/durable/host";
 import { Config } from "../../src/config";
 import { stampMessage } from "../../src/agents/runtime/prompt_stamp";
-import { clearReviewerEvidenceCache } from "../../src/extensions/core/safety/review-journal";
+import { clearReviewerEvidenceCache } from "../../src/extensions/plugins/safety-review/review-journal";
 import { idle, testDeps, until } from "./fixtures/durable_host/host";
 import { requestBody, type Recording } from "./fixtures/provider_replay/server";
 import {

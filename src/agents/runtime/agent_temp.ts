@@ -29,6 +29,7 @@ import { flockExclusive } from "../../utils/flock";
 import { retireAll, retirePath, sweepTrash } from "../../utils/trash-sweep";
 import type { ConversationRecord, ConversationStore } from "../storage";
 import type { AttachmentDrafts, DraftDirs } from "./attachment_drafts";
+import type { UploadPart } from "./attachments";
 import type { ConfigActions } from "./config_actions";
 import { AttachmentError, type Manifest } from "./attachments/base";
 import type { CropOperation } from "./attachments/crop";
@@ -315,6 +316,7 @@ export class AgentTemp implements DraftDirs {
       now?: number;
       crop?: CropOperation;
       held?: <T>(work: () => Promise<T>) => Promise<T>;
+      part?: UploadPart;
     } = {},
   ): Promise<Manifest> {
     const held = options.held ?? ((work) => work());
@@ -329,6 +331,21 @@ export class AgentTemp implements DraftDirs {
       ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.crop === undefined ? {} : { crop: options.crop }),
     };
+    const commit = (staged: publish.StagedUpload) =>
+      held(async () => {
+        const conv = this.deps.conversations.load(cid);
+        if (!conv || !this.deps.hasCollection(conv))
+          throw new TempKeyError("attachment owner not found");
+        return publish.commitUpload(staged, cid, publishOptions);
+      });
+    if (options.part)
+      return this.draftLifecycle.parts.add(
+        options.part,
+        data,
+        filename,
+        { collection, owner: cid },
+        commit,
+      );
     const staged = await publish.stageUpload(
       collection,
       cid,
@@ -337,12 +354,7 @@ export class AgentTemp implements DraftDirs {
       publishOptions,
     );
     try {
-      return await held(async () => {
-        const conv = this.deps.conversations.load(cid);
-        if (!conv || !this.deps.hasCollection(conv))
-          throw new TempKeyError("attachment owner not found");
-        return publish.commitUpload(staged, cid, publishOptions);
-      });
+      return await commit(staged);
     } finally {
       await publish.discardUpload(staged);
     }
@@ -737,6 +749,7 @@ export class AgentTemp implements DraftDirs {
       // Invariant: Expire first so a freed partition is reclaimed by this same
       // pass.
       await this.deps.expireRetained();
+      await this.draftLifecycle.parts.sweep();
       const bound = options.limit ?? this.paths.TRASH_SWEEP_LIMIT;
       const started = this.monotonic();
       const removed = await sweepTrash(

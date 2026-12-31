@@ -27,6 +27,8 @@ const hashedStamps = new Map<string, string>();
 const MAX_HASHED_STAMPS = 4096;
 // Local handles whose successful hash should record their stamp.
 const unstamped = new WeakMap<FileHandle, { key: string; stamp: string }>();
+// Whole-blob hashes running now, by dev:ino and stamp.
+const hashing = new Map<string, Promise<void>>();
 let fullHashes = 0;
 /** Whole-blob hashes run so far in this process. */
 export const fullHashCount = (): number => fullHashes;
@@ -36,6 +38,37 @@ async function blobStamp(blob: FileHandle, sha256: unknown) {
     key: `${st.dev}:${st.ino}`,
     stamp: `${st.size}:${st.mtimeNs}:${st.ctimeNs}:${String(sha256)}`,
   };
+}
+/** Whether a full hash already vouched for this open local blob. */
+export const isHashed = (blob: FileHandle): boolean => verified.has(blob);
+function remember(key: string, stamp: string): void {
+  hashedStamps.delete(key);
+  hashedStamps.set(key, stamp);
+  if (hashedStamps.size > MAX_HASHED_STAMPS)
+    hashedStamps.delete(hashedStamps.keys().next().value!);
+}
+/** Record a stored local blob whose bytes were hashed as they were written, so
+ * the first open does not read them all again. Best effort. */
+export async function noteHashed(
+  collection: string,
+  fd: FileHandle,
+  manifest: Manifest,
+): Promise<void> {
+  const name = manifestBlob(manifest);
+  let blob: FileHandle | undefined;
+  try {
+    if (homeBlob(collection, name)) return;
+    blob = await openAt(
+      fd.fd,
+      name,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+    );
+    const { key, stamp } = await blobStamp(blob, manifest.sha256);
+    remember(key, stamp);
+  } catch {
+  } finally {
+    await blob?.close();
+  }
 }
 const same = (a: Stats, b: Stats): boolean =>
   a.dev === b.dev && a.ino === b.ino;
@@ -88,8 +121,7 @@ export async function openIn(
       throw new AttachmentNotFound();
     const stamp = await blobStamp(blob, manifest.sha256);
     if (hashedStamps.get(stamp.key) === stamp.stamp) {
-      hashedStamps.delete(stamp.key);
-      hashedStamps.set(stamp.key, stamp.stamp);
+      remember(stamp.key, stamp.stamp);
       verified.add(blob);
     } else unstamped.set(blob, stamp);
     return { manifest, blob };
@@ -159,9 +191,9 @@ export async function describe(
   }
 }
 /** Read the whole blob, checking its hash unless openIn vouched for the handle
- * (`recheck` forces it): home blobs it hashed, and local blobs whose inode,
- * size, mtime and ctime match their last full hash, so any write re-hashes.
- * Environment bytes are never trusted (#3930). */
+ * (`recheck` forces it): home blobs it hashed, or local blobs unchanged since
+ * their last full hash (inode, size, mtime, ctime). Opens during a hash share
+ * it. Environment bytes are never trusted (#3930). */
 export async function verifiedRead(
   blob: FileHandle,
   manifest: Manifest,
@@ -170,10 +202,29 @@ export async function verifiedRead(
 ): Promise<void> {
   const trusted = !recheck && verified.has(blob);
   if (keep === null && trusted) return;
+  const pending = unstamped.get(blob);
+  if (keep !== null || recheck || !pending)
+    return readWhole(blob, manifest, keep, trusted);
+  const key = `${pending.key}:${pending.stamp}`;
+  let run = hashing.get(key);
+  if (!run) {
+    run = readWhole(blob, manifest, null, false);
+    hashing.set(key, run);
+    const done = () => void hashing.delete(key);
+    run.then(done, done);
+  }
+  return run;
+}
+async function readWhole(
+  blob: FileHandle,
+  manifest: Manifest,
+  keep: Uint8Array | null,
+  trusted: boolean,
+): Promise<void> {
   let remaining = (await blob.stat()).size;
   let position = 0;
   const digest = createHash("sha256");
-  const buffer = new Uint8Array(64 * 1024);
+  const buffer = new Uint8Array(Math.min(1024 * 1024, remaining));
   while (remaining) {
     const chunk =
       keep?.subarray(position, position + Math.min(buffer.length, remaining)) ??
@@ -192,10 +243,7 @@ export async function verifiedRead(
   if (!pending) return;
   const now = await blobStamp(blob, manifest.sha256);
   if (now.key !== pending.key || now.stamp !== pending.stamp) return;
-  hashedStamps.delete(now.key);
-  hashedStamps.set(now.key, now.stamp);
-  if (hashedStamps.size > MAX_HASHED_STAMPS)
-    hashedStamps.delete(hashedStamps.keys().next().value!);
+  remember(now.key, now.stamp);
 }
 export async function readDownload(
   collection: string,
@@ -223,7 +271,7 @@ export interface OpenedDownload {
   readonly size: number;
 }
 // Like readDownload, but holds no bytes: the blob is checked against its
-// manifest in 64 KiB reads and handed back open, to be served from the same
+// manifest a piece at a time and handed back open, to be served from the same
 // descriptor.
 export async function openDownload(
   collection: string,

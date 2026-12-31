@@ -36,6 +36,8 @@ export function setUploadHome(
   place = next;
 }
 
+export const uploadsOnHome = (): boolean => place !== null;
+
 function unavailable(home: { label: string }): AttachmentUnavailable {
   return new AttachmentUnavailable(
     `uploads are in the default environment ${home.label}, which is unavailable`,

@@ -5,6 +5,10 @@ import { countStartupMetric, slowSpan, timed } from "../observability";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
+/** GitHub's token, for one command or a clone; never stored in Git config. */
+export const CREDENTIAL_HELPER =
+  '!f() { echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; }; f';
+
 /** Scrubbed subprocess environment for Git and its credential helper. */
 export function gitEnv(environ: Env): Record<string, string> {
   const env = isolatedSubprocessEnvironment(environ);

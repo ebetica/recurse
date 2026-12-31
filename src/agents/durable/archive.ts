@@ -2,10 +2,10 @@
 // Reader fences protect revive/expiry moves; retry never overwrites stores.
 // External sources copy through staging; no live opens or startup scans.
 // Search/expiry use the index; revived metadata stays for provenance.
-import { mkdir, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, rename, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { retirePath } from "../../utils/trash-sweep";
-import { modelStep } from "../../utils";
+import { atomicJson, modelStep } from "../../utils";
 import { SEARCH_FILE } from "../../search";
 import type { WorkerSqliteDatabase } from "./sqlite_worker.ts";
 
@@ -182,9 +182,7 @@ export class AgentArchive {
       return false;
     if (!(await moveStore(storageDir, dir)))
       throw new Error(`archived store missing in ${dir}`);
-    await writeFile(join(dir, "meta.json"), JSON.stringify(meta), {
-      mode: 0o600,
-    });
+    await atomicJson(join(dir, "meta.json"), JSON.stringify(meta));
     await (
       await this.db()
     ).run(

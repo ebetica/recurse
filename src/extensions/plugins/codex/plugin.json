@@ -1,0 +1,8 @@
+{
+  "name": "codex",
+  "title": "Codex",
+  "description": "Use ChatGPT to compact long conversations and show detailed reasoning summaries.",
+  "icon": "plugin",
+  "order": 110,
+  "default": true
+}

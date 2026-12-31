@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { ServiceAuth } from "../../src/auth/service";
 import { OwnerAuth } from "../../src/auth/session";
 import { logger, type LogSink } from "../../src/observability/runtime_logging";
-import { composeApp, startServer, type RunningServer } from "../../src/server";
+import {
+  composeApp,
+  startServer,
+  type RunningServer,
+} from "../../src/http_server";
 import { publishLoopbackToken, requestAuth } from "../../src/web/request_auth";
 import type { Router } from "../../src/web/router";
 

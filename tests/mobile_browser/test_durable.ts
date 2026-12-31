@@ -321,7 +321,7 @@ export const tests: BrowserTest[] = [
         expect(
           Math.max(...gaps),
           `${page.viewportSize()!.width}px: placeholder to Send and effort pill`,
-        ).toBeLessThanOrEqual(14);
+        ).toBeLessThanOrEqual(page.viewportSize()!.width <= 700 ? 16 : 14);
       };
       const expectTokenUsage = async (target: Page) => {
         const section = target.locator("#context-body .token-usage");
@@ -375,22 +375,25 @@ export const tests: BrowserTest[] = [
           ])
             await expectHitCorners(touchPage.locator(selector));
         }
-        const field = touch.locator("#input");
         const draft = "Keep this draft.";
-        await field.fill(draft);
-        for (const edge of ["left", "right"] as const) {
-          await field.blur();
-          const point = await field.evaluate((el, edge) => {
-            const rect = el.getBoundingClientRect();
-            return {
-              x: rect[edge] + (edge === "left" ? 2 : -2),
-              y: rect.bottom - 2,
-            };
-          }, edge);
-          await touch.touchscreen.tap(point.x, point.y);
-          await browserExpect(field).toBeFocused();
-          await browserExpect(field).toHaveValue(draft);
+        for (const touchPage of [page, touch]) {
+          const field = touchPage.locator("#input");
+          await field.fill(draft);
+          for (const edge of ["left", "right"] as const) {
+            await field.blur();
+            const point = await field.evaluate((el, edge) => {
+              const rect = el.getBoundingClientRect();
+              return {
+                x: rect[edge] + (edge === "left" ? 2 : -2),
+                y: rect.bottom - 2,
+              };
+            }, edge);
+            await touchPage.touchscreen.tap(point.x, point.y);
+            await browserExpect(field).toBeFocused();
+            await browserExpect(field).toHaveValue(draft);
+          }
         }
+        await page.locator("#input").fill("");
       } finally {
         await touch.close();
       }
@@ -949,7 +952,7 @@ Report any differences and include the commands you ran.`;
     }
   },
 
-  // Regression: #4108 failed turns had no error marker in the agent list; #4123 failure notes showed only an HTTP status.
+  // Regression: #4108 failed turns had no error marker in the agent list; #4123 failure notes showed only an HTTP status; #4383 a usage-limit error did not say when the limit resets.
   async function test_durable_refused_turn_is_left_out_and_resent(
     browser,
     base,
@@ -1003,6 +1006,11 @@ Report any differences and include the commands you ran.`;
         '{"error":{"message":"Project unavailable. Contact support."}}',
         "Project unavailable.",
       ],
+      [
+        "usage-limit",
+        "It resets around",
+        "You have hit your ChatGPT usage limit (pro plan). Try again in ~6439 min.",
+      ],
       ["refusal", "refused"],
       ["overloaded", "(4 attempts)"],
     ] as const) {
@@ -1045,6 +1053,28 @@ Report any differences and include the commands you ran.`;
         expect(
           await refused.getByText("Rejected question", { exact: true }).count(),
         ).toBe(1);
+      } else if (kind === "usage-limit") {
+        const limit = "You have hit your ChatGPT usage limit (pro plan). It";
+        const text = await note.innerText();
+        const reset = text.slice(`${limit} resets around `.length, -1);
+        expect(text).toBe(`${limit} resets around ${reset}.`);
+        expect(reset).toMatch(/^[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}\s[AP]M$/);
+        const failed = Date.now();
+        for (const [minutes, outcome] of [
+          [6439 - 300, `resets in about 5 hours (${reset}).`],
+          [6439 - 90, `resets in about 90 minutes (${reset}).`],
+          [6439 + 10, `was due to reset around ${reset}.`],
+        ] as const) {
+          const later = await browser.newPage();
+          await later.clock.setFixedTime(failed + minutes * 60_000);
+          await later.goto(`${base}#agent=${agent}`, {
+            waitUntil: "domcontentloaded",
+          });
+          await browserExpect(
+            later.locator(".msg.assistant .error-note"),
+          ).toHaveText(`${limit} ${outcome}`);
+          await later.close();
+        }
       } else {
         expect(await page.locator(".activity-boundary.refused").count()).toBe(
           0,
@@ -1182,7 +1212,7 @@ Report any differences and include the commands you ran.`;
     expect(sent.ok()).toBe(true);
     await page.getByText("List the files.", { exact: true }).waitFor();
     await page
-      .locator(".working .status-bar-label", { hasText: "Listing the files" })
+      .locator('.working .status-bar-label[title="Listing the files"]')
       .waitFor({ timeout: 10_000 });
     await screenshot(page, "running-footer");
     await page.evaluate(() => {

@@ -12,10 +12,11 @@ import {
   logEvent,
   type RuntimeLogger,
 } from "../observability/runtime_logging";
+import type { OwnPlugins } from "../extensions/plugins/own";
 import { readTheme } from "../themes";
 import { conversationEvents } from "./conversation_events";
 import { guestOf, guestStreamMs } from "./request";
-import { HttpError, type Router } from "./router";
+import { HttpError, type Exchange, type Router } from "./router";
 
 export function registerTreeEvents(
   router: Router,
@@ -24,6 +25,9 @@ export function registerTreeEvents(
   requireReady: () => void,
   log: RuntimeLogger,
   themesFile: string,
+  plugins: Pick<OwnPlugins, "forPages" | "onChange"> & {
+    version(ex: Exchange): Promise<string>;
+  },
 ): void {
   // A `theme` event sends the theme version when it changed since the stream's
   // last one; one directory watch sees any writer, such as the settings tool.
@@ -194,6 +198,8 @@ export function registerTreeEvents(
       const dirty = new Set(["", ...labels]);
       let revision = 0;
       let theme = "";
+      const page = !guest && ex.url.searchParams.get("version");
+      let sendPlugins = true;
       return conversationEvents(
         null,
         async () => {
@@ -208,6 +214,11 @@ export function registerTreeEvents(
             theme = version;
             frames += `id: ${++revision}\nevent: theme\ndata: ${JSON.stringify(version)}\n\n`;
           }
+          if (page && sendPlugins) {
+            sendPlugins = false;
+            if (page === (await plugins.version(ex)) && !sendPlugins)
+              frames += `id: ${++revision}\nevent: page-plugins\ndata: ${JSON.stringify(plugins.forPages())}\n\n`;
+          }
           if (labels.length || !frames)
             frames += `id: ${++revision}\nevent: changed\ndata: ${JSON.stringify(labels)}\n\n`;
           return [200, new TextEncoder().encode(frames)];
@@ -221,6 +232,10 @@ export function registerTreeEvents(
           };
           const unsubscribe = tree.subscribe(() => notify(""));
           const unwatch = watchTheme(wake);
+          const unplug = plugins.onChange(() => {
+            sendPlugins = true;
+            notify("");
+          });
           const remotes = labels.map((label) =>
             subscribeRemote(label, ex.request.url, () => notify(label)),
           );
@@ -228,6 +243,7 @@ export function registerTreeEvents(
             admitted.delete(subscriber);
             unsubscribe();
             unwatch();
+            unplug();
             for (const stop of remotes) stop();
           };
         },

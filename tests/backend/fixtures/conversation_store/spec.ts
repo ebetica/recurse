@@ -86,6 +86,7 @@ export function fixtureTreeView(store: ConversationStore): TreeView {
     liveStatus: () => ["idle", null],
     durableSafetyOff: () => false,
     hasLiveShell: () => false,
+    hasQuestion: () => false,
     skills: {
       contextForWorkdirLoopSafe: (w) => (w === null ? null : `loop:${w}`),
       renderer: () => async (w) => (w === null ? null : `full:${w}`),

@@ -8,15 +8,22 @@ export function serverCompactionSummary(through: EntryId, at: EntryId): string {
   return `${SERVER_COMPACTION_MARKER}\n<recurse-server-compaction through="${through}" at="${at}" />`;
 }
 
+export const SUMMARY_PREFIX =
+  "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+const serverMarker =
+  /Conversation compacted on the server\.\n<recurse-server-compaction through="(\d+)" at="(\d+)" \/>/;
+
+export const wrappedMarker = new RegExp(
+  `<summary>\\n(${serverMarker.source})\\n</summary>`,
+  "g",
+);
+
 /** The retained-history boundary of a server-only summary, if present. */
 export function serverCompactionSource(
   text: string,
 ): { through: EntryId; at: EntryId } | undefined {
-  const match =
-    /^Conversation compacted on the server\.\n<recurse-server-compaction through="(\d+)" at="(\d+)" \/>$/.exec(
-      text,
-    );
-  return match
+  const match = serverMarker.exec(text);
+  return match && match[0] === text
     ? { through: Number(match[1]) as EntryId, at: Number(match[2]) as EntryId }
     : undefined;
 }

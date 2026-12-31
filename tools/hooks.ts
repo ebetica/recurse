@@ -2,6 +2,8 @@
 /**
  * list [--agent <id>] | run <file> --event <name> --input <json file>
  *
+ * To change Recurse for every agent, read
+ * $RECURSE_SRC/src/extensions/plugins/own/skills/recurse-plugins/SKILL.md instead.
  * A hook is a Pi extension file (`export default function (pi) { pi.on(...) }`)
  * that runs when a run starts (`before_agent_start`), on model requests
  * (`context`), tool calls (`tool_call`), results (`tool_result`), answers
@@ -11,6 +13,8 @@
  * data folder (on the server, even when you run on an environment; `list` shows
  * their paths); add, edit or remove them with your file tools there, for
  * yourself or another agent. They run before the user's global hooks; a block ends the chain.
+ * Handlers get 30 seconds unless the file exports a positive timeout in milliseconds.
+ * Stop ends a run even when agent_before_settle keeps asking it to continue.
  * before_agent_start and tool_result may return env: { NAME: "v" | null } to
  * set or remove variables for your later bash commands (not hooks, codemode
  * or MCP); your own `env set` wins; RECURSE_*, PI_*, CHAT_DATA_DIR, BUN_* and
@@ -21,77 +25,24 @@
  *     file holds the event's fields, e.g. {"toolName":"bash","input":{...}}.
  *     It runs with your environment, overrides included; real runs don't.
  */
-import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { runHook } from "../src/extensions/extra/hooks";
-import {
-  agentTokenIn,
-  agentTokenPath,
-  findEnvironmentServer,
-} from "../src/auth/agent_token";
 import { localEnvironment } from "../src/agents/durable/host/local_environment";
 import { toolHelp } from "./_help.ts";
+import { callServer, fail } from "./_server.ts";
 
-const fail = (message: string): never => {
-  console.error(message);
-  process.exit(1);
-};
-
-/** The server's port and this caller's token: on an environment from the agent's
- * folder there, else from the data folder's server.json. */
-async function server(): Promise<{ port: unknown; token: string }> {
-  const agentId = process.env.RECURSE_AGENT_ID;
-  const environment = agentId
-    ? findEnvironmentServer(
-        agentId,
-        // Compatibility: environments set up before the rename set only the old name.
-        process.env.RECURSE_ENVIRONMENT_AGENT_DIR ??
-          process.env.RECURSE_MACHINE_AGENT_DIR,
-        (path) => {
-          try {
-            return readFileSync(path, "utf8");
-          } catch {
-            return null;
-          }
-        },
-      )
-    : null;
-  if (environment) return environment;
-  const data = process.env.CHAT_DATA_DIR ?? fail("CHAT_DATA_DIR is not set.");
-  const published = JSON.parse(
-    await readFile(join(data, "server.json"), "utf8").catch(() =>
-      fail("No running instance found (server.json is missing)."),
-    ),
-  ) as { port?: number; token?: string };
-  return {
-    port: published.port,
-    token: agentId
-      ? (agentTokenIn(
-          await readFile(agentTokenPath(data, agentId), "utf8").catch(() => ""),
-          agentId,
-        ) ?? fail("This agent has no Recurse token yet."))
-      : String(published.token),
-  };
-}
+const runner = new URL(
+  "../src/extensions/plugins/hooks/run.ts",
+  import.meta.url,
+);
 
 async function list(agent: string) {
-  const { port, token } = await server();
-  const response = await fetch(
-    `http://127.0.0.1:${String(port)}/api/hooks-tool/list?agent=${encodeURIComponent(agent)}`,
-    {
-      headers: {
-        "x-loopback-token": token,
-        "x-recurse-bundled-tool": "hooks",
-      },
-      signal: AbortSignal.timeout(20_000),
-    },
-  ).catch((error: Error) =>
-    fail(`Cannot reach the instance: ${error.message}`),
-  );
-  const body = (await response.json().catch(() => ({}))) as {
-    detail?: string;
+  const body = (await callServer(
+    "hooks",
+    `/api/hooks-tool/list?agent=${encodeURIComponent(agent)}`,
+  )) as {
     enabled?: boolean;
     files?: {
       scope: string;
@@ -101,7 +52,6 @@ async function list(agent: string) {
       failure?: { at: number; error: string };
     }[];
   };
-  if (!response.ok) fail(body.detail ?? `HTTP ${response.status}`);
   if (!body.enabled) console.log('Hooks are off ("Run hooks" in Settings).');
   if (!body.files?.length) return console.log(`No hooks run for ${agent}.`);
   for (const file of body.files) {
@@ -122,6 +72,7 @@ async function run(file: string, event: string, input: string) {
   const payload = JSON.parse(await readFile(input, "utf8")) as unknown;
   if (typeof payload !== "object" || payload === null || Array.isArray(payload))
     fail("The input file must hold a JSON object.");
+  const { runHook } = await import(runner.href);
   const environment = localEnvironment(() => {});
   const outcome = await runHook({
     file: resolve(file),
@@ -152,6 +103,8 @@ const { values, positionals } = parseArgs({
 });
 const [command, file] = positionals;
 if (values.help || !command) console.log(toolHelp(import.meta.url));
+else if (!(await Bun.file(fileURLToPath(runner.href)).exists()))
+  fail("Hooks isn't installed.");
 else if (command === "list" && positionals.length === 1)
   await list(
     values.agent ??

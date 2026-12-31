@@ -1,7 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
+import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { connect, createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { startEnvironment } from "./fixtures/environment";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import { until } from "./fixtures/durable_host/host";
 import { appWorld, PASSWORD } from "./web_app_support";
@@ -14,42 +17,26 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
-function startServe(dataDir: string, port: number) {
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      "src/environments/serve/cli.ts",
-      "--port",
-      String(port),
-      "--host",
-      "127.0.0.1",
-      "--data",
-      dataDir,
-    ],
-    {
-      cwd: ROOT,
-      env: { ...process.env, HOME: dataDir, RECURSE_ENVIRONMENT_TOKEN: TOKEN },
-      stdout: "pipe",
-      stderr: "inherit",
-    },
-  );
-  cleanup.push(() => child.kill());
-  return child;
-}
-
-async function addressOf(child: ReturnType<typeof startServe>) {
-  let text = "";
-  for await (const chunk of child.stdout) {
-    text += new TextDecoder().decode(chunk);
-    const match = /Address: https:\/\/[^:]+(:\d+#sha256=\S+)/.exec(text);
-    if (match) return `https://127.0.0.1${match[1]}`;
-  }
-  throw new Error(`serve printed no address: ${text}`);
+async function frontOf(port: number) {
+  const front = { open: false, port: 0 };
+  const listener = createServer((socket) => {
+    socket.on("error", () => {});
+    if (!front.open) return void socket.destroy();
+    const upstream = connect(port, "127.0.0.1");
+    upstream.on("error", () => socket.destroy());
+    upstream.on("close", () => socket.destroy());
+    socket.on("close", () => upstream.destroy());
+    socket.pipe(upstream).pipe(socket);
+  });
+  await once(listener.listen(0, "127.0.0.1"), "listening");
+  cleanup.push(() => listener.close());
+  front.port = (listener.address() as AddressInfo).port;
+  return front;
 }
 
 function spawnCli(args: string[], env: Record<string, string>) {
   return Bun.spawn(
-    [process.execPath, "src/environments/manage_cli.ts", ...args],
+    [process.execPath, "src/plugin_command.ts", "environment", ...args],
     {
       cwd: ROOT,
       env: { ...env, PATH: process.env.PATH! },
@@ -77,17 +64,19 @@ test("./recurse environment signs in with a password file, waits for serve, list
   cleanup.push(() => running.close());
   await until(() => app.instance.lifecycle.readinessSnapshot().ready, 30_000);
   const serveData = await mkdtemp(join(tmpdir(), "manage-cli-serve-"));
-  const probe = Bun.serve({
-    port: 0,
+  const environment = await startEnvironment({
+    dataDir: serveData,
     hostname: "127.0.0.1",
-    fetch: () => new Response(),
+    port: 0,
+    token: TOKEN,
+    release: "test",
+    env: { ...process.env, HOME: serveData },
   });
-  const port = probe.port!;
-  probe.stop(true);
-  const first = startServe(serveData, port);
-  const address = await addressOf(first);
-  first.kill();
-  await first.exited;
+  cleanup.push(() => environment.stop());
+  const front = await frontOf(environment.port);
+  const address = environment
+    .address("127.0.0.1")
+    .replace(`:${environment.port}#`, `:${front.port}#`);
   const files = join(root, "files");
   await mkdir(files);
   await writeFile(join(files, "token"), TOKEN, { mode: 0o600 });
@@ -121,7 +110,7 @@ test("./recurse environment signs in with a password file, waits for serve, list
     waited += new TextDecoder().decode(chunk);
     if (waited.includes("waiting for sb1")) break;
   }
-  startServe(serveData, port);
+  front.open = true;
   expect(await adding.exited).toBe(0);
   const added = { stdout: await stdout, stderr: waited };
   expect(JSON.parse(added.stdout)).toMatchObject({

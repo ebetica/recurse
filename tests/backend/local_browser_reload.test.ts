@@ -16,7 +16,7 @@ import {
   fillIconSlots,
   frontendGeneration,
 } from "../../src/web/static";
-import { PRIVATE_REVALIDATE } from "../../src/web/caching";
+import { PRIVATE_REVALIDATE } from "../../src/http_caching";
 import { SEND_ICON, SETTINGS_ICON } from "../../web/icons";
 import { appWorld } from "./web_app_support";
 

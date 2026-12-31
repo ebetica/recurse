@@ -114,9 +114,7 @@ test("Agent Skills locations load for roots and children and refresh between req
     );
     const request = JSON.stringify(captured.request);
     expect(request).toContain(
-      file
-        ? "/skill:repo-agents [Attached file(s) are on disk"
-        : "/skill:repo-agents [recurse-origin: user]",
+      `${file ? "## Message\\n" : ""}[recurse-origin: user]\\n/skill:repo-agents`,
     );
     const system = JSON.stringify(captured.system_messages);
     for (const [dir, name] of locations.slice(1, -1)) {
@@ -126,7 +124,7 @@ test("Agent Skills locations load for roots and children and refresh between req
     }
     expect(system).not.toContain("outside-repo");
     expect(system).not.toContain("claude-only");
-    expect(system).toContain("<name>recurse-settings</name>");
+    expect(system).toContain("- recurse_settings: ");
     if (index === 2) {
       expect(system).toContain("<name>added-later</name>");
       expect(system).toContain("Updated routing description.");

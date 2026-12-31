@@ -22,7 +22,14 @@ export {
   showSelectedConversation,
   startRelatedPrefetch,
 } from "./fetch.js";
+export { showDraftEnvironment } from "./draft-environment.js";
+export { closePermissionsPanel } from "./permissions-chip.js";
 export { unavailableReason } from "./freshness.js";
-export { saveThreadViewport } from "./thread.js";
+export { saveThreadViewport, addOptimisticPending, paint } from "./thread.js";
 export { scrollToLatest } from "./navigation.js";
-export { configureUserSendScroll, sendUserMessage } from "./user-send.js";
+export {
+  configureUserSendScroll,
+  sendUserMessage,
+  deliverQueuedUserMessage,
+  startUserSend,
+} from "./user-send.js";

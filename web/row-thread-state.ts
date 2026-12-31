@@ -1,5 +1,6 @@
 // Held /view row threads: per-conversation holder maps, Clear/epoch and newer
 // readiness guards, and tail/older fetch folds into the presented thread.
+import { PAGE_READ } from "./api.js";
 import { backendFor } from "./backends/backend.js";
 import { apiPath } from "../src/shared/api/index.js";
 import { scrollEl } from "./dom.js";
@@ -20,10 +21,14 @@ import {
   rowThreadEpoch,
   rowThreadCleared,
 } from "./row-thread-state/index.js";
-import { pruneOptimistic } from "./pending-queue/index.js";
+import {
+  markSendsPlaced,
+  optPending,
+  pruneOptimistic,
+} from "./pending-queue/index.js";
 import { writeThreadScroll } from "./thread-scroll/index.js";
 import { paint } from "./thread-render/index.js";
-import type { Conversation, Turn } from "./types.js";
+import type { Conversation, Message, Turn } from "./types.js";
 
 interface RowFileUpdates {
   invalidateFiles(id: string): void;
@@ -162,9 +167,16 @@ export function applyFocusedEventPage(
   );
   invalidatePublishedFiles(id, page, previous, fold.changed);
   const conv = state.currentConv;
+  // Rows and queue come from the same read, so a stored message has left it.
+  let queueChanged = false;
+  if (conv?.id === id && page.pending && page.pending_complete) {
+    queueChanged =
+      JSON.stringify(conv.pending ?? []) !== JSON.stringify(page.pending);
+    conv.pending = page.pending as unknown as Message[];
+  }
   if (
     conv?.id === id &&
-    (fold.changed || priorStatus !== status) &&
+    (fold.changed || queueChanged || priorStatus !== status) &&
     reconcileRows(conv)
   )
     paint(conv);
@@ -252,7 +264,7 @@ const coldReads = new Map<
   string,
   { epoch: number | undefined; at: number; read: Promise<boolean> }
 >();
-// Below the poll wedge escape: a stalled first read never blocks recovery.
+// Below the poll wedge escape: a first read without data never blocks recovery.
 const COLD_READ_SHARE_MS = 10_000;
 
 // Extends rows when unsubscribed, after a failed stream, or when a metadata
@@ -270,20 +282,32 @@ export function refreshRowThread(id: string): Promise<boolean> {
     at - pending.at < COLD_READ_SHARE_MS
   )
     return pending.read;
-  const read = readRowThread(id).finally(() => {
+  const read = readRowThread(id, () => {
+    const cold = coldReads.get(id);
+    if (cold?.read === read) cold.at = performance.now();
+  }).finally(() => {
     if (coldReads.get(id)?.read === read) coldReads.delete(id);
   });
   coldReads.set(id, { epoch, at, read });
   return read;
 }
 
-async function readRowThread(id: string): Promise<boolean> {
+async function readRowThread(
+  id: string,
+  onData?: () => void,
+): Promise<boolean> {
   const held = rowThreads.get(id);
   const version = rowReadVersion.get(id);
   // Invariant: Per-request identity (row-thread.readSerialApplies, unit-tested
   // there): apply only on exact serial match. A drop stores a fresh
   // never-reused serial; a missing entry never matches.
   const epoch = rowThreadEpoch.get(id);
+  // Invariant: The server held these sends before this read began, and a page
+  // reads the queue before the rows, so one its queue leaves out has its row on
+  // this page or older, or was withdrawn. reconcileRows then drops the copy.
+  const confirmed = new Set(
+    optPending(id).flatMap((entry) => (entry.confirmed ? [entry.seq] : [])),
+  );
   const read = async (): Promise<ViewPage | null> => {
     try {
       const response = await backendFor(id).api(
@@ -298,6 +322,8 @@ async function readRowThread(id: string): Promise<boolean> {
               }
             : { limit: "100" },
         }),
+        {},
+        { ...PAGE_READ, onData },
       );
       if (!response.ok) {
         const detail = (
@@ -356,6 +382,8 @@ async function readRowThread(id: string): Promise<boolean> {
   }
   const thread = fold.state;
   if (!thread) return priorStatus !== status;
+  const placed =
+    status === "ready" && markSendsPlaced(id, confirmed, page.pending);
   rememberRowThread(
     id,
     thread,
@@ -363,7 +391,7 @@ async function readRowThread(id: string): Promise<boolean> {
     page.older === true,
   );
   invalidatePublishedFiles(id, page, previous, fold.changed);
-  return fold.changed || priorStatus !== status;
+  return fold.changed || placed || priorStatus !== status;
 }
 
 export async function loadOlder(fill = true): Promise<void> {
@@ -415,6 +443,8 @@ export async function loadOlderRows(
         params: { cid: conv.id },
         query: { before: anchor, limit: "100" },
       }),
+      {},
+      PAGE_READ,
     );
     if (!r.ok) return;
     const page = (await r.json()) as ViewPage;

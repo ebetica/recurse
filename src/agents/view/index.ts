@@ -9,9 +9,11 @@ export {
   CompletedReplyCursorExpired,
   CompletedReplyStorageUnavailable,
   unavailable,
+  SSE_PAGE_LIMIT,
 } from "./reader";
 export {
   pendingUserFields,
+  COMMENT_REPLY_LINE,
   SIDE_QUESTION_LINE,
   splitPiUserText,
 } from "./session_entries";

@@ -256,7 +256,7 @@ export const tests: BrowserTest[] = [
         viewport: { width: 1280, height: 800 },
       });
       await desktop.goto(rootUrl);
-      await browserExpect(desktop.locator("#input")).toBeEnabled();
+      await browserExpect(desktop.locator("#attach")).toBeEnabled();
       await desktop.locator("#file-input").setInputFiles({
         name: "fallback.png",
         mimeType: "image/png",

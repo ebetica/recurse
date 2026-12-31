@@ -158,26 +158,28 @@ export const tests: BrowserTest[] = [
       await page.route(homesUrl, (route) =>
         route.fulfill({ status: 500, json: { error: "unavailable" } }),
       );
-      const remotesNav = page.locator(
-        '#settings-nav button[data-cat="remotes"]',
-      );
-      await remotesNav.click();
-      const section = page.locator(".remotes-settings");
-      const homes = section.locator(".remote-incoming");
+      const access = page.getByRole("button", {
+        name: "Access",
+        exact: true,
+      });
+      await expectHitCorners(access);
+      await access.click();
+      const homes = page.locator(".remote-incoming");
       const homesRead = homes.locator('.group[aria-busy="false"]');
-      await homesRead.waitFor({ state: "attached" });
       await browserExpect(homesRead).toHaveText(
         "Could not load incoming connections. Reopen Settings to retry.",
       );
       await browserExpect(homesRead).toBeVisible();
       await page.unroute(homesUrl);
-      await page.locator(".settings-cat:not([hidden]) .settings-back").click();
-      await remotesNav.click();
-      await browserExpect(
-        page.getByRole("heading", { name: "Connected homes", exact: true }),
-      ).toHaveCount(0);
+      const back = page.getByRole("button", { name: "Back to all settings" });
+      await back.click();
+      await access.click();
       await homesRead.waitFor({ state: "attached" });
       await browserExpect(homes).toBeHidden();
+      const section = page.locator(".remotes-settings");
+      await browserExpect(
+        page.getByRole("heading", { name: "API keys" }),
+      ).toBeVisible();
       await browserExpect(section.locator('input[name="url"]')).toBeHidden();
       await section.getByRole("button", { name: /^Requested/ }).click();
       const requestedDetails = page.getByRole("dialog", {
@@ -236,7 +238,7 @@ export const tests: BrowserTest[] = [
         ).toBeVisible();
         await page
           .getByRole("button", {
-            name: width <= 700 ? "Close Add a remote" : "Back to Remotes",
+            name: width <= 700 ? "Close Add a remote" : "Back to Access",
             exact: true,
           })
           .click();
@@ -432,7 +434,7 @@ export const tests: BrowserTest[] = [
       );
       expect(adding!.left).toBe(remotes!.left);
       expect(adding!.right).toBe(remotes!.right);
-      expect(adding!.top).toBeGreaterThan(remotes!.bottom);
+      expect(adding!.top).toBe(remotes!.bottom);
       await expectHitCorners(
         section.getByRole("button", { name: /^Requested / }),
       );
@@ -486,13 +488,13 @@ export const tests: BrowserTest[] = [
         );
       expect(labelLefts).toHaveLength(9);
       expect(new Set(labelLefts).size).toBe(1);
-      await page.locator('#settings-nav button[data-cat="agents"]').click();
-      await page.getByRole("button", { name: /^MCP servers / }).click();
+      await page.locator('#settings-nav button[data-cat="plugins"]').click();
+      await page.getByRole("button", { name: /^Servers/ }).click();
       await browserExpect(
         page.getByText("No MCP servers configured.", { exact: true }),
       ).toBeVisible();
       const mcpInsets = await page
-        .getByRole("dialog", { name: "MCP servers", exact: true })
+        .getByRole("dialog", { name: "Servers", exact: true })
         .evaluate((page) =>
           [
             page.querySelector("h2")!,
@@ -500,7 +502,7 @@ export const tests: BrowserTest[] = [
           ].map((part) => part.getBoundingClientRect().left),
         );
       expect(new Set(mcpInsets).size).toBe(1);
-      await page.locator('#settings-nav button[data-cat="remotes"]').click();
+      await page.locator('#settings-nav button[data-cat="access"]').click();
       await addServerCookie(context, remote);
       const incomingPage = await context.newPage();
       await incomingPage.setViewportSize({ width: 1280, height: 1000 });
@@ -508,7 +510,7 @@ export const tests: BrowserTest[] = [
       await incomingPage.locator(".agent").first().waitFor();
       await openSettingsPanel(incomingPage);
       await incomingPage
-        .locator('#settings-nav button[data-cat="remotes"]')
+        .locator('#settings-nav button[data-cat="access"]')
         .click();
       const incoming = incomingPage.locator(".remote-incoming .remote-entry");
       await browserExpect(incoming).toHaveCount(1);
@@ -564,7 +566,7 @@ export const tests: BrowserTest[] = [
         )
         .toBe("unreachable");
       await openSettingsPanel(page);
-      await page.locator('#settings-nav button[data-cat="remotes"]').click();
+      await page.locator('#settings-nav button[data-cat="access"]').click();
       await section.getByRole("button", { name: /^Requested/ }).click();
       const offline = requestedDetails.getByText(/^Offline · last seen /);
       await browserExpect(offline).toHaveText(
@@ -761,7 +763,7 @@ export const tests: BrowserTest[] = [
       const treeRead = held.find((entry) => entry.kind === "tree")!;
       release("conversation");
       await openSettingsPanel(page);
-      await page.locator('#settings-nav button[data-cat="remotes"]').click();
+      await page.locator('#settings-nav button[data-cat="access"]').click();
       await section.getByRole("button", { name: /^Requested/ }).click();
       await requestedDetails
         .getByRole("button", { name: "Disconnect", exact: true })
@@ -945,7 +947,7 @@ export const tests: BrowserTest[] = [
       await page.reload();
       await page.locator(".agent").first().waitFor({ state: "attached" });
       await openSettingsPanel(page);
-      await page.locator('#settings-nav button[data-cat="remotes"]').click();
+      await page.locator('#settings-nav button[data-cat="access"]').click();
       await section.getByRole("button", { name: /^Revoked/ }).click();
       await browserExpect(
         page

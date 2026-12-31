@@ -1,0 +1,12 @@
+/* Settings: a subscription login's usage limits, one row per window with a
+   bar that spans the row on every width. */
+.settings-section .usage-limits { display: grid; gap: var(--space-4); margin-top: var(--space-4); }
+.settings-section .usage-row { display: grid; grid-template-columns: auto 1fr; align-items: baseline;
+  gap: var(--space-2) var(--space-4); font-size: 0.78125rem; }
+.settings-section .usage-name { color: var(--text); font-weight: 600; }
+.settings-section .usage-text { color: var(--muted); text-align: right;
+  font-variant-numeric: tabular-nums; }
+.settings-section .usage-bar { grid-column: 1 / -1; height: 6px; border-radius: 999px;
+  background: var(--border); overflow: hidden; }
+.settings-section .usage-bar > span { display: block; height: 100%; background: var(--accent); }
+.settings-section .usage-bar.high > span { background: var(--danger); }

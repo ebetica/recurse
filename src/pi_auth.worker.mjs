@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import readline from "node:readline";
 import { GEMINI_CREDENTIAL, OPENAI_CHOICE_MARKER, validCredential, validCredentials } from "./auth/index.ts";
 
-const EXPECTED_PI_VERSION = "1.10.0";
+const EXPECTED_PI_VERSION = "1.11.0";
 const ANTHROPIC_OAUTH_MODULE = new URL(
 	"./auth/anthropic_oauth.ts", import.meta.url).href;
 const MAX_INPUT_CHARS = 64 * 1024;
@@ -36,16 +36,6 @@ function packageEntry() {
 	}
 	const path = resolve(root, entry);
 	if (!path.startsWith(`${resolve(root)}/`)) throw new Error("package_mismatch");
-	return path;
-}
-
-// The file-backed lock is no longer re-exported from the package entry, but the
-// version gate above pins the exact dist layout this relative path assumes.
-function storageBackend(root) {
-	const path = resolve(root, "dist/core/auth-storage.js");
-	if (!path.startsWith(`${resolve(root)}/`)) {
-		throw new Error("package_mismatch");
-	}
 	return path;
 }
 
@@ -83,9 +73,13 @@ function parseCredentials(current) {
 
 const isOpenAI = (id) => id === "openai" || id === "openai-codex";
 
-function mutate(FileAuthStorageBackend, authPath, remove, selected, onlyIfMissing = false) {
-	const backend = new FileAuthStorageBackend(authPath);
-	return backend.withLock((current) => {
+async function editCredentials(authPath, edit) {
+	const { withFileLock } = await import("./agents/durable/pi_files.ts");
+	return withFileLock(authPath, edit);
+}
+
+function mutate(authPath, remove, selected, onlyIfMissing = false) {
+	return editCredentials(authPath, async (current) => {
 		const data = parseCredentials(current);
 		if (selected && onlyIfMissing && selected.provider in data) {
 			return { result: false };
@@ -104,9 +98,8 @@ function mutate(FileAuthStorageBackend, authPath, remove, selected, onlyIfMissin
 // the OpenAI choice marker. Only a copy whose refresh token still matches the
 // CLI's is certainly that import; removing it and the marker hands ChatGPT back
 // to the live CLI sign-in. A saved OpenAI key would block the CLI, so keep both.
-function removeCodexCliImport(FileAuthStorageBackend, authPath, refreshSha256) {
-	const backend = new FileAuthStorageBackend(authPath);
-	return backend.withLock((current) => {
+function removeCodexCliImport(authPath, refreshSha256) {
+	return editCredentials(authPath, async (current) => {
 		const data = parseCredentials(current);
 		const entry = data["openai-codex"];
 		if (entry?.type !== "oauth") return { result: "none" };
@@ -120,7 +113,7 @@ function removeCodexCliImport(FileAuthStorageBackend, authPath, refreshSha256) {
 	});
 }
 
-function seedMissing(FileAuthStorageBackend, authPath, seed) {
+function seedMissing(authPath, seed) {
 	if (existsSync(authPath) || typeof seed !== "string" || !seed) return false;
 	let parsed;
 	try {
@@ -130,8 +123,7 @@ function seedMissing(FileAuthStorageBackend, authPath, seed) {
 	}
 	if (!validCredentials(parsed)) throw new Error("operation_failed");
 	const seeded = `${JSON.stringify(parsed, null, 2)}\n`;
-	const backend = new FileAuthStorageBackend(authPath);
-	return backend.withLock((current) => {
+	return editCredentials(authPath, async (current) => {
 		const existing = parseCredentials(current);
 		if (Object.keys(existing).length) return { result: false };
 		return { result: true, next: seeded };
@@ -167,8 +159,10 @@ async function makeRuntime(entry, authPath) {
 		|| typeof imported.readStoredCredential !== "function") {
 		throw new Error("package_mismatch");
 	}
+	const { FileSignIns } = await import("./agents/durable/pi_files.ts");
 	return imported.ModelRuntime.create({
 		authPath,
+		credentials: FileSignIns.create(authPath),
 		modelsPath: null,
 		allowModelNetwork: false,
 		refreshOnCreate: false,
@@ -241,16 +235,12 @@ async function useRecurseAnthropicOAuth(runtime) {
 	await runtime.refresh({ allowNetwork: false });
 }
 
-async function main(request, root, entry, FileAuthStorageBackend) {
+async function main(request, root, entry) {
 	const authPath = process.env.RECURSE_PI_AUTH_PATH;
 	if (!authPath) throw new Error("invalid_input");
-	// Invariant: Pi writes auth.json in place and applies mode 0600 only when it
-	// creates the file, so an existing wider file would keep its mode across every
-	// login and refresh. Restrict it before any action can write to it.
 	if (existsSync(authPath)) chmodSync(authPath, 0o600);
 	if (request.action === "seed") {
-		emit({ kind: "complete", changed: seedMissing(
-			FileAuthStorageBackend, authPath, request.seed) });
+		emit({ kind: "complete", changed: await seedMissing(authPath, request.seed) });
 		return;
 	}
 
@@ -329,8 +319,8 @@ async function main(request, root, entry, FileAuthStorageBackend) {
 		if (!validCredentials({ [id]: credential })) {
 			throw new Error("invalid_input");
 		}
-		const changed = mutate(
-			FileAuthStorageBackend, authPath, remove,
+		const changed = await mutate(
+			authPath, remove,
 			{ provider: id, credential }, request.only_if_missing === true,
 		);
 		emit({ kind: "complete", changed });
@@ -340,7 +330,7 @@ async function main(request, root, entry, FileAuthStorageBackend) {
 		const extra = extraProviders(request);
 		const remove = Array.isArray(request.providers)
 			? request.providers.map((id) => provider(id, extra)) : [];
-		mutate(FileAuthStorageBackend, authPath, remove, null);
+		await mutate(authPath, remove, null);
 		emit({ kind: "complete" });
 		return;
 	}
@@ -352,8 +342,7 @@ async function main(request, root, entry, FileAuthStorageBackend) {
 			emit({ kind: "complete", outcome: "none" });
 			return;
 		}
-		const outcome = removeCodexCliImport(
-			FileAuthStorageBackend, authPath, request.refresh_sha256);
+		const outcome = await removeCodexCliImport(authPath, request.refresh_sha256);
 		emit({ kind: "complete", outcome });
 		return;
 	}
@@ -411,11 +400,7 @@ try {
 	const root = process.env.RECURSE_PI_PACKAGE_ROOT;
 	if (!root) throw new Error("package_unavailable");
 	const entry = packageEntry();
-	const storage = await import(pathToFileURL(storageBackend(root)).href);
-	if (typeof storage.FileAuthStorageBackend !== "function") {
-		throw new Error("package_mismatch");
-	}
-	await main(request, root, entry, storage.FileAuthStorageBackend);
+	await main(request, root, entry);
 } catch (error) {
 	const safe = new Set(["invalid_input", "package_unavailable", "package_mismatch"]);
 	const reason = error instanceof Error && safe.has(error.message)

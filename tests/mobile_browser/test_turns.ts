@@ -240,7 +240,7 @@ async function test_background_shells_inline_details_and_scoped(
     });
     for (const key of ["border", "background", "color"])
       style[key] = channels(style[key]);
-    expect(style.padding).toBe("0px 8px");
+    expect(style.padding).toBe(mobile ? "0px 2px" : "0px 8px");
     const [border, background, running, accent] = (
       await themeColors(
         page,

@@ -4,7 +4,7 @@ export {
   federationVariables,
   hasAnthropicFederation,
 } from "./anthropic_federation";
-export { CODEX_PROVIDER, withCodexCliAccess } from "./codex_cli";
+export { accountId, CODEX_PROVIDER, withCodexCliAccess } from "./codex_cli";
 export {
   GEMINI_CREDENTIAL,
   GEMINI_MIN_KEY_LENGTH,
@@ -20,6 +20,7 @@ export {
   type ServicePolicy,
 } from "./service";
 export { ProxyJwtVerifier } from "./proxy_jwt";
+export { ProviderSignIns } from "./plugin_sign_ins";
 export {
   API_KEY_PREFIX,
   ApiKeys,
@@ -52,3 +53,5 @@ export {
   type GuestSession,
   type ShareLink,
 } from "./share_links";
+export { sessionFingerprint } from "./session_fingerprint";
+export type { OwnerAuth } from "./session";

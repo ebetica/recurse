@@ -54,7 +54,7 @@ const threadEdges: BrowserTest = async (browser, base) => {
       );
       const gap = await page.evaluate(`(() => {
         const items = [...document.querySelector("#messages").children].filter((e) => e.getBoundingClientRect().height > 0);
-        const below = document.querySelector("#status-bar:not([hidden])") ?? document.querySelector("#composer");
+        const below = document.querySelector("#status-details:not([hidden])") ?? document.querySelector("#composer");
         return Math.round(below.getBoundingClientRect().top - items[items.length - 1].getBoundingClientRect().bottom);
       })()`);
       expect(gap as number).toBeGreaterThanOrEqual(12);

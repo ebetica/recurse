@@ -13,6 +13,9 @@ interface OAuthMcpServer {
   url: string;
   /** Every grant_type the token endpoint accepted, in order. */
   grants: string[];
+  calls: string[];
+  denyNext(): void;
+  tokenOutage(active: boolean): void;
   /** How many requests reached the token endpoint. */
   tokenRequests(): number;
   /** Every token the revocation endpoint received. */
@@ -58,6 +61,9 @@ export function startOAuthMcpServer(
   const access = new Map<string, Grant>();
   const refresh = new Map<string, string>();
   const grants: string[] = [];
+  const calls: string[] = [];
+  let deny = false;
+  let outage = false;
   const scopes: (string | null)[] = [];
   let hold: Promise<void> | undefined;
   let held = 0;
@@ -161,7 +167,10 @@ export function startOAuthMcpServer(
           challenge: q.get("code_challenge")!,
         });
         const back = new URL(redirect);
-        back.searchParams.set("code", code);
+        if (deny) {
+          deny = false;
+          back.searchParams.set("error", "access_denied");
+        } else back.searchParams.set("code", code);
         back.searchParams.set("state", q.get("state") ?? "");
         if (!options.clientDocuments) back.searchParams.set("iss", origin);
         return new Response(null, {
@@ -169,7 +178,10 @@ export function startOAuthMcpServer(
           headers: { location: back.href },
         });
       }
-      if (path === "/token") tokenRequests++;
+      if (path === "/token") {
+        tokenRequests++;
+        if (outage) return json({ error: "server_error" }, 503);
+      }
       if (path === "/token" && options.tokenRedirect)
         return new Response(null, {
           status: 307,
@@ -245,10 +257,12 @@ export function startOAuthMcpServer(
         const message = (await request.json()) as {
           id?: number;
           method: string;
-          params?: { protocolVersion?: string };
+          params?: { protocolVersion?: string; name?: string };
         };
         if (message.id === undefined)
           return new Response(null, { status: 202 });
+        if (message.method === "tools/call")
+          calls.push(message.params?.name ?? "");
         const result =
           message.method === "initialize"
             ? {
@@ -289,6 +303,13 @@ export function startOAuthMcpServer(
     origin,
     url: `${origin}/mcp`,
     grants,
+    calls,
+    tokenOutage: (active) => {
+      outage = active;
+    },
+    denyNext: () => {
+      deny = true;
+    },
     scopes,
     revoked,
     issuedRefreshTokens,

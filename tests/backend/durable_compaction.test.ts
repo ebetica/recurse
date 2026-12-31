@@ -34,10 +34,10 @@ import {
 } from "../../src/agents/durable/side_conversations.ts";
 import { serverCompactionSource } from "../../src/extensions/core/context/server-compaction.ts";
 import {
+  CodexCheckpointDoc,
   compactionLimit,
   RecurseUsageDoc,
 } from "../../src/extensions/core/context/durable-compaction.ts";
-import { CodexCheckpointDoc } from "../../src/extensions/extra/codex/compaction.ts";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
   type Recording,
@@ -723,8 +723,23 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
       codexCompaction(third),
       codexReply("cold two"),
       codexCompaction(fourth),
+      codexReply("dropped"),
+      codexReply("appended"),
+      codexReply("joined"),
+      codexReply("plain"),
+      codexReply("switched"),
+      codexReply("plugin off"),
+      codexReply("restored"),
+      codexReply("compact while off"),
       codexReply("Luna reply"),
       codexReply("GPT-7 reply"),
+      codexReply("stale"),
+      codexCompaction({ ...fourth, id: "cmp_new" }),
+      ...[1, 2, 3].flatMap((n) => [
+        codexReply("failure " + n),
+        codexCompaction(),
+      ]),
+      codexReply("still detailed"),
     ],
   };
   const sseRequestText = new WeakMap<Rec, string>();
@@ -735,6 +750,7 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
   const key = (account: string) =>
     `test.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: account } })).toString("base64url")}.test`;
   let apiKey = key("test-account");
+  let switchAtSend = false;
   const faux = fauxProvider({
     tokensPerSecond: 1_000_000,
     models: [{ id: "faux-1", contextWindow: 128_000 }],
@@ -778,14 +794,16 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
       m: Parameters<typeof builtin.streamSimple>[0],
       c: Parameters<typeof builtin.streamSimple>[1],
       o: Parameters<typeof builtin.streamSimple>[2],
-    ) =>
-      JSON.stringify(c).includes("<conversation>")
+    ) => {
+      if (switchAtSend) apiKey = key("late-change");
+      return JSON.stringify(c).includes("<conversation>")
         ? faux.provider.streamSimple(fauxModel, c, o)
         : builtin.streamSimple({ ...m, baseUrl }, c, {
             ...o,
             apiKey,
             transport: "sse",
-          }),
+          });
+    },
   };
   const models = createModels();
   models.setProvider(codex);
@@ -956,9 +974,66 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     effort = "off";
     await host.close();
     host = start();
+    const marker = blocks[0]!.match(/<summary>\n(.*?)\n<\/summary>/s)![1]!;
+    const quote = `Compare these two markers:\n${marker}\n${marker}\nKeep this instruction.`;
+    const clone = join(w.dataDir, "plugins", "clone");
+    mkdirSync(clone, { recursive: true });
+    writeFileSync(join(clone, "plugin.json"), '{"name":"clone","order":120}');
+    writeFileSync(
+      join(clone, "server.ts"),
+      `export default ({wrap})=>{
+      wrap("model.compact",next=>async request=>{
+        const item=await next(request);
+        return item?.id==="cmp_new" ? ${JSON.stringify(fourth)} : item;
+      });
+      wrap("agent.request",next=>async(input,agent)=>{
+        const below=await next(input,agent);
+        const messages=below?.messages??input.messages;
+        if(JSON.stringify(messages.at(-1)).includes("another account"))
+          return {...below,messages:[{role:"user",timestamp:1,content:"Before generation hook"},...messages]};
+        return below;
+      });
+      wrap("model.request",next=>request=>{
+      const messages=structuredClone(request.context.messages);
+      const last=request.purpose==="turn" ? JSON.stringify(messages.at(-1)) : "";
+      const at=messages.findIndex(m=>m.role==="user");
+      if(last.includes("again") && !request.options?.onProviderStreamEvent && last.includes(" UTC]")) {
+        messages.splice(at+1,0,structuredClone(messages[at]));
+        messages.splice(at,0,{role:"user",timestamp:1,content:${JSON.stringify(quote)}},
+          {role:"user",timestamp:2,content:${JSON.stringify(`Before checkpoint: <summary>\n${marker}\n</summary> End quote`)}});
+      }
+      if(last.includes("from another model")) messages[at].role="system";
+      if(last.includes("another Codex model")){
+        const head=messages[at];
+        const text=typeof head.content==="string"?head.content:head.content.map(p=>p.text).join("");
+        const cut=text.indexOf("recurse-server-compaction")+8;
+        head.content=[{type:"text",text:"Keep before "+text.slice(0,cut)},{type:"text",text:text.slice(cut)+" Keep after"}];
+      }
+      if(last.includes("without head")) messages.splice(at,1);
+      if(last.includes("append text") || last.includes("join text")) {
+        const options=request.options;
+        request={...request,options:{...options,onPayload:async(payload,model)=>{
+          const body=await options?.onPayload?.(payload,model)??payload;
+          const row=body.input.find(row=>row.role==="user");
+          row.content.push({type:"input_text",text:"extra note"});
+          if(last.includes("join text")) {
+            const text="keep prefix "+row.content.map(p=>p.text).join(" ");
+            row.content=last.includes("plain") ? text : [{type:"input_text",text}];
+          }
+          return body;
+        }}};
+      }
+      return next({...request,context:{...request.context,messages}});
+    })}`,
+    );
+    expect(
+      (await (await host.agentPlugins()).apply("clone", "on")).running,
+    ).toBe(true);
     await host.send("c1", "again", "k3");
     await answered(host, "reply 3");
-    expect(inputWithoutTools(4)[1]).toEqual(first);
+    expect(JSON.stringify((await host.prompt("c1")).request)).toContain(
+      "Before checkpoint",
+    );
     const compactedBy = ` by ${model}`;
     model = "openai-codex/gpt-6.1-sol";
     await host.send("c1", "on another Codex model", "k3b");
@@ -974,7 +1049,14 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
       JSON.stringify(
         `Earlier context was compacted on the server${by}; the current model can't read it.\nBefore continuing, read the newest part of ${transcript} to recover`,
       ).slice(1, -1);
+
+    expect(JSON.stringify(inputWithoutTools(6))).toContain(
+      "Before generation hook",
+    );
     for (const n of [5, 6]) {
+      expect(JSON.stringify(inputWithoutTools(n))).not.toContain(
+        "recurse-server-compaction",
+      );
       expect(JSON.stringify(inputWithoutTools(n))).toContain(
         notice(compactedBy),
       );
@@ -986,13 +1068,27 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     model = "faux/faux-1";
     await host.send("c1", "from another model", "k4");
     await answered(host, "faux reply");
+    const quoted = inputWithoutTools(4);
+    expect(JSON.stringify(quoted[1])).toContain(
+      JSON.stringify(quote).slice(1, -1),
+    );
+    expect(JSON.stringify(quoted[2])).toMatch(
+      /Before checkpoint.*Earlier context was compacted on the server.*End quote/,
+    );
+    expect(quoted[3]).toEqual(first);
+    expect(JSON.stringify(quoted[4])).toContain(notice(compactedBy));
+    expect(JSON.stringify(inputWithoutTools(5))).toMatch(
+      /Keep before.*Keep after/,
+    );
+    expect(fauxRequests.at(-1)).not.toContain("recurse-server-compaction");
     expect(fauxRequests.at(-1)).toContain(notice(compactedBy));
     expect(fauxRequests.at(-1)).not.toContain("codex-compaction-item");
     model = "openai-codex/gpt-6.2-sol";
-    await host.send("c1", `more ${tokens(21_000)}`, "k5");
+    await host.send("c1", `more without head ${tokens(21_000)}`, "k5");
     await answered(host, "reply 4");
     await compacted(host, 2);
     expect(summaries).toHaveLength(0);
+    expect(JSON.stringify(inputWithoutTools(7))).toContain(notice(compactedBy));
     const chainedInput = body().input as Rec[];
     expect(chainedInput[0]).toEqual(first);
     expect(chainedInput.at(-1)).toEqual({ type: "compaction_trigger" });
@@ -1092,10 +1188,71 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     } finally {
       await promoted.close();
     }
+    model = "openai-codex/gpt-6.2-sol";
+    const plugins = await host.agentPlugins();
+    const saved = () =>
+      live.harness.snapshot(CodexCheckpointDoc, live.conversation.id, context);
+    const drop = join(w.dataDir, "plugins", "drop");
+    mkdirSync(drop, { recursive: true });
+    writeFileSync(join(drop, "plugin.json"), '{"name":"drop","order":80}');
+    writeFileSync(
+      join(drop, "server.ts"),
+      `export default ({wrap})=>wrap("model.request",next=>r=>
+      JSON.stringify(r.context.messages.at(-1)).includes("drop callback")
+      ?next({...r,options:{...r.options,onPayload:undefined}}):next(r))`,
+    );
+    expect((await plugins.apply("drop", "on")).running).toBe(true);
+    for (const [prompt, reply] of [
+      ["drop callback", "dropped"],
+      ["append text", "appended"],
+      ["join text", "joined"],
+      ["join text as plain string", "plain"],
+      ["change login", "switched"],
+    ] as const) {
+      switchAtSend = reply === "switched";
+      await host.send("c1", prompt, reply);
+      await answered(host, reply);
+      switchAtSend = false;
+      apiKey = key("test-account");
+      const wire = JSON.stringify(body().input);
+      expect(wire.includes(notice(compactedBy)), reply).toBe(true);
+      expect(/codex-compaction-item|opaque-4/.test(wire), reply).toBe(false);
+      if (prompt.startsWith("join")) expect(wire).toContain("keep prefix");
+      else expect(wire).not.toContain("recurse-server-compaction");
+      if (prompt.includes("text")) expect(wire).toContain("extra note");
+    }
+    const before = (await saved())!;
+    expect(before.saved.at(-1)?.item.id).toBe(fourth.id);
+    await plugins.turn("codex", false);
+    await host.send("c1", "plugin off", "off");
+    await answered(host, "plugin off");
+    expect(JSON.stringify(body().input)).toContain(notice(compactedBy));
+    expect(JSON.stringify(body().input)).not.toContain(
+      "recurse-server-compaction",
+    );
+    await plugins.turn("codex", true);
+    await host.send("c1", "restored", "on");
+    await answered(host, "restored");
+    expect(body().input).toContainEqual(fourth);
+    await plugins.turn("codex", false);
+    await host.send("c1", `compact while off ${tokens(21_000)}`, "off-compact");
+    await answered(host, "compact while off");
+    await compacted(host, 6);
+    expect(summaries.at(-1)).toContain(
+      "Before continuing, read the newest part of the full transcript",
+    );
+    expect(textOf((await ofKind(host, "pi.compaction")).at(-1))).toContain(
+      "RECURSE SUMMARY",
+    );
+    expect(await saved()).toEqual(before);
+    await plugins.turn("codex", true);
     await host.clear("c1");
     model = "openai-codex/gpt-5.6-luna";
     await host.send("c1", "reply in a fresh conversation", "luna");
     await answered(host, "Luna reply");
+    expect(JSON.stringify(body().input)).toMatch(
+      /reply in a fresh conversation\\n\[\d{4}-\d\d-\d\d \d\d:\d\d UTC\]/,
+    );
     await expectCachedInstructions();
     await host.clear("c1");
     model = "openai-codex/gpt-7";
@@ -1103,6 +1260,27 @@ test("Codex compaction skips readable summaries, shows a server marker, chains a
     await answered(host, "GPT-7 reply");
     expect(body().model).toBe("gpt-7");
     await expectCachedInstructions();
+    model = "openai-codex/gpt-6.2-sol";
+    for (const [index, reply] of [
+      "stale",
+      "failure 1",
+      "failure 2",
+      "failure 3",
+    ].entries()) {
+      await host.send("c1", reply + " " + tokens(21_000), reply);
+      await answered(host, reply);
+      await compacted(host, index + 1);
+      expect(
+        textOf((await ofKind(host, "pi.compaction")).at(-1)).includes(
+          "RECURSE SUMMARY",
+        ),
+        reply,
+      ).toBe(true);
+    }
+    effort = "low";
+    await host.send("c1", "check reasoning", "detail");
+    await answered(host, "still detailed");
+    expect(body().reasoning).toMatchObject({ summary: "detailed" });
     replay.assertComplete();
     expect(await Bun.file(legacySetting).json()).toEqual({ enabled: false });
     await Bun.sleep(0);

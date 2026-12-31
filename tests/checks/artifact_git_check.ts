@@ -1,11 +1,11 @@
 /**
- * Artifact code runs git only through src/artifacts/store/git.ts, whose
+ * Artifact code runs git only through the plugin's store/git.ts, whose
  * runGit pins the repository and config checks (#3769, #3774).
  */
 import ts from "typescript";
 
-const DIR = "src/artifacts/";
-const OWNER = "src/artifacts/store/git.ts";
+const DIR = "src/extensions/plugins/artifacts/";
+const OWNER = "src/extensions/plugins/artifacts/artifacts/store/git.ts";
 
 const isGit = (node: ts.Node | undefined) =>
   node !== undefined &&
@@ -17,7 +17,11 @@ export function checkFiles(
   files: readonly { file: string; text: string }[],
 ): string[] {
   return files.flatMap(({ file, text }) => {
-    if (!file.startsWith(DIR) || file === OWNER) return [];
+    if (
+      file === OWNER ||
+      !(file.startsWith(DIR) || file.startsWith("src/artifacts/"))
+    )
+      return [];
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
     const errors: string[] = [];
     const visit = (node: ts.Node) => {

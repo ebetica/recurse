@@ -2,6 +2,7 @@
 // digests: it is re-read on every call, so an edit or revocation applies at
 // once, and writes are queued, then written to a temporary file and renamed.
 // API keys (api_keys.ts) and share links (share_links.ts) use it.
+import { AsyncMutex } from "../utils";
 import { randomBytes } from "node:crypto";
 import { open, rename, stat, unlink } from "node:fs/promises";
 import { readRegular } from "./service";
@@ -9,7 +10,7 @@ import { readRegular } from "./service";
 const MAX_BYTES = 256 * 1024;
 
 export class PrivateJsonFile<T> {
-  private queue: Promise<unknown> = Promise.resolve();
+  private readonly queue = new AsyncMutex();
   /** `label` names the store in errors; `empty` is a missing file's value. */
   constructor(
     readonly path: string,
@@ -39,7 +40,7 @@ export class PrivateJsonFile<T> {
 
   /** Runs `work` on the current value after earlier writes, then saves it. */
   mutate<R>(work: (value: T) => R): Promise<R> {
-    const task = this.queue.then(async () => {
+    return this.queue.run(async () => {
       const value = await this.read();
       const result = work(value);
       const text = JSON.stringify(value);
@@ -59,7 +60,5 @@ export class PrivateJsonFile<T> {
       }
       return result;
     });
-    this.queue = task.catch(() => {});
-    return task;
   }
 }

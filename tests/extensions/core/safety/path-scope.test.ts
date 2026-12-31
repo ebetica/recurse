@@ -14,7 +14,7 @@ import {
   protectedFileTarget,
   WORKSPACE_ROOT_ENV,
   WORKTREES_ROOT_ENV,
-} from "../../../../src/extensions/core/safety/path-scope.ts";
+} from "../../../../src/safety/path-scope.ts";
 
 const base = mkdtempSync("/var/tmp/pi-safety-scope-");
 const workspace = join(base, "workspace");
@@ -325,6 +325,15 @@ describe("file action path scope", () => {
     const target = join(workspace, "mcp-target.json");
     symlinkSync(target, mcp);
     expect(allowed(target)).toBe(false);
+    for (const alias of ["@settings", "my\u3000settings"]) {
+      symlinkSync(config, join(workspace, alias));
+      const path = `${alias}/mcp.json`;
+      expect(allowed(path)).toBe(false);
+      expect(allowedByPathScope("edit", { path }, workspace, scope)).toBe(
+        false,
+      );
+      expect(protectedFileTarget(config, workspace, path)).toBe(mcp);
+    }
     expect(allowed(join(config, "unrelated.json"))).toBe(true);
     writeFileSync(target, "{}");
     expect(allowed(target)).toBe(false);

@@ -44,7 +44,8 @@ test("retiring a failed Harness recognizes damage through Pi's SessionFailed", a
     restarted.records.c1!.reap_deferred = true;
     const outcome = await restarted.host.retire("c1").catch((e) => e);
     await harness.closed;
-    await restarted.host.recovering.get("c1");
+    const phase = restarted.host.owners.get("c1")?.phase;
+    if (phase?.is === "closing") await phase.done;
     expect(outcome).toBeInstanceOf(DamagedConversationStore);
     expect(existsSync(path)).toBe(true);
   } finally {

@@ -14,10 +14,13 @@ import {
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { run } from "../../src/artifacts/page/index";
-import { git, searchArtifactGitIn } from "../../src/artifacts/store/git";
-import { context as resolveContext } from "../../src/artifacts/store/layout";
-import * as artifacts from "../../src/artifacts";
+import { run } from "../../src/extensions/plugins/artifacts/artifacts/page/index";
+import {
+  git,
+  searchArtifactGitIn,
+} from "../../src/extensions/plugins/artifacts/artifacts/store/git";
+import { context as resolveContext } from "../../src/extensions/plugins/artifacts/artifacts/store/layout";
+import * as artifacts from "../../src/extensions/plugins/artifacts";
 import { makeContext } from "./fixtures/artifacts/operations";
 import { retire, sweep } from "../../src/utils/trash";
 
@@ -101,7 +104,7 @@ for (const mode of ["timeout", "overflow"] as const) {
       );
       if (mode === "timeout") {
         await expect(command).rejects.toMatchObject({
-          name: "ArtifactCorrupt",
+          name: "ArtifactGitStopped",
           message: "artifact Git operation timed out",
         });
       } else {

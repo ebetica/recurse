@@ -12,7 +12,7 @@ import {
   INFO,
   type RuntimeLogger,
 } from "./observability";
-import { HttpError, type Handler } from "./web/router";
+import { HttpError, errorResponse, type Handler } from "./web/router";
 
 import "./observability";
 
@@ -77,7 +77,11 @@ class Slots {
 
 class RequestCodingError extends HttpError {
   constructor(status = 400, detail = "invalid compressed request body") {
-    super(status, detail);
+    super(
+      status,
+      detail,
+      status === 415 ? { "accept-encoding": "gzip, identity" } : {},
+    );
   }
 }
 const timedOut = () =>
@@ -110,18 +114,6 @@ function requestCoding(headers: Hdrs): "identity" | "gzip" {
   const coding = strip(value).toLowerCase();
   if (coding !== "identity" && coding !== "gzip") throw unsupported();
   return coding;
-}
-
-function errorResponse(error: HttpError): Response {
-  const body = JSON.stringify({ detail: error.detail });
-  const headers: [string, string][] = [
-    ["content-type", "application/json"],
-    ["content-length", String(Buffer.byteLength(body))],
-  ];
-  // Invariant: RFC 9110 lets a 415 advertise the request codings the server
-  // accepts.
-  if (error.status === 415) headers.push(["accept-encoding", "gzip, identity"]);
-  return new Response(body, { status: error.status, headers });
 }
 
 const INTEGRITY = ["content-digest", "digest", "content-md5"];
@@ -328,7 +320,8 @@ export function requestDecompression(
         return await next(ex);
       });
     } catch (error) {
-      if (error instanceof RequestCodingError) return errorResponse(error);
+      if (error instanceof RequestCodingError)
+        return errorResponse(error, ex.path);
       throw error;
     }
   };

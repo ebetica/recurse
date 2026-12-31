@@ -124,6 +124,10 @@ test("verified proxy tokens name the owner and forged ones are refused", async (
     const token = await sign(pair.privateKey, { alg, kid }, claims());
     expect((await as(token)).status).toBe(200);
     expect(
+      (await call("/api/v1/search?q=hello&all=true", { "x-id-token": token }))
+        .status,
+    ).toBe(200);
+    expect(
       JSON.parse(
         (await call("/api/settings/sign-in", { "x-id-token": token })).text,
       ),

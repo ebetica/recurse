@@ -162,11 +162,13 @@ function browserGroups(index: string): Map<string, string[]> {
   return groups;
 }
 
-/** Build code that lists web files as bundle inputs, not as imports. */
-const BUNDLE = new Set([
+/** Code that names web files without importing them. */
+const NAMES_WEB_FILES = new Set([
   "src/build_stamp.cli.ts",
+  "src/extensions/plugins/own/page.cli.ts",
   "src/launcher/build.cli.ts",
   "src/local.ts",
+  "src/shared/extension_points/points.ts",
 ]);
 /** Plans over this many backend tests name the route most of them share. */
 const WIDE = 50;
@@ -233,19 +235,24 @@ function plan(
   const fixtureUsers = (path: string, users: Set<string>) => {
     const dirs = path.match(/^tests\/(?:.+\/)?fixtures\/(.+)\/[^/]+$/)?.[1];
     if (!dirs || testsReach(users)) return users;
-    const owners = files.filter(
-      (file) =>
-        file.startsWith("tests/") &&
-        SCANNED.test(file) &&
-        dirs.split("/").some((dir) => read(file).includes(dir)),
+    const sources = files.filter(
+      (file) => file.startsWith("tests/") && SCANNED.test(file),
     );
-    const found = new Set(owners.flatMap((owner) => [...reach(owner)]));
-    return testsReach(found) ? found : users;
+    for (const names of dirs.includes("/")
+      ? [[dirs], dirs.split("/")]
+      : [[dirs]]) {
+      const owners = sources.filter((file) =>
+        names.some((name) => read(file).includes(name)),
+      );
+      const found = new Set(owners.flatMap((owner) => [...reach(owner)]));
+      if (testsReach(found)) return found;
+    }
+    return users;
   };
   for (const path of changed) {
     const users = fixtureUsers(
       path,
-      reach(path, path.startsWith("web/") ? BUNDLE : undefined),
+      reach(path, path.startsWith("web/") ? NAMES_WEB_FILES : undefined),
     );
     for (const user of users) reached.add(user);
     if (path === BROWSER_INDEX) whole.push(`${path} changed`);

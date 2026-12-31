@@ -39,13 +39,13 @@ export class EffortLadder {
     },
   ) {}
 
-  private defaultLadder(authed: Set<string>): Ladder {
+  defaultLadder(authed = this.models.authedModelProviders()): Ladder {
     const anthro: [string, Thinking][] = [
       ["anthropic/claude-haiku-5-5", "medium"],
       ["anthropic/claude-haiku-5-5", "xhigh"],
-      ["anthropic/claude-sonnet-5-5", "medium"],
-      ["anthropic/claude-opus-5-5", "medium"],
-      ["anthropic/claude-opus-5-5", "xhigh"],
+      ["anthropic/claude-sonnet-5-6", "medium"],
+      ["anthropic/claude-opus-5-6", "medium"],
+      ["anthropic/claude-opus-5-6", "xhigh"],
       ["anthropic/claude-fable-5-2", "high"],
     ];
     const codex: [string, Thinking][] = [
@@ -60,8 +60,8 @@ export class EffortLadder {
       ["openai-codex/gpt-6-luna", "high"],
       ["openai-codex/gpt-6.2-sol", "low"],
       ["openai-codex/gpt-6.3-astra", "medium"],
-      ["anthropic/claude-opus-5-5", "high"],
-      ["anthropic/claude-opus-5-5", "xhigh"],
+      ["anthropic/claude-opus-5-6", "high"],
+      ["anthropic/claude-opus-5-6", "xhigh"],
       ["anthropic/claude-fable-5-2", "high"],
     ];
     let entries: [string, Thinking][];
@@ -266,7 +266,7 @@ export class EffortLadder {
     return this.defaultEffortLevel();
   }
 
-  private validateEffortLevels(value: unknown): Dict {
+  private validateEffortLevels(value: unknown) {
     if (!isObject(value))
       throw valueError(
         `effort levels must map levels ${EFFORT_LEVEL_RANGE} to {model, reasoning}`,
@@ -351,15 +351,30 @@ export class EffortLadder {
   ): Promise<Dict> {
     if (!isEffortLevel(level))
       throw valueError(`level must be ${EFFORT_LEVEL_RANGE}`);
+    return this.patchEffortLevels({
+      levels: { [level]: { model, reasoning } },
+    });
+  }
+
+  patchEffortLevels(fields: {
+    levels?: Dict;
+    default_level?: number;
+  }): Promise<Dict> {
     return this.settingsFiles.write(this.paths.EFFORT_LEVELS_FILE, () => {
+      const saved = this.readEffortLevelsDoc();
       const current = this.effortLevels();
       for (const optional of OPTIONAL_EFFORT_LEVELS) delete current[optional];
       const value = this.validateEffortLevels({
-        default_level: this.defaultEffortLevel(),
-        levels: { ...current, [level]: { model, reasoning } },
+        default_level: fields.default_level ?? this.defaultEffortLevel(),
+        levels: { ...current, ...fields.levels },
       });
+      // The tool returns the resolved ladder, but only explicit choices are pins.
+      const levels = isObject(saved.levels) ? { ...saved.levels } : {};
+      for (const key of Object.keys(fields.levels ?? {}))
+        levels[key] = value.levels[key];
+      const document = { ...saved, ...fields, version: value.version, levels };
       return {
-        text: pyCompactJson(value, {
+        text: pyCompactJson(document, {
           separators: "default",
           sortKeys: true,
           javascriptScalars: true,

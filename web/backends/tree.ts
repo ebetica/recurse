@@ -2,6 +2,7 @@
 // Abort superseded reads; home wake only fences its read.
 // Exact home snapshots revalidate; remotes check versions and back off.
 // Report body/status changes so callers can skip redraws.
+import { PAGE_READ } from "../api.js";
 import { apiPath } from "../../src/shared/api/index.js";
 import type { TreeDelta, TreeUpdate } from "../../src/shared/tree_protocol.js";
 import type { TreeNode } from "../types.js";
@@ -190,7 +191,7 @@ class BackendTree {
         TreeNode[] | TreeUpdate<TreeNode>
       >(apiPath("GET /api/tree", {}), opts, { availability: "core" });
       if (generation !== this.generation) return false;
-      if (!response.ok) throw new Error(String(response.status));
+      if (response.status !== 200) throw new Error(String(response.status));
       let wire: TreeNode[];
       if (label) {
         if (!Array.isArray(data)) throw new Error("Invalid remote tree");
@@ -204,6 +205,10 @@ class BackendTree {
             // Spec: A backend older than the taken_over rename sends
             // `pinned`; drop this one release after the rename.
             taken_over: node.taken_over ?? node.pinned,
+            revisions: {
+              artifacts: node.artifacts_revision ?? null,
+              ...node.revisions,
+            },
           })),
           changed: body !== this.remoteBody,
           sentAt,
@@ -260,7 +265,7 @@ class BackendTree {
 
   private async versions(signal: AbortSignal): Promise<[number, number]> {
     const expected = await (homeVersion ??= homeBackend
-      .call("GET /api/version", { init: { signal } })
+      .call("GET /api/version", { init: { signal } }, PAGE_READ)
       .then(
         async (response) =>
           (homeBackend.apiVersion = (await response.json()).api),
@@ -275,7 +280,9 @@ class BackendTree {
       { availability: "core" },
     );
     if (!response.ok) throw new Error(String(response.status));
-    return [expected, (await response.json()).api];
+    const version = await response.json();
+    this.backend.createTakesId = version.create_takes_id === true;
+    return [expected, version.api];
   }
 }
 

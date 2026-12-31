@@ -18,11 +18,11 @@ import {
   formatEntry,
   headerBefore,
   searchFile,
+  STATE_FILE,
   type TranscriptRow,
 } from "./transcript";
 
 import {
-  STATE_FILE,
   databaseIdentity,
   identity,
   readProjectionState,

@@ -8,7 +8,7 @@ import {
   SidebarScriptError,
   type SidebarScript,
 } from "../sidebar_script";
-import { conditionalJson } from "./caching";
+import { conditionalJson } from "../http_caching";
 import { apiBody } from "./request";
 import { HttpError, sendReply, type Router } from "./router";
 

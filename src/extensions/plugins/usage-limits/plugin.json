@@ -1,0 +1,8 @@
+{
+  "name": "usage-limits",
+  "title": "Usage limits",
+  "description": "See how much Claude and ChatGPT usage is left and when it resets.",
+  "icon": "plugin",
+  "order": 100,
+  "default": true
+}

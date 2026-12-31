@@ -14,7 +14,7 @@ import {
 import { placeFinder } from "../finder-placement.js";
 import { conversationUiState } from "../conversation-ui-state/store.js";
 import { WINDOW_LAYOUT_STATE_KEY } from "../conversation-ui-state/schema.js";
-import { validWindowLayout } from "./layout.js";
+import { keepHidden, validWindowLayout } from "./layout.js";
 
 type HostModule = typeof import("./host.js");
 const CHAT_PANEL = { id: "chat", title: "Chat", icon: MESSAGE_ICON };
@@ -39,10 +39,12 @@ export class DesktopDock {
   private ownerId: string | null = null;
   private hostOwnerId: string | null = null;
   private pendingLayout: {
-    value: unknown;
     stored: boolean;
+    interacted?: boolean;
     preferredPane?: string;
   } | null = null;
+  private saved: ReturnType<typeof validWindowLayout> = null;
+  private hidden = new Set<string>();
   private ownLayout = false;
   private saveRequested = false;
   private applyingLayout = false;
@@ -62,9 +64,17 @@ export class DesktopDock {
     private panes: HTMLElement,
     private callbacks: {
       refresh(): void;
+      stageHidden(): void;
       known(id: string, parameters?: unknown): boolean;
+      hasTabs(id: string): boolean;
+      hasSource(source: string): boolean;
+      /** Whether an unknown pane may still become known. */
+      starting(): boolean;
       prepare(ids: string[]): void;
-      restore(ids: string[]): boolean;
+      restore(
+        ids: string[],
+        keepOpen?: boolean,
+      ): { kept: string[]; skipped: string[] } | null;
       closed(id: string, restoreFocus?: boolean): boolean;
       element(id: string): HTMLElement | null;
       action(id: string): HTMLElement | null;
@@ -138,20 +148,61 @@ export class DesktopDock {
       ? conversationUiState.snapshot(this.ownerId)
       : undefined;
     const entry = state?.localPanes[WINDOW_LAYOUT_STATE_KEY];
+    this.saved = validWindowLayout(
+      entry?.version === 1 ? entry.value : undefined,
+    );
+    this.hidden = this.classify().hidden;
     this.ownLayout = false;
     this.saveRequested = false;
     this.callbacks.prepare([]);
     this.pendingLayout = {
-      value: entry?.version === 1 ? entry.value : undefined,
       stored: !!entry,
       preferredPane: state?.pane.kind === "open" ? state.pane.id : undefined,
     };
   }
 
+  private classify(restore = false) {
+    const live: string[] = [];
+    const hidden = new Set<string>();
+    const invalid: string[] = [];
+    for (const [id, panel] of Object.entries(this.saved?.panels ?? {})) {
+      if (id === "chat") continue;
+      const file = panel.params?.file as FileTabDescriptor | undefined;
+      if (
+        file
+          ? !this.callbacks.hasSource(file.source)
+          : !this.callbacks.known(id)
+      )
+        hidden.add(id);
+      else if (file && restore && !this.callbacks.known(id, panel.params))
+        invalid.push(id);
+      else live.push(id);
+    }
+    return { live, hidden, invalid };
+  }
+
+  panesChanged(): void {
+    const saved = this.saved;
+    if (!saved || this.pendingLayout || !this.host || this.applyingLayout)
+      return;
+    const { live, hidden } = this.classify();
+    for (const id of hidden) this.hidden.add(id);
+    if (
+      live.some((id) => this.hidden.has(id)) &&
+      Object.keys(this.host.save().panels).every(
+        (key) => key === "chat" || Object.hasOwn(saved.panels, key),
+      )
+    )
+      this.pendingLayout = { stored: true };
+  }
+
   userAction(): void {
     if (!this.enabled || this.preview) return;
-    this.pendingLayout = null;
-    this.callbacks.prepare([]);
+    if (this.pendingLayout && this.saved) {
+      this.pendingLayout.interacted = true;
+      this.restoreLayout();
+    } else this.pendingLayout = null;
+    if (!this.pendingLayout) this.callbacks.prepare([]);
     this.ownLayout = true;
     this.saveRequested = true;
     this.hostOwnerId = this.ownerId;
@@ -173,12 +224,16 @@ export class DesktopDock {
 
   private writeLayout(): boolean {
     if (!this.host || !this.ownerId) return false;
-    const layout = validWindowLayout(this.host.save(), (id, parameters) =>
-      id === "chat"
-        ? parameters === undefined
-        : this.callbacks.known(id, parameters),
-    );
+    let layout = validWindowLayout(this.host.save());
     if (!layout) return false;
+    if (this.saved && this.hidden.size) {
+      const merged = structuredClone(layout);
+      keepHidden(merged, this.saved, this.hidden);
+      layout = validWindowLayout(merged) ?? layout;
+    }
+    this.saved = layout;
+    for (const id of this.hidden)
+      if (!Object.hasOwn(layout.panels, id)) this.hidden.delete(id);
     conversationUiState.setPaneState(
       this.ownerId,
       WINDOW_LAYOUT_STATE_KEY,
@@ -189,21 +244,20 @@ export class DesktopDock {
     return true;
   }
 
-  // Invalid layouts use the explicit pane preference; user arrangements cancel pending restores.
+  // An early user action combines the pending grid with the panes already open.
   restoreLayout(available?: ReadonlySet<string>): boolean {
     const pending = this.pendingLayout;
     const host = this.host;
     if (!pending || !host || !this.enabled || this.applyingLayout)
       return this.ownLayout;
-    const layout = validWindowLayout(pending.value, (id, parameters) =>
-      id === "chat"
-        ? parameters === undefined
-        : this.callbacks.known(id, parameters),
-    );
+    const layout = this.saved;
+    const { live: ids, hidden, invalid } = this.classify(true);
+    this.hidden = hidden;
+    if (!pending.interacted && hidden.size && this.callbacks.starting())
+      return true;
     const replaceInvalid = pending.stored && layout === null;
     if (replaceInvalid && !available) return false;
     this.ownLayout = layout !== null;
-    const ids = Object.keys(layout?.panels || {}).filter((id) => id !== "chat");
     this.callbacks.prepare(ids);
     const rememberDefault = (): void => {
       if (pending.preferredPane && available?.has(pending.preferredPane))
@@ -213,15 +267,24 @@ export class DesktopDock {
     };
     this.applyingLayout = true;
     try {
-      if (layout && !this.callbacks.restore(ids)) return this.ownLayout;
+      if (layout) {
+        const restored = this.callbacks.restore(ids, pending.interacted);
+        if (!restored) return this.ownLayout;
+        invalid.push(...restored.skipped);
+        if (restored.kept.length) this.saveRequested = true;
+      }
       if (layout) host.show(CHAT_PANEL, true);
       if (layout || this.hostOwnerId !== this.ownerId || replaceInvalid)
         host.restore(layout, layout ? undefined : CHAT_PANEL);
+      for (const id of hidden) host.remove(id);
+      for (const id of invalid) host.remove(id);
       this.hostOwnerId = this.ownerId;
       host.show(CHAT_PANEL, true, this.takePlace("chat"));
       this.pendingLayout = null;
       if (replaceInvalid) rememberDefault();
       this.callbacks.refresh();
+      if (invalid.length || this.saveRequested)
+        this.saveRequested = !this.writeLayout();
       this.syncFocus();
     } catch (error) {
       const unusable = this.pendingLayout !== null;
@@ -347,6 +410,7 @@ export class DesktopDock {
     this.panes.classList.add("docked", "on");
     this.host = module.createDockHost(this.container, {
       element: (id) => (id === "chat" ? this.chat : this.callbacks.element(id)),
+      hasTabs: this.callbacks.hasTabs,
       action: (id) =>
         id === "chat"
           ? this.chat.classList.contains("fullscreen")
@@ -356,7 +420,10 @@ export class DesktopDock {
       fullscreen: (id) => this.callbacks.fullscreen(id),
       leaveFullscreen: () => this.callbacks.leaveFullscreen(),
       moved: () => this.syncFocus(),
-      changed: () => this.saveLayout(),
+      changed: () => {
+        this.callbacks.stageHidden();
+        this.saveLayout();
+      },
       arranged: () => {
         this.userAction();
         this.saveLayout();
@@ -441,8 +508,8 @@ export class DesktopDock {
     return place;
   }
 
-  fileChanged(id: string, title: string, file: FileTabDescriptor): void {
-    this.host?.updateFile(id, title, file);
+  panelChanged(id: string, title: string, file?: FileTabDescriptor): void {
+    this.host?.updatePanel(id, title, file);
   }
 
   show(id: string): void {

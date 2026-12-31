@@ -1,8 +1,5 @@
-// File-tool path variables. Recurse data lives on home: there $CHAT_DATA_DIR
-// expands to home's data folder; elsewhere it is refused with a hint to pass
-// environment: "<home>". $RECURSE_AGENT_TMPDIR is the target's scratch (as
-// bash there); no other leading variable becomes a literal `$...` folder.
-import { LOCAL_ENVIRONMENT } from "../../../environments";
+// File tools resolve the data folder only on home, and scratch on the target.
+import { LOCAL_ENVIRONMENT } from "../../../shared/environment_label";
 
 export interface HomeData {
   /** The environment holding the data folder. */
@@ -18,12 +15,17 @@ const HOME_VARIABLE =
 const LEADING_VARIABLE = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)/;
 
 /** Path argument `raw` of a call on environment `target`, expanded. Throws a refusal. */
-export function expandPath(raw: string, target: string, home: HomeData) {
+export function expandPath(
+  raw: string,
+  target: string,
+  home: HomeData,
+  tool: string,
+) {
   if (raw.includes("\0")) throw new Error("path contains a NUL byte");
   const onHome = target === home.label;
   if (!onHome && /^\$(CHAT_DATA_DIR\b|\{CHAT_DATA_DIR\})/.test(raw))
     throw new Error(
-      `Recurse data is on the ${home.label} environment; pass environment: "${home.label}"`,
+      `Recurse data is on the ${home.label} environment; ${tool === "env_vars" ? "use chdir with" : "pass"} environment: "${home.label}"`,
     );
   const path = raw.replace(
     HOME_VARIABLE,
@@ -40,7 +42,12 @@ export function expandPath(raw: string, target: string, home: HomeData) {
   );
   const unexpanded = LEADING_VARIABLE.exec(path);
   // This server's own environment keeps expanding its other variables.
-  if (unexpanded && !onHome && target !== LOCAL_ENVIRONMENT)
+  if (
+    unexpanded &&
+    !onHome &&
+    target !== LOCAL_ENVIRONMENT &&
+    tool !== "env_vars"
+  )
     throw new Error(
       `unknown variable $${unexpanded[1]} in path; on another environment file tools expand only $RECURSE_AGENT_TMPDIR`,
     );

@@ -70,13 +70,14 @@ async function tapPaint(page: Page, cid: string) {
     await browserExpect.poll(() => paint(attach)).not.toEqual(resting);
   };
   await hold();
-  await Promise.all([
-    page.waitForEvent("filechooser"),
-    touch.send("Input.dispatchTouchEvent", {
-      type: "touchEnd",
-      touchPoints: [],
-    }),
-  ]);
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  const sheet = page.getByRole("dialog", { name: "Add photos and files" });
+  await sheet.waitFor();
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "detached" });
   expect(await paint(attach)).toEqual(resting);
   await page.mouse.move(0, 0);
   expect(await paint(attach)).toEqual(resting);

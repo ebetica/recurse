@@ -20,6 +20,7 @@ import {
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { CODEMODE_CALLS_MAX, codemodeOverflow } from "../../../tool_projection";
 import { delayMsForStep, fmtWait } from "./backoff.ts";
 import { middleElide } from "./status.ts";
 
@@ -318,6 +319,8 @@ export function createScripts(options: ScriptsOptions) {
           });
         });
       await abortCalls(runtime, context);
+      if (ended && watches.get(input.scriptId) === watch)
+        watches.delete(input.scriptId);
       const result =
         "error" in settled
           ? textResult(`Script failed: ${String(settled.error)}`, true)
@@ -341,9 +344,25 @@ export function createScripts(options: ScriptsOptions) {
           doc.result = result as JsonObject;
           return { status: "running", checkpoint: { phase: "deliver" } };
         }
+        const details = result.details as JsonObject | undefined;
+        if (Array.isArray(details?.calls))
+          await tx.appendEntry(runtime.conversationId, {
+            kind: "recurse.script-calls",
+            data: {
+              caller: input.caller,
+              calls: details.calls.slice(0, CODEMODE_CALLS_MAX),
+              overflow: codemodeOverflow(details.calls) as JsonObject | null,
+            },
+          });
         const verb = result.isError ? "failed" : "finished";
         const message = `Script \`${input.scriptId}\` (${scriptLabel(input.code)}) ${verb}:\n${resultText(result)}`;
-        return { status: "running", checkpoint: { phase: "notify", message } };
+        return {
+          status: "running",
+          checkpoint: {
+            phase: "notify",
+            message,
+          },
+        };
       }, context);
     } finally {
       runtime.signal.removeEventListener("abort", quit);
@@ -373,7 +392,10 @@ export function createScripts(options: ScriptsOptions) {
         await runtime.commit(() => done("exit"), context);
       },
       notify: async (task, runtime, context) => {
-        const { message } = task.state.checkpoint as { message: string };
+        const { message } = task.state.checkpoint as Extract<
+          ScriptCheckpoint,
+          { phase: "notify" }
+        >;
         await options.notice(
           runtime,
           task.input.key,
@@ -514,6 +536,7 @@ export function createScripts(options: ScriptsOptions) {
     task: ScriptTask,
     call,
     running,
+    active: () => watches.size > 0,
     /** A wait timeout used `step`: move each script's next notice later. */
     waited(key: string, step: number): void {
       for (const watch of watches.values()) {

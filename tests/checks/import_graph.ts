@@ -1,12 +1,13 @@
 #!/usr/bin/env bun
-// Ratchet file/module SCCs and entry debt; omit type/lazy edges by default.
+// Ratchet file/module SCCs and entry debt; include literal import() but not types.
 // Nearest folder owns each file; nested folders are separate modules. Files
-// directly in src/, web/ and src/shared/ stand alone; index.ts re-exports only.
+// in src/, web/ and shared API roots stand alone; index.ts re-exports only.
 // Passing checks shrink the tracked baselines and ask you to commit them.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import ts from "typescript";
+import { pluginPackages } from "../../src/plugin_bundle";
 
 export async function checkImportGraph(
   args: string[] = [],
@@ -17,7 +18,8 @@ export async function checkImportGraph(
 Default: fail on regressions; after a passing check, shrink improved baselines and print which files to commit.
 --modules prints module debt JSON; --dot [--modules | --dirs] prints DOT.
 --cycles [--modules] prints SCCs; --height prints one longest module chain.
---dynamic includes literal import() edges and never writes baselines; type-only imports stay omitted.`);
+Literal import() edges count; type-only imports do not.
+Core cannot import a plugin (including types) or call one by name.`);
     return true;
   }
   const option = (name: string, fallback: string) => {
@@ -36,9 +38,8 @@ Default: fail on regressions; after a passing check, shrink improved baselines a
     root,
     option("--module-baseline", "tests/checks/import_modules_baseline.json"),
   );
-  const dynamic = args.includes("--dynamic");
   const optional = ["scripts", ["play", "ground"].join("")];
-  const files = ["src", "web", ...optional]
+  const files = ["src", "web", "tools", ...optional]
     .flatMap((dir) =>
       existsSync(resolve(root, dir))
         ? [
@@ -49,13 +50,27 @@ Default: fail on regressions; after a passing check, shrink improved baselines a
             .map((file) => `${dir}/${file}`)
             .filter(
               (file) =>
-                !/(?:^|\/)(?:node_modules|dist|vendor|tests|__tests__|fixtures)\/|\.(?:test|spec)\.|\.d\.[cm]?ts$/.test(
+                !/(?:^|\/)node_modules\/|^web\/(?:dist|vendor)\/|\.(?:test|spec)\./.test(
                   file,
                 ),
             )
         : [],
     )
     .sort();
+  let failures = 0;
+  const plugins = new Set<string>();
+  for (const manifest of new Bun.Glob(
+    "src/extensions/plugins/*/plugin.json",
+  ).scanSync({ cwd: root })) {
+    plugins.add(manifest.split("/")[3]!);
+    if (existsSync(resolve(root, dirname(manifest), "page"))) {
+      console.error(
+        `Source plugins do not support page/: ${dirname(manifest)}`,
+      );
+      failures++;
+    }
+  }
+  const shared = "src/extensions/plugins/shared";
   const known = new Set(files.map((file) => resolve(root, file)));
   const backendConfig = existsSync(resolve(root, "tsconfig.backend.json"));
   const configs = new Map<string, ts.CompilerOptions>();
@@ -97,6 +112,7 @@ Default: fail on regressions; after a passing check, shrink improved baselines a
     if (
       config === resolve(root, "tsconfig.json") &&
       !file.startsWith("web/") &&
+      !/^src\/extensions\/plugins\/[^/]+\/web[./-]/.test(file) &&
       backendConfig
     )
       config = resolve(root, "tsconfig.backend.json");
@@ -138,26 +154,101 @@ Default: fail on regressions; after a passing check, shrink improved baselines a
       languageVersion: ts.ScriptTarget.Latest,
       jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
     });
-    sources?.set(absolute, source);
     const edges = new Set<string>();
-    graph.set(file, edges);
+    if (!file.startsWith("tools/") && !source.isDeclarationFile) {
+      sources?.set(absolute, source);
+      graph.set(file, edges);
+    }
     const options = compilerOptions(file);
-    const add = (specifier: ts.Expression | undefined, lazy = false) => {
-      if (!specifier || !ts.isStringLiteralLike(specifier)) return;
-      const name = specifier.text;
-      if (!name.startsWith(".") && !options.paths && !options.baseUrl) return;
-      const target = ts.resolveModuleName(
+    const plugin = (path: string) =>
+      /^src\/extensions\/plugins\/(?!own\/)([^/]+)\//.exec(path)?.[1];
+    const owner = plugin(file);
+    const core =
+      (!owner || owner === "shared") && /^(src|web|tools|scripts)\//.test(file);
+    const resolveName = (name: string) => {
+      const self = name.startsWith("recurse/");
+      return ts.resolveModuleName(
         name,
-        absolute,
-        options,
+        self ? resolve(root, "package.json") : absolute,
+        self ? compilerOptions("package.json") : options,
         resolutionHost,
         resolutionCache,
       ).resolvedModule?.resolvedFileName;
+    };
+    const boundary = (specifier: ts.Expression | undefined) => {
+      if (!specifier) return;
+      const name = ts.isStringLiteralLike(specifier)
+        ? specifier.text
+        : core && ts.isTemplateExpression(specifier)
+          ? specifier.head.text + "…"
+          : undefined;
+      if (!name) return;
+      const destination = resolveName(name);
+      if (!owner && !destination && !name.startsWith(".")) return;
+      const path = relative(
+        root,
+        destination ?? resolve(dirname(absolute), name),
+      );
+      const target = plugin(path);
+      if (core && target && target !== "shared") {
+        console.error(`Core imports a plugin: ${file} → ${name}`);
+        failures++;
+        return;
+      }
+      if (!owner && !target) return;
+      if (
+        owner === "shared" &&
+        !target &&
+        name.startsWith(".") &&
+        /^(src|web)\//.test(path)
+      )
+        return;
+      if (
+        file === "src/extensions/plugins/mcp/contract.server.ts" &&
+        path.startsWith("node_modules/@earendil-works/") &&
+        name.startsWith(".")
+      )
+        return;
+      if (
+        name.startsWith(".") &&
+        !path.includes("/node_modules/") &&
+        (owner === target ||
+          (target &&
+            target !== "shared" &&
+            /^[^/]+\/contract(?:\.[jt]s)?$/.test(
+              path.slice("src/extensions/plugins/".length),
+            )))
+      )
+        return;
+      if (
+        (owner || target !== "shared") &&
+        (/^(?:node:|bun(?::|$))/.test(name) || pluginPackages.test(name))
+      )
+        return;
+      console.error(`Plugin import outside its interface: ${file} → ${name}`);
+      failures++;
+    };
+    const add = (specifier: ts.Expression | undefined, lazy = false) => {
+      if (!specifier || !ts.isStringLiteralLike(specifier)) return;
+      const name = specifier.text;
+      if (
+        !name.startsWith(".") &&
+        !name.startsWith("recurse/") &&
+        !options.paths &&
+        !options.baseUrl
+      )
+        return;
+      const target = resolveName(name);
       if (!target || !known.has(target)) return;
-      if (lazy) dynamicEdges++;
-      if (!lazy || dynamic) edges.add(relative(root, target));
+      if (lazy && graph.has(file)) dynamicEdges++;
+      edges.add(relative(root, target));
     };
     for (const statement of source.statements) {
+      if (
+        ts.isImportDeclaration(statement) ||
+        ts.isExportDeclaration(statement)
+      )
+        boundary(statement.moduleSpecifier);
       if (ts.isImportDeclaration(statement)) {
         const clause = statement.importClause;
         const bindings = clause?.namedBindings;
@@ -184,21 +275,70 @@ Default: fail on regressions; after a passing check, shrink improved baselines a
         add(statement.moduleSpecifier);
       } else if (
         ts.isImportEqualsDeclaration(statement) &&
-        !statement.isTypeOnly &&
         ts.isExternalModuleReference(statement.moduleReference)
       ) {
-        add(statement.moduleReference.expression);
+        boundary(statement.moduleReference.expression);
+        if (!statement.isTypeOnly) add(statement.moduleReference.expression);
       }
     }
     const visit = (node: ts.Node) => {
+      if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument))
+        boundary(node.argument.literal);
       if (
-        ts.isCallExpression(node) &&
-        node.expression.kind === ts.SyntaxKind.ImportKeyword
-      )
-        add(node.arguments[0], true);
+        core &&
+        ts.isNewExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "URL"
+      ) {
+        const arg = node.arguments?.[0];
+        if (arg && ts.isStringLiteralLike(arg) && arg.text.startsWith(".")) {
+          // Existing agent commands, Git hooks and v0.9.4 remote hooks run at their old paths.
+          const edge = `${file} → ${arg.text}`;
+          if (
+            edge !==
+              "tools/hooks.ts → ../src/extensions/plugins/hooks/run.ts" &&
+            edge !==
+              "src/extensions/extra/hooks/child.ts → ../../plugins/hooks/child.ts" &&
+            edge !==
+              "src/artifacts/publish_commit.ts → ../extensions/plugins/artifacts/publish_commit.ts"
+          )
+            boundary(arg);
+        }
+      }
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression;
+        const method = ts.isPropertyAccessExpression(callee)
+          ? callee.name.text
+          : ts.isIdentifier(callee)
+            ? callee.text
+            : "";
+        if (
+          core &&
+          /^(titleOf|pluginOn|turn|call|address|notify)$/.test(method)
+        ) {
+          for (const arg of node.arguments) {
+            if (!ts.isStringLiteralLike(arg) || !plugins.has(arg.text))
+              continue;
+            const edge = `${file} → ${method}("${arg.text}")`;
+            // Settings must be able to turn Hooks back on when it is unloaded.
+            if (edge === 'src/web/app.ts → turn("hooks")') continue;
+            console.error(`Core names a plugin: ${edge}`);
+            failures++;
+          }
+        }
+        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          boundary(node.arguments[0]);
+          add(node.arguments[0], true);
+        }
+        if (
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === "require"
+        )
+          boundary(node.arguments[0]);
+      }
       ts.forEachChild(node, visit);
     };
-    if (dynamic) visit(source);
+    visit(source);
   }
 
   const reachesSource = new Set(
@@ -258,7 +398,22 @@ Default: fail on regressions; after a passing check, shrink improved baselines a
   }
   const cycles = components(graph);
   const moduleOf = (file: string) =>
-    ["src", "web", "src/shared"].includes(dirname(file)) ? file : dirname(file);
+    // Existing hooks, including those on other machines, run this script directly.
+    file === "src/artifacts/publish_commit.ts" ||
+    file === "src/extensions/extra/hooks/child.ts" ||
+    /^src\/extensions\/plugins\/[^/]+\/commands\/[a-z][a-z0-9-]*\.ts$/.test(
+      file,
+    ) ||
+    [
+      "src",
+      "web",
+      "src/shared",
+      shared,
+      `${shared}/web`,
+      `${shared}/server`,
+    ].includes(dirname(file))
+      ? file
+      : dirname(file);
   const modules = new Map<string, Set<string>>();
   const bypasses: string[] = [];
   const entries: Record<string, number> = {};
@@ -269,11 +424,20 @@ Default: fail on regressions; after a passing check, shrink improved baselines a
         to = moduleOf(edge);
       if (from === to) continue;
       modules.get(from)!.add(to);
-      if (to !== edge && edge !== `${to}/index.ts`)
+      const contract =
+        (edge === `${to}/contract.ts` || edge === `${to}/contract.server.ts`) &&
+        to.startsWith("src/extensions/plugins/") &&
+        existsSync(resolve(root, to, "plugin.json"));
+      if (to !== edge && edge !== `${to}/index.ts` && !contract)
         bypasses.push(`${file} → ${edge}`);
     }
   for (const name of modules.keys()) {
     if (graph.has(name)) continue;
+    if (
+      name.startsWith("src/extensions/plugins/") &&
+      existsSync(resolve(root, name, "plugin.json"))
+    )
+      continue;
     const entry = `${name}/index.ts`;
     if (!graph.has(entry)) entries[name] = -1;
     else {
@@ -343,7 +507,6 @@ Default: fail on regressions; after a passing check, shrink improved baselines a
     return search(component[0]!)!;
   }
 
-  let failures = 0;
   const selected = args.includes("--modules") ? modules : graph;
   if (args.includes("--height")) {
     console.log(`module height: ${longest.length}\n${longest.join(" → ")}`);
@@ -410,7 +573,7 @@ Default: fail on regressions; after a passing check, shrink improved baselines a
           : `${count} statements other than named re-exports`;
       fail(`module entry: ${name}: ${reason}`);
     }
-    if (!failures && !dynamic) {
+    if (!failures) {
       const shrink = (file: string, next: unknown) => {
         writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
         console.log(
@@ -431,7 +594,7 @@ Default: fail on regressions; after a passing check, shrink improved baselines a
       `module graph: ${modules.size} modules, ${moduleCycles.length} cycles (${moduleCycles.reduce((sum, cycle) => sum + cycle.length, 0)} modules), ${bypasses.length} entry bypasses, ${Object.keys(entries).length} missing/non-thin entries; height ${longest.length}`,
     );
     console.log(
-      `import graph: ${graph.size} files, ${[...graph.values()].reduce((sum, edges) => sum + edges.size, 0)} edges, ${cycles.length} cycles (${cycles.reduce((sum, cycle) => sum + cycle.length, 0)} files); ${dynamic ? `${dynamicEdges} literal dynamic imports included` : "dynamic imports omitted"}`,
+      `import graph: ${graph.size} files, ${[...graph.values()].reduce((sum, edges) => sum + edges.size, 0)} edges, ${cycles.length} cycles (${cycles.reduce((sum, cycle) => sum + cycle.length, 0)} files); ${dynamicEdges} literal dynamic imports included`,
     );
   }
   return failures === 0;

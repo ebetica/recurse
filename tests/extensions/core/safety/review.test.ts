@@ -19,8 +19,8 @@ import {
   parseSafetyVerdict,
   reviewAction,
   safetyReviewSessionId,
-} from "../../../../src/extensions/core/safety/review.ts";
-import { ReviewHistory } from "../../../../src/extensions/core/safety/review-history.ts";
+} from "../../../../src/extensions/plugins/safety-review/review.ts";
+import { ReviewHistory } from "../../../../src/extensions/plugins/safety-review/review-history.ts";
 
 const verdictText = (v: { decision: "allow" | "deny"; reason: string }) =>
   v.decision === "deny" ? `DENY: ${v.reason}` : "OK";

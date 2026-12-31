@@ -142,9 +142,11 @@ export function replayProvider(
   {
     timeScale = 1,
     sseRequestText,
+    beforeUpgrade,
     verifyHeaders,
   }: {
     timeScale?: number;
+    beforeUpgrade?: () => Promise<void> | undefined;
     sseRequestText?: WeakMap<Record<string, unknown>, string>;
     verifyHeaders?: (headers: Pick<Headers, "has" | "get">) => void;
   } = {},
@@ -205,6 +207,7 @@ export function replayProvider(
       const url = new URL(request.url);
       const path = url.pathname + url.search;
       if (request.headers.get("upgrade") === "websocket") {
+        await beforeUpgrade?.();
         if (
           server.upgrade(request, { data: { path, headers: request.headers } })
         )

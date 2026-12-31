@@ -12,24 +12,36 @@ import type { SearchTarget, SyncStats } from "./types";
 
 export type BackfillWork =
   | { op: "start" }
-  | { op: "sync"; target: SearchTarget };
+  | { op: "sync"; target: SearchTarget }
+  | { op: "warm"; paths: string[] };
 export type BackfillReply =
-  | { id: number; value?: SyncStats }
+  | { id: number; value?: SyncStats | number }
   | { id: number; error: string };
 type Child = ReturnType<typeof Bun.spawn>;
+/** Far above the slowest read seen (2.7 s), so only a stuck child reaches it. */
+const WARM_DEADLINE_MS = 10_000;
 
-class BackfillProcess {
+/** One child, started by the first request, that reads stores in order: for
+ * search catch-up, or to warm them before the server's recovery check. */
+export class StartupReader {
   private starting?: Promise<Child>;
   private child?: Child;
   private failure?: Error;
+  /** Set once a warm() has reported that the child is gone. */
+  failed = false;
   private next = 0;
   private waiting = new Map<
     number,
-    PromiseWithResolvers<SyncStats | undefined>
+    PromiseWithResolvers<SyncStats | number | undefined>
   >();
   private shutdown?: Promise<void>;
+  private readonly gaveUp = Promise.withResolvers<void>();
 
-  constructor(private readonly processes: ProcessLifecycle) {}
+  constructor(
+    private readonly processes: ProcessLifecycle,
+    private readonly kind: "message-search" | "store-warm",
+    private readonly warmDeadlineMs = WARM_DEADLINE_MS,
+  ) {}
 
   private async spawn(): Promise<Child> {
     const [child] = await this.processes.spawnTracked<Child>(
@@ -37,7 +49,7 @@ class BackfillProcess {
         process.execPath,
         fileURLToPath(new URL("./backfill.worker.ts", import.meta.url)),
       ],
-      "message-search",
+      this.kind,
       {
         spawn: {
           stdin: "ignore",
@@ -56,8 +68,8 @@ class BackfillProcess {
     );
     this.child = child;
     void child.exited.then((code) => {
-      this.failure = new Error(
-        `Message search startup process exited (${code})`,
+      this.failure ??= new Error(
+        `Startup process ${this.kind} exited (${code})`,
       );
       for (const waiter of this.waiting.values()) waiter.reject(this.failure);
       this.waiting.clear();
@@ -65,13 +77,15 @@ class BackfillProcess {
     return child;
   }
 
-  private async request(work: BackfillWork): Promise<SyncStats | undefined> {
-    if (this.shutdown) throw new Error("Message search startup process closed");
+  private async request(
+    work: BackfillWork,
+  ): Promise<SyncStats | number | undefined> {
+    if (this.shutdown) throw new Error(`Startup process ${this.kind} closed`);
     if (this.failure) throw this.failure;
     const child = await (this.starting ??= this.spawn());
     if (this.failure) throw this.failure;
     const id = this.next++;
-    const waiter = Promise.withResolvers<SyncStats | undefined>();
+    const waiter = Promise.withResolvers<SyncStats | number | undefined>();
     this.waiting.set(id, waiter);
     try {
       slowSpan("search_backfill_send", undefined, () =>
@@ -90,16 +104,49 @@ class BackfillProcess {
 
   async sync(target: SearchTarget): Promise<SyncStats> {
     const stats = await this.request({ op: "sync", target });
-    if (!stats) throw new Error("Missing startup search progress");
+    if (typeof stats !== "object")
+      throw new Error("Missing startup search progress");
     return stats;
   }
 
+  /** Bring files the server is about to read into the page cache; returns the
+   * blocks read. A child that misses the deadline is given up for good. */
+  async warm(paths: string[]): Promise<number> {
+    const timer = setTimeout(() => {
+      this.failure ??= new Error(
+        `Startup process ${this.kind} did not answer in ${this.warmDeadlineMs} ms`,
+      );
+      this.gaveUp.resolve();
+      void this.close();
+    }, this.warmDeadlineMs);
+    try {
+      const blocks = await Promise.race([
+        this.request({ op: "warm", paths }),
+        this.gaveUp.promise.then(() => {
+          throw this.failure;
+        }),
+      ]);
+      return Number(blocks);
+    } catch (error) {
+      this.failed = this.failure !== undefined;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Stops the child; does not wait for one that was given up. */
   close(): Promise<void> {
-    return (this.shutdown ??= (async () => {
-      const child = this.child ?? (await this.starting?.catch(() => undefined));
-      if (child && (await this.processes.cleanupProcessObject(child)) === false)
-        throw new Error("Message search startup process survived shutdown");
-    })());
+    return (this.shutdown ??= Promise.race([
+      this.stopChild(),
+      this.gaveUp.promise,
+    ]));
+  }
+
+  private async stopChild(): Promise<void> {
+    const child = this.child ?? (await this.starting?.catch(() => undefined));
+    if (child && (await this.processes.cleanupProcessObject(child)) === false)
+      throw new Error(`Startup process ${this.kind} survived shutdown`);
   }
 }
 
@@ -113,7 +160,7 @@ export async function backfillMessageSearch(options: {
   log(event: string, fields: Record<string, unknown>): void;
 }): Promise<void> {
   const finish = options.search.backfillStarted();
-  const child = new BackfillProcess(options.processes);
+  const child = new StartupReader(options.processes, "message-search");
   const abort = () => void child.close().catch(() => {});
   options.signal.addEventListener("abort", abort, { once: true });
   let complete = false;

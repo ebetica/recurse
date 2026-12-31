@@ -15,6 +15,11 @@ export class PermissionRefused extends Error {
   override name = "PermissionRefused";
 }
 
+export interface Requested {
+  creator: string;
+  set: PermissionSet;
+}
+
 export interface Created {
   record: PermissionRecord;
   /** The effort the child runs at, lowered to the creator's maxEffort. */
@@ -30,14 +35,14 @@ export interface Created {
  * Resolve `request` (the default when empty) and narrow it by `creator`'s set;
  * a null creator is the user, who may give any set.
  */
-export function createPermissions(
+export async function createPermissions(
   sets: PermissionSets,
   request: PermissionRequest,
   creator: PermissionRecord | null,
   effort: number | null,
   creatorLevel: number | null,
-): Created {
-  const asked = sets.resolve(request);
+): Promise<Created> {
+  const asked = await sets.resolve(request);
   if (creator === null)
     return {
       record: { name: asked.name, set: asked.set },
@@ -59,14 +64,20 @@ export function createPermissions(
       dropped.push(`effort: ${effort} (yours: maxEffort ${max})`);
     childEffort = max;
   }
+  // The creator's folders come along with a set that lists none.
+  const extra = set.folders && !asked.set.folders;
   const name =
-    explicit || same(set, asked.set)
+    (explicit && !extra) || same(set, asked.set)
       ? asked.name
       : same(set, creator.set)
         ? creator.name
         : "custom";
   return {
-    record: { name, set, ...(dropped.length && { narrowed: dropped }) },
+    record: {
+      name,
+      set,
+      ...(dropped.length && { narrowed: dropped }),
+    },
     effort: childEffort,
     warning: dropped.length
       ? narrowingWarning(name, creator.name, dropped)

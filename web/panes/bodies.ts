@@ -1,24 +1,26 @@
 // Retained bodies must stay scoped to the pane, owner and plugin key.
+import { phoneScreenChanged } from "../navigation/index.js";
+import { stageOpenComment } from "../comments.js";
+import { selectionCommentOwner } from "../comments/selection-draft/index.js";
 import type { ConversationUiStateStore } from "../conversation-ui-state/store.js";
 import type { PaneContext, PaneDef } from "../types.js";
+import { isSkipped } from "../../src/shared/extension_points/index.js";
+import { tabOwners } from "./file-tabs.js";
 import { PaneInstanceCache } from "./cache.js";
 import { forgetFocusWhenReady } from "./loading.js";
 import { retainPanePowerbar } from "./powerbar.js";
 import { capturePaneViewState, PaneViewStateLifecycle } from "./view-state.js";
 
 export function createPaneBodies({
-  paneDefinitions,
   buildCtxFor,
   conversationUiState,
-  stageOpenComment,
   isMobile,
 }: {
-  paneDefinitions: () => PaneDef[];
   buildCtxFor: (id: string) => PaneContext;
   conversationUiState: ConversationUiStateStore;
-  stageOpenComment: (body: HTMLElement) => void;
   isMobile: () => boolean;
 }) {
+  const mounted = new Map<string, PaneDef>();
   const bodies = new Map<string, HTMLElement>();
   const cachedPaneScroll = new WeakMap<HTMLElement, number>();
   const paneOwners = new Map<string, string>();
@@ -29,7 +31,7 @@ export function createPaneBodies({
 
   function capture(id: string): void {
     const body = bodies.get(id),
-      definition = paneDefinitions().find((p) => p.id === id);
+      definition = mounted.get(id);
     const ownerId = paneOwners.get(id),
       agentId = paneAgents.get(id);
     if (!body || !definition || !ownerId || !agentId) return;
@@ -52,13 +54,13 @@ export function createPaneBodies({
   ) {
     if (!definition.cache) return null;
     try {
+      const declared = definition.cache.key(context);
       const instanceKey =
-        definition.cache.key(context) ??
-        (heldForBack === id ? `back:${context.agentId}` : null);
+        declared ?? (heldForBack === id ? `back:${context.agentId}` : null);
       return typeof instanceKey === "string" &&
         instanceKey.length > 0 &&
         instanceKey.length <= 256
-        ? { paneId: id, ownerId, instanceKey }
+        ? { paneId: id, ownerId, instanceKey, forBack: declared == null }
         : null;
     } catch {
       return null;
@@ -88,9 +90,10 @@ export function createPaneBodies({
     const body = bodies.get(id),
       ownerId = paneOwners.get(id),
       agentId = paneAgents.get(id);
-    const definition = paneDefinitions().find((p) => p.id === id);
+    const definition = mounted.get(id);
     if (holdForBack && definition?.cache) heldForBack = id;
     if (body) stageOpenComment(body);
+    mounted.delete(id);
     bodies.delete(id);
     paneOwners.delete(id);
     paneAgents.delete(id);
@@ -106,9 +109,15 @@ export function createPaneBodies({
     );
     const context = buildCtxFor(agentId);
     const scope = paneCacheScope(id, ownerId, context, definition);
-    if (scope) {
+    if (scope && !definition.plugin?.aborted) {
       if (definition.cache.keepConnected) parkPaneBody(body);
-      paneInstances.put(scope, body, context, definition.cache);
+      paneInstances.put(
+        scope,
+        body,
+        context,
+        definition.cache,
+        definition.plugin,
+      );
     } else
       try {
         definition.cache.dispose?.(body, context);
@@ -148,6 +157,7 @@ export function createPaneBodies({
       }
       delete body.dataset.paneParked;
     } else col.appendChild(body);
+    mounted.set(id, p);
     bodies.set(id, body);
     paneOwners.set(id, ownerId);
     paneAgents.set(id, ctx.agentId);
@@ -175,16 +185,73 @@ export function createPaneBodies({
     }
   }
 
+  function stageHidden() {
+    const owner = selectionCommentOwner();
+    if (
+      owner?.closest(".pane-col") &&
+      (owner.closest("#panes[inert]") ||
+        !owner.checkVisibility({ checkVisibilityCSS: true }))
+    )
+      stageOpenComment(owner);
+  }
+  phoneScreenChanged.on(stageHidden);
+  addEventListener("pagehide", () => {
+    const owner = selectionCommentOwner();
+    if (owner) stageOpenComment(owner);
+  });
   return {
+    stageHidden,
     get: (id: string) => bodies.get(id),
+    canClose(id: string, retry: () => void) {
+      const body = bodies.get(id);
+      const guard = mounted.get(id)?.guardClose;
+      return (
+        !body ||
+        !guard ||
+        guard(body, () => {
+          if (bodies.get(id) === body) retry();
+        })
+      );
+    },
     keys: () => bodies.keys(),
+    // Keep the mounted editor and its close guard, not the skipped plugin's refresh callbacks.
+    held() {
+      const held: PaneDef[] = [];
+      for (const { plugin, id, title, guardClose } of mounted.values())
+        if (
+          plugin &&
+          !plugin.aborted &&
+          guardClose &&
+          isSkipped(tabOwners.get(plugin)!)
+        )
+          held.push({ id, title, guardClose, plugin });
+      return held;
+    },
     capture,
+    discardStopped(
+      remount: (id: string, column: HTMLElement) => HTMLElement | undefined,
+    ) {
+      paneInstances.discardStopped();
+      for (const [id, def] of mounted) {
+        if (!def.plugin?.aborted) continue;
+        const previous = bodies.get(id)!;
+        const column = previous.closest<HTMLElement>(".pane-col");
+        capture(id);
+        unmount(id);
+        if (column) {
+          column.replaceChildren();
+          const next = remount(id, column);
+          if (next) {
+            cachedPaneScroll.set(next, cachedPaneScroll.get(previous) ?? 0);
+            restoreScroll(isMobile());
+          }
+        }
+      }
+    },
     unmount,
     mount,
     restoreScroll,
     retains: (id: string, ownerId?: string) =>
       paneInstances.retains(id, ownerId),
-    invalidate: (id: string, instanceKey?: string) =>
-      paneInstances.invalidate(id, instanceKey),
   };
 }

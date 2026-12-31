@@ -2,10 +2,15 @@
 // and warning states, chips/working dot, and selection's freshness promise.
 // Empty-list/draft renders share these controls. Focused reads own freshness
 // state; stop-view.ts decides Stop availability.
+import { showPeopleHere } from "../people-here.js";
 import { queuedDescription } from "../agent-status.js";
 import { isTakenOver } from "../active-agents.js";
 import { backendFor } from "../backends/index.js";
-import { savedSends, outboxBubbles } from "../composer/outbox.js";
+import {
+  outboxBubbles,
+  savedSends,
+  waitingFilesT,
+} from "../composer/outbox.js";
 import {
   beginCopyFeedback,
   copyFeedbackIsCurrent,
@@ -36,22 +41,22 @@ import { state } from "../state.js";
 import { can } from "../access.js";
 import { resetVEye, takeToolDetailConversation } from "./thread.js";
 import { paintComposerRunState, selectedCanStop } from "./stop-view.js";
-import { userBubble } from "../thread-render/index.js";
+import {
+  namedBubble,
+  personMessage,
+  showQuestions,
+} from "../thread-render/index.js";
 import { copyText, toolDetailStore } from "../tool_details.js";
 import { type Conversation } from "../types.js";
 import { kidsBadge } from "../util.js";
 import { html, render } from "lit";
 import { showDraftTags } from "./draft-tags.js";
 import { showDraftPermissions } from "./draft-permissions.js";
+import { paintPermissionsChip } from "./permissions-chip.js";
 import { showDraftEnvironment } from "./draft-environment.js";
 import { shortEnvironmentLabel } from "../../src/shared/environment_label/index.js";
-import { environmentChip, onEnvironmentsChange } from "../environments.js";
+import { environmentChip } from "../environments.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
-import {
-  knownPermissionSets,
-  onPermissionSetsChange,
-  permissionSets,
-} from "../permission-sets.js";
 
 const DRAFT = "__draft__";
 const row = $("#safety-row")!;
@@ -90,6 +95,7 @@ function showConversationSafety(conv: Conversation | null): void {
     btn.disabled = true;
     return;
   }
+  const disabled = conv.safety_plugin_off;
   const known = desiredOff(conv);
   const {
     desired,
@@ -108,8 +114,9 @@ function showConversationSafety(conv: Conversation | null): void {
   warning.title = status;
   warning.setAttribute("aria-label", status);
   warning.hidden = !(desired || effective || reason);
-  const note =
-    known === undefined
+  const note = disabled
+    ? "Safety review is off in Settings → Plugins"
+    : known === undefined
       ? "Checking whether safety review is on…"
       : reason
         ? status
@@ -123,18 +130,19 @@ function showConversationSafety(conv: Conversation | null): void {
       (pending ? ", next turn" : "") +
       (reason ? `, unavailable: ${reason}` : ""),
   );
-  btn.disabled = busy || known === undefined;
+  btn.disabled = !!disabled || busy || known === undefined;
   label.textContent = text;
   btn.classList.toggle("unavailable", Boolean(reason));
-  btn.title =
-    (reason ? `Safety review unavailable: ${reason}. ` : "") +
-    (pending
-      ? desired
-        ? "This turn is still reviewed; review turns off from the next turn"
-        : "This turn still skips review; review turns back on from the next turn"
-      : desired
-        ? "Turn per-action safety review back on"
-        : "Skip per-action safety review for this conversation");
+  btn.title = disabled
+    ? note
+    : (reason ? `Safety review unavailable: ${reason}. ` : "") +
+      (pending
+        ? desired
+          ? "This turn is still reviewed; review turns off from the next turn"
+          : "This turn still skips review; review turns back on from the next turn"
+        : desired
+          ? "Turn per-action safety review back on"
+          : "Skip per-action safety review for this conversation");
 }
 
 function hideSafety(): void {
@@ -265,6 +273,7 @@ btn.onclick = async () => {
     const r = await backendFor(id).call(
       "POST /api/conversations/{cid}/safety",
       { params: { cid: parseConversationId(id).cid }, body: { off: desired } },
+      { timeoutMs: 30_000 },
     );
     data = (await r.json().catch(() => null)) as SafetyReply | null;
   } catch {
@@ -342,10 +351,14 @@ export async function requestTakeoverToggle(
   renderAgentList();
   try {
     const backend = backendFor(id);
-    const r = await backend.call("POST /api/conversations/{cid}/take-over", {
-      params: { cid: parseConversationId(id).cid },
-      body: { taken_over: desired },
-    });
+    const r = await backend.call(
+      "POST /api/conversations/{cid}/take-over",
+      {
+        params: { cid: parseConversationId(id).cid },
+        body: { taken_over: desired },
+      },
+      { timeoutMs: 30_000 },
+    );
     if (!r.ok) throw new Error("take over failed");
     const applied = await r.json();
     const took = applied.taken_over === true;
@@ -495,6 +508,7 @@ function clearConversationChrome(id: string): void {
   hideModel();
   hideSafety();
   paintTakeoverControl(null);
+  showQuestions();
 
   $("#conv-status")!.classList.remove("running");
   $("#chip-kids")!.classList.remove("on");
@@ -542,7 +556,7 @@ export function renderColdOutbox(id: string): void {
       html`<div class="history-unavailable" role="alert" data-cold-outbox>
           ${reason}
         </div>
-        ${outboxBubbles(id)}`,
+        ${outboxBubbles(id, [])}`,
       msgsEl,
     );
     return;
@@ -551,50 +565,19 @@ export function renderColdOutbox(id: string): void {
     if (msgsEl.querySelector("[data-cold-outbox]")) render(html``, msgsEl);
     return;
   }
-  render(html`<div data-cold-outbox>${outboxBubbles(id)}</div>`, msgsEl);
+  render(html`<div data-cold-outbox>${outboxBubbles(id, [])}</div>`, msgsEl);
   inputEl.disabled = false;
   applyFreshness();
 }
 
-// The agent's permission set, when it isn't the one new agents get by default.
-function paintPermissionsChip(id: string): void {
-  const chip = $("#chip-permissions")!;
-  const stored = state.nodes[id]?.permissions;
-  const name = stored?.name ?? "permissive";
-  const sets = knownPermissionSets();
-  if (!sets) void permissionSets();
-  const shown = !!sets && name !== sets.default;
-  chip.classList.toggle("on", shown);
-  if (!shown) return;
-  const lines = Array.isArray(stored?.narrowed) ? stored.narrowed : [];
-  const narrowed = stored?.narrowed === true || lines.length > 0;
-  chip.textContent = narrowed ? `${name} (narrowed)` : name;
-  const detail = [
-    `Permissions: ${name}`,
-    ...(lines.length ? ["Not applied:", ...lines] : []),
-  ].join("\n");
-  chip.title = detail;
-  chip.setAttribute("aria-label", detail);
-}
-onPermissionSetsChange(() => {
-  const conv = state.currentConv;
-  if (conv && conv.id === state.selectedId) paintPermissionsChip(conv.id);
-});
-
 // The agent's environment label, when it runs commands on another environment.
 function paintEnvironmentChip(id: string): void {
   const chip = $("#chip-environment")!;
-  const label = parseConversationId(id).label
-    ? null
-    : environmentChip(state.nodes[id]?.machine);
+  const label = environmentChip(state.nodes[id]?.machine);
   chip.classList.toggle("on", !!label);
   chip.textContent = label ? shortEnvironmentLabel(label) : "";
   chip.title = label ? `Environment: ${label}` : "";
 }
-onEnvironmentsChange(() => {
-  if (state.selectedId && state.selectedId !== DRAFT)
-    paintEnvironmentChip(state.selectedId);
-});
 
 // Completes tree-derived chrome when the conversation read wins.
 let chromeAwaitingNode: string | null = null;
@@ -619,6 +602,7 @@ export function updateChrome(conv: Conversation): void {
   kids.classList.toggle("on", kidCount > 0);
   paintPermissionsChip(conv.id);
   paintEnvironmentChip(conv.id);
+  showPeopleHere();
   $("#conv-status")!.classList.toggle("running", conv.status === "running");
   const q = (conv.pending || []).length;
   const queued = $("#chip-queued")!;
@@ -742,7 +726,10 @@ export function renderDraft(): void {
       ? html` ${pending.map(
             (m) =>
               html`<div class="msg user pending">
-                <div class="bubble">${userBubble(m.content)}</div>
+                ${namedBubble(null, [
+                  personMessage(m, DRAFT),
+                  m.files ? waitingFilesT(m.files) : "",
+                ])}
               </div>`,
           )}
           <div class="msg assistant">

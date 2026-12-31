@@ -1,5 +1,5 @@
 import type { ViewPage, ViewRow } from "../../src/shared/conversation_view";
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdtempSync,
@@ -22,7 +22,12 @@ import {
   type MutableModels,
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
+import {
+  AgentDoc,
+  Harness,
+  InboxDoc,
+  LiveDoc,
+} from "@earendil-works/pi-durable";
 import {
   DurableHost,
   type DurableHostDeps,
@@ -38,8 +43,11 @@ import {
 } from "../../src/observability/runtime_logging.ts";
 import {
   fauxHost,
+  groupAlive,
   held,
   idle,
+  processAlive,
+  rows,
   testDeps,
   until,
 } from "./fixtures/durable_host/host.ts";
@@ -77,12 +85,6 @@ function fauxModels() {
   return { faux, models };
 }
 
-const rows = async (host: DurableHost, cid: string) =>
-  (await host.view(cid, { limit: 50 })).blocks.map((b) => [
-    b.role,
-    b.kind === "tool_call" ? `${String(b.name)}:${String(b.result)}` : b.text,
-  ]);
-
 function stopDeps(host: DurableHost, records: Record<string, Rec>) {
   const piPath = () => {
     throw new Error("a Durable stop reached the Pi path");
@@ -105,49 +107,6 @@ function stopDeps(host: DurableHost, records: Record<string, Rec>) {
       stopProcesses: (cid) => host.stopProcesses(cid, { idleOnly: true }),
     },
   );
-}
-
-function* procStats() {
-  for (const name of readdirSync("/proc")) {
-    if (!/^\d+$/.test(name)) continue;
-    let stat: string;
-    try {
-      stat = readFileSync(`/proc/${name}/stat`, "utf8");
-    } catch {
-      continue;
-    }
-    const comm = stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"));
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    if (fields[0] !== "Z")
-      yield {
-        pid: Number(name),
-        comm,
-        parent: Number(fields[1]),
-        group: Number(fields[2]),
-      };
-  }
-}
-
-function daemonsOf(parent: number): number[] {
-  const found: number[] = [];
-  for (const proc of procStats())
-    if (proc.comm === "pi-env" && proc.parent === parent) found.push(proc.pid);
-  return found;
-}
-
-function processAlive(pid: number): boolean {
-  try {
-    return !readFileSync(`/proc/${pid}/stat`, "utf8")
-      .slice(-80)
-      .includes(") Z ");
-  } catch {
-    return false;
-  }
-}
-
-function groupAlive(pgid: number): boolean {
-  for (const proc of procStats()) if (proc.group === pgid) return true;
-  return false;
 }
 
 async function shellGroup(host: DurableHost, cid: string): Promise<number> {
@@ -342,6 +301,26 @@ describe("DurableHost", () => {
     } finally {
       await host.close();
     }
+    const { faux, models: known } = fauxModels();
+    const answer = held(fauxAssistantMessage("stopped"));
+    faux.setResponses([answer.step]);
+    let selection = "faux/faux-1";
+    const queued = hostFor({ c1: record("c1", root) }, known, {
+      settings: () => [selection, "off"],
+    });
+    const activity = join(queued.storagePath("c1"), "..", "activity");
+    try {
+      await queued.send("c1", "hi", "r1");
+      await answer.started;
+      await queued.send("c1", "waits for a model", "r2");
+      await until(() => existsSync(activity));
+      selection = "missing/model";
+      await queued.stop("c1");
+      await until(() => queued.metadata("c1").pending[0]?.error !== undefined);
+    } finally {
+      await queued.close();
+    }
+    expect(existsSync(activity)).toBe(false);
   });
 
   // Regression: #2626 slow opens include environment and storage detail fields.
@@ -555,6 +534,11 @@ describe("DurableHost", () => {
       expect(
         (host as unknown as { liveRows: Map<string, unknown> }).liveRows.size,
       ).toBe(0);
+      harness.close = async (ctx) => {
+        await close(ctx);
+        throw new Error("failed after sealing");
+      };
+      expect(await host.retire("c1", 5000)).toBe(false);
       harness.close = close;
       expect(await host.retire("c1", 5000)).toBe(true);
       await expect(harness.inspect(context)).rejects.toThrow();
@@ -762,7 +746,7 @@ describe("DurableHost", () => {
         await viewing.promise;
         expire.resolve();
         await host.serial("c1", async () => {});
-        expect(host.opened.has("c1")).toBe(true);
+        expect(host.hasSession("c1")).toBe(true);
         read.resolve();
         expect(JSON.stringify(await page)).toContain("first reply");
       } finally {
@@ -825,7 +809,33 @@ describe("DurableHost", () => {
         "assistant",
         "last reply",
       ]);
+      const expiring = await host.open("c1");
+      const fork = expiring.conversation.fork.bind(expiring.conversation);
+      const closing = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const captures = expiring.captures.close.bind(expiring.captures);
+      expiring.captures.close = async () => {
+        closing.resolve();
+        await resume.promise;
+        return captures();
+      };
+      expiring.conversation.fork = async (...args) => {
+        await closing.promise;
+        return fork(...args);
+      };
+      Object.assign(records, {
+        side: { ...record("side", root), side_of: "c1" },
+      });
+      try {
+        const failure = await host.open("side").then(() => "", String);
+        expect(failure).toContain("main conversation closed");
+      } finally {
+        resume.resolve();
+      }
+      await expiring.harness.closed;
       const beforeClear = await host.open("c1");
+      expect((await host.open("side")).harness).toBe(beforeClear.harness);
+      expect(await host.retire("side")).toBe(true);
       await host.clear("c1");
       await until(
         async () => (await host.open("c1")).harness !== beforeClear.harness,
@@ -834,6 +844,235 @@ describe("DurableHost", () => {
       await cleared.harness.closed;
       await until(() => descriptors().length === 0);
     } finally {
+      await host.close();
+    }
+  });
+
+  // Regression: #4626 A failed open lost the Harness when cleanup also failed.
+  test("an unfinished open closes before another Harness starts", async () => {
+    const { host, faux, records, work } = fauxHost(
+      mkdtempSync(join(root, "partial-")),
+    );
+    const { runtime } = await import("../../src/agents/durable/host/load");
+    const worker = host.sqlite(await runtime());
+    const database = worker.openDatabase.bind(worker);
+    const stores = [host.storagePath("c1"), host.storagePath("c2")];
+    const failures: string[] = [];
+    worker.openDatabase = async (...args) => {
+      const db = await database(...args);
+      const [path, , , readOnly] = args;
+      if (readOnly || !stores.includes(path)) return db;
+      const close = db.close.bind(db);
+      db.close = async () => {
+        await close();
+        if (broken) {
+          failures.push(path);
+          throw new Error("storage close failed");
+        }
+      };
+      return db;
+    };
+    const open = Harness.open;
+    let opens = 0;
+    let first: Harness | undefined;
+    let broken = false;
+    let release = false;
+    Harness.open = async (...args) => {
+      opens++;
+      if (broken)
+        args[0].scanTasks = async () => {
+          throw new Error("tasks unavailable");
+        };
+      const harness = await open.apply(Harness, args);
+      if (opens === 1) {
+        first = harness;
+        const close = harness.close.bind(harness);
+        harness.root = async () => {
+          throw new Error("root unavailable");
+        };
+        harness.close = async (ctx) => {
+          if (!release) throw new Error("cleanup unavailable");
+          return close(ctx);
+        };
+      }
+      return harness;
+    };
+    try {
+      await expect(host.open("c1")).rejects.toThrow("root unavailable");
+      await expect(host.open("c1")).rejects.toThrow("cleanup unavailable");
+      expect(opens).toBe(1);
+      release = true;
+      faux.setResponses([fauxAssistantMessage("recovered")]);
+      await host.send("c1", "retry", "input");
+      await first!.closed;
+      await until(idle(host));
+      expect(await rows(host, "c1")).toContainEqual(["assistant", "recovered"]);
+      const { harness } = await host.open("c1");
+      broken = true;
+      const result = await harness.close(context).catch((error) => error);
+      expect(String(result)).toContain("storage close failed");
+      await expect(host.open("c1")).rejects.toThrow("Restart Recurse");
+      records.c2 = record("c2", work);
+      await expect(host.open("c2")).rejects.toThrow("tasks unavailable");
+      await expect(host.open("c2")).rejects.toThrow("Restart Recurse");
+      expect(failures).toEqual(stores);
+    } finally {
+      Harness.open = open;
+      release = true;
+      await first?.close(context);
+      const result = await host.close().catch((error) => error);
+      if (broken) expect(String(result)).toContain("Restart Recurse");
+    }
+  });
+
+  // Regression: #4606 A failed clear left new messages in archived storage.
+  test.each([false, true])(
+    "a failed clear close keeps the next reply across restart (sealed=%s)",
+    async (sealed) => {
+      const { faux, models } = fauxModels();
+      const records = { c1: record("c1", root) };
+      const dataDir = mkdtempSync(join(root, "clear-"));
+      const failed = Promise.withResolvers<void>();
+      const host = hostFor(records, models, {
+        dataDir,
+        log: (event) => {
+          if (event === "durable_clear_failed") failed.resolve();
+        },
+      });
+      try {
+        faux.setResponses([
+          fauxAssistantMessage("one"),
+          fauxAssistantMessage("two"),
+        ]);
+        await host.send("c1", "before", "r1");
+        await until(idle(host));
+        const { harness } = await host.open("c1");
+        const close = harness.close.bind(harness);
+        harness.close = async (ctx) => {
+          if (sealed) await close(ctx);
+          throw new Error("injected close failure");
+        };
+        try {
+          await host.clear("c1");
+          await failed.promise;
+        } finally {
+          harness.close = close;
+        }
+        await host.open("c1");
+        await until(() => !host.pendingActions("c1").includes("clear"));
+        await host.send("c1", "after", "r2");
+        await until(idle(host));
+      } finally {
+        await host.close();
+      }
+      const next = hostFor(records, models, { dataDir });
+      try {
+        expect(await rows(next, "c1")).toEqual([
+          ["user", "after"],
+          ["assistant", "two"],
+        ]);
+      } finally {
+        await next.close();
+      }
+    },
+  );
+
+  // Regression: #4606 Deletion retired storage still open for shutdown cleanup.
+  test("retire defers while shutdown reads a sealed session's commands", async () => {
+    const { models } = fauxModels();
+    const records = { c1: record("c1", root) };
+    const failed = Promise.withResolvers<void>();
+    const reading = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const host = hostFor(records, models, {
+      log: (event) => {
+        if (event === "durable_clear_failed") failed.resolve();
+      },
+    });
+    try {
+      const { harness } = await host.open("c1");
+      const close = harness.close.bind(harness);
+      harness.close = async (ctx) => {
+        await close(ctx);
+        throw new Error("injected cleanup failure");
+      };
+      try {
+        await host.clear("c1");
+        await failed.promise;
+      } finally {
+        harness.close = close;
+      }
+      const load = host.models.bind(host);
+      host.models = async () => {
+        reading.resolve();
+        await gate.promise;
+        return load();
+      };
+      try {
+        void host.close();
+        await reading.promise;
+      } finally {
+        host.models = load;
+      }
+      records.c1.reap_deferred = true;
+      expect(await host.retire("c1")).toBe(false);
+      expect(existsSync(host.storagePath("c1"))).toBe(true);
+    } finally {
+      gate.resolve();
+      await host.close();
+    }
+  });
+
+  // Regression: #4606 Deletion closed the idle Harness a second time.
+  test("retire joins an idle close instead of closing twice", async () => {
+    const { models } = fauxModels();
+    const records = { c1: record("c1", root) };
+    const host = hostFor(records, models, { harnessIdleMs: 100 });
+    const gate = Promise.withResolvers<void>();
+    try {
+      const { harness } = await host.open("c1");
+      const close = harness.close.bind(harness);
+      harness.close = async (ctx) => {
+        await close(ctx);
+        await gate.promise;
+      };
+      await harness.closed;
+      records.c1.reap_deferred = true;
+      expect(await host.retire("c1", 0)).toBe(false);
+      expect(existsSync(host.storagePath("c1"))).toBe(true);
+      const retired = host.retire("c1");
+      gate.resolve();
+      expect(await retired).toBe(true);
+    } finally {
+      gate.resolve();
+      await host.close();
+    }
+  });
+
+  // Regression: #4606 One idle close blocked shutdown of every agent's commands.
+  test("shutdown stops other shells during an idle close", async () => {
+    const { faux, models } = fauxModels();
+    const records = { c1: record("c1", root), c2: record("c2", root) };
+    const host = hostFor(records, models, { harnessIdleMs: 100 });
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    try {
+      const { harness } = await host.open("c1");
+      const close = harness.close.bind(harness);
+      harness.close = async (ctx) => {
+        started.resolve();
+        await gate.promise;
+        return close(ctx);
+      };
+      await started.promise;
+      faux.setResponses([startShell(), fauxAssistantMessage("started")]);
+      await host.send("c2", "start shell", "r2");
+      const pgid = await shellGroup(host, "c2");
+      expect(groupAlive(pgid)).toBe(true);
+      void host.close();
+      await until(() => !groupAlive(pgid));
+    } finally {
+      gate.resolve();
       await host.close();
     }
   });
@@ -876,13 +1115,70 @@ describe("DurableHost", () => {
     await host.send("c1", "start a shell", "r1");
     const pgid = await shellGroup(host, "c1");
     expect(groupAlive(pgid)).toBe(true);
+    await until(() => host.runningCount() === 0);
+    const activity = join(host.storagePath("c1"), "..", "activity");
     const failed = await host.close().then(
       () => null,
       (error: unknown) => String(error),
     );
     expect(failed).toBeNull();
     expect(groupAlive(pgid)).toBe(false);
+    expect(existsSync(activity)).toBe(true);
   }, 20_000);
+
+  // Feature: #4425 nothing waits for what a finished command left running
+  test("a tool's leftover helper lets the server sleep, a leftover server keeps it awake, and neither is awaited", async () => {
+    const { faux, models } = fauxModels();
+    const leave = (command: string) =>
+      fauxAssistantMessage(fauxToolCall("bash", { command }), {
+        stopReason: "toolUse",
+      });
+    faux.setResponses([
+      leave("setsid sleep 60 >/dev/null 2>&1 & echo helper"),
+      fauxAssistantMessage("helped"),
+      leave("sleep 60 & echo server"),
+      fauxAssistantMessage("served"),
+    ]);
+    const records: Record<string, Rec> = { c1: record("c1", root) };
+    const host = hostFor(records, models);
+    const activity = join(host.storagePath("c1"), "..", "activity");
+    await host.send("c1", "leave a helper", "r1");
+    await until(() => host.shells("c1").items[0]?.left === "quiet");
+    await until(() => host.runningCount() === 0 && !existsSync(activity));
+    await host.send("c1", "leave a server", "r2");
+    await until(() => host.shells("c1").items[0]?.left === "notify");
+    await until(() => host.runningCount() === 0);
+    expect(host.cacheWarmBusy("c1")).toBe(false);
+    expect(host.shells("c1").awaited_count).toBe(0);
+    expect(host.shells("c1").active_count).toBe(2);
+    await host.close();
+    expect(existsSync(activity)).toBe(true);
+  }, 20_000);
+
+  // Regression: #4425 shutdown killed the script an agent started to restart the server
+  test("a detached script an agent starts can stop the server and start a new one, which keeps its own processes", async () => {
+    const dataDir = mkdtempSync(join(root, "self-restart-"));
+    const old = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "fixtures/durable_host/self_restart_child.ts"),
+        dataDir,
+        "old",
+      ],
+      { stdout: "inherit", stderr: "inherit" },
+    );
+    const restarted = join(dataDir, "restarted");
+    let pids: number[] = [];
+    try {
+      await until(() => existsSync(restarted));
+      pids = readFileSync(restarted, "utf8").split(" ").map(Number);
+      expect(pids.map(processAlive)).toEqual([true, true]);
+      expect(await old.exited).toBe(0);
+    } finally {
+      old.kill("SIGKILL");
+      for (const pid of pids) process.kill(pid, "SIGKILL");
+    }
+  }, 30_000);
 
   test("shells source the conversation's env file, not one the server process names", async () => {
     const { faux, models } = fauxModels();
@@ -1001,10 +1297,8 @@ describe("DurableHost", () => {
     try {
       const { harness, conversation } = await host.open("c1");
       expect(host.metadata("c1").safety_off_active).toBe(false);
-      const safety = new URL(
-        "../../src/extensions/core/safety/durable.ts",
-        import.meta.url,
-      ).href;
+      const safety = new URL("../../src/safety/durable.ts", import.meta.url)
+        .href;
       const { setSafetyReviewOff, safetyReviewOff } = (await import(
         safety
       )) as {
@@ -1085,8 +1379,17 @@ describe("DurableHost", () => {
       return request;
     };
     let host = hostFor(records, models, { dataDir, captureIdleMs: 200 });
+    const setModelTools = async (modelTools?: { add: string[] }) => {
+      const { conversation } = await host.open("c1");
+      await conversation.commit(async (tx) => {
+        const agent = await tx.doc(AgentDoc, conversation.id);
+        if (modelTools) agent.modelTools = modelTools;
+        else delete agent.modelTools;
+      }, context);
+    };
     try {
       expect((await host.prompt("c1")).capture_status).toBe("unavailable");
+      await setModelTools({ add: ["artifact", "recurse_settings"] });
       await host.send("c1", "look at pixel.png", "r1");
       await until(async () => received.length === 2);
       await until(
@@ -1106,6 +1409,7 @@ describe("DurableHost", () => {
       );
       renameSync(`${file}.aside`, file);
       await served(host);
+      await setModelTools();
     } finally {
       await host.close();
     }
@@ -1126,6 +1430,10 @@ describe("DurableHost", () => {
           .filter((message) => message.role === "user")
           .map((message) => JSON.stringify(message));
       expect(users(2).slice(0, -1)).toEqual(users(1));
+      const changes = (JSON.parse(received[2]!) as { messages: Rec[] }).messages
+        .filter((message) => message.role === "system")
+        .slice(1);
+      expect(JSON.stringify(changes)).not.toContain("toolsRemoved");
       await served(host);
       await until(async () => !existsSync(file));
     } finally {
@@ -1164,223 +1472,3 @@ describe("DurableHost", () => {
 
 const PIXEL_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-
-test("startup leaves idle sessions closed while a killed mid-generation turn resumes", async () => {
-  const dataDir = mkdtempSync(join(root, "kill-"));
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      join(import.meta.dir, "fixtures/durable_host/kill_child.ts"),
-      dataDir,
-    ],
-    { stdout: "pipe", stderr: "inherit" },
-  );
-  try {
-    const reader = child.stdout.getReader();
-    let out = "";
-    while (!out.includes("running")) {
-      const { value, done } = await reader.read();
-      if (done) throw new Error(`child exited: ${out}`);
-      out += new TextDecoder().decode(value);
-    }
-    child.kill("SIGKILL");
-    await child.exited;
-  } finally {
-    child.kill("SIGKILL");
-  }
-  const { faux, host, records, work } = fauxHost(dataDir);
-  for (const cid of ["idle1", "idle2", "idle3", "unused"])
-    records[cid] = { id: cid, backend: "durable", workdir: work };
-  const opened: string[] = [];
-  host.deps.log = (event, fields) => {
-    if (event === "durable_open") opened.push(String(fields.cid));
-  };
-  faux.setResponses([fauxAssistantMessage("resumed answer")]);
-  try {
-    await host.openLive();
-    console.log(
-      `startup recovery opened ${opened.length} sessions: ${opened.join(", ")}`,
-    );
-    expect(opened).toEqual(["c1"]);
-    expect([...host.opened.keys()]).toEqual(["c1"]);
-    await until(async () => {
-      const view = await host.view("c1", { limit: 50 });
-      return view.turn_status === "idle" && view.blocks.length >= 2;
-    });
-    expect(await rows(host, "c1")).toEqual([
-      ["user", "hello"],
-      ["assistant", "resumed answer"],
-    ]);
-    expect(faux.state.callCount).toBe(1);
-    const activity = join(host.storagePath("c1"), "..", "activity");
-    await until(() => !existsSync(activity));
-    const next = held(fauxAssistantMessage("lazy answer"));
-    faux.setResponses([next.step]);
-    await host.send("idle1", "wake lazily", "op:operator::lazy");
-    await next.started;
-    const idleActivity = join(host.storagePath("idle1"), "..", "activity");
-    await until(() => existsSync(idleActivity));
-    next.release();
-    await until(() => host.runningCount() === 0 && !existsSync(idleActivity));
-    expect(await rows(host, "idle1")).toEqual([
-      ["user", "hello idle1"],
-      ["assistant", "settled idle1"],
-      ["user", "wake lazily"],
-      ["assistant", "lazy answer"],
-    ]);
-    expect(opened).toEqual(["c1", "idle1"]);
-  } finally {
-    await host.close();
-  }
-}, 20_000);
-
-async function killedWithShell(
-  dataDir: string,
-  phase: (name: string) => void = () => {},
-): Promise<number> {
-  phase("shell fixture spawn");
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      join(import.meta.dir, "fixtures/durable_host/shell_child.ts"),
-      dataDir,
-    ],
-    { stdout: "pipe", stderr: "inherit" },
-  );
-  let pgid: number;
-  let daemons: number[] = [];
-  try {
-    phase("shell fixture stdout");
-    const reader = child.stdout.getReader();
-    let out = "";
-    while (!out.includes("\n")) {
-      const { value, done } = await reader.read();
-      if (done) throw new Error(`child exited: ${out}`);
-      out += new TextDecoder().decode(value);
-    }
-    const shown = JSON.parse(out) as {
-      pgid: number;
-      read: string;
-      notes: string;
-    };
-    pgid = shown.pgid;
-    expect(shown.read).toContain("alpha");
-    expect(shown.notes).toBe("beta\n");
-    daemons = daemonsOf(child.pid);
-    expect(daemons.length).toBeGreaterThan(0);
-    phase("shell fixture exit");
-    child.kill("SIGKILL");
-    await child.exited;
-  } finally {
-    child.kill("SIGKILL");
-  }
-  phase("daemon exit");
-  await until(() => !daemons.some(processAlive));
-  phase("shell fixture group check");
-  await until(() => !groupAlive(pgid));
-  return pgid;
-}
-
-function restartedHost(
-  dataDir: string,
-  log: (event: string) => void = () => undefined,
-) {
-  const { faux, models } = fauxModels();
-  const records: Record<string, Rec> = {
-    c1: record("c1", join(dataDir, "work")),
-  };
-  const host = hostFor(records, models, { dataDir, log });
-  return { faux, host, records };
-}
-
-describe("failed-open recovery diagnostics", () => {
-  let pending: { phase: string } | undefined;
-  afterEach(() => {
-    const unfinished = pending;
-    pending = undefined;
-    if (unfinished)
-      throw new Error(`Failed-open recovery awaiting ${unfinished.phase}`);
-  });
-
-  // Regression: #3106 A recovery timeout identifies the unfinished await.
-  test("a failed open after shell recovery leaves no group or storage lock", async () => {
-    const stage = { phase: "shell fixture setup" };
-    pending = stage;
-    const phase = (name: string) => {
-      stage.phase = name;
-    };
-    const dataDir = mkdtempSync(join(root, "kill-open-failure-"));
-    const pgid = await killedWithShell(dataDir, phase);
-    let fail = true;
-    const { host, faux } = restartedHost(dataDir, (event) => {
-      if (event === "durable_open" && fail)
-        throw new Error("open report failed");
-    });
-    faux.setResponses(
-      Array.from({ length: 4 }, () => fauxAssistantMessage("resumed answer")),
-    );
-    try {
-      phase("failed host open");
-      const failed = await host.open("c1").catch((error: unknown) => error);
-      expect(String(failed)).toContain("open report failed");
-      phase("recovered shell group check");
-      expect(groupAlive(pgid)).toBe(false);
-      fail = false;
-      phase("host reopen");
-      const opened = await host.open("c1");
-      expect(opened.ready).toBe(true);
-      phase("reopened shell group check");
-      expect(groupAlive(pgid)).toBe(false);
-    } finally {
-      phase("host close");
-      await host.close();
-      if (pending === stage) pending = undefined;
-    }
-  }, 20_000);
-});
-
-test("a deletion after a restart retires a conversation this process never opened, whose shell died with its daemon", async () => {
-  const dataDir = mkdtempSync(join(root, "kill-reap-"));
-  const pgid = await killedWithShell(dataDir);
-  const { host, records } = restartedHost(dataDir);
-  const storage = join(host.storagePath("c1"), "..", "..");
-  try {
-    records.c1!.reap_deferred = true;
-    expect(await host.retire("c1")).toBe(true);
-    expect(groupAlive(pgid)).toBe(false);
-    expect(existsSync(storage)).toBe(false);
-  } finally {
-    await host.close();
-  }
-}, 20_000);
-
-test("a server killed with a running background shell loses its group with the daemon, posts one lost notice on restart, and finishes the run", async () => {
-  const dataDir = mkdtempSync(join(root, "kill-shell-"));
-  const pgid = await killedWithShell(dataDir);
-  const { faux, host } = fauxHost(dataDir);
-  faux.setResponses(
-    Array.from({ length: 4 }, () => fauxAssistantMessage("resumed answer")),
-  );
-  try {
-    await host.openLive();
-    await until(async () => {
-      const view = await host.view("c1", { limit: 50 });
-      return (
-        view.turn_status === "idle" &&
-        (await rows(host, "c1")).some(([, text]) =>
-          String(text).includes("the server restarted"),
-        ) &&
-        (await rows(host, "c1")).at(-1)?.[1] === "resumed answer"
-      );
-    });
-    expect(groupAlive(pgid)).toBe(false);
-    const view = await rows(host, "c1");
-    expect(
-      view.filter(([, text]) => String(text).includes("the server restarted"))
-        .length,
-    ).toBe(1);
-    expect(view.at(-1)).toEqual(["assistant", "resumed answer"]);
-  } finally {
-    await host.close();
-  }
-}, 20_000);

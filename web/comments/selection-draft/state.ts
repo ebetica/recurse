@@ -1,10 +1,6 @@
 // Holds the draft and its viewer without importing pane rendering or actions.
-import type {
-  Comment,
-  CommentBox,
-  CommentPane,
-} from "../../artifacts/artifact-state.js";
-import type { PreparedCrop } from "../../artifacts/comment-crops.js";
+import type { Comment, CommentBox, CommentPane } from "../comment-state.js";
+import type { PreparedCrop } from "../comment-crops.js";
 import { can } from "../../access.js";
 
 export interface SelectionSource {
@@ -27,7 +23,8 @@ export interface SelectionSource {
 export interface SelectionDraft {
   pane: CommentPane;
   key: string;
-  version: string;
+  target: Pick<Comment, "agentId" | "artifactId" | "page" | "title">;
+  version: string | null;
   root: Element;
   source: SelectionSource;
   range: Range;
@@ -39,9 +36,23 @@ export interface SelectionDraft {
   edit?: { comment: Comment; anchor: HTMLElement };
 }
 export let selectionDraft: SelectionDraft | null = null;
-export function setSelectionDraft(draft: SelectionDraft | null): void {
+export function setSelectionDraft(
+  draft: Omit<SelectionDraft, "target"> | null,
+): void {
   // Guests can't send comments (web/access.ts), so they never draft one.
-  selectionDraft = can("message") ? draft : null;
+  const view = draft?.pane._notes;
+  selectionDraft =
+    can("message") && draft && view
+      ? {
+          ...draft,
+          target: {
+            agentId: view.agentId!,
+            artifactId: view.selId!,
+            page: view.selectedPage ?? undefined,
+            title: view.contentInfo!.title,
+          },
+        }
+      : null;
 }
 
 /** A DOM move can collapse the draft's live range even when its text survives. */

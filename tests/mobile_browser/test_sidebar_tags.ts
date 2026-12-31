@@ -9,6 +9,7 @@ import {
   type BrowserTest,
 } from "./harness";
 import { focusComposer, gotoRoot, showAgentList } from "./app_page";
+import { holdRoutes } from "./route_queue";
 import {
   edgesUncovered,
   enableTagSidebar,
@@ -470,8 +471,8 @@ async function typedTags(
     { times: 1 },
   );
   const newId = await sendDraft("New agent inside recurse-dev");
-  const [draftRow, ...duplicates] = await rowsWhileDelivering;
-  expect(draftRow).toMatch(/^draft in recurse-dev\/(Active|Inbox)$/);
+  const [agentRow, ...duplicates] = await rowsWhileDelivering;
+  expect(agentRow).toMatch(/^agent in recurse-dev\/(Active|Inbox)$/);
   expect(duplicates).toEqual([]);
   await screenshot(page, `sidebar/new-agent-tagged-${width}`);
   const sectionAction = async (title: string, label: string, shot?: string) => {
@@ -509,17 +510,15 @@ async function typedTags(
       'defaults: { "recurse-dev": { effort: 4 } }',
     )
     .replace("title: tag,", 'title: tag + " defaults",');
+  const conversation = page.url();
+  await page.goto("about:blank");
   await postFixture(base, "save-sidebar-script", {
     script: defaultsScript,
     by: "operator",
   });
-  let releaseWorker!: () => void;
-  const workerHeld = new Promise<void>((resolve) => (releaseWorker = resolve));
-  await page.route("**/static/sidebar-worker.js?*", async (route) => {
-    await workerHeld;
-    await route.continue();
-  });
-  await page.reload();
+  const workerUrl = "**/static/sidebar-worker.js?*";
+  const workers = await holdRoutes(page, workerUrl);
+  await page.goto(conversation);
   await showAgentList(page);
   await sectionAction("recurse-dev", "New agent");
   await browserExpect(page.locator("#input")).toBeFocused();
@@ -531,7 +530,9 @@ async function typedTags(
   await page.locator("#input").fill("Send before tag defaults finish loading");
   await page.locator("#send").click();
   await page.locator("#messages .working").waitFor();
-  releaseWorker();
+  await browserExpect.poll(workers.pending).toBe(1);
+  await (await workers.next()).continue();
+  await page.unroute(workerUrl);
   const earlyResponse = await earlyCreation;
   expect(earlyResponse.ok()).toBeTrue();
   expect(earlyResponse.request().postDataJSON().level).toBe(4);
@@ -540,7 +541,6 @@ async function typedTags(
   await page
     .locator(`.agent.selected[data-id="${earlyAgent.id}"]`)
     .waitFor({ state: "attached" });
-  await page.unroute("**/static/sidebar-worker.js?*");
   await showAgentList(page);
   await header(page, "recurse-dev defaults").waitFor();
   await newButton.click();

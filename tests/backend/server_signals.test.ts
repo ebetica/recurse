@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const REPO = join(import.meta.dir, "..", "..");
@@ -24,6 +24,9 @@ for (const signal of ["SIGINT"] as const) {
     );
     const child = Bun.spawn(
       [
+        "nice",
+        "-n",
+        "5",
         process.execPath,
         "--preload",
         preload,
@@ -39,6 +42,7 @@ for (const signal of ["SIGINT"] as const) {
           RECURSE_HOME: join(root, "settings"),
           CHAT_DATA_DIR: join(root, "data"),
           CHAT_REPO_URL: join(root, "target"),
+          RECURSE_SHELL_LAUNCH: "agent-command",
         },
         stdout: Bun.file(output),
         stderr: Bun.file(output),
@@ -57,6 +61,13 @@ for (const signal of ["SIGINT"] as const) {
           throw new Error(`Server did not start: ${log}`);
         await Bun.sleep(25);
       }
+      const reset = Bun.spawn(
+        ["nice", "-n", "5", "sh", "-c", "renice -n 0 -p $$"],
+        { stdout: "ignore", stderr: "ignore" },
+      );
+      const mayReset = (await reset.exited) === 0;
+      expect(getPriority(child.pid) > 0).toBe(!mayReset);
+      expect(log.includes("still has its low priority")).toBe(!mayReset);
       child.kill(signal);
       const code = await Promise.race([
         child.exited,

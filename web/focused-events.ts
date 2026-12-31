@@ -5,11 +5,11 @@
 import { backendFor } from "./backends/backend.js";
 import { apiPath } from "../src/shared/api/index.js";
 import {
-  openSseConnection,
+  openSharedStream,
+  type SharedStreamOptions,
   type SseConnection,
   type SseConnectionHandlers,
-  type SseConnectionOptions,
-} from "./connection/sse-transport.js";
+} from "./connection/index.js";
 import type { ViewPage } from "./row-thread-state/view-blocks.js";
 import { modelStep } from "./model-step/index.js";
 
@@ -69,12 +69,12 @@ interface FocusedEventOptions {
 
 type FocusedTransportFactory = (
   url: string,
-  options: SseConnectionOptions,
+  options: SharedStreamOptions,
   handlers: SseConnectionHandlers,
 ) => SseConnection | null;
 
 const defaultFactory: FocusedTransportFactory = (url, options, handlers) =>
-  openSseConnection(url, options, handlers);
+  openSharedStream(url, options, handlers);
 
 export interface FocusedSubscription {
   readonly cid: string;
@@ -95,6 +95,7 @@ export function subscribeFocusedEvents(
     focusedEventsUrl(cid, options.viewing),
     {
       lastEventId: options.lastEventId ?? null,
+      mainChat: options.viewing ?? false,
       ...(backendFor(cid).label
         ? { fetchImpl: (url, init) => backendFor(cid).api(String(url), init) }
         : {}),

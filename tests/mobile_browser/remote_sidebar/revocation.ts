@@ -22,8 +22,8 @@ export async function revokeIncomingHomes(world: RemoteWorld) {
       ).status(),
     ).toBe(200);
   await openSettingsPanel(remotePage);
-  await remotePage.locator('#settings-nav button[data-cat="remotes"]').click();
-  const incoming = remotePage.locator(".remotes-settings .remote-incoming");
+  await remotePage.locator('#settings-nav button[data-cat="access"]').click();
+  const incoming = remotePage.locator(".remote-incoming");
   const homesList = incoming.locator(".group");
   const homes = incoming.locator(".remote-entry");
   const homeLabels = homes.locator(
@@ -41,8 +41,8 @@ export async function revokeIncomingHomes(world: RemoteWorld) {
   ]);
   const openHome = (name: string) =>
     incoming.getByRole("button", { name: new RegExp(`^${name} `) }).click();
-  const backToRemotes = remotePage.getByRole("button", {
-    name: "Back to Remotes",
+  const backToAccess = remotePage.getByRole("button", {
+    name: "Back to Access",
     exact: true,
   });
   await openHome(homeName);
@@ -70,7 +70,7 @@ export async function revokeIncomingHomes(world: RemoteWorld) {
       .getByRole("region", { name, exact: true })
       .getByRole("button", { name: "Revoke access", exact: true })
       .click();
-  await backToRemotes.click();
+  await backToAccess.click();
   await remotePage.setViewportSize({ width: 412, height: 800 });
   await openHome("spare-three");
   await revokeHome("spare-three");
@@ -90,9 +90,9 @@ export async function revokeIncomingHomes(world: RemoteWorld) {
   await openHome("spare-two");
   await revokeHome("spare-two");
   const twoDelete = await backendKeys.next("DELETE");
-  await backToRemotes.click();
+  await backToAccess.click();
   await openHome(homeName);
-  await browserExpect(backToRemotes).toBeFocused();
+  await browserExpect(backToAccess).toBeFocused();
   await twoDelete.continue();
   const twoRead = await backendKeys.next("GET");
   const listed = await (await twoRead.fetch()).json();
@@ -107,13 +107,13 @@ export async function revokeIncomingHomes(world: RemoteWorld) {
   await browserExpect(
     homeDetails.getByText(/ · agents here reach it as @renamed-home$/),
   ).toBeVisible();
-  await browserExpect(backToRemotes).toBeVisible();
-  await browserExpect(backToRemotes).toBeFocused();
-  await backToRemotes.click();
+  await browserExpect(backToAccess).toBeVisible();
+  await browserExpect(backToAccess).toBeFocused();
+  await backToAccess.click();
   await openHome("spare-home");
   await revokeHome("spare-home");
   const spareDelete = await backendKeys.next("DELETE");
-  await backToRemotes.click();
+  await backToAccess.click();
   await openHome(homeName);
   await revoke.click();
   const homeDelete = await backendKeys.next("DELETE");
@@ -168,7 +168,7 @@ export async function revokedKeyInHome(world: RemoteWorld) {
     .waitFor({ timeout: 20_000 });
   await section.locator(".backend-settings").click();
   await browserExpect(
-    page.locator('#settings-nav button[data-cat="remotes"]'),
+    page.locator('#settings-nav button[data-cat="access"]'),
   ).toBeFocused();
   await browserExpect(
     page.getByRole("heading", { name: "Remotes", exact: true }),

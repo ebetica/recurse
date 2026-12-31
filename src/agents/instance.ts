@@ -2,7 +2,7 @@
 // Reject unimported state before building; agent work begins only at start().
 // Start storage, verify process cleanup, refresh spawn-workdir, then watcher.
 // Old groups must be gone before Durable resume; web app owns HTTP checks.
-import { lstat } from "node:fs/promises";
+import { lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -13,15 +13,9 @@ import {
   ServiceBindings,
   piUsageCounts,
 } from "./storage";
-import {
-  ArtifactCorrupt,
-  ArtifactError,
-  pruneEmptyOwner,
-  removeArtifact as removeStoredArtifact,
-  removePublishedArtifact,
-  type ArtifactContext,
-} from "../artifacts";
-import { deliverDocEdits } from "../artifacts/index";
+import { Type as T } from "typebox";
+import { point } from "../shared/extension_points";
+import { allowAlso, allowsTool, currentPermissions } from "../permissions";
 import { AgentTree } from "./agent_tree";
 import { WorktreeHolders } from "./worktree_holders";
 import { DurableHost } from "./durable/host";
@@ -43,11 +37,6 @@ import { AttachmentDrafts } from "./runtime/attachment_drafts";
 import { ReplyImageNotices } from "./reply_image_notice";
 import { ConfigActions } from "./runtime/config_actions";
 import { ContextUsage } from "./runtime/context_usage";
-import {
-  captureHomeMemorySnapshot,
-  captureMemorySnapshot,
-  renderMemoryPrompt,
-} from "./runtime/memory_snapshot";
 import { collectionSnapshot } from "./runtime/node_files";
 import { SidebarScript } from "../sidebar_script";
 import type { ServedTreeRow } from "../shared/tree_protocol";
@@ -61,6 +50,7 @@ import {
 import { Prompts } from "./runtime/prompts";
 import { piRuntimeErrors } from "./runtime/runtime_factory";
 import { ConversationPrs } from "./conversation_prs";
+import { StartupReader } from "../search";
 import { timeoutScheduler } from "./runtime/stall_timer";
 import { TurnPrep } from "./runtime/turn_prep";
 import { SpawnWorkdir, SupervisorCreate } from "./supervisor/create";
@@ -84,6 +74,7 @@ import {
 } from "../coding_backend/extensions";
 import { listSkills } from "../coding_backend/skills";
 import type { Config } from "../config";
+import { RecurseEvents } from "../events";
 import * as deletedBin from "../deleted_bin";
 import {
   preparePiAgentDir,
@@ -93,9 +84,6 @@ import {
 import { ShellRegistry } from "../pi_bg_shell";
 import { PiSessionRetirement } from "../pi_session_retirement";
 import { ProcessLifecycle } from "../process_lifecycle";
-import { McpChecks } from "../mcp_checks";
-import { UsageLimits } from "../extensions/extra/usage-limits/usage-limits.ts";
-import { MCP_FILE_NAME } from "../mcp_config";
 import {
   ERROR,
   INFO,
@@ -117,7 +105,11 @@ import { modelStep } from "../utils";
 import { gitEnv } from "../git";
 import { PullRequests } from "../pull_request";
 import { WorkdirGit } from "../workdir_git";
-import { finishedNotice, PushNotifications } from "../push_notifications";
+import {
+  finishedNotice,
+  PushNotifications,
+  questionNotice,
+} from "../push_notifications";
 
 interface InstanceOptions {
   /** The state-plane configuration; its env is the ambient environment. */
@@ -208,20 +200,6 @@ export async function buildInstance(options: InstanceOptions) {
     lastBranchPr: (wt, branch) => pullRequests.lastBranchPr(wt, branch),
   });
   const roots = resolveRoots(env);
-  const mcpChecks = new McpChecks({
-    configPath: join(roots.piAgent, MCP_FILE_NAME),
-    temporaryRoot: paths.DATA_DIR,
-    trashDir: paths.TRASH_DIR,
-    env: Object.fromEntries(
-      Object.entries(env).flatMap(([key, value]) =>
-        value === undefined ? [] : [[key, value]],
-      ),
-    ),
-    tasks,
-    signal: shutdownController.signal,
-    providerToken: async (provider) => durableHost?.providerToken(provider),
-  });
-  const usageLimits = new UsageLimits(join(roots.piAgent, "usage-limits.json"));
   const backend = new SessionIndex(join(paths.DATA_DIR, "pi_sessions"));
   const lease = new TreeLifecycle({
     dataDir: paths.DATA_DIR,
@@ -239,7 +217,17 @@ export async function buildInstance(options: InstanceOptions) {
     lifecycle: processes,
   });
   const notifiedRuns = new Map<string, string>();
+  /** Agents that asked something after the user's last message, and the report
+   * of the run that did: the first one after `earlier`. */
+  const askedSince = new Map<string, { earlier?: string; report?: string }>();
+  /** The latest report of each agent that isn't delivered yet. */
+  const waitingReports = new Map<string, string>();
+  await mkdir(paths.CONFIG_DIR, { recursive: true, mode: 0o700 });
+  const events = new RecurseEvents(paths.CONFIG_DIR, () =>
+    logEvent(log.agents, WARNING, "event_listener_failed"),
+  );
   const notifications = new PushNotifications({
+    devicesChanged: () => events.publish({ type: "setting.changed" }),
     directory: async () => {
       await preparePiAgentDir(roots);
       return roots.piAgent;
@@ -284,6 +272,7 @@ export async function buildInstance(options: InstanceOptions) {
       defaultSpawnWorkdir: () => spawnWorkdir.current(),
       mayHaveUnreportedReply: (cid) =>
         durableHost?.reportHolds.mayHaveUnreportedReply(cid) ?? true,
+      events,
       onRowsChanged: (cid) => {
         if (cid === null) void treeView.rebuildAll();
         else treeView.refresh(cid);
@@ -334,11 +323,13 @@ export async function buildInstance(options: InstanceOptions) {
   }
   const refreshTreeRow = (cid: string) => treeView.refresh(cid);
   treeView = new TreeView({
+    reviewDisabled: () => durableHost?.reviewDisabled ?? false,
     records: conversations,
     node: (cid) => nodes.existing(cid),
     liveStatus,
     durableSafetyOff: (cid) => durableHost?.safetyOffActive(cid) ?? false,
-    hasLiveShell: (cid) => (durableHost?.shells(cid).active_count ?? 0) > 0,
+    hasLiveShell: (cid) => (durableHost?.shells(cid).awaited_count ?? 0) > 0,
+    hasQuestion: (cid) => (durableHost?.questions(cid).length ?? 0) > 0,
     logCaptureFailure: conversations.hooks.log,
     skills: {
       contextForWorkdirLoopSafe: (workdir) =>
@@ -437,13 +428,16 @@ export async function buildInstance(options: InstanceOptions) {
   agentTools = await AgentTools.create({
     config,
     skills,
-    gitReady: () => workdirGit.ready(),
-    targetIsGitRepo: () => workdirGit.targetIsGitRepo(),
     loadConversation: async (cid) => conversations.load(cid),
     effectiveWorkdir: (conv) => conversations.effectiveWorkdir(conv),
     agentTempPath: (conv) => agentTemp.agentTempPath(conv),
     listSkills: (o) =>
-      listSkills(roots.piAgent, { ...o, home: config.env.HOME }),
+      listSkills(roots.piAgent, {
+        cwd: o.cwd,
+        builtIn: [],
+        plugins: durable.ownPlugins?.skillPaths(),
+        home: config.env.HOME,
+      }),
   });
   prompts = new Prompts({
     displayName: config.displayName,
@@ -455,33 +449,6 @@ export async function buildInstance(options: InstanceOptions) {
     projectStatuses,
     effectiveWorkdir: (conv) => conversations.effectiveWorkdir(conv),
     chatSettings: (model) => config.models.chatSettings(model),
-    memoryPrompt: async (cid) => {
-      const home = durable.home();
-      if (home === null)
-        return renderMemoryPrompt(
-          await captureMemorySnapshot(
-            cid,
-            paths.DATA_DIR,
-            undefined,
-            conversations.treeRoot(cid),
-          ),
-          paths.DATA_DIR,
-        );
-      const data = home.dataDir;
-      const snapshot =
-        data === null
-          ? null
-          : await captureHomeMemorySnapshot(
-              home,
-              cid,
-              data,
-              undefined,
-              conversations.treeRoot(cid),
-            );
-      return snapshot === null
-        ? `Memories are in the default environment ${home.label}, which is not connected; none are listed until it is.`
-        : renderMemoryPrompt(snapshot, data!);
-    },
     homeDataDir: () => {
       const home = durable.home();
       return home === null ? undefined : home.dataDir;
@@ -576,11 +543,6 @@ export async function buildInstance(options: InstanceOptions) {
   const replyImageNotices = new ReplyImageNotices(imageCwd, (work) =>
     tasks.spawn("reply_image_notice", work, shutdownController.signal),
   );
-  const artifacts: ArtifactContext = {
-    artifactsDir: paths.ARTIFACTS_DIR,
-    trashDir: paths.TRASH_DIR,
-    home: () => durable.home(),
-  };
   const platformNote = {
     requestLegacyRun: false,
     source: "platform",
@@ -596,43 +558,15 @@ export async function buildInstance(options: InstanceOptions) {
       ...platformNote,
       nextTurnOnly: options?.startTurn !== true,
     });
-  const artifactRemoval = {
-    artifacts,
-    deliverPlatformNote,
-    mutateExternalStorage: <T>(work: () => Promise<T>) =>
-      lease.mutateExternalStorage(work, []),
-  };
-  const removeArtifact = (owner: string, id: string, expected: string) =>
-    removeStoredArtifact(artifactRemoval, owner, id, expected);
   const durable: DurableHost = new DurableHost({
-    removeArtifact: async (id, actor, signal) => {
-      try {
-        return await removePublishedArtifact(
-          {
-            ...artifactRemoval,
-            deliverPlatformNote: async (owner, text) => {
-              if (owner !== actor) await deliverPlatformNote(owner, text);
-            },
-          },
-          id,
-          signal,
-        );
-      } catch (error) {
-        if (signal?.aborted && error === signal.reason)
-          throw new ArtifactError("artifact deletion cancelled");
-        if (error instanceof ArtifactError) throw error;
-        logException(log.agents, "artifact_tool_delete_failed", error, {
-          fields: { cid: actor },
-        });
-        throw new ArtifactCorrupt("artifact deletion could not be completed");
-      }
-    },
+    events,
+    mutateStorage: (work) => lease.mutateExternalStorage(work, []),
+    platformNote: deliverPlatformNote,
     config,
     sidebarScript,
     dataDir: paths.DATA_DIR,
     trashDir: paths.TRASH_DIR,
     piAgentDir: roots.piAgent,
-    usageLimits,
     load: (cid, fields) =>
       conversations.load(cid, { withPending: false, fields }),
     newestSafetyRev: (cid) => conversations.newestSafety(cid)?.rev,
@@ -645,6 +579,7 @@ export async function buildInstance(options: InstanceOptions) {
         attachmentIds,
       );
     },
+    startupReader: () => new StartupReader(processes, "store-warm"),
     // Invariant: Deepest first, so a resumed descendant's run is live before an
     // ancestor's reporter decides whether its report waits (report_holds.ts);
     // a side conversation opens with its host, so it shares the host's depth.
@@ -665,10 +600,13 @@ export async function buildInstance(options: InstanceOptions) {
     claimWorkdir: async (cid, cwd, signal) => {
       await worktrees.hold(cwd, cid, signal, true);
     },
+    allowAlways: (cid, added, all) =>
+      tree.changePermissions(cid, (set) => allowAlso(set, added), all),
+    allowOnce: (cid, added) => conversations.allowOnce(cid, added),
+    inTree: (cid) => tree.members(cid).length > 1,
     cwdChanged: (cid, cwd) => conversations.recordCwd(cid, cwd),
     environmentChanged: (cid, environment) => {
       conversations.recordEnvironment(cid, environment);
-      durable.environments?.stopUnused();
     },
     // Invariant: A side conversation runs on its parent's model: the parent's
     // Harness has one compaction policy, sized to the parent's window.
@@ -713,14 +651,14 @@ export async function buildInstance(options: InstanceOptions) {
 
     admitFiles: (conv) =>
       agentTemp.admitUploadsDir(String(conv.id), String(conv.tmp_key)),
+    treeRoot: (cid) => conversations.treeRoot(cid),
+    workdirGit,
     promptSnapshot: async (conv, cwd, environment) => {
       const { snapshotRecursePrompt } =
         await import("./durable/prompt_sections");
-      const memory = await prompts.captureMemoryPrompt(conv);
       const resources = await durable.promptResources(
         cwd,
         roots.piAgent,
-        [],
         config.env.HOME,
       );
       return snapshotRecursePrompt(
@@ -728,7 +666,6 @@ export async function buildInstance(options: InstanceOptions) {
         conv,
         treeView.captureDigestInputs(),
         cwd,
-        memory,
         resources,
         environment,
       );
@@ -739,6 +676,24 @@ export async function buildInstance(options: InstanceOptions) {
     rowChanged: refreshTreeRow,
     prsCreated: (cid, urls, since) =>
       conversationPrs.recordCreated(cid, urls, since),
+    questionAsked: (cid, question) => {
+      askedSince.set(cid, { earlier: waitingReports.get(cid) });
+      notifications.notify(
+        questionNotice(
+          cid,
+          conversations.metadataSnapshot(cid, ["title"])?.title,
+          question,
+        ),
+      );
+    },
+    admitReply: (cid) => configActions.applyPendingModelAtAdmission(cid),
+    answered: (cid, id, text) =>
+      delivery.deliver(cid, text, {
+        requestLegacyRun: false,
+        clientMessageId: id,
+        origin: "operator",
+      }),
+    sideReply: (cid, key) => conversations.stampReply(cid, key, now()),
     replyFinished: (cid, text, current, report) =>
       replyImageNotices.check(cid, { text, current, report }),
     titleSettings: () => config.levels.resolveEffortLevel(1),
@@ -756,17 +711,42 @@ export async function buildInstance(options: InstanceOptions) {
       const reply = piUsageCounts(usage);
       if (reply) conversations.recordTokenUsage(cid, reply, now());
     },
-    deliverDocEdits: async (owner, send) => {
+    deliverNotes: async (owner, send) => {
       const failed = (error: unknown) =>
         logException(log.agents, "doc_edit_notification_failed", error, {
           fields: { cid: owner },
         });
-      const ack = await deliverDocEdits(artifacts, owner, send, (content) =>
-        stampMessage({ content, origin: "platform" }, owner),
-      ).catch(failed);
-      return ack ? () => ack().catch(failed) : ack;
+      const acknowledge: (() => Promise<void>)[] = [];
+      let refused = false;
+      const stamp = (content: string) =>
+        stampMessage({ content, origin: "platform" }, owner);
+      await point("agent.notes", async () => {}, {
+        promise: true,
+        schema: T.Undefined(),
+      })({
+        agent: owner,
+        stamp,
+        send: async (text, id) => {
+          if (!refused && !(await send(stamp(text), id))) refused = true;
+          return !refused;
+        },
+        accepted: (ack) => acknowledge.push(ack),
+      }).catch(failed);
+      if (refused) return false;
+      if (acknowledge.length)
+        return async () => {
+          for (const ack of acknowledge) {
+            try {
+              await ack();
+            } catch (error) {
+              failed(error);
+            }
+          }
+        };
+      return;
     },
     userMessageAdmitted: (cid, at) => {
+      askedSince.delete(cid);
       conversations.saveActivity(cid, at, at);
     },
     // Invariant: Top-level and taken-over agents notify once per reported run
@@ -785,7 +765,11 @@ export async function buildInstance(options: InstanceOptions) {
         now(),
         failed || replied ? { error: failed } : undefined,
       );
+      const asked = askedSince.get(cid);
+      if (asked && asked.earlier !== report.key) asked.report ??= report.key;
+      waitingReports.set(cid, report.key);
       const outcome = await delivery.reportDurableRun(cid, report);
+      if (outcome === "done") waitingReports.delete(cid);
       const row = conversations.metadataSnapshot(cid);
       const reportsToUser =
         outcome === "done" &&
@@ -798,14 +782,15 @@ export async function buildInstance(options: InstanceOptions) {
         notifiedRuns.get(cid) !== report.key &&
         durable.reportHolds.settled(cid) &&
         nodes.pendingCount(cid) === 0 &&
-        durable.shells(cid).active_count === 0 &&
+        durable.shells(cid).awaited_count === 0 &&
+        !(asked?.report === report.key && durable.questions(cid).length) &&
         conversations
           .descendants(cid)
           .every(
             (child) =>
               durable.reportHolds.settled(child) &&
               nodes.pendingCount(child) === 0 &&
-              durable.shells(child).active_count === 0,
+              durable.shells(child).awaited_count === 0,
           );
       if (reportsToUser && replied) {
         const viewedAt = conversations.viewedAt(cid);
@@ -823,7 +808,16 @@ export async function buildInstance(options: InstanceOptions) {
         notifiedRuns.set(cid, report.key);
         if (notifiedRuns.size > 1000)
           notifiedRuns.delete(notifiedRuns.keys().next().value!);
-        notifications.notify(finishedNotice(cid, row.title, report));
+        notifications.notify(finishedNotice(cid, row.title, report), () => {
+          if (!report.finalText) return true;
+          const current = conversations.metadataSnapshot(cid, [
+            "finished_run",
+            "unread",
+          ]);
+          return (
+            current?.finished_run === report.key && current.unread === true
+          );
+        });
       }
       return outcome;
     },
@@ -943,13 +937,8 @@ export async function buildInstance(options: InstanceOptions) {
     importFinalized,
     spawnWorkdir,
     defaultEnvironment: () => durable.defaultEnvironment,
-    placeLaunched: (spec, cid) =>
-      durable.environments
-        ? durable.environments.place(spec, cid)
-        : Promise.reject(new Error("this server has no launchers")),
-    launcherOf: (label) => durable.environments?.launcherOf(label),
-    environmentKnown: (label) => durable.environments?.has(label) ?? true,
-    settleLaunched: (cid) => durable.environments?.settle(cid),
+    place: (spec, cid, settled) => durable.places.reserve(spec, cid, settled),
+    launcherOf: (label) => durable.places.launcherOf(label),
     drafts,
     agentTemp,
     bumpTreeTopology: () => tree.bumpTreeTopology(),
@@ -964,7 +953,23 @@ export async function buildInstance(options: InstanceOptions) {
         nextTurnOnly: options?.startTurn !== true,
       }),
   });
+  const notes = point("message.notes", () => [], {
+    sync: true,
+    schema: T.Array(T.String({ pattern: "^[^\\r\\n]+$" })),
+  });
   delivery = new SupervisorDelivery({
+    messageNotes: (agent, text) =>
+      notes({
+        agent,
+        text,
+        allowed: (tool) => {
+          const record = durable.deps.load(agent, [
+            "permissions",
+            "allowed_once",
+          ]);
+          return allowsTool(currentPermissions(record ?? {}).set, tool);
+        },
+      }),
     durable,
     conversations,
     nodes,
@@ -1077,14 +1082,15 @@ export async function buildInstance(options: InstanceOptions) {
       }),
     retireToolDetails: (cid) =>
       retireConversationDetails(cid, paths.TOOL_DETAILS_DIR, paths.TRASH_DIR),
-    pruneArtifactOwner: (cid) => pruneEmptyOwner(artifacts, cid),
+    deleted: (agent) => events.publish({ type: "agent.deleted", agent }),
+    cleanup: async (agent) =>
+      (await durable.agentPlugins()).calls.maintenance({
+        type: "agent.cleanup",
+        agent,
+      }),
     dropTurnSystemPrompt: (conv, dropCapture) =>
       prompts.dropTurnSystemPrompt(conv, dropCapture),
     viewCache: { drop: (cid) => reads.viewCache.drop(cid) },
-    afterReap: () => {
-      durable.environments?.sweepWorktrees();
-      durable.environments?.stopUnused();
-    },
     deliver: (cid, content, o) => delivery.deliver(cid, content, o),
     paths: {
       msgDir: paths.MSG_DIR,
@@ -1106,7 +1112,7 @@ export async function buildInstance(options: InstanceOptions) {
     storageDir: (cid) => join(durable.storagePath(cid), ".."),
     load: (cid) => conversations.load(cid, { withPending: false }),
     create: (o) => create.create(o),
-    launcherOf: (label) => durable.environments?.launcherOf(label),
+    launcherOf: (label) => durable.places.launcherOf(label),
     revived: (cid) => durable.revived(cid),
     deliver: (cid, content, o) => delivery.deliver(cid, content, o),
     log: (event, fields, warning) =>
@@ -1194,13 +1200,13 @@ export async function buildInstance(options: InstanceOptions) {
 
   return {
     config,
+    events,
     log,
     tasks,
     createTasks,
     shutdownController,
     shells,
     processes,
-    mcpChecks,
     workdirGit,
     pullRequests,
     conversationPrs,
@@ -1208,7 +1214,6 @@ export async function buildInstance(options: InstanceOptions) {
     lease,
     oauth,
     notifications,
-    usageLimits,
     anthropic,
     codex,
     openrouter,
@@ -1234,8 +1239,6 @@ export async function buildInstance(options: InstanceOptions) {
     create,
     delivery,
     deliverPlatformNote,
-    artifacts,
-    removeArtifact,
     reads,
     deferredReaps,
     tree,

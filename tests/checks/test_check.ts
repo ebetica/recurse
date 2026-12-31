@@ -814,13 +814,22 @@ function rereadsAfterWait(nodes: ts.Node[], source: ts.SourceFile): number[] {
   return found;
 }
 
+/** Matches test and it with any modifiers, such as test.skipIf(slow).each(rows). */
+function isTestFunction(node: ts.Expression): boolean {
+  if (ts.isIdentifier(node)) return /^(?:test|it)$/.test(node.text);
+  const modifier = ts.isCallExpression(node) ? node.expression : node;
+  return (
+    ts.isPropertyAccessExpression(modifier) &&
+    (modifier === node
+      ? /^(?:concurrent|failing|only|serial|skip|todo)$/
+      : /^(?:each|if|(?:concurrent|failing|serial|skip|todo)If)$/
+    ).test(modifier.name.text) &&
+    isTestFunction(modifier.expression)
+  );
+}
+
 function testTitle(node: ts.Node, source: ts.SourceFile): string | undefined {
-  if (
-    ts.isCallExpression(node) &&
-    /^(?:test|it)(?:\.(?:skip|only|todo))?(?:\.each\([\s\S]*\))?$/.test(
-      node.expression.getText(source),
-    )
-  ) {
+  if (ts.isCallExpression(node) && isTestFunction(node.expression)) {
     const name = node.arguments[0];
     if (name && (ts.isStringLiteralLike(name) || ts.isTemplateExpression(name)))
       return ts.isStringLiteralLike(name) ? name.text : name.getText(source);

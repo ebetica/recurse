@@ -74,6 +74,7 @@ export class CreateSlots {
 }
 
 export interface ServiceConversationRoutesDeps extends LiveSteerDeps {
+  reviewDisabled?(): boolean;
   readonly serviceCreateSlots: CreateSlots;
   readonly store: {
     load(cid: string, options?: { withPending?: boolean }): Rec | null;
@@ -250,7 +251,11 @@ export function registerServiceConversationRoutes(
     if (allowed !== null && !allowed.includes(conv!.model as string))
       throw new HttpError(403, "model_not_allowed");
     const active = (conv!.active_turn ?? {}) as Rec;
-    if (pyTruthy(conv!.safety_off) || pyTruthy(active.safety_off))
+    if (
+      deps.reviewDisabled?.() ||
+      pyTruthy(conv!.safety_off) ||
+      pyTruthy(active.safety_off)
+    )
       throw new HttpError(403, "service safety review is required");
     const keys = Object.keys(body);
     if (keys.length !== 1 || keys[0] !== "content")

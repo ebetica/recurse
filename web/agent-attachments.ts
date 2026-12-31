@@ -4,7 +4,7 @@
 
 import { backendFor } from "./backends/backend.js";
 import { apiPath } from "../src/shared/api/index.js";
-import { endpoint } from "./working-folder-url.js";
+import { endpoint, imageVersion } from "./working-folder-url.js";
 
 export function attachmentSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "";
@@ -112,13 +112,17 @@ export function agentAttachmentView(
           ? { path: item.path, machine: item.machine }
           : { path: item.path },
       ),
-      // Thumbnails read this server's disk, so another environment's file has none.
+      // Named publications open through Explorer with their recorded machine.
       previewHref:
         showsAsImage(item) && !item.machine
           ? backendFor(conversationId).url(
               apiPath("GET /api/conversations/{cid}/path-image", {
                 params: { cid: conversationId },
-                query: { path: item.path, v: item.id, thumbnail: "1" },
+                query: {
+                  path: item.path,
+                  v: imageVersion(conversationId, item.id),
+                  thumbnail: "1",
+                },
               }),
             )
           : null,

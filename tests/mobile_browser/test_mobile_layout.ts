@@ -43,7 +43,7 @@ export const tests: BrowserTest[] = [
         let requested!: () => void;
         const held = new Promise<void>((resolve) => (release = resolve));
         const loading = new Promise<void>((resolve) => (requested = resolve));
-        await page.route(/\/static\/flowDiagram-[^/]+\.js$/, async (route) => {
+        await page.route(/\/static\/lazy-[^/]+\.js$/, async (route) => {
           requested();
           await held;
           await route.continue();

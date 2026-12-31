@@ -1,3 +1,4 @@
 // Reading and editing share one formatted document.
-export { parseMarkdown, schema } from "./markdown.js";
+export { mountDoc } from "./doc-view.js";
 export { mountEditor } from "./view.js";
+export { diffArrays } from "diff";

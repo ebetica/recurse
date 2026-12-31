@@ -1,6 +1,7 @@
 // Loaded lazily by DurableHost; keep the server's --check import path light.
+export { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { defineDoc } from "@earendil-works/pi-durable";
-import { hookEnvironmentDoc } from "../../../extensions/extra/hooks/index.ts";
+import { hookEnvironmentDoc } from "../../../extensions/plugins/own/index.ts";
 export {
   AgentDoc,
   CompactionTask,
@@ -23,6 +24,7 @@ export {
   remoteFiles,
 } from "./local_environment.ts";
 export {
+  createBasicSearch,
   EnvironmentsDoc,
   environmentTools,
 } from "../../../extensions/core/environments/index.ts";
@@ -51,8 +53,6 @@ export {
 export { createContext } from "../../../extensions/core/context/context.ts";
 export { captureRequests, RequestCaptures } from "../request_capture.ts";
 export { Reporter, ReportDoc, ensureReportGeneration } from "../report.ts";
-export { createFff } from "../../../extensions/extra/fff/fff.ts";
-export { FffWorker } from "../../../extensions/extra/fff/fff_worker.ts";
 export {
   EnvironmentDoc,
   scopedEnvironment,
@@ -60,26 +60,14 @@ export {
   managedTools,
   changedOverrides,
 } from "../../../extensions/core/environment/managed_tools.ts";
-export { hookEnvironmentText } from "../../../extensions/extra/hooks/index.ts";
+export { hookEnvironmentText } from "../../../extensions/plugins/own/index.ts";
 export const HookEnvironmentDoc = defineDoc(hookEnvironmentDoc);
-export { createPublish } from "../../../extensions/core/environment/publish.ts";
-export { createArtifact } from "../../../extensions/core/environment/artifact.ts";
-export { createSettings } from "../../../extensions/core/settings/settings.ts";
+export { createFolderLimits } from "./folder_limits";
+export { limitCommand, sandboxOn, sandboxCommand } from "../../../permissions";
+export { onDemandTools } from "../../../extensions/plugins/index.ts";
 export { createConfig } from "../../../config.ts";
-export { createCacheWarm } from "../../../extensions/extra/cache-warm/cache-warm.ts";
-export { createModelClock } from "../../../extensions/extra/model-clock/model-clock.ts";
-export { systemBeforeUser } from "../system_order.ts";
-export {
-  codexReplay,
-  createCodex,
-} from "../../../extensions/extra/codex/codex.ts";
-export {
-  createCodexCheckpoints,
-  requestCodexCompaction,
-} from "../../../extensions/extra/codex/compaction.ts";
-export { observeUsageLimits } from "../../../extensions/extra/usage-limits/usage-limits.ts";
-export { createRtk } from "../../../extensions/extra/rtk/rtk.ts";
-export { McpServers } from "../../../extensions/extra/mcp/mcp.ts";
+export { createCacheDeadline } from "./cache-deadline.ts";
+export { systemBeforeUser, systemBeforeUserHook } from "../system_order.ts";
 export {
   createCodemodeExtension,
   createCodemodeTool,
@@ -108,6 +96,10 @@ export {
   SHELL_TASK,
 } from "../../../extensions/core/shells/index.ts";
 export {
+  compactionReplay,
+  requestProviderCompaction,
+  readableCompactionMessages,
+  serverCheckpoints,
   writeContinuationNote,
   continuationNote,
   queuedCompaction,
@@ -118,4 +110,4 @@ export {
   safetyReviewOff,
   safetyReviewUnavailable,
   submitReviewed,
-} from "../../../extensions/core/safety/durable.ts";
+} from "../../../safety";

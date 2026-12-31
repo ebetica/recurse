@@ -12,7 +12,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
-import { FffWorker } from "../../../../src/extensions/extra/fff/fff_worker.ts";
+import { FffWorker } from "../../../../src/extensions/plugins/search/fff_worker.ts";
 
 // Regression: #3437 broad external roots must not scan Recurse's mutable data directory.
 test.skipIf(process.platform !== "linux")(

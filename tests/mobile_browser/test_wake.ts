@@ -13,6 +13,98 @@ import { waitForLayout, MERMAID_DIAGRAM } from "./app_page";
 import { standalonePhone } from "./standalone";
 
 export const tests: BrowserTest[] = [
+  // Regression: #4429 a queued message whose stored row was never loaded stayed below newer replies.
+  async function test_old_sent_message_leaves_the_end_of_the_thread(
+    browser,
+    base,
+  ) {
+    const { agent } = await postFixture(base, "seed-scroll-pin", {
+      history: false,
+    });
+    const page = await browser.newPage();
+    const queueRead = (count: number) =>
+      page.waitForResponse(
+        async (response) =>
+          new URL(response.url()).pathname === `/api/conversations/${agent}` &&
+          response.request().method() === "GET" &&
+          (await response.json()).pending?.length === count,
+      );
+    const open = (id: string) =>
+      page.locator(`#agent-list .agent[data-id="${id}"]`).click();
+    try {
+      await page.goto(`${base}#agent=${agent}`);
+      await page.locator("#input").fill("Start.");
+      await page.locator("#send").click();
+      await page.getByText("Short reply.", { exact: true }).waitFor();
+      const listed = queueRead(1);
+      await page.locator("#input").fill("Sent long ago.");
+      await page.locator("#input").press("Enter");
+      await listed;
+      await page
+        .locator("#messages .msg.pending", { hasText: "Sent long ago." })
+        .waitFor();
+
+      await page.evaluate(() => {
+        const w = window as any;
+        w.sentMissing = false;
+        new w.MutationObserver(() => {
+          w.sentMissing ||= !document
+            .querySelector("#messages")!
+            .textContent!.includes("Sent long ago.");
+        }).observe(document.querySelector("#messages")!, {
+          childList: true,
+          characterData: true,
+          subtree: true,
+        });
+      });
+      await page.context().setOffline(true);
+      await page.route("**/events?**", (route) => route.abort());
+      let openHistory!: () => void;
+      const historyOpen = new Promise<void>((resolve) => {
+        openHistory = resolve;
+      });
+      await page.route("**/view?**", async (route) => {
+        await historyOpen;
+        await route.continue();
+      });
+      await postFixture(base, "close-conversation", { agent });
+      const unopened = queueRead(0);
+      await page.context().setOffline(false);
+      await unopened;
+      const reopened = queueRead(1);
+      openHistory();
+      await reopened;
+      expect(await page.evaluate<boolean>("window.sentMissing")).toBe(false);
+      await page.unrouteAll({ behavior: "wait" });
+
+      await open(rootAgentId());
+      await page
+        .getByText("Sent long ago.", { exact: true })
+        .waitFor({ state: "detached" });
+      for (let n = 1; n <= 120; n++)
+        await page.request.post(`${base}api/conversations/${agent}/deliver`, {
+          data: { content: `Later ${n}.` },
+          failOnStatusCode: true,
+        });
+      for (let gate = 0; gate < 4; gate++)
+        await postFixture(base, "release", { agent });
+      await browserExpect
+        .poll(async () => {
+          const view = await page.request.get(
+            `${base}api/conversations/${agent}/view`,
+          );
+          return JSON.stringify((await view.json()).blocks);
+        })
+        .toContain("Scroll pin finished.");
+      await open(agent);
+      await page.getByText("Scroll pin finished.", { exact: true }).waitFor();
+      await browserExpect(
+        page.locator("#messages .msg.user").last(),
+      ).toHaveText("Later 120.");
+    } finally {
+      await page.close();
+    }
+  },
   // Regression: #3407 a same-session view rebuild must not remount settled replies or diagrams.
   async function test_wake_keeps_settled_nodes_after_view_eviction(
     _browser,

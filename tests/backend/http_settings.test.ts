@@ -28,7 +28,6 @@ import { RecurseUpdates } from "../../src/recurse_update";
 import { TaskSet } from "../../src/utils/tasks";
 import { Router } from "../../src/web/router";
 import { registerSettingsRoutes } from "../../src/web/settings";
-import { UsageLimits } from "../../src/extensions/extra/usage-limits/usage-limits.ts";
 import { captureFixture } from "./fixture_subprocess";
 import { Refs, runRefCases, type RefCase } from "./http_refs";
 import { serveOpen } from "./http_open_app";
@@ -220,8 +219,6 @@ describe("corpus", () => {
         openrouter,
         credentials: store,
         providers: snapshot,
-        usageLimits: new UsageLimits(join(agent, "usage-limits.json")),
-        piAgentDir: async () => agent,
         mutateExternalStorage: (work) => work(),
         modelUpdates: {
           status: () => {

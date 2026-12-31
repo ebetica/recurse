@@ -3,6 +3,7 @@ export {
   containsSecret,
   formatRedactedLogText,
   maskCredentialTokens,
+  maskNamedCredentials,
   maskFailureFields,
   maskedError,
   oneLine,
@@ -10,7 +11,14 @@ export {
   truncateToolDetail,
   TOOL_COMMAND_MAX,
 } from "./redaction";
-export { toolCallDetails, toolStat, type ToolStat } from "./display";
+export {
+  CODEMODE_CALLS_MAX,
+  codemodeText,
+  codemodeOverflow,
+  toolCallDetails,
+  toolStat,
+  type ToolStat,
+} from "./display";
 export {
   providerUsage,
   validCostScope,

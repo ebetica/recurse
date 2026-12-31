@@ -51,6 +51,17 @@ export function clearComposerOwner(ownerId: string): void {
   controller.clear(ownerId);
 }
 
+export function returnComposerText(ownerId: string, submitted: string): void {
+  const text = [submitted, controller.text(ownerId)]
+    .filter(Boolean)
+    .join("\n\n");
+  restoreComposerValue(ownerId, {
+    text,
+    selectionStart: text.length,
+    selectionEnd: text.length,
+  });
+}
+
 export function restoreComposerValue(
   ownerId: string,
   value: ComposerViewState,

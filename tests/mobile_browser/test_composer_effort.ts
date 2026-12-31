@@ -65,10 +65,10 @@ export const tests: BrowserTest[] = [
         await page.locator("#input").tap();
         const trigger = page.locator("#model-trigger");
         const name = trigger.locator(".model-name");
-        await browserExpect(trigger).toHaveText("Opus 5.5 Medium");
+        await browserExpect(trigger).toHaveText("Opus 5.6 Medium");
         await browserExpect(trigger).toHaveAttribute(
           "aria-label",
-          /^Level \d: Claude Opus 5\.5 · Medium: /,
+          /^Level \d: Claude Opus 5\.6 · Medium: /,
         );
         await visibleAndUncovered(page, "#context-indicator");
         await visibleAndUncovered(page, "#model-trigger .model-name");
@@ -527,7 +527,7 @@ export const tests: BrowserTest[] = [
         const trigger = composer.locator("#conv-controls #model-trigger");
         const menu = composer.locator("#model-menu:popover-open");
         const range = menu.getByRole("slider", { name: "Effort level" });
-        await browserExpect(trigger).toHaveText("Opus 5.5 Medium");
+        await browserExpect(trigger).toHaveText("Opus 5.6 Medium");
         await browserExpect(menu).toBeHidden();
         await screenshot(page, `new-agent-effort-closed-${width}`);
         if (touch) {
@@ -542,10 +542,10 @@ export const tests: BrowserTest[] = [
         await browserExpect(trigger).toHaveAttribute("aria-expanded", "true");
         const label = menu.locator("#effort-model");
         await browserExpect(label).toBeVisible();
-        await browserExpect(label).toHaveText("Claude Opus 5.5 Medium");
+        await browserExpect(label).toHaveText("Claude Opus 5.6 Medium");
         await browserExpect(range).toHaveAttribute(
           "aria-valuetext",
-          "Level 3: Claude Opus 5.5 · Medium",
+          "Level 3: Claude Opus 5.6 · Medium",
         );
         if (touch) {
           await expectHitCorners(range);
@@ -555,12 +555,12 @@ export const tests: BrowserTest[] = [
             y: track.height / 2,
           });
         } else await range.press("ArrowRight");
-        await browserExpect(label).toHaveText("Claude Opus 5.5 High");
+        await browserExpect(label).toHaveText("Claude Opus 5.6 High");
         await browserExpect(range).toHaveAttribute(
           "aria-valuetext",
-          "Level 4: Claude Opus 5.5 · High",
+          "Level 4: Claude Opus 5.6 · High",
         );
-        await browserExpect(trigger).toHaveText("Opus 5.5 High");
+        await browserExpect(trigger).toHaveText("Opus 5.6 High");
         await screenshot(page, `new-agent-effort-open-${width}`);
         if (touch) await checkedTap(trigger);
         else {
@@ -588,7 +588,7 @@ export const tests: BrowserTest[] = [
           })
           .waitFor();
         await browserExpect(trigger).toHaveAccessibleName(
-          "Level 4: Claude Opus 5.5 · High: choose effort level",
+          "Level 4: Claude Opus 5.6 · High: choose effort level",
         );
         expect(errors).toEqual([]);
       } finally {

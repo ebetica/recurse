@@ -1,0 +1,9 @@
+{
+  "name": "sandbox",
+  "title": "Sandbox",
+  "description": "Agents write only in their own folders and ask you for others. Permission sets can also limit websites, memory, processes and cores. MCP servers, hooks, plugins, Docker containers and remote environments aren't covered.",
+  "icon": "lock",
+  "files": ["nono.LICENSE", "ssh_proxy.sh"],
+  "order": 60,
+  "default": false
+}

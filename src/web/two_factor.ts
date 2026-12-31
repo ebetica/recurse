@@ -1,7 +1,7 @@
 // Owner-only setup is session-bound and expires in ten minutes.
 // Only setup returns a secret; confirmation returns recovery codes once.
 // Factor changes share the password/key lock and reissue the caller cookie.
-import { sessionFingerprint } from "../auth/session";
+import { sessionFingerprint } from "../auth";
 import { requireBackendOwner } from "./backends";
 import { secureCookie, sessionCookieHeader, type LoginDeps } from "./login";
 import type { ApiReply } from "../shared/api/index";

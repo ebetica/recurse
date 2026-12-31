@@ -1,7 +1,7 @@
 // Latest persisted assistant response owns the provider mismatch notice.
 import { html, render } from "lit";
 import { until } from "lit/directives/until.js";
-import { call } from "./api.js";
+import { call, PAGE_READ } from "./api.js";
 import { $ } from "./dom.js";
 import type { ModelResponse } from "./types.js";
 import { responseRow } from "./response-row.js";
@@ -17,7 +17,7 @@ let current: { id: string; response: ModelResponse } | undefined;
 
 /** Fetch the catalog once; settle on success or failure. */
 function loadNames(): Promise<void> {
-  loading ??= call("GET /api/models")
+  loading ??= call("GET /api/models", {}, PAGE_READ)
     .then(async (result) => (result.ok ? (await result.json()).models : []))
     .catch(() => [])
     .then((models) => {

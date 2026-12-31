@@ -93,6 +93,90 @@
   text-overflow: ellipsis;
   min-width: 0;
 }
+#people-here {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+#people-here[hidden],
+#people-here .people-one {
+  display: none;
+}
+#people-here:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  #people-here:hover {
+    background: var(--panel-2);
+  }
+}
+.people-faces {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.people-more {
+  font-size: 0.78125rem;
+  color: var(--muted);
+}
+@media (pointer: coarse) {
+  #people-here {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+/* Filled: in the open agent. Outlined: in another one. */
+.person-face {
+  flex: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+  color: var(--text);
+  font-size: 0.71875rem;
+  font-weight: 600;
+  line-height: 1;
+}
+.person-face.here {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+#people-here-list,
+#permissions-panel {
+  position: fixed;
+  font-weight: 400;
+  inset: auto;
+  margin: 0;
+  min-width: 220px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: 60dvh;
+  overflow-y: auto;
+}
+.person-where {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.person-agent {
+  color: var(--muted);
+  font-size: 0.78125rem;
+}
 #key-mode {
   display: inline-flex;
   align-items: center;
@@ -286,6 +370,27 @@
 #chip-permissions.on,
 #chip-environment.on {
   display: inline-flex;
+}
+/* The badge stays small; the area around it is part of the button. */
+#chip-permissions {
+  position: relative;
+}
+#chip-permissions::after {
+  content: "";
+  position: absolute;
+  inset: -13px -4px;
+}
+.permissions-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-4);
+  overflow-wrap: anywhere;
+}
+.permissions-line > span {
+  flex: 1 1 8em;
+  min-width: 0;
 }
 #chip-permissions,
 #chip-environment {
@@ -659,118 +764,72 @@ button.agent {
   color: var(--muted);
   font-size: 0.78125rem;
 }
-/* The running turn's status bar stays above the composer, outside the
-   thread, so it is visible at any scroll position and covers nothing. */
-#status-bar[hidden],
-#status-bar.stale {
+#status-bar.stale,
+#composer-card:has(#status-bar.stale) #status-details {
   display: none;
 }
-#status-bar .status-bar-thinking-summary {
-  -webkit-user-select: text;
-  user-select: text;
+#status-bar {
+  flex: 1 1 0;
+  min-width: 0;
 }
-
-/* Activity keeps one header height as status and streamed text change. */
 .status-bar-box {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  --status-bar-head-height: 32px;
-  gap: 0;
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  height: calc(var(--status-bar-head-height) + 2px);
-  padding: 0 var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--panel-2);
-  overflow: hidden;
-}
-.status-bar-head {
-  display: flex;
   align-items: center;
   gap: var(--space-3);
-  flex: none;
-  min-width: 0;
-  width: 100%;
-  height: var(--status-bar-head-height);
-  white-space: nowrap;
 }
-.status-bar-actions {
-  display: flex;
-  align-items: center;
-  flex: none;
-  gap: var(--space-3);
-  margin-inline-start: auto;
-  min-height: var(--status-bar-head-height);
+.status-bar-box .badge {
+  animation: none;
 }
-.status-bar-box .status-bar-label {
-  display: flex;
-  align-items: center;
-  flex: 1 1 auto;
+.status-bar-label {
+  position: relative;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-  font-size: 0.78125rem;
-  font-family: inherit;
-  border: 0;
-  padding: 0;
+  margin-inline-end: auto;
+  padding: 0 var(--space-2);
   background: none;
+  color: var(--muted);
+  font: inherit;
+  line-height: 28px;
+  border: 0;
   text-align: left;
-  cursor: default;
-}
-.status-bar-box button.status-bar-label {
-  align-self: stretch;
-  gap: var(--space-3);
+  white-space: nowrap;
   cursor: pointer;
 }
-.status-bar-box button.status-bar-thinking-copy {
-  padding-inline: var(--space-2);
-}
-.status-bar-box button.status-bar-label:focus-visible {
+.status-bar-label:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: -2px;
 }
-.status-bar-box .status-bar-thinking-head {
+.status-bar-thinking-title,
+.status-bar-head {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.status-details {
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+.status-bar-head {
+  line-height: 32px;
+}
+.status-bar-thinking-head {
   display: flex;
   align-items: center;
-  min-width: 0;
-  width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
 }
-.status-bar-box .status-bar-thinking-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.status-bar-box .thinking-elapsed {
+.status-bar-thinking-head .thinking-elapsed {
   flex: 0 0 8ch;
   margin-left: auto;
   text-align: right;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
-.status-bar-box .shell-chip.live,
-.status-bar-box .agent-chip {
-  flex: none;
-  animation: none;
-}
-.status-bar-box .status-bar-title-changing {
-  animation: thinking-cross-fade var(--motion-fast) ease-out;
-}
-.status-bar-box:has(.status-bar-thinking-summary) {
-  height: auto;
-  min-height: 34px;
+.status-details:has(.status-bar-thinking-summary) {
   padding-bottom: var(--space-3);
+  background: var(--expanded-bg);
+  border-color: var(--expanded-border);
 }
 .status-bar-thinking-summary {
-  flex: none;
+  user-select: text;
+  -webkit-user-select: text;
   block-size: 6lh;
   padding-inline: var(--space-2);
   overflow-y: auto;
@@ -811,27 +870,8 @@ button.agent {
   outline-offset: -2px;
 }
 
-.status-bar-box:has(.status-bar-thinking-summary) {
-  background: var(--expanded-bg);
-  border-color: var(--expanded-border);
-  box-shadow: var(--expanded-lift);
-}
 .status-bar-box button.status-bar-label[aria-expanded="true"] {
   color: var(--text);
-}
-
-@keyframes thinking-cross-fade {
-  from {
-    opacity: 0.2;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .status-bar-box .status-bar-title-changing {
-    animation: none;
-  }
 }
 
 /* Status chips are count badges (app.css .badge): green for shells, amber
@@ -853,9 +893,6 @@ button.agent {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The desktop status bar is 34 px tall, so its chips fit the box at
-   every breakpoint. Coarse-pointer hit areas are transparent pseudo-elements
-   below; they must not stretch the chip or let its label escape the pill. */
 .shell-chip:focus-visible,
 .agent-chip:focus-visible {
   outline: 2px solid var(--text);
@@ -914,8 +951,28 @@ button.agent {
     padding: var(--space-5);
     border-radius: 14px;
   }
-  #conv-titlebar #chip-kids {
+  #conv-titlebar #chip-kids,
+  #people-here .people-faces {
     display: none;
+  }
+  #people-here .people-one {
+    display: flex;
+  }
+  #people-here {
+    min-width: 48px;
+    min-height: 48px;
+    padding: 0;
+  }
+  /* Two lines beside the button hold at least what one full-width line did. */
+  #conv-titlebar:has(#people-here:not([hidden])) #conv-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    align-content: center;
+    min-height: 0;
+    line-height: 1.125rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .phone-list #main {
     visibility: hidden;
@@ -931,10 +988,10 @@ button.agent {
      pseudo-elements provide 44 px targets without changing the status bar's
      layout; each target stays in its chip's horizontal slot, so the
      adjacent shell and agent targets do not overlap. */
-  .status-bar-box {
-    --status-bar-head-height: 44px;
-    overflow-x: clip;
-    overflow-y: visible;
+  .status-bar-label::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
   }
   .status-bar-box .shell-chip,
   .status-bar-box .agent-chip {
